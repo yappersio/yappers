@@ -129,8 +129,9 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomScopedControlAction, RoomScopedGenesisIdBody,
         RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -266,6 +267,28 @@ pub enum ScopedRoomError {
     },
     #[error("target invite expiry window overflowed")]
     InviteExpiryOverflow,
+    /// ADR 0055 plan slice S19: [`ScopedRoomUseCases::cancel_invite`]'s own
+    /// typed refusal for an `invite_operation_id` this device's local Space
+    /// state does not know as an invite at all
+    /// ([`hub_room::ScopedSpaceState::invite`] returns `None`) -- caught
+    /// from local state alone, before anything is authored or signed.
+    /// Deliberately distinct from [`Self::Pending`]: the S3 reducer's own
+    /// `authorize_target_invite_cancelled` answers `Pending` for an
+    /// operation ID it cannot resolve at all, which means "retry once
+    /// evidence arrives" and would wait on it forever against an ID that is
+    /// simply wrong. A caller can only ever have an `invite_operation_id`
+    /// to cancel by already having observed that invite locally (a Space
+    /// member list, an issued-invite list), so an ID this device's own
+    /// state cannot resolve at all is always a permanent error, never a
+    /// transient one -- and every *known* invite, open, cancelled or
+    /// accepted, is already exactly named by one of this enum's other
+    /// variants ([`Self::Rejected`] wrapping the reducer's own
+    /// `TargetInviteAlreadyCancelled`/`TargetInviteAlreadyAccepted`).
+    #[error("room {room_id:?} has no invite {invite_operation_id:?}")]
+    InviteNotFound {
+        room_id: RoomId,
+        invite_operation_id: RoomOperationId,
+    },
     #[error("newly authored scoped operation was not admitted: pending on {missing} dependencies")]
     Pending { missing: usize },
     #[error("newly authored scoped operation was rejected: {0}")]
@@ -1013,6 +1036,142 @@ impl ScopedRoomUseCases {
                 iroh_endpoint_id: identity.iroh_endpoint_id(),
             }),
         })
+    }
+
+    /// Issues `TARGET_INVITE_CANCELLED` for `invite_operation_id`, withdrawing
+    /// a target invite before it is redeemed (ADR 0055 plan slice S19: the
+    /// carrier, its `hub_room` authorization and `ScopedSpaceState`'s own
+    /// `cancelled` field already existed; this method is the missing
+    /// app-level use case the plan doc calls out).
+    ///
+    /// **Who may cancel.** Exactly
+    /// `hub_room::scoped_space::authorize_target_invite_cancelled` decides
+    /// this -- never re-implemented or second-guessed here, the same
+    /// deferral `Self::invite` itself relies on for issuance. Its rule
+    /// (conventional MVP choice; no ADR text pins this down further):
+    /// cancellation follows the same `INVITE` permission bit as issuance,
+    /// not issuer identity, so the owner or *any* other member holding
+    /// `INVITE` may withdraw an invite it did not itself issue. A caller
+    /// without `INVITE` is refused with
+    /// `ScopedRejectReason::InvitePermissionDenied`, surfaced as
+    /// [`ScopedRoomError::Rejected`] through `require_admit`, exactly like
+    /// every other permission failure in this module.
+    ///
+    /// **Body.** `RoomTargetInviteCancellationAction` carries nothing but
+    /// `invite_operation_id` -- [`hub_room::ScopedSpaceState::invite`]'s own
+    /// key -- so there is no other field to source from local state.
+    ///
+    /// **Refusal is typed per case, not one confusing catch-all:**
+    /// - An `invite_operation_id` this device's own locally folded Space
+    ///   state does not know as an invite at all
+    ///   ([`hub_room::ScopedSpaceState::invite`] returns `None`) is caught
+    ///   here, before anything is authored or signed, as
+    ///   [`ScopedRoomError::InviteNotFound`] -- see that variant's own doc
+    ///   for why this needed a new variant rather than reusing `Pending`.
+    /// - An already-cancelled invite (this call or an earlier one, from any
+    ///   device) is refused with
+    ///   `ScopedRejectReason::TargetInviteAlreadyCancelled`: unlike
+    ///   `Self::ensure_writer_lane`'s "ensure" idempotence, a repeat
+    ///   cancellation is a caller error this typed refusal names precisely,
+    ///   never a silent no-op.
+    /// - An already-accepted invite is refused with
+    ///   `ScopedRejectReason::TargetInviteAlreadyAccepted` -- the same check
+    ///   `authorize_target_invite_accepted` makes in the other direction, so
+    ///   acceptance and cancellation can never both land for one invite
+    ///   regardless of arrival order.
+    ///
+    ///   Both of the last two are already exactly the typed vocabulary this
+    ///   module's every other admission-time refusal uses
+    ///   ([`ScopedRoomError::Rejected`] wrapping the reducer's own
+    ///   `ScopedRejectReason`), so only the first case above needed a new
+    ///   `ScopedRoomError` variant.
+    ///
+    /// **Invalidation (S18).** Publishes only `Space { room_id }`, on
+    /// `Self::invite`'s own reasoning: cancellation advances the Space's
+    /// governance scope and nothing else; there is no dedicated
+    /// invite/join-request projection to target more narrowly (approval
+    /// joins stay out of scope for this slice); and it changes no local
+    /// account's own Space list.
+    pub fn cancel_invite(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        invite_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        state
+            .invite(invite_operation_id)
+            .ok_or(ScopedRoomError::InviteNotFound {
+                room_id,
+                invite_operation_id,
+            })?;
+
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+
+        let action = RoomTargetInviteCancellationAction {
+            version: WireVersion::new(),
+            invite_operation_id,
+        };
+        let control = RoomScopedControlAction::target_invite_cancelled(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18: cancellation advances this Space's own
+        // governance scope, so its room-wide scope is invalidated on the
+        // same general principle `invite`'s own commit follows -- see that
+        // method's own comment above. No dedicated invite/join-request
+        // projection exists to target more narrowly, and the canceller's
+        // own Space list is unaffected (they already had this Space).
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(operation_id)
     }
 
     /// Signs a `SignedRoomTargetJoinRequest` naming `ticket`'s invite. Not

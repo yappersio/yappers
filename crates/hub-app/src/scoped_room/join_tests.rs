@@ -37,8 +37,8 @@ use hub_store::LocalIdentity;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionVisibility, authoring, join,
-    scoped_session_accept, scoped_session_initiate,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionError, ScopedSessionVisibility,
+    authoring, join, scoped_session_accept, scoped_session_initiate,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -428,6 +428,173 @@ async fn expired_invite_join_is_refused() {
     assert!(
         !state.is_member(member_account),
         "nothing must be admitted for a refused join"
+    );
+}
+
+/// ADR 0055 plan slice S19: `join.rs`'s own `validate_join_request` already
+/// refused a cancelled invite before this slice added any way to cancel
+/// one; this exercises that existing refusal now that
+/// `ScopedRoomUseCases::cancel_invite` can actually produce a cancelled
+/// invite. Mirrors `expired_invite_join_is_refused` above exactly, swapping
+/// "wait past expiry" for "cancel before dialing in" -- both trip the same
+/// `if` in `validate_join_request`, just a different one of its
+/// conditions.
+#[tokio::test(start_paused = true)]
+async fn cancelled_invite_join_is_refused() {
+    let owner = TestAccount::create("s19-owner-1");
+    let member = TestAccount::create("s19-member-1");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .expect("invite member");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 78, 79).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_session = init.expect("member initiates the handshake");
+    let owner_session = acc.expect("owner accepts the handshake");
+    assert_eq!(owner_session.visibility, ScopedSessionVisibility::Invitee);
+
+    // Cancelled only now, between the handshake and the join exchange, and
+    // that ordering is forced rather than chosen: `has_active_invite` --
+    // the handshake's own visibility gate -- already treats a cancelled
+    // invite as no invite, so cancelling any earlier closes the handshake
+    // `UNAUTHORIZED` and the join exchange is never reached at all (which
+    // `cancelled_invite_is_refused_at_the_handshake` covers separately).
+    // Unlike expiry, which the sibling test above stages purely by moving
+    // the join phase's own `now_ms` past it, cancellation is state and not
+    // time, so there is no clock that makes it visible to one phase and not
+    // the other. What this proves is therefore worth more than the ordering
+    // costs: the join exchange re-checks the invite itself rather than
+    // trusting the handshake that admitted the dial, which is exactly the
+    // race a real cancellation lands in.
+    owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(
+            owner.device(),
+            room_id,
+            ticket.invite_operation.unsigned.operation_id,
+            2_050,
+        )
+        .expect("owner cancels the invite while the member is mid-join");
+
+    let (member_result, owner_result) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&member.app),
+            dialer_link,
+            member_session,
+            member.device(),
+            Some(&ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            acceptor_link,
+            owner_session,
+            owner.device(),
+            None,
+            2_100,
+        ),
+    );
+
+    let owner_error = owner_result.expect_err("owner refuses a cancelled invite");
+    assert!(
+        matches!(owner_error, join::ScopedJoinError::Unauthorized),
+        "expected Unauthorized, got {owner_error:?}"
+    );
+    let member_error = member_result.expect_err("member observes the owner's refusal");
+    match member_error {
+        join::ScopedJoinError::ClosedByPeer { code, .. } => {
+            assert_eq!(code, RoomScopedCloseCode::UNAUTHORIZED.code());
+        }
+        other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
+    }
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .expect("owner folds its own space state");
+    assert!(
+        !state.is_member(member_account),
+        "nothing must be admitted for a refused join"
+    );
+}
+
+/// ADR 0055 plan slice S19: a cancelled invite is refused one phase
+/// earlier than [`cancelled_invite_join_is_refused`] exercises -- at the
+/// handshake, before a join exchange ever starts -- because
+/// `session::has_active_invite`, the acceptor's own visibility gate,
+/// counts an invite that an admitted `TARGET_INVITE_CANCELLED` resolved as
+/// no invite at all. That is the ordinary case: an invite is normally
+/// withdrawn long before its target dials in, so this is the refusal a
+/// cancelled invite actually produces in practice, and the sibling test's
+/// mid-join race is the rarer one.
+#[tokio::test(start_paused = true)]
+async fn cancelled_invite_is_refused_at_the_handshake() {
+    let owner = TestAccount::create("s19-owner-2");
+    let member = TestAccount::create("s19-member-2");
+    let member_account = member.account_id();
+
+    let (room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(
+            owner.device(),
+            room_id,
+            ticket.invite_operation.unsigned.operation_id,
+            1_050,
+        )
+        .expect("owner cancels the invite before the member ever dials in");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 80, 81).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+
+    let owner_error = acc.expect_err("owner refuses a dial backed by a cancelled invite");
+    assert!(
+        matches!(owner_error, ScopedSessionError::Unauthorized),
+        "expected Unauthorized, got {owner_error:?}"
+    );
+    let member_error = init.expect_err("member observes the owner's refusal");
+    assert!(
+        matches!(
+            member_error,
+            ScopedSessionError::ClosedByPeer { code, .. }
+                if code == RoomScopedCloseCode::UNAUTHORIZED.code()
+        ),
+        "expected ClosedByPeer(UNAUTHORIZED), got {member_error:?}"
     );
 }
 

@@ -805,6 +805,331 @@ fn invite_and_accept_join_publish_expected_scopes() {
     ));
 }
 
+/// ADR 0055 plan slice S19: the issuer's own `cancel_invite` marks the
+/// invite cancelled in locally folded state -- `accepted_by` stays `None`,
+/// since nobody ever accepted it.
+#[test]
+fn issuer_cancels_invite_and_state_reflects_it() {
+    let owner = TestAccount::create("s19-owner-1");
+    let member = TestAccount::create("s19-member-1");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+
+    owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, invite_operation_id, 1_020)
+        .unwrap();
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .expect("owner folds its own space state");
+    let invite = state
+        .invite(invite_operation_id)
+        .expect("cancelled invite is still a known invite");
+    assert!(invite.cancelled, "invite must be marked cancelled");
+    assert!(invite.accepted_by.is_none());
+}
+
+/// ADR 0055 plan slice S19: `authorize_target_invite_cancelled` gates
+/// cancellation on the `INVITE` permission bit, not issuer identity -- an
+/// ordinary joined member (default permissions: view plus send, no
+/// `INVITE`) cannot cancel *any* invite, including one it did not itself
+/// issue and is not itself the target of.
+#[test]
+fn member_without_invite_permission_cannot_cancel() {
+    let owner = TestAccount::create("s19-owner-2");
+    let member = TestAccount::create("s19-member-2");
+    let other_target = TestAccount::create("s19-other-target-2");
+    let member_account = member.account_id();
+    let other_target_account = other_target.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let member_ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    // A second, still-open invite to a target that never joins -- exactly
+    // what `member` (once ordinary) will attempt, and fail, to cancel.
+    let other_ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, other_target_account, 1_020)
+        .unwrap();
+    let other_invite_operation_id = other_ticket.invite_operation.unsigned.operation_id;
+
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty());
+
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &member_ticket, 1_030)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &member_ticket, request, 1_040)
+        .unwrap();
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .cancel_invite(member.device(), room_id, other_invite_operation_id, 1_050)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::InvitePermissionDenied)
+        ),
+        "expected InvitePermissionDenied, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S19: a second cancellation of the same invite is a
+/// caller error, not a silent no-op -- `authorize_target_invite_cancelled`
+/// itself refuses it, named precisely rather than folded into success.
+#[test]
+fn cancelling_already_cancelled_invite_is_refused() {
+    let owner = TestAccount::create("s19-owner-3");
+    let member = TestAccount::create("s19-member-3");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+
+    owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, invite_operation_id, 1_020)
+        .unwrap();
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, invite_operation_id, 1_030)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::TargetInviteAlreadyCancelled)
+        ),
+        "expected TargetInviteAlreadyCancelled, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S19: an invite already consumed by
+/// `TARGET_INVITE_ACCEPTED` cannot be cancelled out from under the new
+/// member -- `authorize_target_invite_cancelled`'s own
+/// `TargetInviteAlreadyAccepted` check, the mirror image of the check
+/// `authorize_target_invite_accepted` makes to refuse accepting an invite
+/// this device already cancelled.
+#[test]
+fn cancelling_already_accepted_invite_is_refused() {
+    let owner = TestAccount::create("s19-owner-4");
+    let member = TestAccount::create("s19-member-4");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_020)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_030)
+        .unwrap();
+
+    // Owner must admit member's own acceptance locally before its state
+    // reflects the invite as accepted.
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert_eq!(report.admitted, vec![accept_op.unsigned.operation_id]);
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, invite_operation_id, 1_040)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::TargetInviteAlreadyAccepted)
+        ),
+        "expected TargetInviteAlreadyAccepted, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S19: an `invite_operation_id` this device's own
+/// local Space state has never heard of is refused with
+/// `ScopedRoomError::InviteNotFound`, caught before anything is authored --
+/// never the generic `Pending` the S3 reducer would otherwise answer for an
+/// operation ID it cannot resolve at all. See that variant's own doc
+/// comment for why this one case needed a new `ScopedRoomError` variant.
+#[test]
+fn cancelling_unknown_invite_is_refused() {
+    let owner = TestAccount::create("s19-owner-5");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let bogus_invite_operation_id = RoomOperationId::from_bytes([9; 32]);
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, bogus_invite_operation_id, 1_010)
+        .unwrap_err();
+    assert!(
+        matches!(error, ScopedRoomError::InviteNotFound { .. }),
+        "expected InviteNotFound, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S19/S18: `cancel_invite` publishes exactly the scope
+/// it chose (`Space`) and nothing else, the same per-action subscription
+/// pattern `invite_and_accept_join_publish_expected_scopes` above already
+/// uses for `invite` and `accept_join`.
+#[test]
+fn cancel_invite_publishes_expected_scope() {
+    let owner = TestAccount::create("s19-owner-6");
+    let member = TestAccount::create("s19-member-6");
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    owner
+        .app
+        .scoped_rooms()
+        .cancel_invite(owner.device(), room_id, invite_operation_id, 1_020)
+        .unwrap();
+    let cancelled = invalidations
+        .try_recv()
+        .expect("cancel_invite invalidation");
+    assert_eq!(cancelled.account_id, owner_account);
+    assert_eq!(
+        cancelled.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
 #[test]
 fn member_cannot_create_channel() {
     let owner = TestAccount::create("s6-owner-3");
