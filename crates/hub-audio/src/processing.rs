@@ -264,6 +264,15 @@ fn float_to_pcm16(sample: f32) -> i16 {
     (sample * 32_768.0).round() as i16
 }
 
+/// Converts one `i16` PCM sample to the `[-1.0, 1.0]` scale
+/// [`VoiceProcessor::process_render_10ms`] and
+/// [`VoiceProcessor::process_capture_10ms`] expect, the inverse of the
+/// scale this module uses to build processed [`OpusFrameAssembler`] output.
+#[must_use]
+pub fn pcm16_to_float(sample: i16) -> f32 {
+    f32::from(sample) / 32_768.0
+}
+
 /// Translates [`VoiceProcessingConfig`] into Sonora's own `Config`.
 fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
     sonora::Config {

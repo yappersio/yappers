@@ -6,9 +6,14 @@ use hub_audio::{
     encode_media_datagram,
 };
 use hub_core::{
+    audio_media::{
+        EncryptedMediaDatagramError, MediaControlMessage, SignedMediaKeyGrant,
+        decode_encrypted_media_datagram, encode_encrypted_media_datagram,
+    },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
     wire::WireVersion,
 };
+use hub_crypto::OsEntropy;
 use hub_net::{
     FrameIoError, HubBiStream, HubRecvStream, HubSendStream, HubTransportPath,
     live_audio::LiveAudioSession, read_wire_body, write_wire_body,
@@ -21,14 +26,18 @@ use tokio::{
 };
 
 use super::{
-    AudioAuthorityError, AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, runtime_time_ms,
+    AudioAuthorityError, AudioCaptureFrameError, AudioMediaCipher, AudioMediaCipherError,
+    AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, MediaPeer, runtime_time_ms,
 };
 
 const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const AUTHORITY_REVALIDATE_INTERVAL: Duration = Duration::from_secs(5);
 const USEFUL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often [`run_live_audio_session`] proactively rotates the outgoing
+/// media-frame key epoch (`docs/mvp-plan.md` section 3.7: "her 60 saniyede").
+const EPOCH_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
 const CONTROL_EVENT_CAPACITY: usize = 4;
-const REPORT_QUEUE_CAPACITY: usize = 2;
+const CONTROL_OUTGOING_CAPACITY: usize = 4;
 const NORMAL_CLOSE_CODE: u32 = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,16 +82,51 @@ pub async fn run_live_audio_session(
         session_id: *parameters.context.session_id.as_bytes(),
         transport_epoch: parameters.transport_epoch,
     };
+    let session_id = parameters.context.session_id;
     let mut engine = LiveMediaEngine::new(
         binding,
         parameters.selected_bitrate_bps,
         parameters.context.min_bitrate_bps,
         parameters.context.max_bitrate_bps,
     )?;
+
+    let authority = session.authorization();
+    let local_device = authority.local_device();
+    let local_account_id = authority.local_account_id();
+    let peer_entry = authority.peer_device();
+    let peer = MediaPeer {
+        account_id: authority.peer_account_id(),
+        device_id: peer_entry.device_id,
+        device_generation: peer_entry.device_generation,
+        signing_public_key: peer_entry.signing_public_key,
+        encryption_public_key: peer_entry.encryption_public_key,
+    };
+
+    // Mint this session's first media-frame key and its grant before taking
+    // the control stream: sealing outgoing frames only ever needs our own
+    // sealer, so capture can start the moment the main loop below does,
+    // independent of when the peer's own grant arrives. `seal_frame` never
+    // waits on the network.
+    let (mut cipher, local_grant) = AudioMediaCipher::bootstrap(
+        local_device,
+        local_account_id,
+        peer,
+        parameters.context,
+        &mut OsEntropy,
+        runtime_time_ms()?,
+    )?;
+
     let control = session
         .take_control()
         .ok_or(LiveAudioTransportError::MissingControl)?;
-    let (report_tx, mut control_events, tasks) = spawn_control_tasks(control, remaining);
+    let (control_tx, mut control_events, tasks) = spawn_control_tasks(control, remaining);
+    // Send our grant over the same control-message channel later rotations
+    // use, so the peer's `ControlEvent::MediaKeyGrant` handling in the main
+    // loop below installs our epoch-1 opener with no separate bootstrap
+    // protocol, and this cannot delay `started`/the idle deadline below.
+    control_tx
+        .try_send(MediaControlMessage::MediaKeyGrant(local_grant))
+        .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
 
     let started = Instant::now();
     let frame_interval = Duration::from_millis(hub_audio::FRAME_DURATION_MS.into());
@@ -93,9 +137,11 @@ pub async fn run_live_audio_session(
         started + AUTHORITY_REVALIDATE_INTERVAL,
         AUTHORITY_REVALIDATE_INTERVAL,
     );
+    let mut rotation_tick = interval_at(started + EPOCH_ROTATION_INTERVAL, EPOCH_ROTATION_INTERVAL);
     playout_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     report_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     authority_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    rotation_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let deadline = sleep(remaining);
     tokio::pin!(deadline);
     let useful_idle_deadline = sleep_until(started + USEFUL_IDLE_TIMEOUT);
@@ -122,7 +168,7 @@ pub async fn run_live_audio_session(
                     Err(error) => break Err(error.into()),
                 }
             }
-            (capture, dropped_stale) = media.next_capture() => {
+            capture_result = media.next_processed_capture() => {
                 if media.stop_token().is_cancelled() {
                     break Ok(LiveAudioSessionEnd::LocalStop);
                 }
@@ -140,13 +186,16 @@ pub async fn run_live_audio_session(
                         Err(error) => break Err(error.into()),
                     }
                 }
+                let (capture, dropped_stale) = capture_result?;
                 let (pcm, capture_timestamp_us, discontinuous) = capture.into_parts();
-                let frame = engine.encode_capture(
+                let media_frame = engine.encode_capture(
                     &pcm,
                     capture_timestamp_us,
                     discontinuous || dropped_stale,
                 )?;
-                let datagram = encode_media_datagram(&frame)?;
+                let plaintext = encode_media_datagram(&media_frame)?;
+                let envelope = cipher.seal_frame(&plaintext, runtime_time_ms()?)?;
+                let datagram = encode_encrypted_media_datagram(&envelope)?;
                 let Some(_transmit_permit) = media.transmit_permit() else {
                     muted_since_validation = media.is_muted();
                     continue;
@@ -172,7 +221,14 @@ pub async fn run_live_audio_session(
             }
             datagram = session.connection().read_datagram() => {
                 let datagram = datagram.map_err(LiveAudioTransportError::DatagramRead)?;
-                let frame = decode_media_datagram(&datagram, binding)?;
+                let envelope = decode_encrypted_media_datagram(&datagram, session_id)?;
+                let plaintext = match cipher.open_frame(&envelope, runtime_time_ms()?) {
+                    Ok(plaintext) => plaintext,
+                    // Duplicate, reordered-too-far, unknown-epoch or forged: drop before
+                    // the frame ever reaches the jitter buffer or decoder.
+                    Err(_) => continue,
+                };
+                let frame = decode_media_datagram(&plaintext, binding)?;
                 let push = engine.ingest(frame, elapsed_us(started))?;
                 if useful_media_activity(push) {
                     useful_idle_deadline
@@ -191,12 +247,22 @@ pub async fn run_live_audio_session(
                     metrics.observe_receiver_report(report);
                     let wire = wire_report(report_sequence, parameters, report);
                     wire.validate_exact(parameters)?;
-                    report_tx
-                        .try_send(wire)
+                    control_tx
+                        .try_send(MediaControlMessage::ReceiverReport(wire))
                         .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
                     report_sequence = report_sequence
                         .checked_add(1)
                         .ok_or(LiveAudioTransportError::ReportSequenceExhausted)?;
+                }
+            }
+            _ = rotation_tick.tick() => {
+                match cipher.begin_rotation(&mut OsEntropy, runtime_time_ms()?) {
+                    Ok(grant) => {
+                        // A missed proactive rotation is retried next tick; never fatal.
+                        let _ = control_tx.try_send(MediaControlMessage::MediaKeyGrant(grant));
+                    }
+                    Err(AudioMediaCipherError::RotationInProgress) => {}
+                    Err(error) => break Err(error.into()),
                 }
             }
             event = control_events.recv() => {
@@ -217,6 +283,20 @@ pub async fn run_live_audio_session(
                         useful_idle_deadline
                             .as_mut()
                             .reset(Instant::now() + USEFUL_IDLE_TIMEOUT);
+                    }
+                    ControlEvent::MediaKeyGrant(grant) => {
+                        // A key grant (bootstrap or rotation) is not itself media
+                        // activity: it must not extend `useful_idle_deadline`, or a
+                        // silent call would never idle-time-out.
+                        if let Some(reply) = cipher.install_peer_grant(
+                            &grant,
+                            runtime_time_ms()?,
+                            &mut OsEntropy,
+                        )? {
+                            control_tx
+                                .try_send(MediaControlMessage::MediaKeyGrant(reply))
+                                .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
+                        }
                     }
                     ControlEvent::Failed(error) => break Err(error.into()),
                 }
@@ -386,21 +466,21 @@ fn spawn_control_tasks(
     control: HubBiStream,
     read_timeout: Duration,
 ) -> (
-    mpsc::Sender<AudioReceiverReport>,
+    mpsc::Sender<MediaControlMessage>,
     mpsc::Receiver<ControlEvent>,
     ControlTasks,
 ) {
     let (mut send, mut receive) = control.into_parts();
-    let (report_tx, report_rx) = mpsc::channel(REPORT_QUEUE_CAPACITY);
+    let (control_tx, control_rx) = mpsc::channel(CONTROL_OUTGOING_CAPACITY);
     let (event_tx, event_rx) = mpsc::channel(CONTROL_EVENT_CAPACITY);
     let reader_events = event_tx.clone();
     let reader = tokio::spawn(async move {
         run_control_reader(&mut receive, read_timeout, reader_events).await;
     });
     let writer = tokio::spawn(async move {
-        run_control_writer(&mut send, report_rx, event_tx).await;
+        run_control_writer(&mut send, control_rx, event_tx).await;
     });
-    (report_tx, event_rx, ControlTasks(vec![reader, writer]))
+    (control_tx, event_rx, ControlTasks(vec![reader, writer]))
 }
 
 async fn run_control_reader(
@@ -409,10 +489,12 @@ async fn run_control_reader(
     events: mpsc::Sender<ControlEvent>,
 ) {
     loop {
-        let event = match read_wire_body(receive.recv_mut(), read_timeout).await {
-            Ok(report) => ControlEvent::Report(report),
-            Err(error) => ControlEvent::Failed(error),
-        };
+        let event =
+            match read_wire_body::<MediaControlMessage>(receive.recv_mut(), read_timeout).await {
+                Ok(MediaControlMessage::ReceiverReport(report)) => ControlEvent::Report(report),
+                Ok(MediaControlMessage::MediaKeyGrant(grant)) => ControlEvent::MediaKeyGrant(grant),
+                Err(error) => ControlEvent::Failed(error),
+            };
         let failed = matches!(event, ControlEvent::Failed(_));
         if events.send(event).await.is_err() || failed {
             return;
@@ -422,11 +504,12 @@ async fn run_control_reader(
 
 async fn run_control_writer(
     send: &mut HubSendStream,
-    mut reports: mpsc::Receiver<AudioReceiverReport>,
+    mut outgoing: mpsc::Receiver<MediaControlMessage>,
     events: mpsc::Sender<ControlEvent>,
 ) {
-    while let Some(report) = reports.recv().await {
-        if let Err(error) = write_wire_body(send.send_mut(), &report, CONTROL_WRITE_TIMEOUT).await {
+    while let Some(message) = outgoing.recv().await {
+        if let Err(error) = write_wire_body(send.send_mut(), &message, CONTROL_WRITE_TIMEOUT).await
+        {
             let _ = events.send(ControlEvent::Failed(error)).await;
             return;
         }
@@ -435,6 +518,7 @@ async fn run_control_writer(
 
 enum ControlEvent {
     Report(AudioReceiverReport),
+    MediaKeyGrant(SignedMediaKeyGrant),
     Failed(FrameIoError),
 }
 
@@ -490,6 +574,12 @@ pub enum LiveAudioTransportError {
     Report(#[from] AudioSessionShapeError),
     #[error(transparent)]
     Control(#[from] FrameIoError),
+    #[error(transparent)]
+    Capture(#[from] AudioCaptureFrameError),
+    #[error(transparent)]
+    MediaCipher(#[from] AudioMediaCipherError),
+    #[error(transparent)]
+    EncryptedEnvelope(#[from] EncryptedMediaDatagramError),
 }
 
 #[cfg(test)]

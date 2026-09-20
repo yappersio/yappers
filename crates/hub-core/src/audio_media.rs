@@ -12,12 +12,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    codec::{CanonicalBody, CanonicalShapeError, private},
+    audio_session::AudioReceiverReport,
+    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
     ids::{AccountId, AudioSessionId, DeviceId, EncryptionKeyId, RoomChannelId, RoomId},
     limits::{
-        MEDIA_FRAME_AAD_BYTES, MEDIA_KEY_GRANT_AAD_BYTES, MEDIA_KEY_GRANT_LIFETIME_MS,
-        MEDIA_KEY_GRANT_SIGNED_BYTES, MEDIA_KEY_GRANT_UNSIGNED_BYTES,
+        AUDIO_SESSION_BODY_BYTES, ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES, MEDIA_FRAME_AAD_BYTES,
+        MEDIA_KEY_GRANT_AAD_BYTES, MEDIA_KEY_GRANT_LIFETIME_MS, MEDIA_KEY_GRANT_SIGNED_BYTES,
+        MEDIA_KEY_GRANT_UNSIGNED_BYTES,
     },
+    message::MessageType,
     wire::{
         AudioCodecProfile, ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion,
     },
@@ -189,4 +192,210 @@ pub enum AudioMediaShapeError {
 
 fn is_zero(bytes: &[u8]) -> bool {
     bytes.iter().all(|byte| *byte == 0)
+}
+
+/// Magic bytes identifying one [`EncryptedMediaDatagram`].
+pub const ENCRYPTED_MEDIA_FRAME_MAGIC: [u8; 4] = *b"HAE1";
+/// Wire version for [`EncryptedMediaDatagram`].
+pub const ENCRYPTED_MEDIA_FRAME_VERSION: u16 = 1;
+/// Fixed header length before the ciphertext: magic, version, codec, session
+/// id, key epoch, sequence, receiver device id and the ciphertext length.
+pub const ENCRYPTED_MEDIA_FRAME_HEADER_BYTES: usize = 70;
+
+/// Routing header and ciphertext for one per-receiver-device encrypted
+/// live-audio media frame (`docs/mvp-plan.md` section 3.7).
+///
+/// An untrusted application relay parses only this shape: it forwards the
+/// datagram to whichever subscription matches `session_id` and
+/// `receiver_device_id` without ever decrypting `ciphertext`. `ciphertext`
+/// is one receiver device's [`crate::audio_media::MediaFrameAad`]-sealed
+/// encoding of the inner plaintext `hub_audio` `MediaDatagram`; `key_epoch`,
+/// `sequence` and `codec` here are that same AAD's fields, carried on the
+/// wire instead of being recomputed by the relay. The AAD's `room_id`,
+/// `channel_id` and `sender_device_id` are not repeated here: sender and
+/// receiver already agree on them from the live-audio session, and an
+/// untrusted relay has no need to authenticate against them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EncryptedMediaDatagram {
+    pub session_id: AudioSessionId,
+    pub receiver_device_id: DeviceId,
+    pub key_epoch: u32,
+    pub sequence: u64,
+    pub codec: AudioCodecProfile,
+    pub ciphertext: Vec<u8>,
+}
+
+impl EncryptedMediaDatagram {
+    pub fn validate(&self) -> Result<(), EncryptedMediaDatagramError> {
+        if is_zero(self.session_id.as_bytes()) {
+            return Err(EncryptedMediaDatagramError::ZeroSessionId);
+        }
+        if is_zero(self.receiver_device_id.as_bytes()) {
+            return Err(EncryptedMediaDatagramError::ZeroReceiverDevice);
+        }
+        if self.key_epoch == 0 {
+            return Err(EncryptedMediaDatagramError::ZeroKeyEpoch);
+        }
+        AudioCodecProfile::from_code(self.codec.code())
+            .map_err(|_| EncryptedMediaDatagramError::InvalidCodec)?;
+        if self.ciphertext.is_empty()
+            || self.ciphertext.len() > ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES
+        {
+            return Err(EncryptedMediaDatagramError::CiphertextSize(
+                self.ciphertext.len(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Encodes one [`EncryptedMediaDatagram`] for transmission as an unreliable
+/// live-audio datagram, mirroring `hub_audio`'s own `MediaDatagram` framing.
+pub fn encode_encrypted_media_datagram(
+    frame: &EncryptedMediaDatagram,
+) -> Result<Vec<u8>, EncryptedMediaDatagramError> {
+    frame.validate()?;
+    let ciphertext_bytes = u16::try_from(frame.ciphertext.len())
+        .map_err(|_| EncryptedMediaDatagramError::CiphertextSize(frame.ciphertext.len()))?;
+    let mut data = Vec::with_capacity(ENCRYPTED_MEDIA_FRAME_HEADER_BYTES + frame.ciphertext.len());
+    data.extend_from_slice(&ENCRYPTED_MEDIA_FRAME_MAGIC);
+    data.extend_from_slice(&ENCRYPTED_MEDIA_FRAME_VERSION.to_le_bytes());
+    data.extend_from_slice(&frame.codec.code().to_le_bytes());
+    data.extend_from_slice(frame.session_id.as_bytes());
+    data.extend_from_slice(&frame.key_epoch.to_le_bytes());
+    data.extend_from_slice(&frame.sequence.to_le_bytes());
+    data.extend_from_slice(frame.receiver_device_id.as_bytes());
+    data.extend_from_slice(&ciphertext_bytes.to_le_bytes());
+    data.extend_from_slice(&frame.ciphertext);
+    Ok(data)
+}
+
+/// Decodes one [`EncryptedMediaDatagram`], rejecting anything not addressed
+/// to `expected_session_id`. The caller separately checks `receiver_device_id`
+/// against its own identity: a relay checks it against active subscriptions,
+/// while a session endpoint checks it against its local device.
+pub fn decode_encrypted_media_datagram(
+    data: &[u8],
+    expected_session_id: AudioSessionId,
+) -> Result<EncryptedMediaDatagram, EncryptedMediaDatagramError> {
+    if is_zero(expected_session_id.as_bytes()) {
+        return Err(EncryptedMediaDatagramError::ZeroSessionId);
+    }
+    if data.len() < ENCRYPTED_MEDIA_FRAME_HEADER_BYTES {
+        return Err(EncryptedMediaDatagramError::Truncated);
+    }
+    if data[..4] != ENCRYPTED_MEDIA_FRAME_MAGIC {
+        return Err(EncryptedMediaDatagramError::Magic);
+    }
+    let version = read_u16(data, 4);
+    if version != ENCRYPTED_MEDIA_FRAME_VERSION {
+        return Err(EncryptedMediaDatagramError::Version(version));
+    }
+    let codec = AudioCodecProfile::from_code(read_u16(data, 6))
+        .map_err(|_| EncryptedMediaDatagramError::InvalidCodec)?;
+
+    let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];
+    session_id.copy_from_slice(&data[8..24]);
+    let session_id = AudioSessionId::from_bytes(session_id);
+    if session_id != expected_session_id {
+        return Err(EncryptedMediaDatagramError::WrongSession);
+    }
+    let key_epoch = read_u32(data, 24);
+    let sequence = read_u64(data, 28);
+
+    let mut receiver_device_id = [0_u8; DeviceId::BYTE_LEN];
+    receiver_device_id.copy_from_slice(&data[36..68]);
+    let receiver_device_id = DeviceId::from_bytes(receiver_device_id);
+
+    let ciphertext_bytes = usize::from(read_u16(data, 68));
+    if data.len() != ENCRYPTED_MEDIA_FRAME_HEADER_BYTES + ciphertext_bytes {
+        return Err(EncryptedMediaDatagramError::SizeMismatch);
+    }
+
+    let frame = EncryptedMediaDatagram {
+        session_id,
+        receiver_device_id,
+        key_epoch,
+        sequence,
+        codec,
+        ciphertext: data[ENCRYPTED_MEDIA_FRAME_HEADER_BYTES..].to_vec(),
+    };
+    frame.validate()?;
+    Ok(frame)
+}
+
+fn read_u16(data: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([data[offset], data[offset + 1]])
+}
+
+fn read_u32(data: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+    ])
+}
+
+fn read_u64(data: &[u8], offset: usize) -> u64 {
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&data[offset..offset + 8]);
+    u64::from_le_bytes(bytes)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum EncryptedMediaDatagramError {
+    #[error("encrypted media datagram is shorter than its fixed header")]
+    Truncated,
+    #[error("invalid encrypted media datagram magic")]
+    Magic,
+    #[error("unsupported encrypted media datagram version {0}")]
+    Version(u16),
+    #[error("encrypted media frame codec is unknown")]
+    InvalidCodec,
+    #[error("encrypted media session id cannot be zero")]
+    ZeroSessionId,
+    #[error("encrypted media receiver device id cannot be zero")]
+    ZeroReceiverDevice,
+    #[error("encrypted media-frame key epoch cannot be zero")]
+    ZeroKeyEpoch,
+    #[error("encrypted media datagram belongs to a different session")]
+    WrongSession,
+    #[error("encrypted media ciphertext size {0} is outside 1..=1064 bytes")]
+    CiphertextSize(usize),
+    #[error("encrypted media datagram length does not match its declared ciphertext size")]
+    SizeMismatch,
+}
+
+/// One message on the live-audio reliable control stream carried alongside
+/// media-frame key grants: either a receiver report or a key grant. Both
+/// already share `MessageType::LiveAudio` with the other live-audio control
+/// bodies; wrapping them lets one control-stream reader tell them apart
+/// without guessing a type from unlabelled bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaControlMessage {
+    ReceiverReport(AudioReceiverReport),
+    MediaKeyGrant(SignedMediaKeyGrant),
+}
+
+impl private::Sealed for MediaControlMessage {}
+
+impl CanonicalBody for MediaControlMessage {
+    const BODY_NAME: &'static str = "media-control-message-v1";
+    const MAX_BODY_BYTES: usize = AUDIO_SESSION_BODY_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        match self {
+            Self::ReceiverReport(report) => (*report)
+                .validate_shape()
+                .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 report")),
+            Self::MediaKeyGrant(grant) => grant
+                .validate_shape()
+                .map_err(|_| CanonicalShapeError::new("invalid media-control-message-v1 grant")),
+        }
+    }
+}
+
+impl WireBody for MediaControlMessage {
+    const MESSAGE_TYPE: MessageType = MessageType::LiveAudio;
 }

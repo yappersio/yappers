@@ -1,11 +1,14 @@
 //! Application admission for authenticated live-audio sessions.
 
 mod admission;
+mod media_crypto;
+pub use media_crypto::AudioMediaCipherError;
 mod media_io;
 mod responder;
 mod transport;
 
 use admission::*;
+use media_crypto::*;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
     LiveAudioMediaIo, MediaQueuePush, live_audio_media_channel,
@@ -28,6 +31,7 @@ use hub_core::{
         AudioSessionTranscript,
     },
     ids::{AccountId, AudioSessionId},
+    manifest::ActiveDeviceEntry,
     wire::{AudioAdmissionSecret, AudioSessionNonce},
 };
 use hub_crypto::{
@@ -72,6 +76,9 @@ pub struct HubAudioAuthority {
     local_account_id: AccountId,
     local_role: AudioSessionRole,
     accepted_record: AudioSessionRecord,
+    local_device: Arc<DeviceKeyBundle>,
+    peer_account_id: AccountId,
+    peer_device: ActiveDeviceEntry,
 }
 
 pub struct HubAudioHandshakeAttempt {
@@ -222,7 +229,7 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         Ok(PreparedAudioResponder::new(
             responder,
             HubAudioHandshakeAttempt {
-                authority: snapshot.authority(self.app.clone()),
+                authority: snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)),
             },
         ))
     }
@@ -276,7 +283,7 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         {
             return Err(AudioHandshakeError::InvalidProof);
         }
-        Ok(snapshot.authority(self.app.clone()))
+        Ok(snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)))
     }
 }
 
@@ -306,7 +313,7 @@ impl AudioSessionInitiatorAuth for AudioSessionInitiatorAuthService {
             self.transport_epoch,
         )?;
         Ok(HubAudioHandshakeAttempt {
-            authority: snapshot.authority(self.app.clone()),
+            authority: snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)),
         })
     }
 
@@ -330,7 +337,7 @@ impl AudioSessionInitiatorAuth for AudioSessionInitiatorAuthService {
             proof,
         )
         .map_err(|_| AudioHandshakeError::InvalidProof)?;
-        Ok(snapshot.authority(self.app.clone()))
+        Ok(snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)))
     }
 
     async fn prove_initiator(
@@ -387,6 +394,26 @@ impl HubAudioAuthority {
     #[must_use]
     pub const fn record(&self) -> &AudioSessionRecord {
         &self.accepted_record
+    }
+
+    #[must_use]
+    pub const fn local_account_id(&self) -> AccountId {
+        self.local_account_id
+    }
+
+    #[must_use]
+    pub fn local_device(&self) -> Arc<DeviceKeyBundle> {
+        Arc::clone(&self.local_device)
+    }
+
+    #[must_use]
+    pub const fn peer_account_id(&self) -> AccountId {
+        self.peer_account_id
+    }
+
+    #[must_use]
+    pub const fn peer_device(&self) -> &ActiveDeviceEntry {
+        &self.peer_device
     }
 }
 

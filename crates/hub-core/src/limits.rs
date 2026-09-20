@@ -42,6 +42,10 @@ pub const MEDIA_KEY_GRANT_LIFETIME_MS: u64 = 90_000;
 pub const MEDIA_FRAME_AAD_BYTES: usize = 163;
 /// Sliding replay window width, in frames, per accepted media-frame key.
 pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
+/// Ceiling for one encrypted live-audio media frame's ciphertext: the inner
+/// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
+/// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
+pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
 // Friend request and decision bodies have identical outer constituents.
 pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;

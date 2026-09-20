@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use hub_app::{
-    AudioCaptureFrame, HubAudioAuthority, LiveAudioMediaHandle, LiveAudioSessionReport,
-    LiveAudioTransportError, MediaQueuePush, live_audio_media_channel, run_live_audio_session,
+    AudioCaptureFrame, AudioCaptureFrameError, HubAudioAuthority, LiveAudioMediaHandle,
+    LiveAudioSessionReport, LiveAudioTransportError, MediaQueuePush, live_audio_media_channel,
+    run_live_audio_session,
 };
 use hub_audio_platform::{
     AudioDeviceSelection, AudioPlatformError, DesktopAudioBridge, DesktopAudioCaptureFrame,
@@ -26,7 +27,7 @@ impl DesktopLiveAudioSession {
     ) -> Result<Self, DesktopLiveAudioError> {
         let streams = DesktopAudioStreams::open(selection)?;
         let selected = streams.selected_devices().clone();
-        let (media, io) = live_audio_media_channel();
+        let (media, io) = live_audio_media_channel()?;
         let media = Arc::new(media);
         let worker = DesktopAudioWorker::spawn(
             streams,
@@ -131,4 +132,6 @@ pub enum DesktopLiveAudioError {
     Join(#[from] JoinError),
     #[error(transparent)]
     Transport(#[from] LiveAudioTransportError),
+    #[error(transparent)]
+    Capture(#[from] AudioCaptureFrameError),
 }

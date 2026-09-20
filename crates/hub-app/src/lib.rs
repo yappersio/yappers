@@ -210,13 +210,13 @@ pub use activity::{
 };
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
-    AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame,
-    AudioRuntimeError, AudioSessionInitiatorAuthService, AudioSessionResponderAuthService,
-    HubAudioAuthority, HubAudioHandshakeAttempt, HubLiveAudioResponder, IncomingAudioSession,
-    IncomingAudioSessions, LiveAudioMediaHandle, LiveAudioMediaIo, LiveAudioSessionEnd,
-    LiveAudioSessionReport, LiveAudioTransportError, MediaQueuePush, PreparedAudioSession,
-    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
-    run_live_audio_session,
+    AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
+    AudioPlayoutFrame, AudioRuntimeError, AudioSessionInitiatorAuthService,
+    AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
+    HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, LiveAudioMediaHandle,
+    LiveAudioMediaIo, LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError,
+    MediaQueuePush, PreparedAudioSession, incoming_audio_responder, live_audio_media_channel,
+    prepare_audio_session, run_live_audio_session,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,

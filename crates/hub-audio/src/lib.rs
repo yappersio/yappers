@@ -38,7 +38,7 @@ pub use media::{
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 pub use processing::{
     NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES, VoiceProcessingConfig,
-    VoiceProcessingError, VoiceProcessor,
+    VoiceProcessingError, VoiceProcessor, pcm16_to_float,
 };
 
 pub use recorded::{

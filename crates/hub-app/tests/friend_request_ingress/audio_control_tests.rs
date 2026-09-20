@@ -555,8 +555,8 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
         .get(pair.receiver_account, context.session_id)
         .unwrap();
 
-    let (sender_media, sender_io) = live_audio_media_channel();
-    let (receiver_media, receiver_io) = live_audio_media_channel();
+    let (sender_media, sender_io) = live_audio_media_channel().unwrap();
+    let (receiver_media, receiver_io) = live_audio_media_channel().unwrap();
     let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
     let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
     for index in 0..5_u64 {
@@ -760,8 +760,8 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
         .unwrap()
         .unwrap()
         .into_session();
-    let (_sender_media, sender_io) = live_audio_media_channel();
-    let (_receiver_media, receiver_io) = live_audio_media_channel();
+    let (_sender_media, sender_io) = live_audio_media_channel().unwrap();
+    let (_receiver_media, receiver_io) = live_audio_media_channel().unwrap();
 
     pause();
     let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));

@@ -33,12 +33,33 @@ pub(super) struct AdmissionSnapshot {
 }
 
 impl AdmissionSnapshot {
-    pub(super) fn authority(&self, app: Arc<HubApp>) -> HubAudioAuthority {
+    pub(super) fn authority(
+        &self,
+        app: Arc<HubApp>,
+        local_device: Arc<DeviceKeyBundle>,
+    ) -> HubAudioAuthority {
         HubAudioAuthority {
             app,
             local_account_id: self.local_account_id,
             local_role: self.local_role,
             accepted_record: self.record,
+            local_device,
+            peer_account_id: self.peer_account_id(),
+            peer_device: self.peer_entry().clone(),
+        }
+    }
+
+    fn peer_account_id(&self) -> AccountId {
+        match self.local_role {
+            AudioSessionRole::Offerer => self.record.context.answerer.account_id,
+            AudioSessionRole::Answerer => self.record.context.offerer.account_id,
+        }
+    }
+
+    fn peer_entry(&self) -> &ActiveDeviceEntry {
+        match self.local_role {
+            AudioSessionRole::Offerer => &self.answerer_entry,
+            AudioSessionRole::Answerer => &self.offerer_entry,
         }
     }
 }
