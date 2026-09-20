@@ -22,6 +22,8 @@
 
 mod admission;
 mod authoring;
+#[cfg(test)]
+mod end_to_end_tests;
 mod join;
 #[cfg(test)]
 mod join_tests;
