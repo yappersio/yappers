@@ -19,12 +19,28 @@
 //! document per append and would make live admission quadratic; heads are
 //! instead maintained incrementally from each operation's own direct
 //! dependencies.
+//!
+//! ADR 0055 owner decision 20 (slice K2a) adds durable storage for detached
+//! channel epoch key grants and the locally opened epoch key material they
+//! unwrap to, alongside the existing per-message object/key-grant tables --
+//! this slice keeps those working unchanged; K2b migrates authoring,
+//! projection and sync onto epoch keys and retires the per-message path.
+//! [`Store::commit_room_scoped_admission_with_epoch_key_grants`] is a
+//! separate entry point rather than a new field on
+//! [`RoomScopedAdmissionBatch`]/a new parameter on
+//! [`Store::commit_room_scoped_admission`], so every existing caller that
+//! already constructs that batch or calls that method through a plain,
+//! exhaustive struct literal keeps compiling unchanged; both entry points
+//! share the same in-transaction core, so K2b can fold the field in later
+//! without changing this module's storage behaviour.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Store, StoreError, room_scoped_durable, schema};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_epoch_key_grant::{ChannelEpochKeyGrant, ChannelEpochKeyGrantShapeError},
+    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{
         ChannelObjectCommitment, ChannelObjectShapeError, derive_channel_object_commitment_digest,
     },
@@ -32,14 +48,15 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
     ids::{
-        AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomId, RoomOperationId,
-        RoomScopeGenerationId, RoomScopeId,
+        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, DeviceId, RoomId,
+        RoomOperationId, RoomScopeGenerationId, RoomScopeId,
     },
     limits::{CHANNEL_OBJECT_IDENTITY_BYTES, DOCUMENT_SYNC_HEADS},
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
 };
-use hub_crypto::channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES;
+use hub_crypto::{ChannelEpochKey, channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES};
 use hub_room::{AcceptedRoomAccountAuthority, MAX_SCOPED_LOG_ACTIONS};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
@@ -86,6 +103,16 @@ fn grant_sequence_key(grantor_device_id: DeviceId, target_device_id: DeviceId) -
     key
 }
 
+/// `epoch_id(32) ++ target_device_id(32)`, the same `(leading identity,
+/// target device)` convention [`grant_key`] uses for detached per-message key
+/// grants.
+fn epoch_key_grant_key(epoch_id: ChannelKeyEpochId, target_device_id: DeviceId) -> [u8; 64] {
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(epoch_id.as_bytes());
+    key[32..].copy_from_slice(target_device_id.as_bytes());
+    key
+}
+
 fn corrupt() -> StoreError {
     StoreError::Corrupt("invalid room scoped admission store")
 }
@@ -101,6 +128,11 @@ pub const MAX_ROOM_SCOPED_ADMISSION_OPERATIONS: usize = MAX_SCOPED_LOG_ACTIONS;
 /// numbers.
 pub const MAX_ROOM_SCOPED_ADMISSION_OBJECTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 pub const MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
+/// A channel epoch rotation seals its new key to every currently authorized
+/// device at once (ADR 0055 owner decision 20), so -- like the per-message
+/// key grants above -- this batch-level ceiling reuses the same per-batch
+/// bound rather than modelling the exact fan-out of one rotation.
+pub const MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// Reuses `DOCUMENT_SYNC_HEADS`, the same bound `room_scoped_durable`'s own
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
@@ -169,15 +201,19 @@ pub struct RoomScopedAdmissionScopeHeads {
     pub heads: Vec<RoomOperationId>,
 }
 
-/// Result of a successful [`Store::commit_room_scoped_admission`] call.
+/// Result of a successful [`Store::commit_room_scoped_admission`] or
+/// [`Store::commit_room_scoped_admission_with_epoch_key_grants`] call.
 /// `operations`/`objects`/`key_grants` are parallel to the batch's own lists,
-/// in the same order.
+/// and `epoch_key_grants` is parallel to that call's own epoch-key-grant
+/// list (always empty for a plain [`Store::commit_room_scoped_admission`]
+/// call), each in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionOutcome {
     pub revision: u64,
     pub operations: Vec<RoomScopedAdmissionItem>,
     pub objects: Vec<RoomScopedAdmissionItem>,
     pub key_grants: Vec<RoomScopedAdmissionItem>,
+    pub epoch_key_grants: Vec<RoomScopedAdmissionItem>,
     pub heads: Vec<RoomScopedAdmissionScopeHeads>,
 }
 
@@ -344,6 +380,88 @@ fn write_grant_high_water_in_write(
     Ok(())
 }
 
+/// Whether some admitted operation -- durably present in this transaction,
+/// whether inserted earlier in this same call's own `batch.operations` loop
+/// or by an earlier commit -- has ever registered `epoch_id` in
+/// [`register_epoch_announcement_in_write`]. The sole reader of
+/// `ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS`.
+fn epoch_announcement_present_in_write(
+    write: &redb::WriteTransaction,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<bool, RoomScopedAdmissionError> {
+    let table = write
+        .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS)
+        .map_err(StoreError::from)?;
+    Ok(table
+        .get(epoch_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
+}
+
+/// Records that `operation_id` (in `scope_id`) decoded as a
+/// `CHANNEL_KEY_EPOCH` announcement for `epoch_id`, first-writer-wins: an
+/// existing row for `epoch_id` is left untouched rather than compared or
+/// conflicted. Unlike [`register_scope_in_write`]'s scope registry --
+/// `scope_id` is a pure function of its `RoomScopeIdBody`, so two different
+/// bodies mapping to one `scope_id` would be corruption -- two *different*,
+/// independently valid, signature-verified operations legitimately naming
+/// the same `epoch_id` is a scoped-authority question for `hub_room`'s own
+/// reducer (which one wins is decided there; see `authorize_channel_key_epoch`),
+/// not a durability conflict this non-semantic module should reject. This
+/// index exists purely so a later epoch key grant's "is its announcement
+/// admitted" check is a point lookup instead of a scan over every known
+/// channel scope's operation closure; which exact witness operation it
+/// records is never read back or relied on beyond that presence check.
+fn register_epoch_announcement_in_write(
+    write: &redb::WriteTransaction,
+    epoch_id: ChannelKeyEpochId,
+    scope_id: RoomScopeId,
+    operation_id: RoomOperationId,
+) -> Result<(), RoomScopedAdmissionError> {
+    if epoch_announcement_present_in_write(write, epoch_id)? {
+        return Ok(());
+    }
+    let value = operation_key(scope_id, operation_id);
+    let mut table = write
+        .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS)
+        .map_err(StoreError::from)?;
+    table
+        .insert(epoch_id.as_bytes().as_slice(), value.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+/// In-transaction core of [`Store::put_channel_epoch_key`]: idempotent for a
+/// byte-identical re-write, a typed conflict for a differing one.
+fn put_channel_epoch_key_in_transaction(
+    write: &redb::WriteTransaction,
+    epoch_id: ChannelKeyEpochId,
+    key: &[u8; 32],
+) -> Result<(), RoomScopedAdmissionError> {
+    let existing: Option<Vec<u8>> = {
+        let table = write
+            .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEYS)
+            .map_err(StoreError::from)?;
+        table
+            .get(epoch_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec())
+    };
+    match existing {
+        Some(bytes) if bytes == key.as_slice() => Ok(()),
+        Some(_) => Err(RoomScopedAdmissionError::ChannelEpochKeyConflict { epoch_id }),
+        None => {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEYS)
+                .map_err(StoreError::from)?;
+            table
+                .insert(epoch_id.as_bytes().as_slice(), key.as_slice())
+                .map_err(StoreError::from)?;
+            Ok(())
+        }
+    }
+}
+
 fn configure_durable_write(
     write: &mut redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
@@ -412,6 +530,10 @@ impl Store {
     /// revision counter is bumped exactly once iff anything changed. Any
     /// failure aborts the whole transaction: nothing from this batch is ever
     /// partially durable.
+    ///
+    /// Carries no detached channel epoch key grants; the returned outcome's
+    /// `epoch_key_grants` is always empty. See
+    /// [`Self::commit_room_scoped_admission_with_epoch_key_grants`].
     pub fn commit_room_scoped_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
@@ -421,6 +543,43 @@ impl Store {
         commit_room_scoped_admission_inner(
             self,
             batch,
+            &[],
+            authorities,
+            work_limit,
+            AdmissionFault::None,
+        )
+    }
+
+    /// Exactly [`Self::commit_room_scoped_admission`], plus one detached
+    /// channel epoch key grant list committed atomically in the same write
+    /// transaction (ADR 0055 owner decision 20, slice K2a). Each grant is
+    /// checked for shape, that its `epoch_id` names a `CHANNEL_KEY_EPOCH`
+    /// announcement operation admitted either earlier or by this same call's
+    /// own `batch.operations`, and that its `grant_sequence` is strictly
+    /// greater than the current high-water mark for its exact (grantor
+    /// device, target device) pair -- the same durable
+    /// `ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE` high-water this store already
+    /// maintains for per-message key grants, reused as-is because
+    /// [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrantAad`] carries
+    /// the identical `(grantor_device_id, target_device_id, grant_sequence)`
+    /// fields with the same strictly-increasing-per-pair meaning.
+    ///
+    /// A separate entry point rather than a new field on
+    /// [`RoomScopedAdmissionBatch`] -- see the module doc comment for why.
+    pub fn commit_room_scoped_admission_with_epoch_key_grants(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        epoch_key_grants: &BoundedVec<
+            ChannelEpochKeyGrant,
+            MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS,
+        >,
+        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        work_limit: u64,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        commit_room_scoped_admission_inner(
+            self,
+            batch,
+            epoch_key_grants.as_slice(),
             authorities,
             work_limit,
             AdmissionFault::None,
@@ -537,6 +696,143 @@ impl Store {
         Ok(Some(grant))
     }
 
+    /// One detached channel epoch key grant by its exact `(epoch, target
+    /// device)` key (ADR 0055 owner decision 20, slice K2a).
+    pub fn room_scoped_channel_epoch_grant(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+        target_device_id: DeviceId,
+    ) -> Result<Option<ChannelEpochKeyGrant>, RoomScopedAdmissionError> {
+        let key = epoch_key_grant_key(epoch_id, target_device_id);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS)
+            .map_err(StoreError::from)?;
+        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
+            return Ok(None);
+        };
+        let grant: ChannelEpochKeyGrant =
+            decode_canonical_body(raw.value()).map_err(|_| corrupt())?;
+        if grant.unsigned.aad.epoch_id != epoch_id
+            || grant.unsigned.aad.target_device_id != target_device_id
+        {
+            return Err(corrupt().into());
+        }
+        Ok(Some(grant))
+    }
+
+    /// Every detached channel epoch key grant admitted for `target_device_id`,
+    /// across every epoch this store knows, sorted by ascending `epoch_id`
+    /// bytes (the table's own key order) and capped at `limit` entries --
+    /// bounded for a session serving one of a peer's devices (ADR 0055 owner
+    /// decision 20, slice K2a). The primary table is keyed `(epoch_id,
+    /// target_device_id)`, so this scans every row rather than a
+    /// target-device key prefix; `limit` bounds the result, not the scan,
+    /// the same trade-off [`Self::room_scoped_known_rooms`] already makes
+    /// for a full-table listing.
+    pub fn room_scoped_channel_epoch_grants_for_target(
+        &self,
+        target_device_id: DeviceId,
+        limit: usize,
+    ) -> Result<Vec<ChannelEpochKeyGrant>, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS)
+            .map_err(StoreError::from)?;
+        let mut grants = Vec::new();
+        for entry in table.iter().map_err(StoreError::from)? {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            let bytes = key.value();
+            if bytes.len() != 64 {
+                return Err(corrupt().into());
+            }
+            let row_target_device_id: [u8; 32] = bytes[32..].try_into().map_err(|_| corrupt())?;
+            if row_target_device_id != *target_device_id.as_bytes() {
+                continue;
+            }
+            let grant: ChannelEpochKeyGrant =
+                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
+            if grant.unsigned.aad.target_device_id != target_device_id {
+                return Err(corrupt().into());
+            }
+            grants.push(grant);
+            if grants.len() >= limit {
+                break;
+            }
+        }
+        Ok(grants)
+    }
+
+    /// The locally opened 32-byte symmetric key for one channel epoch, if
+    /// [`Self::put_channel_epoch_key`] has ever stored one for it. Stored
+    /// plainly in this store's own private database file: unlike account
+    /// root/device identity secrets (see `crate::vault`, a separate
+    /// password-protected file this store does not touch), this store has no
+    /// existing at-rest wrapping for an arbitrary application secret, so this
+    /// row is protected the same way every other local device state in this
+    /// database file already is, no more and no less.
+    pub fn room_scoped_channel_epoch_key(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Result<Option<[u8; 32]>, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEYS)
+            .map_err(StoreError::from)?;
+        let Some(raw) = table
+            .get(epoch_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+        else {
+            return Ok(None);
+        };
+        let bytes = raw.value();
+        if bytes.len() != 32 {
+            return Err(corrupt().into());
+        }
+        let mut key = [0_u8; 32];
+        key.copy_from_slice(bytes);
+        Ok(Some(key))
+    }
+
+    /// Durably stores `key` as the locally opened epoch key material for
+    /// `epoch_id`, keyed by `epoch_id` alone (ADR 0055 owner decision 20,
+    /// slice K2a). Callers -- the app, after it opens a detached epoch key
+    /// grant with `hub_crypto::open_channel_epoch_key_grant` -- write here so
+    /// a later message under the same epoch never needs to re-open a grant;
+    /// this call performs no admission of its own and does not check that
+    /// `epoch_id` names an admitted `CHANNEL_KEY_EPOCH` announcement or a
+    /// stored grant, unlike
+    /// [`Self::commit_room_scoped_admission_with_epoch_key_grants`].
+    ///
+    /// Idempotent for a byte-identical re-write; a conflicting key for the
+    /// same `epoch_id` is a typed error, matching every other keyed row this
+    /// module maintains. Rejects the all-zero key using
+    /// [`hub_crypto::ChannelEpochKey::try_from_bytes`]'s own shape check
+    /// rather than duplicating it -- `ChannelEpochKey` exposes no raw bytes
+    /// outside `hub_crypto`, so this only ever proves `key` is shape-valid;
+    /// the bytes stored are the exact ones the caller supplied.
+    pub fn put_channel_epoch_key(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+        key: [u8; 32],
+    ) -> Result<(), RoomScopedAdmissionError> {
+        if ChannelEpochKey::try_from_bytes(key).is_err() {
+            return Err(RoomScopedAdmissionError::InvalidChannelEpochKeyMaterial);
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        match put_channel_epoch_key_in_transaction(&write, epoch_id, &key) {
+            Ok(()) => {
+                write.commit().map_err(StoreError::from)?;
+                Ok(())
+            }
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
+        }
+    }
+
     /// A bounded listing of a scope's admitted operations, in the durable
     /// closure's own canonical (operation ID) order: the current heads for
     /// `(scope_id, generation_id)`, walked backward with no stop frontier
@@ -633,12 +929,15 @@ impl Store {
 fn commit_room_scoped_admission_inner(
     store: &Store,
     batch: &RoomScopedAdmissionBatch,
+    epoch_key_grants: &[ChannelEpochKeyGrant],
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     work_limit: u64,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    let total_items =
-        (batch.operations.len() + batch.objects.len() + batch.key_grants.len()) as u64;
+    let total_items = (batch.operations.len()
+        + batch.objects.len()
+        + batch.key_grants.len()
+        + epoch_key_grants.len()) as u64;
     if total_items > work_limit {
         return Err(RoomScopedAdmissionError::WorkLimit {
             items: total_items,
@@ -648,7 +947,7 @@ fn commit_room_scoped_admission_inner(
 
     let mut write = store.database().begin_write().map_err(StoreError::from)?;
     configure_durable_write(&mut write)?;
-    match commit_batch_in_transaction(&write, batch, authorities, fault) {
+    match commit_batch_in_transaction(&write, batch, epoch_key_grants, authorities, fault) {
         Ok(outcome) => {
             write.commit().map_err(StoreError::from)?;
             Ok(outcome)
@@ -675,12 +974,16 @@ pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     batch: &RoomScopedAdmissionBatch,
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    commit_batch_in_transaction(write, batch, authorities, AdmissionFault::None)
+    // Open-generation promotion does not yet promote detached epoch key
+    // grants (out of scope for slice K2a); it shares this core with an empty
+    // list, exactly like the plain `commit_room_scoped_admission` entry point.
+    commit_batch_in_transaction(write, batch, &[], authorities, AdmissionFault::None)
 }
 
 fn commit_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
+    epoch_key_grants: &[ChannelEpochKeyGrant],
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
@@ -775,6 +1078,24 @@ fn commit_batch_in_transaction(
 
         if register_scope_in_write(write, batch.room_id, scope_id, &body.scope)? {
             changed = true;
+        }
+
+        // Every operation this batch just durably confirmed (freshly
+        // inserted or idempotently already present) is checked for a
+        // `CHANNEL_KEY_EPOCH` announcement, regardless of whether this batch
+        // carries any epoch key grants at all: a later batch's epoch key
+        // grant may need to find this exact announcement as already
+        // admitted. `decode_room_scoped_control_action` is cheap (shape and
+        // ID re-derivation only, no signature work) and already the
+        // canonical shape/scope check `hub_room`'s own reducer uses for this
+        // action kind; anything that fails to decode as one, including
+        // every non-`GOVERNANCE` operation, is silently not an epoch
+        // announcement for this index's purposes.
+        if let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+            decode_room_scoped_control_action(operation)
+        {
+            let epoch_id = derive_channel_key_epoch_id(&action.epoch)?;
+            register_epoch_announcement_in_write(write, epoch_id, scope_id, operation_id)?;
         }
     }
 
@@ -915,6 +1236,81 @@ fn commit_batch_in_transaction(
         }
     }
 
+    let mut epoch_key_grant_outcomes = Vec::with_capacity(epoch_key_grants.len());
+    for grant in epoch_key_grants {
+        grant.validate_shape()?;
+        let aad = &grant.unsigned.aad;
+        let epoch_id = aad.epoch_id;
+        let target_device_id = aad.target_device_id;
+        let grantor_device_id = aad.grantor_device_id;
+        let sequence = aad.grant_sequence;
+
+        // No `batch.room_id` field to compare against exists on this grant
+        // (unlike `objects`, whose commitment carries a full scope): unlike
+        // an arbitrary caller-supplied selector, `epoch_id` is a BLAKE3
+        // digest over a `ChannelKeyEpochIdBody` that already includes
+        // `room_id`/`channel_id`, so a room mismatch could only arise from a
+        // genuine hash collision, not from a caller naming the wrong room.
+        if !epoch_announcement_present_in_write(write, epoch_id)? {
+            return Err(RoomScopedAdmissionError::UnknownChannelKeyEpoch { epoch_id });
+        }
+
+        let key = epoch_key_grant_key(epoch_id, target_device_id);
+        let encoded = encode_canonical_body(grant)?;
+        let existing: Option<Vec<u8>> = {
+            let table = write
+                .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS)
+                .map_err(StoreError::from)?;
+            table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec())
+        };
+        match existing {
+            Some(bytes) if bytes == encoded => {
+                epoch_key_grant_outcomes.push(RoomScopedAdmissionItem::AlreadyPresent);
+            }
+            Some(_) => {
+                return Err(RoomScopedAdmissionError::EpochKeyGrantConflict {
+                    epoch_id,
+                    target_device_id,
+                });
+            }
+            None => {
+                // Reuses the exact same durable high-water table and helpers
+                // per-message key grants use: `ChannelEpochKeyGrantAad`
+                // carries the identical `(grantor_device_id,
+                // target_device_id, grant_sequence)` fields with the same
+                // strictly-increasing-per-pair meaning (see the module doc
+                // comment), so one shared sequence space per device pair
+                // covers both grant kinds rather than tracking two.
+                let high_water =
+                    read_grant_high_water_in_write(write, grantor_device_id, target_device_id)?;
+                if sequence <= high_water {
+                    return Err(RoomScopedAdmissionError::NonMonotonicGrantSequence {
+                        sequence,
+                        high_water,
+                    });
+                }
+                let mut table = write
+                    .open_table(schema::ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS)
+                    .map_err(StoreError::from)?;
+                table
+                    .insert(key.as_slice(), encoded.as_slice())
+                    .map_err(StoreError::from)?;
+                drop(table);
+                write_grant_high_water_in_write(
+                    write,
+                    grantor_device_id,
+                    target_device_id,
+                    sequence,
+                )?;
+                epoch_key_grant_outcomes.push(RoomScopedAdmissionItem::Inserted);
+                changed = true;
+            }
+        }
+    }
+
     let current_revision = read_revision_in_write(write, batch.room_id)?;
     let revision = if changed {
         let next = current_revision.checked_add(1).ok_or_else(corrupt)?;
@@ -929,6 +1325,7 @@ fn commit_batch_in_transaction(
         operations: operation_outcomes,
         objects: object_outcomes,
         key_grants: grant_outcomes,
+        epoch_key_grants: epoch_key_grant_outcomes,
         heads: outcome_heads,
     })
 }
@@ -945,6 +1342,8 @@ pub enum RoomScopedAdmissionError {
     ObjectShape(#[from] ChannelObjectShapeError),
     #[error(transparent)]
     KeyGrantShape(#[from] ChannelObjectKeyGrantShapeError),
+    #[error(transparent)]
+    EpochKeyGrantShape(#[from] ChannelEpochKeyGrantShapeError),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error("room scoped admission batch item belongs to a different room than the batch")]
@@ -994,6 +1393,23 @@ pub enum RoomScopedAdmissionError {
         "room scoped admission key grant sequence {sequence} is not greater than the current high-water mark {high_water} for this grantor/target device pair"
     )]
     NonMonotonicGrantSequence { sequence: u64, high_water: u64 },
+    #[error(
+        "room scoped admission epoch key grant references a channel key epoch whose announcement is absent from this store: {epoch_id:?}"
+    )]
+    UnknownChannelKeyEpoch { epoch_id: ChannelKeyEpochId },
+    #[error(
+        "room scoped admission epoch key grant conflicts with an existing different grant for epoch {epoch_id:?} target device {target_device_id:?}"
+    )]
+    EpochKeyGrantConflict {
+        epoch_id: ChannelKeyEpochId,
+        target_device_id: DeviceId,
+    },
+    #[error("room scoped admission channel epoch key material must not be the all-zero key")]
+    InvalidChannelEpochKeyMaterial,
+    #[error(
+        "room scoped admission channel epoch key material conflicts with an existing different key for epoch {epoch_id:?}"
+    )]
+    ChannelEpochKeyConflict { epoch_id: ChannelKeyEpochId },
     #[error(
         "room scoped admission known-scope registry conflicts with an existing different scope body for scope {scope_id:?}"
     )]
@@ -1186,6 +1602,7 @@ mod tests {
         let result = commit_room_scoped_admission_inner(
             &store,
             &batch,
+            &[],
             &authorities,
             64,
             AdmissionFault::CorruptFirstOperation,

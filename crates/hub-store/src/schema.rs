@@ -36,6 +36,12 @@ pub(crate) const ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE: TableDefinition<&[u8], u6
     TableDefinition::new("room_scoped_admission_grant_sequence");
 pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("room_scoped_admission_revision");
+pub(crate) const ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_epoch_key_grants");
+pub(crate) const ROOM_SCOPED_ADMISSION_EPOCH_KEYS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_epoch_keys");
+pub(crate) const ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_epoch_announcements");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -333,7 +339,7 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 41] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -343,6 +349,9 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
     ROOM_SCOPED_ADMISSION_HEADS,
     ROOM_SCOPED_ADMISSION_OBJECTS,
     ROOM_SCOPED_ADMISSION_KEY_GRANTS,
+    ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS,
+    ROOM_SCOPED_ADMISSION_EPOCH_KEYS,
+    ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS,
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -374,7 +383,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 174] = [
+pub(crate) const TABLE_NAMES: [&str; 177] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -393,6 +402,9 @@ pub(crate) const TABLE_NAMES: [&str; 174] = [
     "room_scoped_admission_key_grants",
     "room_scoped_admission_grant_sequence",
     "room_scoped_admission_revision",
+    "room_scoped_admission_epoch_key_grants",
+    "room_scoped_admission_epoch_keys",
+    "room_scoped_admission_epoch_announcements",
     "meta",
     "local_source_log",
     "local_source_heads",
