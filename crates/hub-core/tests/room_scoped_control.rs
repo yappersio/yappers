@@ -729,8 +729,11 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 
 #[test]
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
-    // 10 is CHANNEL_KEY_EPOCH since owner decision 20; 11 is the first unassigned code.
-    for code in [0, 11, u16::MAX] {
+    // 10 is CHANNEL_KEY_EPOCH since owner decision 20; 11-14 are
+    // CATEGORY_CREATED/CATEGORY_UPDATED/CATEGORY_ARCHIVED/
+    // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is the first
+    // unassigned code.
+    for code in [0, 15, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {

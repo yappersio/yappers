@@ -16,8 +16,13 @@ use hub_core::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
         CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
-    ids::{AccountId, CiphertextBlobHash, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    fractional_index::OrderKey,
+    ids::{
+        AccountId, CiphertextBlobHash, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
     room::RoomName,
+    room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -27,12 +32,13 @@ use hub_core::{
         derive_room_scope_id,
     },
     room_scoped_control::{
-        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
+        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomCategoryArchivedAction,
+        RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomChannelPlacementSetAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -483,6 +489,148 @@ fn channel_key_epoch_operation(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn category_created_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+    name: &str,
+    order_key: OrderKey,
+    created_at_ms: u64,
+) -> (SignedRoomScopedOperation, RoomCategoryId) {
+    let category_body = RoomCategoryIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        nonce,
+    };
+    let category_id = derive_room_category_id(&category_body).unwrap();
+    let action = RoomCategoryCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomCategoryCreatedKind::GENESIS,
+        category: category_body,
+        name: RoomChannelName::new(name.to_string()).unwrap(),
+        order_key,
+    };
+    let control = RoomScopedControlAction::category_created(&action).unwrap();
+    let operation = build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    );
+    (operation, category_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn category_updated_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    category_id: RoomCategoryId,
+    name: Option<&str>,
+    order_key: Option<OrderKey>,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomCategoryUpdatedAction {
+        version: WireVersion::new(),
+        category_id,
+        name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
+        order_key,
+    };
+    let control = RoomScopedControlAction::category_updated(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+fn category_archived_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    category_id: RoomCategoryId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomCategoryArchivedAction {
+        version: WireVersion::new(),
+        category_id,
+    };
+    let control = RoomScopedControlAction::category_archived(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn channel_placement_set_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    category_id: Option<RoomCategoryId>,
+    order_key: OrderKey,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomChannelPlacementSetAction {
+        version: WireVersion::new(),
+        category_id,
+        order_key,
+    };
+    let control = RoomScopedControlAction::channel_placement_set(&action).unwrap();
+    build_operation(
+        channel_scope(room, channel),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
 fn opened_operation(
     key: &DeviceKeyBundle,
     account: AccountId,
@@ -616,6 +764,9 @@ struct World {
     member_open: SignedRoomScopedOperation,
     owner_message: SignedRoomScopedOperation,
     member_message: SignedRoomScopedOperation,
+    category_op: SignedRoomScopedOperation,
+    category_id: RoomCategoryId,
+    placement_op: SignedRoomScopedOperation,
 }
 
 fn build_world() -> World {
@@ -728,6 +879,34 @@ fn build_world() -> World {
         [62; 32],
         1_075,
     );
+    // Owner's own SPACE_GOVERNANCE chain continues past invite_op (its
+    // last operation there); owner's own CHANNEL_AUTHORITY chain continues
+    // past member_grant_op (its last operation there). ADR 0055 plan slice
+    // S20: a category and the existing channel's placement into it.
+    let (category_op, category_id) = category_created_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        3,
+        Some(invite_op.unsigned.operation_id),
+        [81; 32],
+        "General",
+        OrderKey::first(),
+        1_080,
+    );
+    let placement_op = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        Some(category_id),
+        OrderKey::first(),
+        5,
+        Some(member_grant_op.unsigned.operation_id),
+        1_085,
+    );
     World {
         room,
         channel,
@@ -745,6 +924,9 @@ fn build_world() -> World {
         member_open,
         owner_message,
         member_message,
+        category_op,
+        category_id,
+        placement_op,
     }
 }
 
@@ -762,6 +944,8 @@ impl World {
             self.member_open.clone(),
             self.owner_message.clone(),
             self.member_message.clone(),
+            self.category_op.clone(),
+            self.placement_op.clone(),
         ]
     }
 }
@@ -811,6 +995,11 @@ fn reduce_is_permutation_invariant() {
         current_epoch.operation_id,
         world.epoch_op.unsigned.operation_id
     );
+    let category = expected.category(world.category_id).unwrap();
+    assert_eq!(category.name.as_str(), "General");
+    assert!(!category.archived);
+    let placement = expected.channel_placement(world.channel).unwrap();
+    assert_eq!(placement.category_id, Some(world.category_id));
 
     let mut reversed = natural.clone();
     reversed.reverse();
@@ -831,6 +1020,8 @@ fn reduce_is_permutation_invariant() {
         world.member_open.clone(),
         world.epoch_op.clone(),
         world.owner_grant_op.clone(),
+        world.placement_op.clone(),
+        world.category_op.clone(),
     ];
     assert_eq!(
         reduce_scoped_space(world.room, &scrambled_a).unwrap(),
@@ -845,10 +1036,12 @@ fn reduce_is_permutation_invariant() {
         world.epoch_op.clone(),
         world.genesis_op.clone(),
         world.member_grant_op.clone(),
+        world.category_op.clone(),
         world.channel_op.clone(),
         world.accept_op.clone(),
         world.owner_open.clone(),
         world.member_message.clone(),
+        world.placement_op.clone(),
     ];
     assert_eq!(
         reduce_scoped_space(world.room, &scrambled_b).unwrap(),
@@ -1465,4 +1658,525 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
         state_forward.rejection_reason(loser.unsigned.operation_id),
         Some(&ScopedRejectReason::ChannelKeyEpochMismatch)
     );
+}
+
+// ADR 0055 plan slice S20: categories and channel ordering.
+
+#[test]
+fn category_and_placement_operations_require_manage_channels() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let channel_op_id = channel_op.unsigned.operation_id;
+    let invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let request = join_request(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        [31; 32],
+        1_035,
+    );
+    let accept_op = acceptance_operation(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        request,
+        1_040,
+    );
+    let (category_op, category_id) = category_created_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        3,
+        Some(invite_op.unsigned.operation_id),
+        [41; 32],
+        "General",
+        OrderKey::first(),
+        1_045,
+    );
+    let state = reduce_scoped_space(
+        room,
+        &[
+            genesis_op,
+            channel_op,
+            invite_op,
+            accept_op,
+            category_op.clone(),
+        ],
+    )
+    .unwrap();
+    assert!(state.is_member(MEMBER));
+    assert!(
+        !state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::MANAGE_CHANNELS)
+    );
+    assert!(state.category(category_id).is_some());
+
+    // MEMBER holds only the default (view + send) permissions: every one of
+    // the four new kinds is refused, each with its own specific reason.
+    let (member_category_attempt, _) = category_created_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        1,
+        None,
+        [42; 32],
+        "Member's",
+        OrderKey::first(),
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_category_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::CategoryCreatePermissionDenied)
+    );
+
+    let member_update_attempt = category_updated_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        category_id,
+        Some("Renamed"),
+        None,
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_update_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::CategoryUpdatePermissionDenied)
+    );
+
+    let member_archive_attempt = category_archived_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        category_id,
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_archive_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::CategoryArchivePermissionDenied)
+    );
+
+    let member_placement_attempt = channel_placement_set_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        channel,
+        Some(category_id),
+        OrderKey::first(),
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_placement_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied)
+    );
+
+    // OWNER holds every assignable bit: the same four kinds are admitted.
+    let owner_update = category_updated_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        Some("Renamed"),
+        None,
+        4,
+        Some(category_op.unsigned.operation_id),
+        1_055,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_update),
+        ScopedAuthorization::Admit
+    );
+
+    let owner_archive = category_archived_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        4,
+        Some(category_op.unsigned.operation_id),
+        1_055,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_archive),
+        ScopedAuthorization::Admit
+    );
+
+    let owner_placement = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        Some(category_id),
+        OrderKey::first(),
+        2,
+        Some(channel_op_id),
+        1_055,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_placement),
+        ScopedAuthorization::Admit
+    );
+}
+
+#[test]
+fn category_updated_and_archived_reject_unknown_category() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let state = reduce_scoped_space(room, &[genesis_op]).unwrap();
+    let unknown_category_id = RoomCategoryId::from_bytes([201; 32]);
+
+    // Neither names an operation id a `Pending` verdict could point to (a
+    // `RoomCategoryId` is not one), so -- like an access grant naming an
+    // unknown channel -- a category this reduction has never admitted is a
+    // hard rejection within this closed reduction, not a named gap. If the
+    // matching CATEGORY_CREATED simply had not been folded yet this round,
+    // the fixed-point loop would retry these next round once it had.
+    //
+    // author_seq 1 with no previous operation, exactly like the
+    // member-permission one-shot attempts above: these are evaluated with a
+    // single `authorize_scoped_operation` call, never admitted into a real
+    // chain, and `RoomScopedOperationIdBody::validate_shape` requires
+    // author_seq 1 to pair with `previous_operation_id: None` (seq >= 2
+    // requires a nonzero previous), independent of whether the reducer
+    // would ever actually need to resolve that predecessor.
+    let update = category_updated_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        unknown_category_id,
+        Some("Ghost"),
+        None,
+        1,
+        None,
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &update),
+        ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory)
+    );
+
+    let archive = category_archived_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        unknown_category_id,
+        1,
+        None,
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &archive),
+        ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory)
+    );
+}
+
+#[test]
+fn category_cannot_be_archived_twice() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (category_op, category_id) = category_created_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [41; 32],
+        "General",
+        OrderKey::first(),
+        1_010,
+    );
+    let archive_op = category_archived_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        3,
+        Some(category_op.unsigned.operation_id),
+        1_020,
+    );
+    let state = reduce_scoped_space(room, &[genesis_op, category_op, archive_op.clone()]).unwrap();
+    assert!(state.category(category_id).unwrap().archived);
+    assert!(
+        state
+            .rejection_reason(archive_op.unsigned.operation_id)
+            .is_none()
+    );
+
+    let second_archive = category_archived_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        4,
+        Some(archive_op.unsigned.operation_id),
+        1_030,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &second_archive),
+        ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyArchived)
+    );
+}
+
+#[test]
+fn concurrent_category_updates_fold_deterministically() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (category_op, category_id) = category_created_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [41; 32],
+        "General",
+        OrderKey::first(),
+        1_010,
+    );
+
+    // Two independent renames, both claiming author_seq 3 and both naming
+    // category_op as their predecessor: a genuine concurrent fork, exactly
+    // as `concurrent_same_number_epochs_resolve_deterministically` forks
+    // two epoch announcements from the same device.
+    let candidate_a = category_updated_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        Some("Alpha"),
+        None,
+        3,
+        Some(category_op.unsigned.operation_id),
+        1_020,
+    );
+    let candidate_b = category_updated_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        Some("Bravo"),
+        None,
+        3,
+        Some(category_op.unsigned.operation_id),
+        1_020,
+    );
+    // Unlike the epoch chain (which rejects the loser via a mismatched
+    // previous-epoch pointer), CATEGORY_UPDATED has no such reference to
+    // conflict on, so both candidates are admitted and simply overwrite in
+    // `reduce_scoped_space`'s canonical operation order -- ascending by
+    // operation id whenever two operations are equally ready, so the
+    // greater id is the one applied last and therefore wins.
+    let winner_name = if candidate_a.unsigned.operation_id > candidate_b.unsigned.operation_id {
+        "Alpha"
+    } else {
+        "Bravo"
+    };
+
+    let base = [genesis_op.clone(), category_op.clone()];
+    let mut ops_forward = base.to_vec();
+    ops_forward.push(candidate_a.clone());
+    ops_forward.push(candidate_b.clone());
+    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
+
+    let mut ops_reversed = base.to_vec();
+    ops_reversed.push(candidate_b.clone());
+    ops_reversed.push(candidate_a.clone());
+    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
+
+    assert_eq!(state_forward, state_reversed);
+    assert!(state_forward.is_admitted(candidate_a.unsigned.operation_id));
+    assert!(state_forward.is_admitted(candidate_b.unsigned.operation_id));
+    assert_eq!(
+        state_forward.category(category_id).unwrap().name.as_str(),
+        winner_name
+    );
+}
+
+#[test]
+fn concurrent_channel_placements_fold_deterministically() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let order_key_a = OrderKey::first();
+    let order_key_b = OrderKey::first().after().unwrap();
+
+    let candidate_a = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        None,
+        order_key_a.clone(),
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let candidate_b = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        None,
+        order_key_b.clone(),
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let winner_order_key = if candidate_a.unsigned.operation_id > candidate_b.unsigned.operation_id
+    {
+        order_key_a
+    } else {
+        order_key_b
+    };
+
+    let base = [genesis_op.clone(), channel_op.clone()];
+    let mut ops_forward = base.to_vec();
+    ops_forward.push(candidate_a.clone());
+    ops_forward.push(candidate_b.clone());
+    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
+
+    let mut ops_reversed = base.to_vec();
+    ops_reversed.push(candidate_b.clone());
+    ops_reversed.push(candidate_a.clone());
+    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
+
+    assert_eq!(state_forward, state_reversed);
+    assert!(state_forward.is_admitted(candidate_a.unsigned.operation_id));
+    assert!(state_forward.is_admitted(candidate_b.unsigned.operation_id));
+    assert_eq!(
+        state_forward.channel_placement(channel).unwrap().order_key,
+        winner_order_key
+    );
+}
+
+#[test]
+fn placement_naming_unknown_category_is_admitted_and_unresolved_on_read() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let unknown_category_id = RoomCategoryId::from_bytes([202; 32]);
+
+    // Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
+    // only for a same-scope structural reference -- this operation's own
+    // `previous_operation_id`/`causal_parents` -- never for a cross-scope
+    // semantic reference like a placement's category id, so this must not
+    // stall, and it must not hard-reject either: a channel's visibility
+    // must never depend on whether its category happens to exist yet.
+    let placement = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        Some(unknown_category_id),
+        OrderKey::first(),
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op, placement.clone()]).unwrap();
+    assert!(state.is_admitted(placement.unsigned.operation_id));
+    let recorded = state.channel_placement(channel).unwrap();
+    assert_eq!(recorded.category_id, Some(unknown_category_id));
+    // The read side is what resolves this to "uncategorised": joining the
+    // two accessors, `category()` has nothing for an id this reduction
+    // never admitted.
+    assert!(state.category(unknown_category_id).is_none());
+}
+
+#[test]
+fn placement_naming_archived_category_is_admitted_and_still_resolves_to_the_archived_record() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let (category_op, category_id) = category_created_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [41; 32],
+        "General",
+        OrderKey::first(),
+        1_015,
+    );
+    let archive_op = category_archived_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        category_id,
+        3,
+        Some(category_op.unsigned.operation_id),
+        1_020,
+    );
+    let placement = channel_placement_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        Some(category_id),
+        OrderKey::first(),
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_025,
+    );
+    let state = reduce_scoped_space(
+        room,
+        &[
+            genesis_op,
+            channel_op,
+            category_op,
+            archive_op,
+            placement.clone(),
+        ],
+    )
+    .unwrap();
+    assert!(state.is_admitted(placement.unsigned.operation_id));
+    let recorded = state.channel_placement(channel).unwrap();
+    assert_eq!(recorded.category_id, Some(category_id));
+    // Never hidden or archived by category state: the placement record is
+    // untouched, and the category record itself is still there too, just
+    // archived -- the read side treats that as uncategorised, this reducer
+    // does not rewrite or drop the placement because of it.
+    assert!(state.category(category_id).unwrap().archived);
 }

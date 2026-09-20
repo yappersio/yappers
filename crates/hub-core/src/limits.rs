@@ -134,6 +134,20 @@ pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
 pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
 /// V1 byte + kind byte + fixed channel id body + bounded channel name.
 pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize = 168;
+/// Bytewise-compared fractional-index key bound (ADR 0055 plan slice S20,
+/// `hub_core::fractional_index`): generous enough that repeated subdivision
+/// practically never reaches it (this many printable-ASCII "digit"
+/// positions, each roughly halving the remaining gap), while still keeping
+/// every action that carries one small.
+pub const ROOM_SCOPED_ORDER_KEY_BYTES: usize = 32;
+/// V1 byte + kind byte + category id body + bounded category name + order key.
+pub const ROOM_CATEGORY_CREATED_ACTION_BYTES: usize = 201;
+/// V1 byte + category id + optional bounded name + optional order key.
+pub const ROOM_CATEGORY_UPDATED_ACTION_BYTES: usize = 169;
+/// V1 byte + category id.
+pub const ROOM_CATEGORY_ARCHIVED_ACTION_BYTES: usize = 33;
+/// V1 byte + optional category id + order key.
+pub const ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES: usize = 67;
 pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
 pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
     ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);

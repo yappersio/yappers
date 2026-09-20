@@ -31,16 +31,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    fractional_index::OrderKey,
+    ids::{AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
+    room_category::derive_room_category_id,
     room_channel::RoomChannelName,
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
-        RoomChannelAccessGrantedAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
+        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, validate_category_created_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_space_created_context, validate_target_invite_acceptance_context,
         validate_target_invite_cancellation_context,
@@ -97,6 +101,58 @@ pub struct ScopedChannelKeyEpoch {
     pub operation_id: RoomOperationId,
 }
 
+/// One Space channel category's current record (ADR 0055 plan slice S20):
+/// display name, its fractional-index order key among sibling categories
+/// (`hub_core::fractional_index`; total order is `(order_key, category_id)`,
+/// never the key alone -- see that module's doc comment), and whether it
+/// has been archived.
+///
+/// `CATEGORY_UPDATED` folds by plain field overwrite in
+/// [`apply_admitted_governance`]: it carries no reference to "the state it
+/// expected to update", so two concurrent updates to the same category
+/// simply both apply in [`reduce_scoped_space`]'s canonical operation
+/// order, and whichever is last to apply wins for the field(s) it touched.
+/// That order is a pure function of the admitted operation *set* (see the
+/// module documentation), never of the caller's input order, so the result
+/// is still deterministic without this module inventing a second
+/// tie-break mechanism on top of the one `reduce_scoped_space` already
+/// guarantees.
+///
+/// Archiving only ever sets `archived`; it never touches `name` or
+/// `order_key`, and -- more importantly -- it never touches any channel's
+/// [`ScopedChannelPlacement`]. A category disappearing from the active set
+/// must never make a channel disappear too, so an archived category's
+/// name/order stay exactly as last admitted (in case something still wants
+/// to show "archived: Old Category") and every existing placement into it
+/// is left alone; the read side is responsible for treating a placement
+/// naming an archived category as uncategorised (see
+/// [`ScopedSpaceState::category`] and [`ScopedSpaceState::channel_placement`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceCategory {
+    pub operation_id: RoomOperationId,
+    pub name: RoomChannelName,
+    pub order_key: OrderKey,
+    pub archived: bool,
+}
+
+/// A channel's placement among its Space's categories (ADR 0055 plan slice
+/// S20): `category_id` absent means uncategorised, and `order_key` places
+/// the channel among its category's (or the uncategorised group's)
+/// siblings, again as `(order_key, channel_id)`.
+///
+/// `category_id` is deliberately never validated against
+/// [`ScopedSpaceState::category`] anywhere in this reducer -- see
+/// `authorize_channel_placement_set`'s doc comment for why a channel's
+/// visibility must not depend on unrelated Space-governance timing. A
+/// caller reading this value back must itself treat a `category_id` that
+/// [`ScopedSpaceState::category`] does not resolve, or resolves to an
+/// archived category, as uncategorised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedChannelPlacement {
+    pub category_id: Option<RoomCategoryId>,
+    pub order_key: OrderKey,
+}
+
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
@@ -121,6 +177,11 @@ pub struct ScopedSpaceState {
     writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
     /// Each channel's current epoch key metadata.
     channel_key_epochs: BTreeMap<RoomChannelId, ScopedChannelKeyEpoch>,
+    /// Every admitted category, active or archived (ADR 0055 plan slice S20).
+    categories: BTreeMap<RoomCategoryId, ScopedSpaceCategory>,
+    /// Every channel's current placement, once at least one
+    /// `CHANNEL_PLACEMENT_SET` has been admitted for it.
+    channel_placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
     /// reference against the exact evidence that admitted it.
@@ -139,6 +200,8 @@ impl ScopedSpaceState {
             channel_access_grants: BTreeMap::new(),
             writer_lanes: BTreeMap::new(),
             channel_key_epochs: BTreeMap::new(),
+            categories: BTreeMap::new(),
+            channel_placements: BTreeMap::new(),
             admitted: BTreeMap::new(),
             rejected: BTreeMap::new(),
         }
@@ -239,6 +302,37 @@ impl ScopedSpaceState {
         self.channel_key_epochs.get(&channel_id)
     }
 
+    /// One category's current record, active or archived. `None` covers
+    /// both "never admitted" and "not yet folded" uniformly -- the same
+    /// contract [`ScopedSpaceState::channel`] already has for a channel id.
+    #[must_use]
+    pub fn category(&self, category_id: RoomCategoryId) -> Option<&ScopedSpaceCategory> {
+        self.categories.get(&category_id)
+    }
+
+    /// Every admitted category, active and archived alike, in ascending id
+    /// order. Unlike the other accessors on this type this is a bulk
+    /// listing rather than a point lookup: a category sidebar fundamentally
+    /// needs to enumerate every category to render, not look one up by an
+    /// id it already has (the way a channel or an invite is always reached
+    /// through some other reference first). Filtering archived categories
+    /// out of what a UI displays is the caller's job, exactly as filtering
+    /// an unresolved [`ScopedChannelPlacement::category_id`] to
+    /// "uncategorised" is.
+    pub fn categories(&self) -> impl Iterator<Item = (RoomCategoryId, &ScopedSpaceCategory)> {
+        self.categories.iter().map(|(id, category)| (*id, category))
+    }
+
+    /// A channel's current placement, if at least one `CHANNEL_PLACEMENT_SET`
+    /// has been admitted for it. `None` means "never placed", which the read
+    /// side treats the same as an explicit uncategorised placement at
+    /// whatever default order it chooses -- this reducer does not invent an
+    /// implicit placement for a channel that has never received one.
+    #[must_use]
+    pub fn channel_placement(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelPlacement> {
+        self.channel_placements.get(&channel_id)
+    }
+
     #[must_use]
     pub fn is_admitted(&self, operation_id: RoomOperationId) -> bool {
         self.admitted.contains_key(&operation_id)
@@ -320,6 +414,22 @@ pub enum ScopedRejectReason {
     InvalidChannelKeyEpochContext,
     #[error("issuer lacks manage_channels permission for channel key epoch announcements")]
     ChannelKeyEpochPermissionDenied,
+    #[error("CATEGORY_CREATED context does not bind this operation to its claimed room")]
+    InvalidCategoryCreatedContext,
+    #[error("a category with this identity already exists")]
+    CategoryAlreadyExists,
+    #[error("issuer lacks manage_channels permission for category creation")]
+    CategoryCreatePermissionDenied,
+    #[error("category update or archive targets a category absent from this reduction")]
+    UnknownCategory,
+    #[error("issuer lacks manage_channels permission for category updates")]
+    CategoryUpdatePermissionDenied,
+    #[error("category has already been archived")]
+    CategoryAlreadyArchived,
+    #[error("issuer lacks manage_channels permission for category archival")]
+    CategoryArchivePermissionDenied,
+    #[error("issuer lacks manage_channels permission for channel placement")]
+    ChannelPlacementPermissionDenied,
 }
 
 /// Error from [`reduce_scoped_space`] itself, before any per-operation
@@ -520,6 +630,18 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
             authorize_channel_key_epoch(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryCreated(action) => {
+            authorize_category_created(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryUpdated(action) => {
+            authorize_category_updated(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryArchived(action) => {
+            authorize_category_archived(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelPlacementSet(action) => {
+            authorize_channel_placement_set(state, operation, &action)
         }
         DecodedRoomScopedControlAction::Denial(_)
         | DecodedRoomScopedControlAction::ObservedUnban(_)
@@ -808,6 +930,149 @@ fn authorize_channel_key_epoch(
     }
 }
 
+/// Founds a category (ADR 0055 plan slice S20). `validate_category_created_context`
+/// binds the carried id body to this operation's own scope (room match);
+/// this function adds the two facts only the reducer's accumulated state
+/// can supply: the derived identity must not already be admitted (mirrors
+/// `authorize_channel_created`'s `ChannelAlreadyExists` guard -- a
+/// collision only really happens on a replayed/duplicate operation, since
+/// the id's nonce is random, but the check costs nothing and matches every
+/// other "created" action's own defence in depth), and the author must
+/// hold `manage_channels`.
+fn authorize_category_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryCreatedAction,
+) -> ScopedAuthorization {
+    if validate_category_created_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidCategoryCreatedContext);
+    }
+    let Ok(category_id) = derive_room_category_id(&action.category) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if state.categories.contains_key(&category_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyExists);
+    }
+    let body = &operation.unsigned.id_body;
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryCreatePermissionDenied),
+    }
+}
+
+/// Renames and/or moves a category (ADR 0055 plan slice S20). The category
+/// must already be admitted, else `Reject(UnknownCategory)`: like a channel
+/// access grant's channel id, `category_id` names no operation a `Pending`
+/// could point to, so a category this reduction has never admitted is a
+/// hard rejection rather than a named gap -- if the matching
+/// `CATEGORY_CREATED` simply has not been folded yet this round,
+/// `reduce_scoped_space`'s fixed-point loop retries this operation next
+/// round once it has (exactly as an out-of-order `CHANNEL_ACCESS_GRANTED`
+/// self-heals against a not-yet-admitted channel).
+///
+/// Deliberately does not compare against the category's current name/order
+/// or reject an update to an already-archived category: see
+/// `ScopedSpaceCategory`'s doc comment for why plain overwrite is this
+/// action's entire concurrency story, and `RoomCategoryArchivedAction`'s
+/// doc comment for why archival leaves a category's other fields alone.
+fn authorize_category_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryUpdatedAction,
+) -> ScopedAuthorization {
+    if !state.categories.contains_key(&action.category_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory);
+    }
+    let body = &operation.unsigned.id_body;
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryUpdatePermissionDenied),
+    }
+}
+
+/// Archives a category (ADR 0055 plan slice S20), terminal like target
+/// invite cancellation: the category must exist (`Reject(UnknownCategory)`,
+/// same self-healing reasoning as `authorize_category_updated`) and must
+/// not already be archived (`Reject(CategoryAlreadyArchived)`, mirroring
+/// `TargetInviteAlreadyCancelled`). That second check is also this action's
+/// entire concurrency story: two concurrent archives of the same category
+/// both name the same, unambiguous terminal state, so whichever is first in
+/// `reduce_scoped_space`'s canonical operation order is admitted and the
+/// other is rejected as redundant -- deterministic without any additional
+/// causal-descent bookkeeping the legacy (pre-scoped) category system needs
+/// to distinguish a concurrent archive from a stale sequential one.
+fn authorize_category_archived(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryArchivedAction,
+) -> ScopedAuthorization {
+    let Some(category) = state.categories.get(&action.category_id) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory);
+    };
+    if category.archived {
+        return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyArchived);
+    }
+    let body = &operation.unsigned.id_body;
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryArchivePermissionDenied),
+    }
+}
+
+/// Places a channel in a category and/or an order (ADR 0055 plan slice
+/// S20). The channel this placement lives in must exist
+/// (`Reject(UnknownChannel)`, same shape as `authorize_channel_key_epoch`'s
+/// own check), but `action.category_id` is deliberately **not** resolved
+/// against [`ScopedSpaceState::category`] here, whether the id is unknown
+/// to this reduction or names an archived category.
+///
+/// Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
+/// only for a same-scope structural reference -- an operation's own
+/// `previous_operation_id` or same-scope `causal_parents`, which
+/// [`missing_same_scope_dependencies`] already applies uniformly to every
+/// governance operation before this function ever runs. A placement's
+/// `category_id` is neither of those: it is a cross-scope semantic
+/// reference (this operation lives in the channel's own
+/// `CHANNEL_AUTHORITY` scope; categories live in `SPACE_GOVERNANCE`) that
+/// names no operation id a `Pending` verdict could point to, so decision 17
+/// does not reach it, and this reducer does not invent a stall for it: an
+/// admission budget that depended on Space-governance arrival order would
+/// make a channel's visibility hostage to unrelated category timing, and a
+/// hard rejection (the `UnknownChannel`-style treatment
+/// `authorize_channel_access_granted` gives an unresolved channel id) would
+/// make a channel's placement fail permanently just because its category
+/// was created a moment later or was archived after the fact. Instead this
+/// action is admitted whenever its own channel exists and the author holds
+/// `manage_channels`, and the read side treats a `category_id` that
+/// [`ScopedSpaceState::category`] does not resolve to a current, active
+/// category as uncategorised (see [`ScopedChannelPlacement`]'s doc
+/// comment) -- so a channel is never hidden by its category's state.
+fn authorize_channel_placement_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    _action: &RoomChannelPlacementSetAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied),
+    }
+}
+
 /// Common writer-lane context for `OPENED` and `MESSAGE_CREATED`: resolves
 /// the exact (channel, account, access-grant) triple the operation's
 /// `WRITER_LANE` scope claims, distinguishing genuinely missing evidence
@@ -1059,6 +1324,59 @@ fn apply_admitted_governance(
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,
                         operation_id,
+                    },
+                );
+            }
+        }
+        // `authorize_category_created` already rejected a colliding id, so
+        // this insert is a plain first-write; `derive_room_category_id`
+        // failing here would mean the payload changed shape between
+        // authorization and application, which cannot happen within one
+        // `reduce_scoped_space` call (see this function's own doc comment).
+        DecodedRoomScopedControlAction::CategoryCreated(action) => {
+            if let Ok(category_id) = derive_room_category_id(&action.category) {
+                state.categories.insert(
+                    category_id,
+                    ScopedSpaceCategory {
+                        operation_id,
+                        name: action.name,
+                        order_key: action.order_key,
+                        archived: false,
+                    },
+                );
+            }
+        }
+        // Plain field overwrite, applied in `reduce_scoped_space`'s
+        // canonical order: see `ScopedSpaceCategory`'s doc comment for why
+        // that alone makes concurrent updates fold deterministically.
+        DecodedRoomScopedControlAction::CategoryUpdated(action) => {
+            if let Some(category) = state.categories.get_mut(&action.category_id) {
+                if let Some(name) = action.name {
+                    category.name = name;
+                }
+                if let Some(order_key) = action.order_key {
+                    category.order_key = order_key;
+                }
+            }
+        }
+        // Only the `archived` flag; name and order_key are left exactly as
+        // last admitted (see `ScopedSpaceCategory`'s doc comment).
+        DecodedRoomScopedControlAction::CategoryArchived(action) => {
+            if let Some(category) = state.categories.get_mut(&action.category_id) {
+                category.archived = true;
+            }
+        }
+        // Plain overwrite, same rule as CategoryUpdated: the channel's
+        // scope (not the action) supplies which channel this placement is
+        // for, exactly as ChannelAccessGranted/ChannelKeyEpoch read their
+        // channel id from `body.scope.channel_id` rather than the action.
+        DecodedRoomScopedControlAction::ChannelPlacementSet(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.channel_placements.insert(
+                    channel_id,
+                    ScopedChannelPlacement {
+                        category_id: action.category_id,
+                        order_key: action.order_key,
                     },
                 );
             }

@@ -11,15 +11,19 @@ use crate::{
         encode_canonical_body, private,
     },
     domains::IdentifierDomain,
-    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomId, RoomOperationId},
+    fractional_index::OrderKey,
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomId, RoomOperationId},
     limits::{
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
+        ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
+        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
         ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_CREATED_ACTION_BYTES,
         ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
         ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
+    room_category::RoomCategoryIdBody,
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -63,13 +67,25 @@ closed_kind!(
     TARGET_INVITE_CANCELLED = 7,
     SPACE_CREATED = 8,
     CHANNEL_CREATED = 9,
-    CHANNEL_KEY_EPOCH = 10
+    CHANNEL_KEY_EPOCH = 10,
+    // ADR 0055 plan slice S20: categories and channel ordering. Category
+    // lifecycle sits in SPACE_GOVERNANCE (a category is Space-wide
+    // organisation); a channel's placement sits in that channel's own
+    // CHANNEL_AUTHORITY scope, beside CHANNEL_CREATED, so a channel nobody
+    // may see stays out of the Space scope entirely.
+    CATEGORY_CREATED = 11,
+    CATEGORY_UPDATED = 12,
+    CATEGORY_ARCHIVED = 13,
+    CHANNEL_PLACEMENT_SET = 14
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 // Single closed variant today; a future authority scheme gets its own code
 // without a wire-breaking change to the enclosing action.
 closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
 closed_kind!(RoomChannelCreatedKind, GENESIS = 1);
+// Mirrors RoomChannelCreatedKind: single closed variant today, room to add
+// one without breaking RoomCategoryCreatedAction's own wire shape.
+closed_kind!(RoomCategoryCreatedKind, GENESIS = 1);
 // Why this epoch replaced the previous one (ADR 0055 owner decision 20).
 // MEMBERSHIP_CHANGED/ROTATED name the previous epoch; INITIAL does not.
 closed_kind!(
@@ -274,6 +290,143 @@ impl RoomChannelCreatedAction {
     }
 }
 
+/// A category's founding record (ADR 0055 plan slice S20). Lives in
+/// `SPACE_GOVERNANCE`, not a scope of its own -- a category is Space-wide
+/// organisation, not something that gates visibility the way a channel
+/// does, so it needs no dedicated authority scope. `category` reuses the
+/// existing `RoomCategoryIdBody`/`derive_room_category_id` (the pre-scoped
+/// category system's own identity, `crates::room_category`) exactly as
+/// `CHANNEL_CREATED` already reuses `RoomChannelIdBody`: both are `{version,
+/// room_id, nonce}`, and a category identity has no reason to be derived
+/// any differently than a channel identity is. `order_key` places the new
+/// category among its Space siblings; see `hub_core::fractional_index` for
+/// why a fractional key replaces the legacy category system's integer
+/// position.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCategoryCreatedAction {
+    pub version: WireVersion,
+    pub kind: RoomCategoryCreatedKind,
+    pub category: RoomCategoryIdBody,
+    pub name: RoomChannelName,
+    pub order_key: OrderKey,
+}
+
+impl RoomCategoryCreatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        RoomCategoryIdBody::validate_shape(self.category)
+            .map_err(|_| RoomScopedControlShapeError::InvalidCategory)?;
+        let name = self.name.as_str();
+        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        self.order_key
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidOrderKey)?;
+        Ok(())
+    }
+}
+
+/// Renames a category and/or moves it among its Space siblings (ADR 0055
+/// plan slice S20). At least one of `name`/`order_key` must be present --
+/// an update that changes nothing is not a meaningful operation -- and
+/// unlike `CREATED` there is no id body to re-derive: `category_id` is an
+/// opaque reference the reducer resolves against its own admitted state,
+/// exactly as a channel access grant references a channel by id rather than
+/// by a re-derivable body. Concurrent updates to the same category fold
+/// deterministically by plain last-write overwrite in
+/// `hub_room::reduce_scoped_space`'s own canonical operation order -- see
+/// that reducer's module documentation and `ScopedSpaceCategory` for the
+/// exact rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCategoryUpdatedAction {
+    pub version: WireVersion,
+    pub category_id: RoomCategoryId,
+    pub name: Option<RoomChannelName>,
+    pub order_key: Option<OrderKey>,
+}
+
+impl RoomCategoryUpdatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.category_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.name.is_none() && self.order_key.is_none() {
+            return Err(RoomScopedControlShapeError::EmptyCategoryUpdate);
+        }
+        if let Some(name) = &self.name {
+            let name = name.as_str();
+            if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+                return Err(RoomScopedControlShapeError::InvalidDisplayName);
+            }
+        }
+        if let Some(order_key) = &self.order_key {
+            order_key
+                .validate_shape()
+                .map_err(|_| RoomScopedControlShapeError::InvalidOrderKey)?;
+        }
+        Ok(())
+    }
+}
+
+/// Archives a category (ADR 0055 plan slice S20). Terminal: nothing
+/// resurrects an archived category, and archiving carries no effect on any
+/// channel's placement (`hub_room::ScopedChannelPlacement` is untouched) --
+/// a category disappearing from the active list must never make a channel
+/// disappear too, so the reducer leaves every existing `CHANNEL_PLACEMENT_SET`
+/// exactly as admitted and the read side treats a placement naming an
+/// archived category as uncategorised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCategoryArchivedAction {
+    pub version: WireVersion,
+    pub category_id: RoomCategoryId,
+}
+
+impl RoomCategoryArchivedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.category_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Sets which category a channel sits in and where in that category's
+/// order (ADR 0055 plan slice S20). Lives in the channel's own
+/// `CHANNEL_AUTHORITY` scope beside `CHANNEL_CREATED`, not in
+/// `SPACE_GOVERNANCE` where the category lifecycle actions live: a
+/// channel's placement is part of that channel's own authority, so a
+/// channel nobody may see (no channel-authority visibility) never leaks
+/// its existence or placement through the Space-wide scope. `category_id`
+/// absent means uncategorised; naming a category that is unknown locally or
+/// has been archived is deliberately **not** checked here (see
+/// `hub_room`'s `authorize_channel_placement_set` for the full reasoning)
+/// -- this action is admitted whenever its own channel exists and the
+/// author holds `manage_channels`, and the read side is responsible for
+/// treating a dangling or archived category reference as uncategorised, so
+/// a channel's visibility never depends on unrelated Space-governance
+/// timing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelPlacementSetAction {
+    pub version: WireVersion,
+    pub category_id: Option<RoomCategoryId>,
+    pub order_key: OrderKey,
+}
+
+impl RoomChannelPlacementSetAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self
+            .category_id
+            .is_some_and(|category_id| category_id.as_bytes() == &[0; 32])
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        self.order_key
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidOrderKey)?;
+        Ok(())
+    }
+}
+
 /// Announces which channel epoch key is now current and why. The enclosing
 /// scoped operation supplies room, channel and issuer proof; this payload
 /// carries no key material -- only the metadata every replica needs to agree
@@ -324,6 +477,10 @@ pub enum DecodedRoomScopedControlAction {
     SpaceCreated(RoomSpaceCreatedAction),
     ChannelCreated(RoomChannelCreatedAction),
     ChannelKeyEpoch(ChannelKeyEpochAnnouncementAction),
+    CategoryCreated(RoomCategoryCreatedAction),
+    CategoryUpdated(RoomCategoryUpdatedAction),
+    CategoryArchived(RoomCategoryArchivedAction),
+    ChannelPlacementSet(RoomChannelPlacementSetAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -440,6 +597,22 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_KEY_EPOCH, body)
     }
+    pub fn category_created(body: &RoomCategoryCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_CREATED, body)
+    }
+    pub fn category_updated(body: &RoomCategoryUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_UPDATED, body)
+    }
+    pub fn category_archived(
+        body: &RoomCategoryArchivedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CATEGORY_ARCHIVED, body)
+    }
+    pub fn channel_placement_set(
+        body: &RoomChannelPlacementSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_PLACEMENT_SET, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -490,6 +663,16 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::ChannelCreated),
             RoomScopedControlKind::CHANNEL_KEY_EPOCH => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ChannelKeyEpoch),
+            RoomScopedControlKind::CATEGORY_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryCreated),
+            RoomScopedControlKind::CATEGORY_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryUpdated),
+            RoomScopedControlKind::CATEGORY_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::CategoryArchived),
+            RoomScopedControlKind::CHANNEL_PLACEMENT_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelPlacementSet)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -530,6 +713,15 @@ pub fn decode_room_scoped_control_action(
             channel_scope && operation.authority.channel_proof.is_none()
         }
         DecodedRoomScopedControlAction::ChannelKeyEpoch(_) => channel,
+        // Category lifecycle is Space-wide organisation (SPACE_GOVERNANCE);
+        // a channel's placement is part of that channel's own authority, so
+        // it follows CHANNEL_ACCESS_GRANTED/CHANNEL_KEY_EPOCH's shape
+        // (channel-scoped, requiring a channel proof since it is never the
+        // channel scope's first operation).
+        DecodedRoomScopedControlAction::CategoryCreated(_)
+        | DecodedRoomScopedControlAction::CategoryUpdated(_)
+        | DecodedRoomScopedControlAction::CategoryArchived(_) => public,
+        DecodedRoomScopedControlAction::ChannelPlacementSet(_) => channel,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -670,6 +862,30 @@ pub fn validate_channel_created_context(
 }
 
 /// Binding only; does not verify the device signature, issuer permission or
+/// that this is the category's only admitted creation (the reducer checks
+/// that; see `ScopedRejectReason::CategoryAlreadyExists`). Unlike
+/// `validate_channel_created_context`, there is no per-category authority
+/// scope to bind a derived id against -- `CATEGORY_CREATED` lives in the
+/// one shared `SPACE_GOVERNANCE` scope -- so the only structural fact this
+/// checks is that the carried id body actually names the room this
+/// operation is scoped to, exactly as `validate_channel_created_context`
+/// rejects a channel body naming a foreign room.
+pub fn validate_category_created_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomCategoryCreatedContextError> {
+    let DecodedRoomScopedControlAction::CategoryCreated(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomCategoryCreatedContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    if action.category.room_id != body.scope.room_id {
+        return Err(RoomCategoryCreatedContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only; does not verify the device signature, issuer permission or
 /// that this announcement is the channel's still-current epoch. `previous`
 /// must be supplied whenever the announcement itself names a previous epoch
 /// (`MEMBERSHIP_CHANGED`/`ROTATED`); its identity must then equal the named
@@ -801,6 +1017,42 @@ impl CanonicalBody for ChannelKeyEpochAnnouncementAction {
             .map_err(|_| CanonicalShapeError::new("invalid channel key epoch announcement"))
     }
 }
+impl private::Sealed for RoomCategoryCreatedAction {}
+impl CanonicalBody for RoomCategoryCreatedAction {
+    const BODY_NAME: &'static str = "room-category-created-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_CREATED_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid category created action"))
+    }
+}
+impl private::Sealed for RoomCategoryUpdatedAction {}
+impl CanonicalBody for RoomCategoryUpdatedAction {
+    const BODY_NAME: &'static str = "room-category-updated-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_UPDATED_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid category updated action"))
+    }
+}
+impl private::Sealed for RoomCategoryArchivedAction {}
+impl CanonicalBody for RoomCategoryArchivedAction {
+    const BODY_NAME: &'static str = "room-category-archived-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_CATEGORY_ARCHIVED_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid category archived action"))
+    }
+}
+impl private::Sealed for RoomChannelPlacementSetAction {}
+impl CanonicalBody for RoomChannelPlacementSetAction {
+    const BODY_NAME: &'static str = "room-channel-placement-set-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel placement set action"))
+    }
+}
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -838,6 +1090,12 @@ pub enum RoomScopedControlShapeError {
     InvalidChannelKeyEpoch,
     #[error("channel key epoch reason and previous-epoch selector do not match")]
     InvalidEpochReason,
+    #[error("category id body is invalid")]
+    InvalidCategory,
+    #[error("order key is empty, non-ASCII or over the configured bound")]
+    InvalidOrderKey,
+    #[error("category update names neither a new name nor a new order key")]
+    EmptyCategoryUpdate,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -898,6 +1156,16 @@ pub enum RoomChannelCreatedContextError {
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomCategoryCreatedContextError {
+    #[error("category created context has the wrong control action")]
+    WrongAction,
+    #[error("category id body names a different room than the enclosing scope")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1,9 +1,17 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
-    limits::{ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES},
+    fractional_index::OrderKey,
+    ids::{
+        AccountId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
+    },
+    limits::{
+        ROOM_CATEGORY_ARCHIVED_ACTION_BYTES, ROOM_CATEGORY_CREATED_ACTION_BYTES,
+        ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
+        ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
+    },
     room::RoomName,
+    room_category::RoomCategoryIdBody,
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -339,6 +347,323 @@ fn channel_created_rejects_channel_proof_and_foreign_room() {
     assert!(matches!(
         validate_channel_created_context(&wrong_channel_id),
         Err(RoomChannelCreatedContextError::BindingMismatch)
+    ));
+}
+
+// ADR 0055 plan slice S20: categories and channel ordering.
+
+fn category_body(room_id: RoomId, nonce: [u8; 32]) -> RoomCategoryIdBody {
+    RoomCategoryIdBody {
+        version: WireVersion::new(),
+        room_id,
+        nonce,
+    }
+}
+
+fn category_action(category: RoomCategoryIdBody, order_key: OrderKey) -> RoomCategoryCreatedAction {
+    RoomCategoryCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomCategoryCreatedKind::GENESIS,
+        category,
+        name: RoomChannelName::new("General".to_string()).unwrap(),
+        order_key,
+    }
+}
+
+fn category_created_operation(
+    action: &RoomCategoryCreatedAction,
+    room_id: RoomId,
+) -> SignedRoomScopedOperation {
+    let control = RoomScopedControlAction::category_created(action).unwrap();
+    let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: space_scope,
+        author_account_id: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: None,
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+    })
+}
+
+fn channel_placement_operation(
+    action: &RoomChannelPlacementSetAction,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> SignedRoomScopedOperation {
+    let control = RoomScopedControlAction::channel_placement_set(action).unwrap();
+    let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
+    let channel_scope = scope(RoomScopeKind::CHANNEL_AUTHORITY, room_id, Some(channel_id));
+    // author_seq 1 with no previous operation, exactly like
+    // `channel_created_operation` above: this is a standalone fixture for
+    // shape/partition checks, never admitted into a real chain, and
+    // `RoomScopedOperationIdBody::validate_shape` requires author_seq 1 to
+    // pair with `previous_operation_id: None` (author_seq >= 2 requires a
+    // nonzero previous) regardless of the channel proof carried alongside.
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: channel_scope,
+        author_account_id: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: Some(proof(channel_scope)),
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+    })
+}
+
+#[test]
+fn category_created_round_trips_and_binds_room() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let category = category_body(room_id, [4; 32]);
+    let action = category_action(category, OrderKey::first());
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert!(bytes.len() <= ROOM_CATEGORY_CREATED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomCategoryCreatedAction>(&bytes).unwrap(),
+        action
+    );
+
+    let operation = category_created_operation(&action, room_id);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::CategoryCreated(action.clone())
+    );
+    validate_category_created_context(&operation).unwrap();
+
+    // Category lifecycle lives only in SPACE_GOVERNANCE, unlike
+    // CHANNEL_PLACEMENT_SET, which lives in the channel's own scope.
+    let mut wrong_scope = operation.clone();
+    let channel_scope = scope(
+        RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id,
+        Some(RoomChannelId::from_bytes([6; 32])),
+    );
+    wrong_scope.unsigned.id_body.scope = channel_scope;
+    wrong_scope.unsigned.id_body.authority.channel_proof = Some(proof(channel_scope));
+    wrong_scope.unsigned.operation_id =
+        derive_room_scoped_operation_id(&wrong_scope.unsigned.id_body).unwrap();
+    assert!(matches!(
+        decode_room_scoped_control_action(&wrong_scope),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+
+    // The carried id body names a different room than the enclosing scope.
+    let foreign_action = category_action(
+        category_body(RoomId::from_bytes([9; 32]), [4; 32]),
+        OrderKey::first(),
+    );
+    let mut foreign = operation;
+    let control = RoomScopedControlAction::category_created(&foreign_action).unwrap();
+    foreign.unsigned.id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap();
+    foreign.unsigned.operation_id =
+        derive_room_scoped_operation_id(&foreign.unsigned.id_body).unwrap();
+    assert!(matches!(
+        validate_category_created_context(&foreign),
+        Err(RoomCategoryCreatedContextError::BindingMismatch)
+    ));
+}
+
+#[test]
+fn category_created_rejects_zero_nonce_empty_name_and_empty_order_key() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let category = category_body(room_id, [4; 32]);
+    let action = category_action(category, OrderKey::first());
+    let bytes = encode_canonical_body(&action).unwrap();
+
+    let mut zero_nonce = action.clone();
+    zero_nonce.category.nonce = [0; 32];
+    assert!(encode_canonical_body(&zero_nonce).is_err());
+
+    let mut zero_room = action.clone();
+    zero_room.category.room_id = RoomId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&zero_room).is_err());
+
+    let mut empty_name = action.clone();
+    empty_name.name = RoomChannelName::new(String::new()).unwrap();
+    assert!(encode_canonical_body(&empty_name).is_err());
+
+    // `OrderKey` refuses empty bytes at construction, so an empty order key
+    // cannot be built directly the way an empty name can (the byte bound
+    // alone permits zero bytes; only the containing action's own
+    // non-emptiness rule catches that case, for both fields). This
+    // corrupts the wire form instead: the order key is this action's last
+    // field, so truncating its single content byte and zeroing the
+    // now-final length-prefix byte encodes an empty one.
+    let mut empty_order_key = bytes[..bytes.len() - 1].to_vec();
+    *empty_order_key.last_mut().unwrap() = 0;
+    assert!(decode_canonical_body::<RoomCategoryCreatedAction>(&empty_order_key).is_err());
+
+    for version in [0, 2] {
+        let mut invalid = bytes.clone();
+        invalid[0] = version;
+        assert!(decode_canonical_body::<RoomCategoryCreatedAction>(&invalid).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomCategoryCreatedAction>(&trailing).is_err());
+    assert!(decode_canonical_body::<RoomCategoryCreatedAction>(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn category_updated_rejects_zero_id_and_requires_a_change() {
+    let category_id = RoomCategoryId::from_bytes([7; 32]);
+
+    let mut zero_id = RoomCategoryUpdatedAction {
+        version: WireVersion::new(),
+        category_id: RoomCategoryId::from_bytes([0; 32]),
+        name: Some(RoomChannelName::new("Renamed".to_string()).unwrap()),
+        order_key: None,
+    };
+    assert!(encode_canonical_body(&zero_id).is_err());
+    zero_id.category_id = category_id;
+    encode_canonical_body(&zero_id).unwrap();
+
+    // Neither a new name nor a new order key: not a meaningful update.
+    let empty_update = RoomCategoryUpdatedAction {
+        version: WireVersion::new(),
+        category_id,
+        name: None,
+        order_key: None,
+    };
+    assert!(encode_canonical_body(&empty_update).is_err());
+
+    let mut empty_name = empty_update;
+    empty_name.name = Some(RoomChannelName::new(String::new()).unwrap());
+    assert!(encode_canonical_body(&empty_name).is_err());
+
+    // An order key alone, with no rename, is a valid, meaningful update.
+    let order_key_only = RoomCategoryUpdatedAction {
+        version: WireVersion::new(),
+        category_id,
+        name: None,
+        order_key: Some(OrderKey::first()),
+    };
+    let bytes = encode_canonical_body(&order_key_only).unwrap();
+    assert!(bytes.len() <= ROOM_CATEGORY_UPDATED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomCategoryUpdatedAction>(&bytes).unwrap(),
+        order_key_only
+    );
+
+    // Same wire-corruption trick as CATEGORY_CREATED's empty order key:
+    // last field, so truncate its content byte and zero the length prefix.
+    let mut empty_order_key = bytes[..bytes.len() - 1].to_vec();
+    *empty_order_key.last_mut().unwrap() = 0;
+    assert!(decode_canonical_body::<RoomCategoryUpdatedAction>(&empty_order_key).is_err());
+}
+
+#[test]
+fn category_archived_rejects_zero_id_and_round_trips() {
+    let mut action = RoomCategoryArchivedAction {
+        version: WireVersion::new(),
+        category_id: RoomCategoryId::from_bytes([0; 32]),
+    };
+    assert!(encode_canonical_body(&action).is_err());
+
+    action.category_id = RoomCategoryId::from_bytes([7; 32]);
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert_eq!(bytes.len(), ROOM_CATEGORY_ARCHIVED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomCategoryArchivedAction>(&bytes).unwrap(),
+        action
+    );
+
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomCategoryArchivedAction>(&trailing).is_err());
+    let truncated = &bytes[..bytes.len() - 1];
+    assert!(decode_canonical_body::<RoomCategoryArchivedAction>(truncated).is_err());
+}
+
+#[test]
+fn channel_placement_set_rejects_zero_category_id_and_requires_channel_proof() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let channel_id = RoomChannelId::from_bytes([6; 32]);
+
+    let mut zero_category = RoomChannelPlacementSetAction {
+        version: WireVersion::new(),
+        category_id: Some(RoomCategoryId::from_bytes([0; 32])),
+        order_key: OrderKey::first(),
+    };
+    assert!(encode_canonical_body(&zero_category).is_err());
+    // Absent is the "uncategorised" state, distinct from a zero id: always valid.
+    zero_category.category_id = None;
+    encode_canonical_body(&zero_category).unwrap();
+
+    let action = RoomChannelPlacementSetAction {
+        version: WireVersion::new(),
+        category_id: Some(RoomCategoryId::from_bytes([7; 32])),
+        order_key: OrderKey::first(),
+    };
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert!(bytes.len() <= ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelPlacementSetAction>(&bytes).unwrap(),
+        action
+    );
+
+    // Same wire-corruption trick again: order_key is this action's last
+    // field too, and it is never optional.
+    let mut empty_order_key = bytes[..bytes.len() - 1].to_vec();
+    *empty_order_key.last_mut().unwrap() = 0;
+    assert!(decode_canonical_body::<RoomChannelPlacementSetAction>(&empty_order_key).is_err());
+
+    let operation = channel_placement_operation(&action, room_id, channel_id);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::ChannelPlacementSet(action)
+    );
+
+    // A space-governance-scoped attempt is out of partition: placement
+    // lives only in the channel's own CHANNEL_AUTHORITY scope.
+    let mut wrong_scope = operation.clone();
+    wrong_scope.unsigned.id_body.scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
+    wrong_scope.unsigned.id_body.authority.channel_proof = None;
+    wrong_scope.unsigned.operation_id =
+        derive_room_scoped_operation_id(&wrong_scope.unsigned.id_body).unwrap();
+    assert!(matches!(
+        decode_room_scoped_control_action(&wrong_scope),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+
+    // No channel proof (the channel scope's first operation) cannot be
+    // CHANNEL_PLACEMENT_SET either: a placement is never a channel's own
+    // founding record, unlike CHANNEL_CREATED.
+    let mut no_proof = operation;
+    no_proof.unsigned.id_body.authority.channel_proof = None;
+    no_proof.unsigned.operation_id =
+        derive_room_scoped_operation_id(&no_proof.unsigned.id_body).unwrap();
+    assert!(matches!(
+        decode_room_scoped_control_action(&no_proof),
+        Err(RoomScopedControlDecodeError::WrongScope)
     ));
 }
 

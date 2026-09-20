@@ -25,6 +25,7 @@ pub mod device_sync;
 pub mod document;
 pub mod domain;
 pub mod domains;
+pub mod fractional_index;
 pub mod frame;
 pub mod friend;
 pub mod friend_code;
