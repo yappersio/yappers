@@ -111,6 +111,7 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod route_publication_runtime;
+mod scoped_invite_link;
 mod scoped_room;
 mod search;
 #[cfg(test)]
@@ -558,6 +559,7 @@ pub use route_publication_runtime::{
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
+pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_room::{
     EstablishedScopedSession, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, SCOPED_JOIN_FRAME_READ_TIMEOUT,
     SCOPED_JOIN_FRAME_WRITE_TIMEOUT, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
