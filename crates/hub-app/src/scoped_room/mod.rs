@@ -146,7 +146,7 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason};
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
-use crate::HubApp;
+use crate::{HubApp, StateInvalidationScope};
 
 const GOVERNANCE_PAGE_SIZE: usize = 512;
 
@@ -398,7 +398,21 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(room_id, signed, Vec::new(), Vec::new(), &authorities)?;
+        // ADR 0055 plan slice S18: a brand-new Space belongs on the local
+        // account's own Space list and is itself now a valid detail-query
+        // target, so both scopes wake the desktop's query layer; nothing
+        // else could possibly already be showing this room.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+        )?;
 
         Ok(ScopedSpaceCreated {
             room_id,
@@ -485,7 +499,26 @@ impl ScopedRoomUseCases {
 
             let mut authorities = BTreeMap::new();
             authorities.insert((room_id, account_id), local_authority);
-            self.commit_one(room_id, signed, Vec::new(), Vec::new(), &authorities)?;
+            // ADR 0055 plan slice S18: a new channel changes this Space's
+            // own channel list and is now a valid target for the channel
+            // itself -- the brief's own "a new channel... changes that
+            // Space and that channel" rule. `grant_channel_access` and
+            // `announce_initial_channel_epoch` below publish their own
+            // scopes for their own effects; this call covers only its own.
+            self.commit_one(
+                room_id,
+                signed,
+                Vec::new(),
+                Vec::new(),
+                &authorities,
+                vec![
+                    StateInvalidationScope::Space { room_id },
+                    StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    },
+                ],
+            )?;
 
             (channel_id, account_id, genesis_operation_id)
         };
@@ -642,7 +675,23 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(room_id, signed, Vec::new(), grants, &authorities)?;
+        // ADR 0055 plan slice S18: no invalidation scopes. This operation's
+        // own effect (sealing an epoch key) has no currently observable
+        // projection of its own -- neither `ScopedChannelSummary` nor
+        // `ScopedSpaceMember` carries an epoch or key-material field -- and
+        // its only caller, `create_channel`, already publishes
+        // `Space`/`SpaceChannel` for the channel's own creation immediately
+        // before this runs and again for the owner's self-grant immediately
+        // after; a third identical publish here would tell no subscriber
+        // anything new.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            grants,
+            &authorities,
+            Vec::new(),
+        )?;
 
         self.app
             .scoped_room_runtime
@@ -746,7 +795,25 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(room_id, signed, Vec::new(), epoch_grants, &authorities)?;
+        // ADR 0055 plan slice S18: a channel access grant changes who can
+        // read and send in this channel, exactly what `has_access` on
+        // `ScopedChannelSummary` (and this channel's own place in a member
+        // list) reflects -- the channel list (`Space`) and this channel's
+        // own scope.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            epoch_grants,
+            &authorities,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        )?;
 
         Ok(operation_id)
     }
@@ -921,12 +988,22 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18: an invite advances this Space's own
+        // governance scope, so its room-wide scope is invalidated on the
+        // same general principle every other governance-scope commit in
+        // this module follows. There is no dedicated invite/join-request
+        // projection to target more narrowly here the way legacy's
+        // `SpaceJoinRequests` does -- approval joins are out of scope for
+        // this slice, per the plan doc's own "S7 decisions" -- and the
+        // inviter's own Space list is unaffected (they already had this
+        // Space).
         self.commit_one(
             room_id,
             signed.clone(),
             Vec::new(),
             Vec::new(),
             &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
         )?;
 
         Ok(ScopedInviteTicket {
@@ -1034,12 +1111,24 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18: accepting an invite makes this Space
+        // newly mine, so, like `create_space`, both the Space list and this
+        // Space's own detail scope are invalidated -- for this local
+        // account. Every *other* member only learns of the new member once
+        // they admit this same operation over sync, which is
+        // `admission::ScopedRoomUseCases::admit_batch`'s own S18 publish,
+        // never `SpaceList` for them (see that method's own comment: their
+        // own Space list does not change).
         self.commit_one(
             room_id,
             signed.clone(),
             Vec::new(),
             Vec::new(),
             &authorities,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
         )?;
 
         Ok(signed)
@@ -1213,7 +1302,21 @@ impl ScopedRoomUseCases {
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(room_id, signed, Vec::new(), Vec::new(), &authorities)?;
+        // ADR 0055 plan slice S18: no invalidation scopes. Opening a writer
+        // lane has no observable projection effect of its own -- no message
+        // exists yet, and nothing in `ScopedChannelSummary`/`ScopedSpaceMember`
+        // reflects whether a member's writer lane is open -- so, per the
+        // S18 brief's own "if it is observable" test, nothing is published
+        // here; `send_text` publishes once a lane's first genuinely visible
+        // effect (a message) exists.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            Vec::new(),
+        )?;
         Ok(())
     }
 
@@ -1350,7 +1453,24 @@ impl ScopedRoomUseCases {
             commitment: encrypted.commitment.clone(),
             ciphertext: encrypted.ciphertext.clone(),
         };
-        self.commit_one(room_id, signed, vec![object], Vec::new(), &authorities)?;
+        // ADR 0055 plan slice S18: a new message changes this channel's own
+        // message list and unread state, and this Space's own "last
+        // activity" -- the brief's own "a new... message changes that
+        // Space and that channel" rule.
+        self.commit_one(
+            room_id,
+            signed,
+            vec![object],
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        )?;
 
         Ok(ScopedMessageSent {
             message_id,
@@ -1789,6 +1909,28 @@ impl ScopedRoomUseCases {
     /// decision 20), and the per-message table this batch field still
     /// addresses is now purely a hub-store implementation detail this app
     /// no longer authors into.
+    ///
+    /// `invalidation_scopes` (ADR 0055 plan slice S18) is the exact
+    /// `StateInvalidationScope` set this one operation's own visible effect
+    /// warrants -- each call site chooses it for itself (see that call
+    /// site's own comment) rather than this method inferring one
+    /// generically, because the same operation kind can mean different
+    /// things to different queries (a channel's founding `CHANNEL_CREATED`
+    /// and its immediately following `CHANNEL_KEY_EPOCH` announcement both
+    /// commit through here, but only the former is anything a projection
+    /// shows today). An empty vector -- an operation with no currently
+    /// observable projection effect, such as that epoch announcement or
+    /// opening a writer lane -- publishes nothing at all, never an
+    /// empty-scopes publisher error. `author_account_id` (below) is always
+    /// the local account: this method only ever commits an operation this
+    /// device just signed, never one admitted from a peer -- that path is
+    /// `admission::ScopedRoomUseCases::admit_batch`, which publishes for
+    /// itself once its own commit lands. Publishing is best-effort exactly
+    /// like every other `publish_state_invalidation` caller in this crate
+    /// (see `crate::rooms::read_state`'s own call for the house pattern
+    /// this mirrors): a discarded error here -- nobody currently
+    /// subscribed, or a publisher fault -- must never unwind a write that,
+    /// by this point, has already committed.
     fn commit_one(
         &self,
         room_id: RoomId,
@@ -1796,7 +1938,9 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         epoch_key_grants: Vec<ChannelEpochKeyGrant>,
         authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
     ) -> Result<(), ScopedRoomError> {
+        let author_account_id = operation.unsigned.id_body.author_account_id;
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(vec![operation])?,
@@ -1819,6 +1963,14 @@ impl ScopedRoomUseCases {
                 operations: batch.operations.as_slice().to_vec(),
             },
         );
+        // ADR 0055 plan slice S18: wake this device's own query layer, the
+        // scoped-path counterpart of what every legacy room write already
+        // does (see `commit_one`'s own doc comment above).
+        if !invalidation_scopes.is_empty() {
+            let _ = self
+                .app
+                .publish_state_invalidation(author_account_id, invalidation_scopes);
+        }
         Ok(())
     }
 }

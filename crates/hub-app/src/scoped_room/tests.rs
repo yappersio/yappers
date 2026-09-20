@@ -24,8 +24,9 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
+use tokio::sync::broadcast::error::TryRecvError;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{ScopedRoomError, admission, authoring};
 
@@ -422,6 +423,108 @@ fn owner_creates_space_and_channel_and_sends_text() {
     assert_eq!(plaintext, b"hello space");
 }
 
+/// ADR 0055 plan slice S18: local authoring publishes exactly the
+/// `StateInvalidationScope` set chosen for each action and nothing else --
+/// the whole `owner_creates_space_and_channel_and_sends_text` sequence
+/// above, replayed on a fresh subscription so every event (and every
+/// deliberate non-event) can be checked in order. `create_channel` itself
+/// commits three operations (`CHANNEL_CREATED`, the owner's own self-grant,
+/// the channel's initial epoch announcement) but only the first two publish
+/// -- see `announce_initial_channel_epoch`'s own S18 comment in `mod.rs` --
+/// and `ensure_writer_lane` never publishes at all (see that call site's
+/// own comment), so this receiver sees exactly four events for six
+/// authored operations.
+#[test]
+fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
+    let owner = TestAccount::create("s18-owner-1");
+    let owner_account = owner.account_id();
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let creation = invalidations
+        .try_recv()
+        .expect("space creation invalidation");
+    assert_eq!(creation.account_id, owner_account);
+    assert_eq!(
+        creation.scopes.as_ref(),
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ]
+    );
+
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    let channel_created = invalidations
+        .try_recv()
+        .expect("channel creation invalidation");
+    assert_eq!(channel_created.account_id, owner_account);
+    assert_eq!(
+        channel_created.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+    let self_grant = invalidations
+        .try_recv()
+        .expect("owner self-grant invalidation");
+    assert_eq!(self_grant.account_id, owner_account);
+    assert_eq!(
+        self_grant.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+    // The channel's own initial epoch announcement, committed right after
+    // the self-grant above as part of this same `create_channel` call,
+    // publishes nothing -- the very next event on this receiver, checked
+    // below, is `send_text`'s own, not a third event from this call.
+
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    // Opening a writer lane is not observable through any current
+    // projection, so it publishes nothing either.
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello space", 1_030)
+        .unwrap();
+    let sent = invalidations.try_recv().expect("send_text invalidation");
+    assert_eq!(sent.account_id, owner_account);
+    assert_eq!(
+        sent.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
 #[test]
 fn invitee_joins_and_both_exchange_text() {
     let owner = TestAccount::create("s6-owner-2");
@@ -608,6 +711,98 @@ fn invitee_joins_and_both_exchange_text() {
         owner.device().signing_key().public_key(),
     );
     assert_eq!(member_text, b"hi from member");
+}
+
+/// ADR 0055 plan slice S18: `invite` and `accept_join` each publish their
+/// own chosen scopes and nothing else. Each subscription starts right
+/// before the one action under test, so the plumbing around it (importing
+/// the Space's own history, signing the join request) cannot leave a
+/// leftover event for the assertion below to accidentally pick up.
+#[test]
+fn invite_and_accept_join_publish_expected_scopes() {
+    let owner = TestAccount::create("s18-owner-2");
+    let member = TestAccount::create("s18-member-2");
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Shared Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let mut owner_invalidations = owner.app.subscribe_state_invalidations();
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .unwrap();
+    let invited = owner_invalidations.try_recv().expect("invite invalidation");
+    assert_eq!(invited.account_id, owner_account);
+    assert_eq!(
+        invited.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
+    assert!(matches!(
+        owner_invalidations.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty());
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_020)
+        .unwrap();
+
+    let mut member_invalidations = member.app.subscribe_state_invalidations();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_030)
+        .unwrap();
+    assert_eq!(accept_op.unsigned.id_body.author_account_id, member_account);
+    let accepted = member_invalidations
+        .try_recv()
+        .expect("accept_join invalidation");
+    assert_eq!(accepted.account_id, member_account);
+    assert_eq!(
+        accepted.scopes.as_ref(),
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ]
+    );
+    assert!(matches!(
+        member_invalidations.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
 }
 
 #[test]
@@ -1295,6 +1490,173 @@ fn duplicate_batch_is_idempotent() {
         revision_after_first,
         "resending the exact same batch must not bump the revision again"
     );
+}
+
+/// ADR 0055 plan slice S18: an inbound admission batch publishes once per
+/// affected room/channel, de-duplicated -- never once per operation. Owner
+/// authors a Space with two channels and sends messages into both (each
+/// channel accumulates `CHANNEL_CREATED`, `CHANNEL_ACCESS_GRANTED`,
+/// `CHANNEL_KEY_EPOCH`, `WRITER_LANE_CONTROL` OPENED and one or two
+/// `MESSAGE` operations -- eleven operations touching a channel scope, plus
+/// one `SPACE_CREATED` that touches none, twelve in total), all admitted by
+/// a fresh `importer` account in exactly one `admit_batch` call. If this
+/// published once per operation, this receiver would see twelve events; it
+/// sees exactly one, naming exactly the two channels those eleven
+/// operations actually touched (not, for instance, six -- one per
+/// `SpaceChannel`-scope-or-narrower operation before de-duplication).
+#[test]
+fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
+    let owner = TestAccount::create("s18-owner-3");
+    let importer = TestAccount::create("s18-importer-3");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_a = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    let channel_b = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "random", 1_020)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_a, 1_030)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_b, 1_040)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_a, "hi a", 1_050)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_a, "hi a again", 1_060)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_b, "hi b", 1_070)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let grant_a = channel_grant_id(&owner.app, room_id, channel_a, owner_account);
+    let grant_b = channel_grant_id(&owner.app, room_id, channel_b, owner_account);
+    let writer_a = authoring::writer_scope(room_id, channel_a, owner_account, grant_a);
+    let writer_b = authoring::writer_scope(room_id, channel_b, owner_account, grant_b);
+
+    let mut ops = space_ops(&owner.app, room_id);
+    ops.extend(channel_ops(&owner.app, room_id, channel_a));
+    ops.extend(channel_ops(&owner.app, room_id, channel_b));
+    ops.extend(
+        authoring::fetch_scope_operations(owner.app.store(), writer_a)
+            .expect("read channel a writer lane operations"),
+    );
+    ops.extend(
+        authoring::fetch_scope_operations(owner.app.store(), writer_b)
+            .expect("read channel b writer lane operations"),
+    );
+    assert_eq!(ops.len(), 12);
+
+    let mut invalidations = importer.app.subscribe_state_invalidations();
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, ops, Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.admitted.len(), 12);
+
+    let invalidation = invalidations.try_recv().expect("admission invalidation");
+    assert_eq!(invalidation.account_id, importer.account_id());
+    let mut expected_channel_ids = vec![channel_a, channel_b];
+    expected_channel_ids.sort_unstable();
+    let mut expected_scopes = vec![StateInvalidationScope::Space { room_id }];
+    expected_scopes.extend(expected_channel_ids.into_iter().map(|channel_id| {
+        StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }
+    }));
+    assert_eq!(invalidation.scopes.as_ref(), expected_scopes.as_slice());
+
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
+/// ADR 0055 plan slice S18: an admission batch that admits nothing (every
+/// operation is already durably admitted) publishes no invalidation at all.
+/// The first `admit_batch` call genuinely admits the Space and channel; the
+/// subscription only starts afterwards, so the second, all-duplicate call
+/// is the only one this receiver could possibly report on.
+#[test]
+fn admission_that_admits_nothing_publishes_no_invalidation() {
+    let owner = TestAccount::create("s18-owner-4");
+    let importer = TestAccount::create("s18-importer-4");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let mut ops = space_ops(&owner.app, room_id);
+    ops.extend(channel_ops(&owner.app, room_id, channel_id));
+
+    let first = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, ops.clone(), Vec::new(), Vec::new())
+        .unwrap();
+    assert!(first.rejected.is_empty(), "{first:?}");
+    assert!(first.pending.is_empty(), "{first:?}");
+    assert!(!first.admitted.is_empty());
+
+    let mut invalidations = importer.app.subscribe_state_invalidations();
+    let second = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, ops, Vec::new(), Vec::new())
+        .unwrap();
+    assert!(second.rejected.is_empty(), "{second:?}");
+    assert!(second.pending.is_empty(), "{second:?}");
+    assert_eq!(second.admitted.len(), first.admitted.len());
+
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[test]

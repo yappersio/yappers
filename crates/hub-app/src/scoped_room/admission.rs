@@ -86,8 +86,8 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{
-        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomId, RoomOperationId,
-        RoomScopeId,
+        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
@@ -103,6 +103,7 @@ use hub_room::{
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, registry};
+use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 /// Typed reason one batch operation is still pending after
 /// [`ScopedRoomUseCases::admit_batch`]. Owner decision 17: evidence that is
@@ -591,6 +592,16 @@ impl ScopedRoomUseCases {
                     operations: batch.operations.as_slice().to_vec(),
                 },
             );
+            // ADR 0055 plan slice S18: this is the *only* path that can
+            // wake a reader for an operation admitted from a peer -- see
+            // this module's own top doc and `scoped_room::mod`'s
+            // `commit_one`, which does the same for a *local* write.
+            // `batch.operations` (read back the same way `publish_live`
+            // just did above) is exactly this call's own newly admitted
+            // operations, never a re-reported duplicate or a rejection, so
+            // a batch that turns out to be entirely duplicates or entirely
+            // rejected publishes nothing (see the callee's own doc).
+            self.publish_admission_invalidations(room_id, batch.operations.as_slice());
         }
 
         // Bundle each still-pending operation with its own companion
@@ -610,5 +621,95 @@ impl ScopedRoomUseCases {
             .set_pending(room_id, pending_entries);
 
         Ok(report)
+    }
+
+    /// ADR 0055 plan slice S18: publishes the bounded, de-duplicated
+    /// `StateInvalidationScope` set that [`Self::admit_batch`]'s own atomic
+    /// commit -- just landed, immediately above this call -- actually
+    /// changed. `newly_admitted` must be exactly that call's own genuinely
+    /// new admissions (never a re-reported duplicate, never a rejection);
+    /// an empty slice returns without publishing anything, so a batch that
+    /// turns out to be entirely duplicates or entirely rejected stays
+    /// silent.
+    ///
+    /// Every operation in one call shares a single `room_id` (step 1 above
+    /// rejects anything naming another one), so `Space { room_id }` is
+    /// included once, unconditionally. Each operation additionally names a
+    /// channel through its own `scope.channel_id` exactly when it was
+    /// written into a `CHANNEL_AUTHORITY` or `WRITER_LANE` scope
+    /// (`authoring::channel_scope`/`writer_scope` both set it;
+    /// `authoring::space_scope` never does), so reading it straight off the
+    /// operation is enough -- no need for
+    /// `authoring::relevant_scopes_for_operation`, whose wider,
+    /// proof-derived scopes would also name a genesis scope a candidate
+    /// only *depended on* for admission, not one this commit changed. This
+    /// deliberately never adds `StateInvalidationScope::SpaceList`:
+    /// admitting someone else's operation cannot add or remove a room from
+    /// *this* local account's own Space list (the room must already be
+    /// locally known for admission to reach this far), unlike this
+    /// account's own `create_space`/`accept_join` in `mod.rs`. It also
+    /// never adds `StateInvalidationScope::SpaceAuthority`: that scope
+    /// doubles as the *legacy* room path's own authority-revision counter
+    /// (see `StateInvalidationPublisher::publish`'s own
+    /// `room_authority_generations` bump), which this protocol has no
+    /// business advancing.
+    ///
+    /// Bounded and de-duplicated the same way the legacy room path already
+    /// bounds a many-channel recovery event
+    /// (`HubApp::publish_room_recovery_invalidations` in `lib.rs`): channel
+    /// ids collapse through a `BTreeSet` first, so a catch-up admitting a
+    /// hundred messages into one busy channel still names that channel
+    /// once, then the deduplicated set is chunked to
+    /// `MAX_STATE_INVALIDATION_SCOPES - 1` entries per publish (the one
+    /// remaining slot in every chunk is the room-wide scope above). A batch
+    /// that legitimately touches more channels than one event can hold
+    /// therefore still publishes only a handful of events -- never the
+    /// one-event-per-operation a naive per-operation publish would
+    /// produce, and never a `TooManyScopes` publisher error.
+    fn publish_admission_invalidations(
+        &self,
+        room_id: RoomId,
+        newly_admitted: &[SignedRoomScopedOperation],
+    ) {
+        if newly_admitted.is_empty() {
+            return;
+        }
+        // Best-effort, matching `commit_one`'s own S18 publish and every
+        // other `publish_state_invalidation` caller in this crate: the
+        // commit this call reports on has already landed, so a local
+        // identity this device cannot resolve here (unreachable in
+        // practice -- admission already needed one to resolve authorities
+        // against) must never turn a successful admission into a failed
+        // one.
+        let Ok(local_account_id) = self.local_account_id() else {
+            return;
+        };
+        let mut channel_ids: BTreeSet<RoomChannelId> = BTreeSet::new();
+        for operation in newly_admitted {
+            if let Some(channel_id) = operation.unsigned.id_body.scope.channel_id {
+                channel_ids.insert(channel_id);
+            }
+        }
+        if channel_ids.is_empty() {
+            let scopes = [StateInvalidationScope::Space { room_id }];
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, scopes);
+            return;
+        }
+        const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES - 1;
+        let channel_ids: Vec<RoomChannelId> = channel_ids.into_iter().collect();
+        for chunk in channel_ids.chunks(CHANNELS_PER_EVENT) {
+            let mut scopes = vec![StateInvalidationScope::Space { room_id }];
+            scopes.extend(chunk.iter().copied().map(|channel_id| {
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                }
+            }));
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, scopes);
+        }
     }
 }

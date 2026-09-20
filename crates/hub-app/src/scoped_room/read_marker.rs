@@ -29,6 +29,7 @@ use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition};
 
 use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, authoring};
+use crate::StateInvalidationScope;
 
 /// Typed errors for [`ScopedRoomUseCases::mark_channel_read`] and
 /// [`ScopedRoomUseCases::channel_read_marker`]. Mirrors
@@ -108,12 +109,42 @@ impl ScopedRoomUseCases {
         };
         let candidate =
             RoomScopedReadMarkerPosition::new(cursor.created_at_ms(), cursor.operation_id());
+        // ADR 0055 plan slice S18: capture the position this device held
+        // *before* advancing it. Unlike the legacy path's own
+        // `SpaceReadMarkerWriteOutcome`, this table's own
+        // `advance_room_scoped_read_marker` returns only the winning
+        // position, never an outcome enum (see that method's own doc), so
+        // the "did this call actually move the marker" test legacy's
+        // `rooms::read_state::mark_channel_read_with_entropy` gets for free
+        // is reconstructed here from a read taken just before the write.
+        let previous = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
         let selected = store.advance_room_scoped_read_marker(
             local_account_id,
             room_id,
             channel_id,
             candidate,
         )?;
+        if previous != Some(selected) {
+            // Same exact scope set legacy's own read-state use case
+            // publishes for this action: the channel list's unread badge
+            // (`SpaceList`), this Space's own detail and this channel all
+            // depend on where this device's read marker currently sits.
+            // Never published for a call that leaves the marker exactly
+            // where it was (an older or already-seen `candidate`, per this
+            // table's own idempotence) -- re-marking an already-read
+            // message must stay silent, not re-invalidate on every replay.
+            let _ = self.app.publish_state_invalidation(
+                local_account_id,
+                [
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::Space { room_id },
+                    StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    },
+                ],
+            );
+        }
         Ok(ScopedMessageCursor::new(
             selected.created_at_ms,
             selected.operation_id,

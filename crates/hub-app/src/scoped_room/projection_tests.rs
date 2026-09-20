@@ -17,8 +17,9 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_store::LocalIdentity;
+use tokio::sync::broadcast::error::TryRecvError;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
     ScopedRoomError, authoring,
@@ -929,6 +930,74 @@ fn mark_channel_read_stores_reads_back_and_never_regresses() {
             .operation_id(),
         third.operation_id
     );
+}
+
+/// ADR 0055 plan slice S18: `mark_channel_read` publishes the same scope
+/// set legacy's own `rooms::read_state::mark_channel_read` publishes for
+/// the same action (`SpaceList`, `Space`, `SpaceChannel`), and only when
+/// the call actually advances the marker -- mirroring
+/// `mark_channel_read_stores_reads_back_and_never_regresses`'s own
+/// advance/regress/idempotent sequence, with an invalidation subscription
+/// added to check each step's publish (or deliberate non-publish).
+#[test]
+fn mark_channel_read_publishes_invalidation_only_when_marker_advances() {
+    let owner = TestAccount::create("s18-owner-5");
+    let owner_account = owner.account_id();
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .unwrap();
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+
+    let advanced = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, second.operation_id)
+        .unwrap();
+    assert_eq!(advanced.operation_id(), second.operation_id);
+    let advance_invalidation = invalidations.try_recv().expect("read marker invalidation");
+    assert_eq!(advance_invalidation.account_id, owner_account);
+    assert_eq!(
+        advance_invalidation.scopes.as_ref(),
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+
+    // Marking an older message than the current marker leaves it unchanged,
+    // so it publishes nothing.
+    let unchanged = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, first.operation_id)
+        .unwrap();
+    assert_eq!(unchanged.operation_id(), second.operation_id);
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+
+    // Marking the exact same message again is idempotent and, likewise,
+    // publishes nothing.
+    let same = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, second.operation_id)
+        .unwrap();
+    assert_eq!(same.operation_id(), second.operation_id);
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[test]
