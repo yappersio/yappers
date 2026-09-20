@@ -22,7 +22,11 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedRoomError, authoring,
-    projection::{ScopedMessageContent, ScopedMessagePageRequest, ScopedProjectionError},
+    projection::{
+        MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessagePageRequest,
+        ScopedProjectionError,
+    },
+    read_marker::ScopedReadMarkerError,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -188,6 +192,111 @@ fn setup_shared_channel(
         .ensure_writer_lane(member.device(), room_id, channel_id, base_ms + 65)
         .unwrap();
 
+    (room_id, channel_id)
+}
+
+/// Creates a Space as `owner` and admits `member`'s accepted join, with no
+/// channel at all: the minimal setup the S7a member-list tests need,
+/// factored out of [`setup_shared_channel`]'s own first half (Space
+/// creation and invite/accept) since neither test needs a channel, epoch
+/// key or writer lane. Returns the room ID and `member`'s own
+/// `TARGET_INVITE_ACCEPTED` operation ID (its membership incarnation, see
+/// [`super::projection::ScopedSpaceMember::membership_operation_id`]).
+/// Consumes `base_ms .. base_ms + 30`.
+fn setup_space_membership(
+    owner: &TestAccount,
+    member: &TestAccount,
+    base_ms: u64,
+) -> (RoomId, RoomOperationId) {
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 10)
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .unwrap(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "space import rejected: {report:?}"
+    );
+
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 20)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 30)
+        .unwrap();
+
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+    (room_id, accept_op.unsigned.operation_id)
+}
+
+/// Creates a Space and one channel as `owner` alone, with its writer lane
+/// already open: the minimal setup every S7a read-marker/unread-count test
+/// below needs. No second account is involved -- `owner` already holds its
+/// own self-sealed epoch key grant from [`ScopedRoomUseCases::create_channel`],
+/// so it can send to itself with no cross-account epoch delivery required,
+/// unlike [`setup_shared_channel`]. Consumes `base_ms .. base_ms + 20`.
+fn setup_owned_channel(owner: &TestAccount, base_ms: u64) -> (RoomId, RoomChannelId) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 20)
+        .unwrap();
     (room_id, channel_id)
 }
 
@@ -669,4 +778,264 @@ fn list_spaces_and_channels_reflect_local_state() {
     );
     let other_channels = other.app.scoped_rooms().channels(room_id).unwrap();
     assert!(other_channels.is_empty());
+}
+
+#[test]
+fn space_members_lists_owner_and_member_with_flags() {
+    let owner = TestAccount::create("s7a-owner-1");
+    let member = TestAccount::create("s7a-member-1");
+    let (room_id, accept_operation_id) = setup_space_membership(&owner, &member, 1_000);
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+
+    let owner_view = owner.app.scoped_rooms().space_members(room_id).unwrap();
+    assert_eq!(owner_view.len(), 2);
+    let owner_seen_by_owner = owner_view
+        .iter()
+        .find(|entry| entry.account_id == owner_account)
+        .expect("owner listed");
+    assert!(owner_seen_by_owner.is_owner);
+    assert!(owner_seen_by_owner.is_local);
+    let member_seen_by_owner = owner_view
+        .iter()
+        .find(|entry| entry.account_id == member_account)
+        .expect("member listed");
+    assert!(!member_seen_by_owner.is_owner);
+    assert!(!member_seen_by_owner.is_local);
+    assert_eq!(
+        member_seen_by_owner.membership_operation_id,
+        accept_operation_id
+    );
+
+    // The same list from the member's own store flips exactly the
+    // `is_local` flags: `is_owner` never depends on who is asking.
+    let member_view = member.app.scoped_rooms().space_members(room_id).unwrap();
+    assert_eq!(member_view.len(), 2);
+    let owner_seen_by_member = member_view
+        .iter()
+        .find(|entry| entry.account_id == owner_account)
+        .expect("owner listed");
+    assert!(owner_seen_by_member.is_owner);
+    assert!(!owner_seen_by_member.is_local);
+    let member_seen_by_member = member_view
+        .iter()
+        .find(|entry| entry.account_id == member_account)
+        .expect("member listed");
+    assert!(!member_seen_by_member.is_owner);
+    assert!(member_seen_by_member.is_local);
+    assert_eq!(
+        member_seen_by_member.membership_operation_id,
+        accept_operation_id
+    );
+}
+
+#[test]
+fn non_member_cannot_list_space_members() {
+    let owner = TestAccount::create("s7a-owner-2");
+    let outsider = TestAccount::create("s7a-outsider-2");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+
+    let error = outsider
+        .app
+        .scoped_rooms()
+        .space_members(space.room_id)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ScopedProjectionError::Room(ScopedRoomError::NotSpaceMember { .. })
+    ));
+}
+
+#[test]
+fn mark_channel_read_stores_reads_back_and_never_regresses() {
+    let owner = TestAccount::create("s7a-owner-3");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .unwrap()
+            .is_none()
+    );
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .unwrap();
+    let third = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "three", 2_020)
+        .unwrap();
+
+    let advanced = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, second.operation_id)
+        .unwrap();
+    assert_eq!(advanced.operation_id(), second.operation_id);
+    let stored = owner
+        .app
+        .scoped_rooms()
+        .channel_read_marker(room_id, channel_id)
+        .unwrap()
+        .expect("marker stored");
+    assert_eq!(stored.operation_id(), second.operation_id);
+
+    // Marking an older message than the current marker leaves it exactly
+    // where it is rather than moving it backwards.
+    let unchanged = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, first.operation_id)
+        .unwrap();
+    assert_eq!(unchanged.operation_id(), second.operation_id);
+
+    // Marking the same message again is idempotent.
+    let same = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, second.operation_id)
+        .unwrap();
+    assert_eq!(same.operation_id(), second.operation_id);
+
+    // Marking a newer message advances it.
+    let advanced_again = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, third.operation_id)
+        .unwrap();
+    assert_eq!(advanced_again.operation_id(), third.operation_id);
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .unwrap()
+            .expect("marker stored")
+            .operation_id(),
+        third.operation_id
+    );
+}
+
+#[test]
+fn mark_channel_read_unknown_message_is_typed_error() {
+    let owner = TestAccount::create("s7a-owner-4");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 2_000)
+        .unwrap();
+
+    let unknown_operation_id = RoomOperationId::from_bytes([0xAB; 32]);
+    let error = owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, unknown_operation_id)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ScopedReadMarkerError::MessageNotFound { operation_id, .. }
+            if operation_id == unknown_operation_id
+    ));
+}
+
+#[test]
+fn channel_unread_count_reflects_read_marker() {
+    let owner = TestAccount::create("s7a-owner-5");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let unread_count = || -> u32 {
+        owner
+            .app
+            .scoped_rooms()
+            .channels(room_id)
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.channel_id == channel_id)
+            .expect("channel listed")
+            .unread_count
+    };
+
+    // A channel with no messages at all has nothing unread.
+    assert_eq!(unread_count(), 0);
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "one", 2_000)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "two", 2_010)
+        .unwrap();
+    let third = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "three", 2_020)
+        .unwrap();
+
+    // No marker yet: every admitted message counts as unread.
+    assert_eq!(unread_count(), 3);
+
+    owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, first.operation_id)
+        .unwrap();
+    assert_eq!(unread_count(), 2);
+
+    owner
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, third.operation_id)
+        .unwrap();
+    assert_eq!(unread_count(), 0);
+}
+
+#[test]
+fn channel_unread_count_saturates_at_cap() {
+    let owner = TestAccount::create("s7a-owner-6");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let over_cap = u64::from(MAX_SCOPED_CHANNEL_UNREAD_COUNT) + 5;
+    for index in 0..over_cap {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                2_000 + index,
+            )
+            .unwrap();
+    }
+
+    let unread_count = owner
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.channel_id == channel_id)
+        .expect("channel listed")
+        .unread_count;
+    assert_eq!(unread_count, MAX_SCOPED_CHANNEL_UNREAD_COUNT);
 }

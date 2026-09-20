@@ -1,0 +1,358 @@
+//! Local, per-device Space read markers for the scoped protocol (ADR 0055
+//! plan slice S7a): a durable "how far has this device read" position per
+//! (local account, room, channel), holding exactly the ordering key the
+//! scoped projection already sorts messages by -- `(created_at_ms,
+//! operation_id)`, G9 -- so a read marker and a message's own paging
+//! position are literally the same coordinate, never two independent
+//! notions of "where am I".
+//!
+//! This is not [`crate::space_read_marker`], the legacy room path's own
+//! read-marker table (see that module's own doc comment): this table is
+//! neither encrypted nor sealed to a device key. The owner decided (ADR
+//! 0055 plan doc, "S7 decisions") that a *scoped* read marker is local to
+//! this device and never travels anywhere -- syncing one to an account's
+//! other devices would need a whole new signed operation kind, and
+//! same-account device sync of rooms is already deferred past the MVP --
+//! so there is no cross-device confidentiality boundary for this table to
+//! enforce: the store itself is already this one device's own local
+//! database, and a row here is never transmitted or read by any other
+//! process.
+//!
+//! `hub-app`'s `scoped_room::read_marker` module is the use-case layer on
+//! top of this table: it resolves a caller's target message to a position
+//! before ever calling [`Store::advance_room_scoped_read_marker`] (the only
+//! way a row here is written), so a marker for a message the local store
+//! does not hold is a typed refusal at that layer, never a row this table
+//! is asked to accept blindly. This table itself only ever enforces the one
+//! invariant it *can* verify on its own -- the position only ever moves
+//! forward (see that method's own doc).
+
+use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+
+use crate::{Store, StoreError, schema};
+
+const KEY_BYTES: usize = AccountId::BYTE_LEN + RoomId::BYTE_LEN + RoomChannelId::BYTE_LEN;
+const VALUE_VERSION: u16 = 1;
+const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId::BYTE_LEN;
+
+/// Generous per-store cap on distinct (local account, room, channel) read
+/// markers, matching the defensive-quota convention every other table in
+/// this store follows. The scoped protocol has no per-store "how many
+/// Spaces/channels" limit yet to derive this precisely from (unlike the
+/// legacy path's `space_read_marker::MAX_SPACE_READ_MARKERS`, which
+/// multiplies the legacy room cap by the per-room channel cap); this is
+/// simply a round number far above any real device's actual Space and
+/// channel count at MVP scale, kept as a hard ceiling so a runaway caller
+/// cannot grow this table without bound.
+pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
+
+/// One device's exact read-marker position (G9): the `(created_at_ms,
+/// operation_id)` of the newest message admitted at or before the point a
+/// local account marked a channel read. Mirrors `hub-app`'s own scoped
+/// message paging cursor's ordering key exactly -- that type is this
+/// crate's caller's public paging cursor; this one is the durable row this
+/// table stores -- so `hub-app`'s `scoped_room::read_marker` module
+/// converts between the two at its own boundary, and this crate need not
+/// depend on `hub-app`'s type to do it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoomScopedReadMarkerPosition {
+    pub created_at_ms: u64,
+    pub operation_id: RoomOperationId,
+}
+
+impl RoomScopedReadMarkerPosition {
+    #[must_use]
+    pub const fn new(created_at_ms: u64, operation_id: RoomOperationId) -> Self {
+        Self {
+            created_at_ms,
+            operation_id,
+        }
+    }
+}
+
+impl Store {
+    /// `local_account_id`'s current read-marker position for `room_id`'s
+    /// `channel_id`, or `None` if this device has never marked anything
+    /// read there.
+    pub fn room_scoped_read_marker(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<RoomScopedReadMarkerPosition>, RoomScopedReadMarkerError> {
+        let key = encode_key(local_account_id, room_id, channel_id);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_READ_MARKERS)
+            .map_err(StoreError::from)?;
+        table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_value(value.value()))
+            .transpose()
+    }
+
+    /// Advances `local_account_id`'s read marker for `room_id`'s
+    /// `channel_id` to `max(current, candidate)` under G9 order, and
+    /// returns whichever position is current afterwards.
+    ///
+    /// Never regresses and never errors on an older or already-seen
+    /// `candidate`: both simply leave the stored position unchanged, which
+    /// is exactly what makes marking read idempotent from the caller's side
+    /// (`hub-app`'s `scoped_room::read_marker::ScopedRoomUseCases::mark_channel_read`
+    /// relies on this rather than re-deriving order itself). This table has
+    /// no notion of whether `candidate` actually names a message that
+    /// exists anywhere -- that check belongs entirely to the caller, which
+    /// is exactly why `mark_channel_read` resolves a message to a position
+    /// first and only ever calls this with a position it already confirmed
+    /// locally.
+    pub fn advance_room_scoped_read_marker(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        candidate: RoomScopedReadMarkerPosition,
+    ) -> Result<RoomScopedReadMarkerPosition, RoomScopedReadMarkerError> {
+        validate_position(candidate)?;
+        let key = encode_key(local_account_id, room_id, channel_id);
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        let selected = {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_READ_MARKERS)
+                .map_err(StoreError::from)?;
+            let current = table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_value(value.value()))
+                .transpose()?;
+            let selected = match current {
+                Some(current) if current >= candidate => current,
+                _ => candidate,
+            };
+            if current != Some(selected) {
+                ensure_capacity(table.len().map_err(StoreError::from)?, current.is_none())?;
+                table
+                    .insert(key.as_slice(), encode_value(selected).as_slice())
+                    .map_err(StoreError::from)?;
+            }
+            selected
+        };
+        write.commit().map_err(StoreError::from)?;
+        Ok(selected)
+    }
+}
+
+fn validate_position(
+    position: RoomScopedReadMarkerPosition,
+) -> Result<(), RoomScopedReadMarkerError> {
+    if position.operation_id.as_bytes() == &[0; RoomOperationId::BYTE_LEN] {
+        return Err(RoomScopedReadMarkerError::InvalidPosition);
+    }
+    Ok(())
+}
+
+fn ensure_capacity(count: u64, inserting: bool) -> Result<(), RoomScopedReadMarkerError> {
+    let maximum = u64::try_from(MAX_ROOM_SCOPED_READ_MARKERS)
+        .expect("room-scoped read-marker bound fits u64");
+    if count > maximum {
+        return Err(RoomScopedReadMarkerError::Corrupt);
+    }
+    if inserting && count == maximum {
+        return Err(RoomScopedReadMarkerError::QuotaExceeded);
+    }
+    Ok(())
+}
+
+fn encode_key(
+    account_id: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> [u8; KEY_BYTES] {
+    let mut key = [0_u8; KEY_BYTES];
+    key[..AccountId::BYTE_LEN].copy_from_slice(account_id.as_bytes());
+    key[AccountId::BYTE_LEN..AccountId::BYTE_LEN + RoomId::BYTE_LEN]
+        .copy_from_slice(room_id.as_bytes());
+    key[AccountId::BYTE_LEN + RoomId::BYTE_LEN..].copy_from_slice(channel_id.as_bytes());
+    key
+}
+
+fn encode_value(position: RoomScopedReadMarkerPosition) -> [u8; VALUE_BYTES] {
+    let mut value = [0_u8; VALUE_BYTES];
+    value[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
+    value[2..10].copy_from_slice(&position.created_at_ms.to_be_bytes());
+    value[10..].copy_from_slice(position.operation_id.as_bytes());
+    value
+}
+
+fn decode_value(encoded: &[u8]) -> Result<RoomScopedReadMarkerPosition, RoomScopedReadMarkerError> {
+    let encoded: &[u8; VALUE_BYTES] = encoded
+        .try_into()
+        .map_err(|_| RoomScopedReadMarkerError::Corrupt)?;
+    let version = u16::from_be_bytes(
+        encoded[..2]
+            .try_into()
+            .map_err(|_| RoomScopedReadMarkerError::Corrupt)?,
+    );
+    if version != VALUE_VERSION {
+        return Err(RoomScopedReadMarkerError::Corrupt);
+    }
+    let created_at_ms = u64::from_be_bytes(
+        encoded[2..10]
+            .try_into()
+            .map_err(|_| RoomScopedReadMarkerError::Corrupt)?,
+    );
+    let operation_id = RoomOperationId::from_bytes(
+        encoded[10..]
+            .try_into()
+            .map_err(|_| RoomScopedReadMarkerError::Corrupt)?,
+    );
+    let position = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
+    validate_position(position).map_err(|_| RoomScopedReadMarkerError::Corrupt)?;
+    Ok(position)
+}
+
+pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
+    if table.len()? > MAX_ROOM_SCOPED_READ_MARKERS as u64 {
+        return Err(StoreError::Corrupt(
+            "room-scoped read-marker table exceeds its bound",
+        ));
+    }
+    for row in table.iter()? {
+        let (key, value) = row?;
+        if key.value().len() != KEY_BYTES {
+            return Err(StoreError::Corrupt(
+                "room-scoped read-marker key is invalid",
+            ));
+        }
+        decode_value(value.value())
+            .map_err(|_| StoreError::Corrupt("room-scoped read-marker value is invalid"))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomScopedReadMarkerError {
+    #[error("room-scoped read-marker position is invalid")]
+    InvalidPosition,
+    #[error("room-scoped read-marker table is full")]
+    QuotaExceeded,
+    #[error("room-scoped read-marker table is corrupt")]
+    Corrupt,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn position(created_at_ms: u64, tag: u8) -> RoomScopedReadMarkerPosition {
+        RoomScopedReadMarkerPosition::new(created_at_ms, RoomOperationId::from_bytes([tag; 32]))
+    }
+
+    fn scope() -> (AccountId, RoomId, RoomChannelId) {
+        (
+            AccountId::from_bytes([1; 32]),
+            RoomId::from_bytes([2; 32]),
+            RoomChannelId::from_bytes([3; 32]),
+        )
+    }
+
+    #[test]
+    fn marker_advances_monotonically_and_survives_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account_id, room_id, channel_id)
+                .unwrap(),
+            None
+        );
+
+        let first = position(1_000, 1);
+        assert_eq!(
+            store
+                .advance_room_scoped_read_marker(account_id, room_id, channel_id, first)
+                .unwrap(),
+            first
+        );
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account_id, room_id, channel_id)
+                .unwrap(),
+            Some(first)
+        );
+
+        // An older candidate never moves the marker backwards.
+        let older = position(500, 9);
+        assert_eq!(
+            store
+                .advance_room_scoped_read_marker(account_id, room_id, channel_id, older)
+                .unwrap(),
+            first
+        );
+
+        let second = position(2_000, 2);
+        assert_eq!(
+            store
+                .advance_room_scoped_read_marker(account_id, room_id, channel_id, second)
+                .unwrap(),
+            second
+        );
+        drop(store);
+
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            reopened
+                .room_scoped_read_marker(account_id, room_id, channel_id)
+                .unwrap(),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn zero_operation_id_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        let zero = RoomScopedReadMarkerPosition::new(1, RoomOperationId::from_bytes([0; 32]));
+        assert!(matches!(
+            store.advance_room_scoped_read_marker(account_id, room_id, channel_id, zero),
+            Err(RoomScopedReadMarkerError::InvalidPosition)
+        ));
+    }
+
+    #[test]
+    fn distinct_channels_and_accounts_do_not_interfere() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let (account_id, room_id, channel_id) = scope();
+        let other_channel_id = RoomChannelId::from_bytes([4; 32]);
+        let other_account_id = AccountId::from_bytes([5; 32]);
+
+        let marked = position(1_000, 1);
+        store
+            .advance_room_scoped_read_marker(account_id, room_id, channel_id, marked)
+            .unwrap();
+
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account_id, room_id, other_channel_id)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .room_scoped_read_marker(other_account_id, room_id, channel_id)
+                .unwrap(),
+            None
+        );
+    }
+}

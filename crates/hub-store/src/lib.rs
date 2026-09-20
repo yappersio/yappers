@@ -50,6 +50,10 @@ pub use room_scoped_admission::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+mod room_scoped_read_marker;
+pub use room_scoped_read_marker::{
+    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
+};
 mod room_support_staging;
 pub use room_support_staging::{
     AcceptedRoomScopedCheckpoint, PredecessorEvidenceMismatch, RoomScopedCheckpointAcceptanceError,

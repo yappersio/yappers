@@ -79,7 +79,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 177] = [
+const EXPECTED_TABLES: [&str; 178] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -101,6 +101,7 @@ const EXPECTED_TABLES: [&str; 177] = [
     "room_scoped_admission_epoch_key_grants",
     "room_scoped_admission_epoch_keys",
     "room_scoped_admission_epoch_announcements",
+    "room_scoped_read_markers",
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -261,7 +262,7 @@ const EXPECTED_TABLES: [&str; 177] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 56);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 57);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -790,6 +791,43 @@ fn baseline_fifty_five_without_epoch_admission_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema55-test-vault");
+}
+
+#[test]
+fn baseline_fifty_six_without_read_markers_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema56-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 56)
+        .unwrap();
+    // Schema 56 predates the local, per-device scoped read-marker table
+    // (ADR 0055 plan slice S7a); a genuine schema-56 database has none of
+    // it.
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_scoped_read_markers"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema56-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

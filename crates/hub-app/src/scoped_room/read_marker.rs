@@ -1,0 +1,147 @@
+//! Local, per-device Space read markers (ADR 0055 plan slice S7a): the
+//! use-case layer S7b's desktop routing needs to mark a channel read and to
+//! read that marker back, on top of the durable table
+//! [`hub_store::Store::room_scoped_read_marker`]/
+//! [`hub_store::Store::advance_room_scoped_read_marker`] hold.
+//!
+//! **A scoped read marker is local to this device and stays that way.**
+//! The legacy room path signs a read marker as a room operation so it
+//! follows an account across its devices; the owner decided (the plan doc's
+//! own "S7 decisions") that the scoped path does not do this -- a synced
+//! marker would need a whole new signed operation kind, and same-account
+//! device sync of rooms is already deferred past the MVP. An unread badge
+//! that is correct on the device you are using is the actual bar here, not
+//! a badge that agrees across every device of an account. Nothing in this
+//! module's public surface signs, commits or admits anything, and nothing
+//! here should ever be mistaken for the account-wide marker the legacy path
+//! has: two devices of the same account marking the same channel read here
+//! simply do not affect each other.
+//!
+//! This module never trusts a caller-supplied position directly: both
+//! methods below resolve their own position from admitted local state
+//! ([`super::projection::ScopedRoomUseCases::channel_message_cursor`] for
+//! marking read) rather than accepting one, so a marker for a message the
+//! local store does not hold is the typed
+//! [`ScopedReadMarkerError::MessageNotFound`] refusal, never a row the
+//! durable table is asked to accept blindly.
+
+use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
+use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition};
+
+use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, authoring};
+
+/// Typed errors for [`ScopedRoomUseCases::mark_channel_read`] and
+/// [`ScopedRoomUseCases::channel_read_marker`]. Mirrors
+/// [`super::projection::ScopedProjectionError`]'s own shape: `Room` covers
+/// every store/authorization failure this module's two methods can hit
+/// (chiefly [`ScopedRoomError::NoChannelAccess`]), `Store` covers a fault
+/// from the durable marker table itself, and [`Self::MessageNotFound`] is
+/// this module's own one addition -- marking read past a message the local
+/// store does not hold at all is a typed refusal, never a silent write of
+/// some other position.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedReadMarkerError {
+    #[error(transparent)]
+    Room(#[from] ScopedRoomError),
+    #[error(transparent)]
+    Store(#[from] RoomScopedReadMarkerError),
+    #[error(
+        "room {room_id:?} channel {channel_id:?} has no locally admitted message {operation_id:?}"
+    )]
+    MessageNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
+}
+
+impl ScopedRoomUseCases {
+    /// Marks `channel_id` read up to (and including) the message created by
+    /// `operation_id` -- a [`super::ScopedMessageView::create_operation_id`]
+    /// the caller already has in hand from [`Self::messages`]. Returns the
+    /// marker's resulting position, which is `operation_id`'s own cursor
+    /// only if this call actually advanced the marker (see below).
+    ///
+    /// Requires the local account to currently hold channel access, exactly
+    /// [`Self::messages`]'s own gate. Fails with
+    /// [`ScopedReadMarkerError::MessageNotFound`] if no admitted `MESSAGE`
+    /// operation with this id exists in this channel locally -- a stale or
+    /// foreign id, or one this device has simply not caught up to yet --
+    /// resolved via [`Self::channel_message_cursor`], which never touches
+    /// content or key material, so marking read never depends on being able
+    /// to decrypt anything.
+    ///
+    /// Idempotent and monotonic: marking the same or an older message than
+    /// the current marker succeeds and simply leaves the marker where it is
+    /// ([`hub_store::Store::advance_room_scoped_read_marker`] takes the max
+    /// under G9 order), so a caller need not itself track whether a mark
+    /// would move the marker backwards before calling this.
+    pub fn mark_channel_read(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
+        let local_account_id = self.local_account_id()?;
+        let store = self.app.store();
+        let space_scope = authoring::space_scope(room_id);
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        if state
+            .channel_access_grant(channel_id, local_account_id)
+            .is_none()
+        {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+
+        let Some(cursor) = self.channel_message_cursor(room_id, channel_id, operation_id)? else {
+            return Err(ScopedReadMarkerError::MessageNotFound {
+                room_id,
+                channel_id,
+                operation_id,
+            });
+        };
+        let candidate =
+            RoomScopedReadMarkerPosition::new(cursor.created_at_ms(), cursor.operation_id());
+        let selected = store.advance_room_scoped_read_marker(
+            local_account_id,
+            room_id,
+            channel_id,
+            candidate,
+        )?;
+        Ok(ScopedMessageCursor::new(
+            selected.created_at_ms,
+            selected.operation_id,
+        ))
+    }
+
+    /// The local account's current read marker for `channel_id`, or `None`
+    /// if this device has never marked anything read there.
+    ///
+    /// Does not itself require channel access: a marker set while access
+    /// was held simply keeps reading back afterwards, the same way every
+    /// other durable row in this crate separates "does the data exist
+    /// locally" from "may this account act on it right now" -- and access
+    /// to a scoped channel is never revoked in this slice in the first
+    /// place (M05 territory), so the distinction is precautionary rather
+    /// than load-bearing today.
+    pub fn channel_read_marker(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<ScopedMessageCursor>, ScopedReadMarkerError> {
+        let local_account_id = self.local_account_id()?;
+        let position =
+            self.app
+                .store()
+                .room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+        Ok(position.map(|position| {
+            ScopedMessageCursor::new(position.created_at_ms, position.operation_id)
+        }))
+    }
+}

@@ -30,6 +30,14 @@ mod join_tests;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
+// ADR 0055 plan slice S7a: local, per-device read markers -- a thin
+// use-case layer over `hub_store`'s own room-scoped read-marker table, next
+// to `projection` (which it depends on for locating a message's cursor
+// position) rather than folded into it, matching how this module already
+// keeps authoring (`mod.rs`/`authoring`) and querying (`projection`)
+// separate. Tested from `projection_tests`, not its own module, the same
+// way `authoring` has no dedicated test module of its own either.
+mod read_marker;
 // ADR 0055 plan slice S14: the only test module under `scoped_room` that
 // runs real Iroh endpoints (`EndpointMode::LocalOnly`) instead of
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
@@ -61,10 +69,11 @@ pub use join::{
     establish_and_join_scoped_session,
 };
 pub use projection::{
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedProjectionError, ScopedSpaceSummary,
+    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageView, ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
 };
+pub use read_marker::ScopedReadMarkerError;
 pub use session::{
     EstablishedScopedSession, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
     SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
@@ -226,6 +235,16 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         account_id: AccountId,
     },
+    /// ADR 0055 plan slice S7a: the local account is not (or is no longer)
+    /// a member of this Space, per [`hub_room::ScopedSpaceState::is_member`].
+    /// Used by [`ScopedRoomUseCases::space_members`], the same typed-refusal
+    /// shape [`Self::NoChannelAccess`] already gives a channel-level query
+    /// with no standing to ask.
+    #[error("room {room_id:?} account {account_id:?} is not a member of the Space")]
+    NotSpaceMember {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
     #[error("scoped room lock registry is unavailable")]
     RoomLockUnavailable,
     #[error("device author sequence is exhausted for this scope")]
@@ -263,6 +282,14 @@ pub enum ScopedRoomError {
     Admission(#[from] hub_store::RoomScopedAdmissionError),
     #[error(transparent)]
     Durable(#[from] hub_store::RoomScopedDurableStoreError),
+    /// ADR 0055 plan slice S7a: a fault from the local, per-device
+    /// read-marker table itself ([`hub_store::Store::room_scoped_read_marker`]/
+    /// [`hub_store::Store::advance_room_scoped_read_marker`]). See
+    /// `read_marker::ScopedReadMarkerError`, this module's own use-case
+    /// layer on top of that table, for the typed refusal a caller actually
+    /// sees when marking a message the local store does not hold.
+    #[error(transparent)]
+    ReadMarker(#[from] hub_store::RoomScopedReadMarkerError),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]

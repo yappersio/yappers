@@ -44,6 +44,29 @@
 //! member of, or a channel the reducer does not confirm exists, is silently
 //! omitted rather than reported as a foreign or empty entry (see the
 //! per-method docs).
+//!
+//! # Space membership (ADR 0055 plan slice S7a)
+//!
+//! [`ScopedRoomUseCases::space_members`] is the desktop's other missing
+//! query (alongside local read markers, [`super::read_marker`]): a Space's
+//! current member list. It is a view over exactly the membership
+//! [`hub_room::ScopedSpaceState`] already folds
+//! ([`hub_room::ScopedSpaceState::membership`]/`is_member`), not new
+//! protocol, and it enumerates that membership the same way
+//! [`super::authoring::space_member_accounts`]'s own doc comment already
+//! explains the reducer forces every other caller to: by re-decoding the
+//! Space scope's admitted operations, since the reducer folds membership
+//! internally but exposes lookup only by exact account id, never
+//! enumeration.
+//!
+//! # Unread counts (ADR 0055 plan slice S7a)
+//!
+//! [`ScopedChannelSummary::unread_count`] lets a channel list paint an
+//! unread badge without a second per-channel query, computed against the
+//! local read marker ([`super::read_marker`]) and saturating at
+//! [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`] -- see that constant's own doc for
+//! why counting stops there rather than walking a long channel's entire
+//! history just to paint a badge.
 
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
@@ -67,6 +90,23 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
 /// `limit` is silently clamped down to this, never rejected.
 pub const MAX_SCOPED_MESSAGE_PAGE_MESSAGES: usize = 100;
 
+/// Cap on [`ScopedChannelSummary::unread_count`] (ADR 0055 plan slice S7a):
+/// once counting a channel's unread messages reaches this many, it stops
+/// rather than walking the rest of the channel's admitted history just to
+/// paint a badge. Set equal to [`MAX_SCOPED_MESSAGE_PAGE_MESSAGES`] -- the
+/// most messages [`ScopedRoomUseCases::messages`] itself ever hands a
+/// caller in one page -- on the theory that a channel-list badge never
+/// needs to distinguish "more unread than one page could show" from "a
+/// great deal more"; either way a UI cannot display them all at once, so it
+/// renders a ceiling glyph ("99+") once the count reaches this cap rather
+/// than the exact number. The underlying scan this cap bounds the *result*
+/// of still inherits [`super::authoring::SCOPED_ROOM_WORK_LIMIT`]/G6's own
+/// per-scope ceiling, exactly like [`ScopedRoomUseCases::messages`]'s own
+/// unpaged fetch already does; this slice's history sizes never approach
+/// that ceiling, so a caller-visible count cap is the bound that actually
+/// matters here.
+pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGES as u32;
+
 /// A locally known Space, summarised for a room list: room ID, display name,
 /// owner (when the genesis is admitted), and whether the local account is
 /// the owner or a member. `channel_count` counts only channels the reducer's
@@ -82,6 +122,26 @@ pub struct ScopedSpaceSummary {
     pub channel_count: usize,
 }
 
+/// One member of a locally known Space, for a member-list view (ADR 0055
+/// plan slice S7a). `membership_operation_id` is the exact operation that
+/// admitted this account -- the Space genesis (`SPACE_CREATED`) for the
+/// owner, or that account's own `TARGET_INVITE_ACCEPTED` for anyone else --
+/// read straight back out of [`hub_room::ScopedSpaceState::membership`],
+/// which already folds it for the S3 reducer's own use; included here
+/// because it is cheap (a map lookup on state this method already folds)
+/// and genuinely useful to a caller (for example, to resolve "when/how did
+/// this member join"), not because the reducer affords anything richer --
+/// no join timestamp, role or display metadata exists on this slice's data
+/// model yet (RBAC roles are M05, per the plan's decided-gaps table, G5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceMember {
+    pub account_id: AccountId,
+    pub is_owner: bool,
+    /// Whether `account_id` is the local account viewing this list.
+    pub is_local: bool,
+    pub membership_operation_id: RoomOperationId,
+}
+
 /// A locally known channel within one Space, summarised for a channel list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedChannelSummary {
@@ -90,16 +150,66 @@ pub struct ScopedChannelSummary {
     /// Whether the local account currently holds a `CHANNEL_ACCESS_GRANTED`
     /// for this channel.
     pub has_access: bool,
+    /// Unread message count for the local account in this channel (ADR
+    /// 0055 plan slice S7a), saturating at
+    /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`]: a value equal to the cap means
+    /// "at least this many", never an exact count, so a UI renders it as a
+    /// ceiling ("99+") rather than a bare number once it hits the cap.
+    /// Computed against the local read marker ([`super::read_marker`]) --
+    /// itself local to this device, never synced (see that module's own
+    /// doc for why) -- so this count, like the marker underneath it, is
+    /// correct for the device you are using and nothing promises it agrees
+    /// with any other device of the same account. `0` for a channel
+    /// `has_access` is `false` for: this slice never resolves unread state
+    /// for a channel the local account cannot itself read.
+    pub unread_count: u32,
 }
 
 /// Opaque resume position for [`ScopedRoomUseCases::messages`] paging: the
 /// `(created_at_ms, operation_id)` key (G9) of the oldest message already
-/// delivered. Round-trip only -- construct nothing directly; pass back
-/// exactly what a previous [`ScopedMessagePage::next_cursor`] returned.
+/// delivered. Round-trip only for an external caller -- construct nothing
+/// directly; pass back exactly what a previous
+/// [`ScopedMessagePage::next_cursor`] returned. This same coordinate is
+/// ADR 0055 plan slice S7a's local read-marker position (see
+/// [`super::read_marker`]): a marker is "the cursor of the last message
+/// marked read", so this one type serves both a message page's resume
+/// point and a channel's read marker rather than the crate inventing two
+/// notions of "where in the channel is this".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedMessageCursor {
     created_at_ms: u64,
     operation_id: RoomOperationId,
+}
+
+impl ScopedMessageCursor {
+    /// Builds a cursor from its raw `(created_at_ms, operation_id)`
+    /// position (G9). `pub(super)`, not `pub`: an external caller still
+    /// only ever round-trips a cursor this crate already handed it (see
+    /// this type's own doc above); internal crate code that builds one
+    /// fresh -- [`ScopedRoomUseCases::messages`] from an admitted
+    /// operation, [`super::read_marker`] from a durable
+    /// `hub_store::RoomScopedReadMarkerPosition` -- uses this constructor
+    /// instead of a field literal so both stay in exactly one place.
+    pub(super) const fn new(created_at_ms: u64, operation_id: RoomOperationId) -> Self {
+        Self {
+            created_at_ms,
+            operation_id,
+        }
+    }
+
+    /// This cursor's own `created_at_ms` half of its G9 position.
+    /// `pub(super)` for the same reason as [`Self::new`]: meaningful to
+    /// [`super::read_marker`]'s own durable storage, never to an external
+    /// caller, who only ever treats a cursor as opaque.
+    pub(super) const fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
+    }
+
+    /// This cursor's own `operation_id` half of its G9 position. See
+    /// [`Self::created_at_ms`].
+    pub(super) const fn operation_id(&self) -> RoomOperationId {
+        self.operation_id
+    }
 }
 
 /// One [`ScopedRoomUseCases::messages`] page request. `before: None` asks
@@ -256,15 +366,73 @@ impl ScopedRoomUseCases {
             let Some(channel) = state.channel(channel_id) else {
                 continue;
             };
+            let has_access = state
+                .channel_access_grant(channel_id, local_account_id)
+                .is_some();
+            // A channel the local account cannot read has nothing to count
+            // unread against -- `messages`/`channel_message_operations`
+            // would refuse it outright, and there is nothing for a UI to
+            // badge for a channel it does not even show.
+            let unread_count = if has_access {
+                self.channel_unread_count(room_id, channel_id, local_account_id)?
+            } else {
+                0
+            };
             summaries.push(ScopedChannelSummary {
                 channel_id,
                 name: channel.name.clone(),
-                has_access: state
-                    .channel_access_grant(channel_id, local_account_id)
-                    .is_some(),
+                has_access,
+                unread_count,
             });
         }
         Ok(summaries)
+    }
+
+    /// `room_id`'s current Space members (ADR 0055 plan slice S7a): the
+    /// owner plus every accepted invitee, each flagged for whether they are
+    /// the Space owner and whether they are the account viewing this list.
+    /// Requires the local account to currently be a Space member -- the
+    /// same typed refusal [`Self::messages`] already gives a channel-level
+    /// query with no standing to ask, here raised one level to the Space
+    /// itself ([`ScopedRoomError::NotSpaceMember`]) -- rather than a
+    /// silently empty list, matching this file's own convention for "you
+    /// have no standing here" (see `non_member_cannot_list_channel_messages`
+    /// in `projection_tests`).
+    pub fn space_members(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedSpaceMember>, ScopedProjectionError> {
+        let store = self.app.store();
+        let local_account_id = self.local_account_id()?;
+        let space_scope = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        let owner_account_id = state.owner_account_id();
+        let member_accounts = authoring::space_member_accounts(store, room_id)?;
+        let mut members = Vec::with_capacity(member_accounts.len());
+        for account_id in member_accounts {
+            // Every account `space_member_accounts` names was decoded from
+            // exactly the operations `state` itself folds `memberships`
+            // from (see that function's own doc comment), so this is
+            // always `Some` in practice; skipped rather than treated as an
+            // error if that invariant is ever violated by a future change.
+            let Some(membership_operation_id) = state.membership(account_id) else {
+                continue;
+            };
+            members.push(ScopedSpaceMember {
+                account_id,
+                is_owner: owner_account_id == Some(account_id),
+                is_local: account_id == local_account_id,
+                membership_operation_id,
+            });
+        }
+        Ok(members)
     }
 
     /// One newest-first page of `channel_id`'s admitted text messages, from
@@ -300,19 +468,7 @@ impl ScopedRoomUseCases {
             .into());
         }
 
-        let member_accounts = authoring::channel_member_accounts(store, room_id, channel_id)?;
-        let mut ascending: Vec<SignedRoomScopedOperation> = Vec::new();
-        for account_id in member_accounts {
-            let Some(grant_id) = state.channel_access_grant(channel_id, account_id) else {
-                continue;
-            };
-            let writer_scope = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
-            for operation in authoring::fetch_scope_operations(store, writer_scope)? {
-                if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE {
-                    ascending.push(operation);
-                }
-            }
-        }
+        let mut ascending = self.channel_message_operations(room_id, channel_id)?;
         ascending.sort_by_key(message_cursor_key);
 
         let limit = page.limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
@@ -347,13 +503,119 @@ impl ScopedRoomUseCases {
         })
     }
 
-    fn local_account_id(&self) -> Result<AccountId, ScopedRoomError> {
+    /// The local account id, resolved fresh from the store's own identity
+    /// every call. `pub(super)`: [`super::read_marker`] needs exactly this
+    /// same resolution for its own two methods, and every other authoring
+    /// method in [`super`]/[`super::authoring`] already resolves it the
+    /// same way rather than taking it as a caller-supplied parameter, so
+    /// `read_marker`'s methods follow that same convention instead of
+    /// re-deriving it themselves.
+    pub(super) fn local_account_id(&self) -> Result<AccountId, ScopedRoomError> {
         Ok(self
             .app
             .store()
             .local_identity()?
             .ok_or(ScopedRoomError::AccountNotInitialized)?
             .account_id())
+    }
+
+    /// Every admitted `MESSAGE` operation in `channel_id`, across every
+    /// current member's writer lane, in no particular order -- callers that
+    /// need G9 order sort or compare explicitly. The one "walk every
+    /// member's writer lane for `MESSAGE` operations" scan behind
+    /// [`Self::messages`] (which sorts and pages it), [`Self::channel_message_cursor`]
+    /// (which searches it for one exact id) and [`Self::channel_unread_count`]
+    /// (which compares each entry's position against the local read
+    /// marker), kept in this one place rather than copied three times.
+    /// Does not itself check channel access -- every caller here already
+    /// has, or deliberately skips, that check on its own terms (see each
+    /// caller's own doc).
+    fn channel_message_operations(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+        let store = self.app.store();
+        let space_scope = authoring::space_scope(room_id);
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        let member_accounts = authoring::channel_member_accounts(store, room_id, channel_id)?;
+        let mut operations = Vec::new();
+        for account_id in member_accounts {
+            let Some(grant_id) = state.channel_access_grant(channel_id, account_id) else {
+                continue;
+            };
+            let writer_scope = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+            for operation in authoring::fetch_scope_operations(store, writer_scope)? {
+                if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE {
+                    operations.push(operation);
+                }
+            }
+        }
+        Ok(operations)
+    }
+
+    /// `channel_id`'s exact `(created_at_ms, operation_id)` position (G9)
+    /// for the admitted `MESSAGE` operation whose id is `operation_id`, or
+    /// `None` if no such operation is locally admitted in this channel at
+    /// all -- the local store genuinely does not have it, as opposed to
+    /// having it but not yet being able to decrypt it. This walk only ever
+    /// reads each candidate operation's own header (never its content or
+    /// any key material -- see the module's own "Pending content, not
+    /// errors" section), so it can never itself report
+    /// `KeyPending`/`ContentPending`; marking a message read never needs to
+    /// resolve its text.
+    ///
+    /// `pub(super)` for [`super::read_marker::ScopedRoomUseCases::mark_channel_read`],
+    /// which needs exactly this "does the local store hold this message,
+    /// and if so where does it sort" answer and nothing about its content.
+    pub(super) fn channel_message_cursor(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<ScopedMessageCursor>, ScopedRoomError> {
+        let operations = self.channel_message_operations(room_id, channel_id)?;
+        Ok(operations.into_iter().find_map(|operation| {
+            (operation.unsigned.operation_id == operation_id).then(|| {
+                ScopedMessageCursor::new(operation.unsigned.id_body.created_at_ms, operation_id)
+            })
+        }))
+    }
+
+    /// Counts `channel_id`'s admitted messages strictly newer (G9) than
+    /// `local_account_id`'s current read marker
+    /// ([`hub_store::Store::room_scoped_read_marker`]), saturating at
+    /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`] -- see that constant's own doc
+    /// for why 100 is the right place to stop. No read marker at all counts
+    /// every admitted message as unread: a channel this device has never
+    /// opened has everything in it still unread.
+    fn channel_unread_count(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_account_id: AccountId,
+    ) -> Result<u32, ScopedRoomError> {
+        let marker =
+            self.app
+                .store()
+                .room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+        let operations = self.channel_message_operations(room_id, channel_id)?;
+        let mut count: u32 = 0;
+        for operation in &operations {
+            let position = message_cursor_key(operation);
+            let is_unread = match marker {
+                Some(marker) => position > (marker.created_at_ms, marker.operation_id),
+                None => true,
+            };
+            if is_unread {
+                count = count.saturating_add(1);
+                if count >= MAX_SCOPED_CHANNEL_UNREAD_COUNT {
+                    return Ok(MAX_SCOPED_CHANNEL_UNREAD_COUNT);
+                }
+            }
+        }
+        Ok(count)
     }
 
     fn open_scoped_message_view(
