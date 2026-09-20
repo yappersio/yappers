@@ -10,7 +10,8 @@ use hub_core::{
     wire::ContactState,
 };
 use hub_net::{
-    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr,
+    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
+    ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture, ScopedListener,
     endpoint_addr_from_device_route, endpoint_addr_from_hints,
 };
 use hub_store::{
@@ -18,6 +19,7 @@ use hub_store::{
     IncomingRoomTerminalGovernanceNotice, LocalIdentity, OutgoingRoomTerminalGovernanceObligation,
     RoomDeviceRouteAvailability, RoomDeviceRouteSelection,
 };
+use tokio::sync::mpsc;
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
@@ -33,6 +35,7 @@ use crate::room_durability_repair_runtime::{
 use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
+use crate::scoped_room::ScopedRoomSessionRuntime;
 use crate::sync::{
     RoomSyncAddressLookup, RoomSyncNetworkAuth, RoomSyncNetworkError,
     RoomTerminalGovernanceAcceptanceNetworkClientError, RoomTerminalGovernanceNetworkClientError,
@@ -152,6 +155,7 @@ pub enum AccountNetworkChildRuntime {
     MailboxPoll,
     AccountRecoveryDiscovery,
     JoinedSpaceLifecycle,
+    ScopedRoomSessions,
     RoomDurabilityRepair,
     RoomLiveDelivery,
     RoomLivePrewarm,
@@ -179,6 +183,7 @@ impl AccountNetworkChildRuntime {
             Self::MailboxPoll => "mailbox_poll",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::JoinedSpaceLifecycle => "joined_space_lifecycle",
+            Self::ScopedRoomSessions => "scoped_room_sessions",
             Self::RoomDurabilityRepair => "room_durability_repair",
             Self::RoomLiveDelivery => "room_live_delivery",
             Self::RoomLivePrewarm => "room_live_prewarm",
@@ -221,6 +226,7 @@ pub struct AccountNetworkRuntime {
     room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
+    scoped_room_sessions: ScopedRoomSessionRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     inbox_processing: InboxProcessingRuntime,
@@ -514,6 +520,7 @@ impl AccountNetworkRuntime {
                     room_live_prewarm: backgrounds.room_live_prewarm,
                     room_durability_repair: backgrounds.room_durability_repair,
                     joined_space_lifecycle: backgrounds.joined_space_lifecycle,
+                    scoped_room_sessions: backgrounds.scoped_room_sessions,
                     room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
                     inbox_processing,
                     recovery_discovery: backgrounds.recovery_discovery,
@@ -741,6 +748,23 @@ impl AccountNetworkRuntime {
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
         backgrounds.joined_space_lifecycle = Some(joined_space_lifecycle);
+        // ADR 0055 plan slice S11c: the scoped room session scheduler.
+        // `AccountProtocolServer::start_inner` already registered the
+        // scoped ALPN on the shared production router and is the only
+        // caller of `start_backgrounds` for a freshly started `server`, so
+        // its inbound-link receiver is always present here exactly once.
+        let scoped_room_inbound = server.take_scoped_room_inbound_sessions().expect(
+            "a freshly started server's scoped room inbound receiver is taken exactly once, \
+             here",
+        );
+        let scoped_room_sessions = ScopedRoomSessionRuntime::spawn(
+            Arc::clone(&app),
+            identity,
+            Arc::clone(&device),
+            Arc::new(IrohScopedDialer::new(endpoint.clone())) as Arc<dyn ScopedDialer>,
+            Arc::new(ChannelScopedListener::new(scoped_room_inbound)) as Arc<dyn ScopedListener>,
+        );
+        backgrounds.scoped_room_sessions = Some(scoped_room_sessions);
         let room_terminal_governance_retry = match RoomTerminalGovernanceRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
@@ -1116,6 +1140,7 @@ impl AccountNetworkRuntime {
             room_live_prewarm,
             room_durability_repair,
             joined_space_lifecycle,
+            scoped_room_sessions,
             relationship_publication,
             room_terminal_governance_retry,
             inbox_processing,
@@ -1142,6 +1167,11 @@ impl AccountNetworkRuntime {
             &mut first_failed,
             AccountNetworkChildRuntime::JoinedSpaceLifecycle,
             joined_space_lifecycle_error.is_some(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ScopedRoomSessions,
+            scoped_room_sessions.shutdown().await.is_err(),
         );
         observe_child_shutdown(
             &mut first_failed,
@@ -1510,6 +1540,7 @@ struct AccountNetworkBackgrounds {
     room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
+    scoped_room_sessions: ScopedRoomSessionRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
@@ -1525,6 +1556,7 @@ struct StartingBackgrounds {
     room_live_prewarm: Option<RoomLivePrewarmRuntime>,
     room_durability_repair: Option<RoomDurabilityRepairRuntime>,
     joined_space_lifecycle: Option<JoinedSpaceLifecycleRuntime>,
+    scoped_room_sessions: Option<ScopedRoomSessionRuntime>,
     room_terminal_governance_retry: Option<RoomTerminalGovernanceRetryRuntime>,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
@@ -1542,6 +1574,7 @@ impl StartingBackgrounds {
             room_live_prewarm: None,
             room_durability_repair: None,
             joined_space_lifecycle: None,
+            scoped_room_sessions: None,
             room_terminal_governance_retry: None,
             recovery_discovery: None,
         }
@@ -1598,6 +1631,9 @@ impl StartingBackgrounds {
             joined_space_lifecycle: self
                 .joined_space_lifecycle
                 .expect("staged joined Space lifecycle is present"),
+            scoped_room_sessions: self
+                .scoped_room_sessions
+                .expect("staged scoped room sessions is present"),
             room_terminal_governance_retry: self
                 .room_terminal_governance_retry
                 .expect("staged room terminal governance retry is present"),
@@ -1626,6 +1662,13 @@ impl StartingBackgrounds {
                 &mut first_failed,
                 AccountNetworkChildRuntime::JoinedSpaceLifecycle,
                 joined_space_lifecycle.shutdown().await.is_err(),
+            );
+        }
+        if let Some(scoped_room_sessions) = self.scoped_room_sessions {
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ScopedRoomSessions,
+                scoped_room_sessions.shutdown().await.is_err(),
             );
         }
         if let Some(room_durability_repair) = self.room_durability_repair {
@@ -1708,6 +1751,7 @@ impl AccountNetworkBackgrounds {
             room_live_prewarm,
             room_durability_repair,
             joined_space_lifecycle,
+            scoped_room_sessions,
             room_terminal_governance_retry,
             recovery_discovery,
             ..
@@ -1729,6 +1773,11 @@ impl AccountNetworkBackgrounds {
             &mut first_failed,
             AccountNetworkChildRuntime::JoinedSpaceLifecycle,
             joined_space_lifecycle.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ScopedRoomSessions,
+            scoped_room_sessions.shutdown().await.is_err(),
         );
         observe_child_shutdown(
             &mut first_failed,
@@ -1776,6 +1825,33 @@ impl AccountNetworkBackgrounds {
             room_terminal_governance_retry.shutdown().await.is_err(),
         );
         first_failed
+    }
+}
+
+/// Adapts `AccountProtocolServer::take_scoped_room_inbound_sessions`'s own
+/// channel (fed by the production router's one shared accept loop, via
+/// `hub_net::IrohScopedAcceptHandler::channel`) into the
+/// `hub_net::ScopedListener` seam `ScopedRoomSessionRuntime` is built
+/// against, so production needs no second, competing `Router`/accept loop
+/// for the scoped room protocol.
+struct ChannelScopedListener {
+    receiver: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>,
+}
+
+impl ChannelScopedListener {
+    fn new(receiver: mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) -> Self {
+        Self {
+            receiver: tokio::sync::Mutex::new(receiver),
+        }
+    }
+}
+
+impl ScopedListener for ChannelScopedListener {
+    fn accept(&self) -> ScopedLinkFuture<'_, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        Box::pin(async move {
+            let mut receiver = self.receiver.lock().await;
+            receiver.recv().await.ok_or(ScopedLinkError::ListenerClosed)
+        })
     }
 }
 

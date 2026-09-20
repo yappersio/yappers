@@ -2925,6 +2925,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tracing",
  "zeroize",
 ]
 

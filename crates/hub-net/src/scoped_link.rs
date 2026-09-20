@@ -3,10 +3,16 @@
 //! [`ScopedLink`] and its dialer/listener counterparts let session code be
 //! written once and run either over an in-memory network with a paused
 //! tokio clock in non-critical tests ([`MemoryNetwork`]), or over real Iroh
-//! in production ([`IrohScopedDialer`] / [`IrohScopedListener`]). Neither
-//! implementation registers a production ALPN through [`crate::HubProtocol`]
-//! or [`crate::HubRouterBuilder`]: the scoped protocol has no `HubProtocol`
-//! variant yet, and wiring it into the production router is a later slice.
+//! in production ([`IrohScopedDialer`] / [`IrohScopedListener`]).
+//! [`IrohScopedDialer`] dials through no `HubProtocol`/`HubRouterBuilder`
+//! seam at all (see that type's own doc); on the accept side,
+//! [`IrohScopedListener`] still spawns its own dedicated `Router` for
+//! standalone use (tests, or a process with no other Hub protocol to
+//! share an endpoint with), while [`IrohScopedAcceptHandler::channel`] is
+//! the lower-level constructor a caller that owns the shared production
+//! router registers directly through
+//! [`crate::HubRouterBuilder::accept_raw`], so the scoped protocol never
+//! competes with another `Router` for the same endpoint's accept loop.
 //!
 //! Both implementations hand out the same authenticated remote identity
 //! type used throughout this crate, [`AuthenticatedTransportPeer`], and the
@@ -173,10 +179,14 @@ impl ScopedDialer for IrohScopedDialer {
 /// Accepts [`ScopedLink`]s over a real Iroh endpoint on one ALPN.
 ///
 /// Internally this spawns its own single-protocol [`Router`], separate from
-/// the production router built by [`crate::HubRouterBuilder`]. Wiring the
-/// scoped protocol into that shared production router is a later slice.
+/// the production router built by [`crate::HubRouterBuilder`]. A caller that
+/// instead owns the shared production router (`hub-app`'s
+/// `AccountProtocolServer`, via [`crate::HubRouterBuilder::accept_raw`])
+/// builds [`IrohScopedAcceptHandler::channel`] directly instead of going
+/// through this type, registering the same handler on that shared router so
+/// only one task ever drives the endpoint's accept loop.
 pub struct IrohScopedListener {
-    receiver: TokioMutex<mpsc::UnboundedReceiver<Arc<IrohScopedLink>>>,
+    receiver: TokioMutex<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>,
     _router: Router,
 }
 
@@ -185,10 +195,8 @@ impl IrohScopedListener {
     /// [`Router::builder`] does.
     #[must_use]
     pub fn bind(endpoint: IrohEndpoint, alpn: &[u8]) -> Self {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let router = Router::builder(endpoint)
-            .accept(alpn, IrohScopedAcceptHandler { sender })
-            .spawn();
+        let (handler, receiver) = IrohScopedAcceptHandler::channel();
+        let router = Router::builder(endpoint).accept(alpn, handler).spawn();
         Self {
             receiver: TokioMutex::new(receiver),
             _router: router,
@@ -200,23 +208,39 @@ impl ScopedListener for IrohScopedListener {
     fn accept(&self) -> ScopedLinkFuture<'_, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
         Box::pin(async move {
             let mut receiver = self.receiver.lock().await;
-            receiver
-                .recv()
-                .await
-                .map(|link| link as Arc<dyn ScopedLink>)
-                .ok_or(ScopedLinkError::ListenerClosed)
+            receiver.recv().await.ok_or(ScopedLinkError::ListenerClosed)
         })
     }
 }
 
+/// An Iroh [`ProtocolHandler`] that hands every accepted connection to its
+/// paired channel as a [`ScopedLink`]. [`Self::channel`] is the seam a
+/// caller with its own `Router`/endpoint accept loop (production's shared
+/// [`crate::HubRouterBuilder`]) registers directly, so the scoped protocol
+/// never needs a second, competing accept loop on the same endpoint;
+/// [`IrohScopedListener::bind`] uses the exact same constructor for its own,
+/// dedicated `Router`.
 #[derive(Debug)]
-struct IrohScopedAcceptHandler {
-    sender: mpsc::UnboundedSender<Arc<IrohScopedLink>>,
+pub struct IrohScopedAcceptHandler {
+    sender: mpsc::UnboundedSender<Arc<dyn ScopedLink>>,
+}
+
+impl IrohScopedAcceptHandler {
+    /// Builds a fresh handler together with the channel receiver its
+    /// accepted links are delivered on. A receiver with no reader (dropped,
+    /// or simply never polled) makes every future `accept` call fail its
+    /// `send` and let the connection close naturally -- see
+    /// [`ProtocolHandler::accept`]'s own implementation below.
+    #[must_use]
+    pub fn channel() -> (Self, mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (Self { sender }, receiver)
+    }
 }
 
 impl ProtocolHandler for IrohScopedAcceptHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let link = Arc::new(IrohScopedLink {
+        let link: Arc<dyn ScopedLink> = Arc::new(IrohScopedLink {
             connection: connection.clone(),
         });
         if self.sender.send(link).is_err() {

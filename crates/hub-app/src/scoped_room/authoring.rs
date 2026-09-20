@@ -296,6 +296,39 @@ pub(super) fn channel_member_accounts(
     Ok(members)
 }
 
+/// Every account currently a member of `room_id`'s Space: the owner (named
+/// by the admitted `SPACE_CREATED` genesis) plus every account whose
+/// `TARGET_INVITE_ACCEPTED` is admitted into the space-governance scope.
+/// Mirrors [`channel_member_accounts`]'s own membership-by-decoding
+/// technique and the same reasoning for why: `ScopedSpaceState` folds this
+/// membership internally (`memberships`) but exposes lookup only by exact
+/// account id (`is_member`/`membership`), never enumeration, so a caller
+/// that needs the full member set -- `scoped_room::session_runtime`'s own
+/// dial-out reconciliation, listing who to keep a session alive with --
+/// recomputes it directly from the scope's own admitted operations instead.
+/// This slice's reducer never revokes Space membership once accepted, so
+/// "appears here" and "is a current member" coincide, exactly as
+/// `channel_member_accounts`'s own doc comment already records for channel
+/// membership.
+pub(super) fn space_member_accounts(
+    store: &Store,
+    room_id: RoomId,
+) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+    let mut members = BTreeSet::new();
+    for operation in fetch_scope_operations(store, space_scope(room_id))? {
+        match decode_room_scoped_control_action(&operation) {
+            Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) => {
+                members.insert(action.genesis.creator_account_id);
+            }
+            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                members.insert(action.target_account_id);
+            }
+            _ => {}
+        }
+    }
+    Ok(members)
+}
+
 /// This call's next strictly-increasing grant sequence for one exact
 /// (grantor device, target device) pair (G10, reused by K2b for channel
 /// epoch key grants): the durable high-water

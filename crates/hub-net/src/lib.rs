@@ -145,9 +145,9 @@ pub use resources::{
 pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 pub use scoped_link::{
-    IrohScopedDialer, IrohScopedListener, MemoryNetwork, MemoryScopedDialer, MemoryScopedListener,
-    ScopedDialer, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedLinkFuture, ScopedListener,
-    ScopedRecvStream, ScopedSendStream,
+    IrohScopedAcceptHandler, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
+    MemoryScopedDialer, MemoryScopedListener, ScopedDialer, ScopedLink, ScopedLinkClosed,
+    ScopedLinkError, ScopedLinkFuture, ScopedListener, ScopedRecvStream, ScopedSendStream,
 };
 pub use space_blob_permit::{
     SPACE_BLOB_PERMIT_GLOBAL_LIMIT, SPACE_BLOB_PERMIT_TTL_MS, SpaceBlobPermitAuthority,

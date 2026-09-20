@@ -7,17 +7,21 @@ use std::{
 #[cfg(test)]
 use std::collections::BTreeMap;
 
-use hub_core::ids::{AccountId, IrohEndpointId, ManifestId};
+use hub_core::{
+    ALPN_ROOM_SCOPED_SESSION,
+    ids::{AccountId, IrohEndpointId, ManifestId},
+};
 use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
-    HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, ManifestRefreshHandler,
-    PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler, RoomJoinHandler,
-    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
-    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler,
+    HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
+    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
+    RoomJoinHandler, RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
+    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler, ScopedLink,
     SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
+use tokio::sync::mpsc;
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
@@ -47,6 +51,15 @@ pub struct AccountProtocolServer {
     authority_manifest_id: ManifestId,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
+    // ADR 0055 plan slice S11c: the production router's own accept side for
+    // the scoped room session ALPN, registered below via `accept_raw` next
+    // to every other protocol. Every accepted link is forwarded here rather
+    // than driven inline, so a separate, later-started runtime
+    // (`crate::scoped_room::ScopedRoomSessionRuntime`, from
+    // `crate::account_network_runtime`) can take the receiver and drive
+    // `scoped_session_accept`/the join exchange itself; taken at most once,
+    // the same "take" shape `incoming_audio` right above already uses.
+    scoped_room_inbound: Mutex<Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>>,
     room_live_sessions: crate::room_live_session_runtime::RoomLiveSessionRuntime,
     room_live_client: hub_net::RoomLiveClient,
     router: HubRouter,
@@ -232,6 +245,11 @@ impl AccountProtocolServer {
                 identity.account_id(),
                 Arc::clone(&device),
             ));
+        // ADR 0055 plan slice S11c: built here (not inside the router
+        // builder closure below) so `scoped_room_receiver` survives to be
+        // stored on `Self`, exactly why `incoming_audio` above is also
+        // split from its own handler at this same point.
+        let (scoped_room_handler, scoped_room_receiver) = IrohScopedAcceptHandler::channel();
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -306,7 +324,14 @@ impl AccountProtocolServer {
                 .accept_handler(
                     HubProtocol::LiveAudio,
                     LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
-                )
+                )?
+                // ADR 0055 plan slice S11c: the scoped room session
+                // transport has no `HubProtocol` variant -- it carries its
+                // own connection/session-level admission already (S11a's
+                // handshake, S11b1's inbound recovery budget) and needs the
+                // bare Iroh connection `accept_raw` hands its handler,
+                // never a resource-bounded `HubConnection`.
+                .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)
         })();
         let mut builder = match builder {
             Ok(builder) => builder,
@@ -429,6 +454,7 @@ impl AccountProtocolServer {
                 authority_manifest_id,
                 device,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
+                scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
                 room_live_sessions,
                 room_live_client,
                 router,
@@ -488,6 +514,22 @@ impl AccountProtocolServer {
             .lock()
             .map(|mut incoming| incoming.take())
             .map_err(|_| AccountProtocolServerError::IncomingAudioState)
+    }
+
+    /// Hands out the receiver every inbound scoped room session link
+    /// (accepted on the production router next to every other protocol) is
+    /// forwarded to, for `crate::account_network_runtime` to hand to a
+    /// freshly spawned `ScopedRoomSessionRuntime`. `None` once already
+    /// taken; a caller that never takes it simply means every future
+    /// inbound scoped link is dropped (its own handler's documented
+    /// behaviour for a receiver nobody is reading), not a build failure.
+    pub(crate) fn take_scoped_room_inbound_sessions(
+        &self,
+    ) -> Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>> {
+        self.scoped_room_inbound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
@@ -636,14 +678,23 @@ fn run_protocol_bind_hook(
 
 #[cfg(test)]
 mod sibling_protocol_tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
 
-    use hub_net::{EndpointConfig, EndpointMode, HubProtocol};
+    use hub_net::{EndpointConfig, EndpointMode, HubProtocol, IrohScopedDialer, ScopedDialer};
     use iroh::SecretKey;
     use tokio::time::timeout;
 
     use super::AccountProtocolServer;
-    use crate::{HubApp, InitialVaultProtector};
+    use crate::{
+        HubApp, InitialVaultProtector,
+        scoped_room::{
+            scoped_session_accept, scoped_session_initiate,
+            test_support::space_scope_operations_for_tests,
+        },
+    };
 
     #[cfg(windows)]
     #[tokio::test]
@@ -683,6 +734,130 @@ mod sibling_protocol_tests {
         assert!(!server.transport_is_active());
         server.shutdown().await.unwrap();
         client.close().await;
+    }
+
+    /// ADR 0055 plan slice S11c: proves the scoped room session ALPN is
+    /// registered on the *shared* production router (via `accept_raw`, next
+    /// to every other protocol above) and that an inbound link handed off
+    /// through `take_scoped_room_inbound_sessions` can complete a real S11a
+    /// handshake -- the one piece of S11c that cannot be exercised over
+    /// `hub_net::MemoryNetwork` (see `scoped_room::session_runtime_tests`
+    /// for everything else, entirely in memory). The client side is a bare
+    /// `LocalDeviceNode` (no second `AccountProtocolServer`), driving
+    /// `scoped_session_initiate` directly, exactly
+    /// `scoped_room::session_tests`'s own in-memory tests do over
+    /// `MemoryNetwork`; only the transport underneath is real here.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn scoped_alpn_accepts_a_local_only_session() {
+        let server_dir = tempfile::tempdir().unwrap();
+        let server_app = Arc::new(HubApp::open(Some(server_dir.path())).unwrap());
+        server_app
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let server = AccountProtocolServer::start(Arc::clone(&server_app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let server_device = server.shared_signing_device();
+
+        let client_dir = tempfile::tempdir().unwrap();
+        let client_app = Arc::new(HubApp::open(Some(client_dir.path())).unwrap());
+        client_app
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let client_unlocked = client_app
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let client_node = client_unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let client_device = client_node.shared_signing_device();
+
+        let now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let space = server_app
+            .scoped_rooms()
+            .create_space(&server_device, "S11c LocalOnly", now_ms)
+            .expect("create space");
+        let room_id = space.room_id;
+        // Bootstrap cross-account trust directly, exactly
+        // `scoped_room::session_tests`'s own handshake tests do: the
+        // handshake under test is what this slice actually proves, not the
+        // S8-S11 authority exchange this registration substitutes for.
+        client_app.scoped_rooms().register_account_authority(
+            server_app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .expect("server local authority"),
+        );
+        server_app.scoped_rooms().register_account_authority(
+            client_app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .expect("client local authority"),
+        );
+        // Give the client (the dialing/initiating side) *real* membership --
+        // invite, import, accept, and the server importing that acceptance
+        // back -- exactly `scoped_room::session_runtime_tests::join_space`'s
+        // own sequence, so the server's own `classify_visibility` (owner
+        // decision 19) admits the dial as `Member`, not `Unauthorized`: a
+        // registered authority alone (above) is only enough to verify a
+        // handshake proof, never membership itself.
+        let client_account_id = client_node.identity().account_id();
+        let ticket = server_app
+            .scoped_rooms()
+            .invite(&server_device, room_id, client_account_id, now_ms)
+            .expect("invite client");
+        let space_ops = space_scope_operations_for_tests(server_app.store(), room_id)
+            .expect("read server's space scope operations");
+        client_app
+            .scoped_rooms()
+            .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+            .expect("client imports space ops");
+        let request = client_app
+            .scoped_rooms()
+            .request_join(&client_device, &ticket, now_ms)
+            .expect("build join request");
+        let accept_op = client_app
+            .scoped_rooms()
+            .accept_join(&client_device, &ticket, request, now_ms)
+            .expect("client accepts invite");
+        let report = server_app
+            .scoped_rooms()
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+            .expect("server imports client's acceptance");
+        assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+        let mut inbound = server
+            .take_scoped_room_inbound_sessions()
+            .expect("scoped room inbound receiver is present exactly once");
+
+        let dialer = IrohScopedDialer::new(client_node.endpoint().clone());
+        let dialed_link = timeout(
+            Duration::from_secs(10),
+            dialer.dial(server.endpoint_addr(), hub_core::ALPN_ROOM_SCOPED_SESSION),
+        )
+        .await
+        .expect("dial timeout")
+        .expect("dial the scoped room session ALPN");
+        let accepted_link = timeout(Duration::from_secs(10), inbound.recv())
+            .await
+            .expect("accept timeout")
+            .expect("production router forwards the accepted scoped link");
+
+        let (initiated, accepted) = tokio::join!(
+            scoped_session_initiate(&client_app, dialed_link, room_id, &client_device, now_ms),
+            scoped_session_accept(&server_app, accepted_link, &server_device, now_ms),
+        );
+        initiated.expect("client completes the handshake as initiator");
+        accepted.expect("server completes the handshake as responder");
+
+        server.shutdown().await.unwrap();
+        client_node.endpoint().close().await;
     }
 }
 

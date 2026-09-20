@@ -32,11 +32,20 @@ mod projection_tests;
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
 mod session;
+mod session_runtime;
+#[cfg(test)]
+mod session_runtime_tests;
 #[cfg(test)]
 mod session_tests;
 mod sync;
 #[cfg(test)]
 mod sync_tests;
+// `pub(crate)`: `account_protocol_server::sibling_protocol_tests` (outside
+// this module) reaches this test-only helper across the same boundary
+// `sync::room_network::test_support` already crosses for its own callers;
+// see that module's own doc comment. Not part of this crate's public API.
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +63,12 @@ pub use session::{
     SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
+// `pub(crate)`: `crate::account_network_runtime` (outside this module)
+// names this per-account runtime directly in its own struct definition and
+// starts/stops it the same way it already does for every other background
+// runtime; it is not part of this crate's own public API, matching
+// `JoinedSpaceLifecycleRuntime`'s own visibility.
+pub(crate) use session_runtime::ScopedRoomSessionRuntime;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
@@ -1538,6 +1553,44 @@ impl ScopedRoomUseCases {
             .as_slice()
             .iter()
             .map(|entry| entry.device_id)
+            .collect())
+    }
+
+    /// `peer_account_id`'s own current devices' stable Iroh endpoint
+    /// identities for `room_id`, from [`Self::resolve_authority`]. `pub(super)`
+    /// so [`session_runtime::ScopedRoomSessionRuntime`] can resolve a peer
+    /// member to dial without depending on the legacy room lifecycle
+    /// directory (`sync::room_lifecycle_directory`/`sync::room_provider`),
+    /// which models the older, unscoped room's own authority/provider routes
+    /// and does not apply here -- see that module's own doc comment for why
+    /// a scoped room resolves endpoints this way instead: once this device
+    /// holds any accepted authority for the peer's account (durably, from a
+    /// completed S11a handshake for *any* room, or from a contact/friend
+    /// relationship that already populated the same peer-governance/manifest
+    /// stores; or, for a test, the process-local registry), every one of its
+    /// current devices' own claimed `iroh_endpoint_id` is already sitting in
+    /// its manifest, with no separate route/hint lookup required. Empty
+    /// (never an error) when this device does not yet have the peer's
+    /// authority at all -- exactly [`Self::peer_active_device_ids`]'s own
+    /// treatment of the same "not yet known" case; the caller records that
+    /// and retries later rather than treating it as a failure.
+    pub(super) fn peer_active_endpoint_ids(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+    ) -> Result<Vec<IrohEndpointId>, ScopedRoomError> {
+        let authority = match self.resolve_authority(room_id, peer_account_id) {
+            Ok(authority) => authority,
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(Vec::new()),
+            Err(other) => return Err(other),
+        };
+        Ok(authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .map(|entry| entry.iroh_endpoint_id)
             .collect())
     }
 
