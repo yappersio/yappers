@@ -740,23 +740,28 @@ fn unknown_reference_rounds_are_bounded() {
         .expect("second message operation exists");
 
     // Round 1: the dangling `second` message itself (its `OPENED` and
-    // `first` predecessors are never supplied).
-    let mut chase_rounds: u32 = 0;
+    // `first` predecessors are never supplied). This importer never
+    // admits anything across any round below -- a peer that makes no
+    // progress at all -- so `rounds_without_progress` climbs in lockstep
+    // with `total_rounds` and the no-progress bound (the smaller of the
+    // two) is what actually ends the session.
+    let mut chase_budget = sync::ChaseBudget::default();
     let missing = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
         vec![second_op],
         Vec::new(),
         Vec::new(),
-        &mut chase_rounds,
+        &mut chase_budget,
     )
     .expect("round 1 stays pending, not an error");
     assert!(!missing.is_empty());
-    assert_eq!(chase_rounds, 1);
+    assert_eq!(chase_budget.rounds_without_progress(), 1);
+    assert_eq!(chase_budget.total_rounds(), 1);
 
     // Every further round re-chases the exact same still-pending operation
     // out of the room's own bounded pending buffer, supplying nothing new,
-    // until the bound is exceeded.
+    // until the no-progress bound is exceeded.
     for expected_round in 2..=sync::SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS {
         let missing = sync::process_inbound_ops_push(
             &importer.app,
@@ -764,13 +769,14 @@ fn unknown_reference_rounds_are_bounded() {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &mut chase_rounds,
+            &mut chase_budget,
         )
         .unwrap_or_else(|error| {
             panic!("round {expected_round} must still be pending, got {error:?}")
         });
         assert!(!missing.is_empty());
-        assert_eq!(chase_rounds, expected_round);
+        assert_eq!(chase_budget.rounds_without_progress(), expected_round);
+        assert_eq!(chase_budget.total_rounds(), expected_round);
     }
 
     let result = sync::process_inbound_ops_push(
@@ -779,7 +785,7 @@ fn unknown_reference_rounds_are_bounded() {
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        &mut chase_rounds,
+        &mut chase_budget,
     );
     assert!(matches!(
         result,
@@ -834,7 +840,7 @@ fn duplicate_push_is_idempotent() {
     let mut ops = channel_ops;
     ops.extend(writer_ops);
 
-    let mut chase_rounds: u32 = 0;
+    let mut chase_rounds = sync::ChaseBudget::default();
     let first = sync::process_inbound_ops_push(
         &member.app,
         room_id,
@@ -856,7 +862,8 @@ fn duplicate_push_is_idempotent() {
     .expect("duplicate push is idempotent, not an error");
     assert!(second.is_empty());
     assert_eq!(
-        chase_rounds, 0,
+        chase_rounds.total_rounds(),
+        0,
         "a fully resolved push never chases anything"
     );
 

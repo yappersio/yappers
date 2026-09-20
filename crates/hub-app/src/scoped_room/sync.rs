@@ -1,9 +1,15 @@
 //! ADR 0055 plan slice S11b1: the scoped session sync loop between two
 //! members, over one [`hub_net::ScopedLink`] whose S11a handshake
 //! ([`super::scoped_session_initiate`]/[`super::scoped_session_accept`])
-//! already completed. No ALPN registration and no invitee join exchange
-//! live here (S11c and S11b2 respectively): [`spawn_scoped_sync`] only
-//! drives an already-established session's post-handshake traffic.
+//! already completed. No ALPN registration lives here (S11c); the S11b2
+//! invitee join exchange lives in [`super::join`], which reuses this
+//! module's own [`establish_sync_stream`]/[`spawn_from_established_stream`]
+//! (`pub(super)`) to run its join-exchange frames over the exact same
+//! stream before ever calling [`run_scoped_sync_loop`], so a session that
+//! just admitted a new member continues into this loop without
+//! reconnecting. [`spawn_scoped_sync`] itself only drives an
+//! already-established (or, for a first-time joiner, freshly joined)
+//! session's post-handshake traffic.
 //!
 //! ## The protocol loop
 //!
@@ -54,15 +60,25 @@
 //!
 //! ## Unknown-reference rounds (bounded, G14-adjacent hardening)
 //!
-//! Every "chase" `WantOps` sent in step 4 above increments a per-session
-//! counter that never resets; once it exceeds
-//! [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`] the session ends with
-//! [`ScopedSyncError::UnknownReferenceRoundsExceeded`] (closed `PROTOCOL`)
-//! instead of chasing forever. The initial, ordinary `WantOps` a `Heads`
-//! frame provokes (step 2) does not count against this bound: only a
-//! *missing reference discovered while admitting an `OpsPush`* does, since
-//! that is the pattern a peer stuck (or adversarial) about its own causal
-//! history would repeat without limit.
+//! Every "chase" `WantOps` sent in step 4 above (a missing reference
+//! discovered while admitting an `OpsPush` -- the initial, ordinary
+//! `WantOps` a `Heads` frame provokes in step 2 does not count) advances
+//! two counters: consecutive rounds with no progress, reset to zero the
+//! moment a round admits at least one operation and bounded by
+//! [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`]; and a total that never
+//! resets, bounded by the much larger
+//! [`SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS`]. Either bound exceeded ends the
+//! session with [`ScopedSyncError::UnknownReferenceRoundsExceeded`] (closed
+//! `PROTOCOL`). The split matters: a cold peer's very first sync
+//! legitimately walks a whole causal chain (Space genesis, invite,
+//! acceptance, channel creation, every channel-access grant, a writer
+//! lane's own `OPENED`, and only then its messages) a handful of same-scope
+//! ancestors at a time (see [`serve_want_ops`]'s own ancestor expansion),
+//! which is many rounds but always *progressing*; the no-progress bound
+//! catches a peer that is genuinely stuck, and the total bound is the
+//! backstop against a peer that oscillates between admitting something
+//! trivial and still missing something else, which would otherwise keep
+//! resetting the no-progress counter forever.
 //!
 //! ## Inbound admission control (G14, owner decision 12)
 //!
@@ -110,7 +126,19 @@
 //! owning operation, never on a separate fetch; `JoinRequest`/
 //! `JoinAccepted` -- the invitee join exchange is S11b2; `AuthorityPage` --
 //! only exchanged during the S11a handshake) are a decided, typed
-//! `Protocol` violation if received here, closed `PROTOCOL`.
+//! `Protocol` violation if received here, closed `PROTOCOL`. This is never
+//! reachable for `JoinRequest`/`JoinAccepted` in ordinary operation: S11b2
+//! (`super::join`) fully reads (a first-time joiner's own two frames plus
+//! the issuer's echoed acceptance) or writes (the issuer's admitted-echo
+//! acknowledgement) every one of its own frames -- on both the issuer and
+//! the invitee side -- and only calls [`spawn_from_established_stream`]
+//! *after* that exchange has completely finished, so this loop's own frame
+//! reader ([`spawn_frame_reader`]) never starts against the shared stream
+//! until every S11b2 frame is already drained or delivered. A
+//! `JoinRequest`/`JoinAccepted` reaching this match arm is therefore always
+//! a genuine violation (for example, a peer whose local visibility
+//! disagrees with this side's about whether a join was still needed),
+//! never a leftover from this session's own join phase.
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -120,7 +148,7 @@ use hub_core::{
     channel_object_grant::{CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS, ChannelObjectKeyGrant},
     channel_publication::decode_scoped_channel_publication,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
         ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
@@ -153,12 +181,23 @@ use super::{EstablishedScopedSession, ScopedRoomError, admission, authoring, reg
 /// A [`tokio::time::interval`] rather than a plain `sleep` loop so a
 /// paused-clock test can advance exactly one period at a time.
 pub const SCOPED_SYNC_ANTI_ENTROPY_INTERVAL: Duration = Duration::from_secs(30);
-/// Hard ceiling on the number of "chase" `WantOps` rounds one sync session
-/// will send in response to a missing reference discovered while admitting
-/// an `OpsPush` (see the module doc's "Unknown-reference rounds"). Exceeding
-/// it ends the session with [`ScopedSyncError::UnknownReferenceRoundsExceeded`]
-/// rather than chasing a stuck or adversarial peer forever.
+/// Hard ceiling on *consecutive* "chase" `WantOps` rounds that admit
+/// nothing new (see the module doc's "Unknown-reference rounds"). Reset to
+/// zero the moment any round admits at least one operation: a cold peer
+/// legitimately needs many rounds (genesis, invite, acceptance, channel
+/// creation, access grants, the writer lane's own `OPENED`, and only then
+/// a message), as long as each one makes progress. Exceeding it ends the
+/// session with [`ScopedSyncError::UnknownReferenceRoundsExceeded`] rather
+/// than chasing a genuinely stuck peer forever.
 pub const SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS: u32 = 8;
+/// Hard ceiling on the *total* number of chase rounds one session will
+/// ever run, win or lose, and never reset. Generous relative to
+/// [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`] so it never bounds a
+/// genuinely converging cold peer, but it stops a peer that oscillates
+/// between "admits something trivial" and "still missing something else"
+/// -- which would otherwise keep resetting the no-progress counter above
+/// forever -- from spinning indefinitely.
+pub const SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS: u32 = 256;
 /// `retry_after_ms` this module issues on a `BUSY` close (gap G14 / owner
 /// decision 12), bounded well inside the carrier's own
 /// `250..=5_000` range.
@@ -237,6 +276,7 @@ pub enum ScopedSyncError {
 /// shutdown"). Dropping this without calling [`Self::stop`] leaves the
 /// session running detached; callers that need a clean shutdown call
 /// `stop`.
+#[derive(Debug)]
 pub struct ScopedSyncHandle {
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
@@ -287,26 +327,101 @@ async fn establish_and_drive(
 ) -> Result<(), ScopedSyncError> {
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
-
-    let (mut send, recv, _inbound_permit) =
-        if session.local_role == RoomScopedSessionRole::RESPONDER {
-            let (send, recv, permit) = accept_inbound_sync_stream(&app, &link, room_id).await?;
-            (send, recv, Some(permit))
-        } else {
-            let (send, recv) = timeout_link(link.open_bi()).await?;
-            (send, recv, None)
-        };
-
-    let result = run_scoped_sync_loop(
+    let (send, recv, permit) = establish_sync_stream(&app, &link, &session).await?;
+    drive_established_stream(
         &app,
         room_id,
         peer_account_id,
-        &mut send,
+        send,
         recv,
         &link,
         &cancel,
+        permit,
     )
-    .await;
+    .await
+}
+
+/// Establishes this module's own second bidirectional stream over an
+/// already-completed S11a handshake (see the module doc's "The protocol
+/// loop"), clearing the inbound admission gate (G14) for a responder.
+/// `pub(super)` so [`super::join`] (S11b2) can run its own join-exchange
+/// frames over this exact stream before either side ever calls
+/// [`run_scoped_sync_loop`]: the join exchange and the ordinary sync loop
+/// share one stream, never a fresh one, so a joined invitee's session
+/// really does continue "without reconnecting".
+pub(super) async fn establish_sync_stream(
+    app: &Arc<HubApp>,
+    link: &Arc<dyn ScopedLink>,
+    session: &EstablishedScopedSession,
+) -> Result<
+    (
+        ScopedSendStream,
+        ScopedRecvStream,
+        Option<crate::sync::RoomRecoveryPermit>,
+    ),
+    ScopedSyncError,
+> {
+    if session.local_role == RoomScopedSessionRole::RESPONDER {
+        let (send, recv, permit) = accept_inbound_sync_stream(app, link, session.room_id).await?;
+        Ok((send, recv, Some(permit)))
+    } else {
+        let (send, recv) = timeout_link(link.open_bi()).await?;
+        Ok((send, recv, None))
+    }
+}
+
+/// Spawns the ordinary sync loop over a stream (and, for a responder, an
+/// inbound budget permit) [`establish_sync_stream`] already established --
+/// used directly by [`spawn_scoped_sync`] above and, after a successful
+/// S11b2 join exchange over that same stream, by
+/// [`super::join::establish_and_join_scoped_session`]. `pub(super)` for the
+/// same reason as `establish_sync_stream`.
+pub(super) fn spawn_from_established_stream(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: ScopedSendStream,
+    recv: ScopedRecvStream,
+    permit: Option<crate::sync::RoomRecoveryPermit>,
+) -> ScopedSyncHandle {
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task = tokio::spawn(async move {
+        drive_established_stream(
+            &app,
+            room_id,
+            peer_account_id,
+            send,
+            recv,
+            &link,
+            &task_cancel,
+            permit,
+        )
+        .await
+    });
+    ScopedSyncHandle { cancel, task }
+}
+
+/// Runs the ordinary sync loop to completion over an already-established
+/// stream and writes a best-effort close frame for any error the loop
+/// itself does not already report as a clean `DONE`. Holds `_permit` alive
+/// for exactly this call's duration, releasing it (if any) on return --
+/// matching the lifetime the inbound budget permit was held for before this
+/// helper existed (the whole session, established stream through loop
+/// exit).
+async fn drive_established_stream(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    mut send: ScopedSendStream,
+    recv: ScopedRecvStream,
+    link: &Arc<dyn ScopedLink>,
+    cancel: &CancellationToken,
+    _permit: Option<crate::sync::RoomRecoveryPermit>,
+) -> Result<(), ScopedSyncError> {
+    let result =
+        run_scoped_sync_loop(app, room_id, peer_account_id, &mut send, recv, link, cancel).await;
     if let Err(ref error) = result {
         if let Some((code, retry_after_ms)) = close_code_for(error) {
             let _ = write_close(
@@ -471,7 +586,7 @@ async fn run_scoped_sync_loop(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let (mut frame_rx, _reader) = spawn_frame_reader(recv);
-    let mut chase_rounds: u32 = 0;
+    let mut chase_budget = ChaseBudget::default();
     loop {
         // Every branch below is already bounded on its own (a timer, or
         // real non-timer work raced against one); this outer timeout is a
@@ -526,7 +641,7 @@ async fn run_scoped_sync_loop(
                     peer_account_id,
                     send,
                     frame,
-                    &mut chase_rounds,
+                    &mut chase_budget,
                 )
                 .await?;
                 match outcome {
@@ -544,7 +659,7 @@ async fn handle_inbound_frame(
     peer_account_id: AccountId,
     send: &mut ScopedSendStream,
     frame: RoomScopedFrame,
-    chase_rounds: &mut u32,
+    chase_budget: &mut ChaseBudget,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
@@ -574,7 +689,7 @@ async fn handle_inbound_frame(
                 ops.into_inner(),
                 objects.into_inner(),
                 key_grants.into_inner(),
-                chase_rounds,
+                chase_budget,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -744,6 +859,21 @@ async fn send_want_ops(
     write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await
 }
 
+/// Resolves every requested id, then (unlike a plain exact-id lookup)
+/// walks each resolved operation's still-unserved same-scope ancestors --
+/// `previous_operation_id` and `causal_parents`, transitively -- so a cold
+/// peer's chase converges in a handful of rounds instead of one dangling
+/// reference at a time (see the module doc's "Unknown-reference rounds").
+/// The walk is bounded by [`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`], this
+/// frame kind's own per-batch operation cap, so one `WantOps` can never
+/// provoke unbounded work or traffic; anything past that bound simply
+/// surfaces as a further missing reference on the requester's next
+/// `OpsPush` admission attempt, chased the same way. Ancestors are only
+/// ever looked up in the same scope as the operation naming them (the S3
+/// reducer's own model: `causal_parents`/`previous_operation_id` are
+/// same-scope only), so this never has to re-check scope visibility --
+/// staying inside a scope this device already resolved the seed operation
+/// from is exactly as safe as that seed lookup already was.
 async fn serve_want_ops(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -758,23 +888,56 @@ async fn serve_want_ops(
         scope_ids.push(derive_room_scope_id(&scope)?);
     }
 
-    let mut resolved = Vec::new();
+    let mut seen: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut resolved: Vec<(RoomScopeId, SignedRoomScopedOperation)> = Vec::new();
     for operation_id in operation_ids {
+        if resolved.len() >= ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS {
+            break;
+        }
         for scope_id in &scope_ids {
             if let Some(operation) = store
                 .room_scoped_durable_operation(*scope_id, *operation_id)
                 .map_err(ScopedRoomError::from)?
             {
-                resolved.push(operation);
+                if seen.insert(*operation_id) {
+                    resolved.push((*scope_id, operation));
+                }
                 break;
             }
         }
     }
+
+    let mut cursor = 0;
+    while cursor < resolved.len() && resolved.len() < ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS {
+        let (scope_id, operation) = resolved[cursor].clone();
+        cursor += 1;
+        let body = &operation.unsigned.id_body;
+        let mut ancestor_ids = body.causal_parents.as_slice().to_vec();
+        if let Some(previous) = body.previous_operation_id {
+            ancestor_ids.push(previous);
+        }
+        for ancestor_id in ancestor_ids {
+            if resolved.len() >= ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS {
+                break;
+            }
+            if !seen.insert(ancestor_id) {
+                continue;
+            }
+            if let Some(ancestor) = store
+                .room_scoped_durable_operation(scope_id, ancestor_id)
+                .map_err(ScopedRoomError::from)?
+            {
+                resolved.push((scope_id, ancestor));
+            }
+        }
+    }
+
     if resolved.is_empty() {
         return Ok(());
     }
     let peer_devices = peer_device_ids(app, room_id, peer_account_id)?;
-    send_ops_push_batches(store, send, resolved, &peer_devices).await
+    let ops: Vec<SignedRoomScopedOperation> = resolved.into_iter().map(|(_, op)| op).collect();
+    send_ops_push_batches(store, send, ops, &peer_devices).await
 }
 
 async fn handle_ops_push(
@@ -784,27 +947,77 @@ async fn handle_ops_push(
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
     key_grants: Vec<ChannelObjectKeyGrant>,
-    chase_rounds: &mut u32,
+    chase_budget: &mut ChaseBudget,
 ) -> Result<(), ScopedSyncError> {
-    let missing = process_inbound_ops_push(app, room_id, ops, objects, key_grants, chase_rounds)?;
+    let missing = process_inbound_ops_push(app, room_id, ops, objects, key_grants, chase_budget)?;
     if !missing.is_empty() {
         send_want_ops(send, &missing).await?;
     }
     Ok(())
 }
 
+/// Tracks the two bounds described in the module doc's "Unknown-reference
+/// rounds": consecutive chase rounds that admitted nothing
+/// (`rounds_without_progress`, reset on any progress) and the total number
+/// of chase rounds this session has ever run (`total_rounds`, never
+/// reset). One instance lives for a whole session, threaded through every
+/// `handle_ops_push` call by [`run_scoped_sync_loop`].
+#[derive(Default)]
+pub(super) struct ChaseBudget {
+    rounds_without_progress: u32,
+    total_rounds: u32,
+}
+
+impl ChaseBudget {
+    /// Records one chase round's outcome and enforces both bounds.
+    /// `admitted_anything` is true iff [`admission::ScopedAdmissionReport::admitted`]
+    /// was non-empty for that round -- the caller's own evidence of
+    /// progress, never re-derived here.
+    fn record_round(&mut self, admitted_anything: bool) -> Result<(), ScopedSyncError> {
+        self.total_rounds = self.total_rounds.saturating_add(1);
+        self.rounds_without_progress = if admitted_anything {
+            0
+        } else {
+            self.rounds_without_progress.saturating_add(1)
+        };
+        if self.rounds_without_progress > SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS
+            || self.total_rounds > SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS
+        {
+            return Err(ScopedSyncError::UnknownReferenceRoundsExceeded);
+        }
+        Ok(())
+    }
+
+    /// Current consecutive-no-progress count. Test-only, so `sync_tests`
+    /// can assert on it directly, matching the round-by-round rigor the
+    /// original single-counter bound's own test already had.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn rounds_without_progress(&self) -> u32 {
+        self.rounds_without_progress
+    }
+
+    /// Current total chase-round count, never reset. Test-only for the
+    /// same reason as `rounds_without_progress`.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn total_rounds(&self) -> u32 {
+        self.total_rounds
+    }
+}
+
 /// Admits one inbound `OpsPush` batch and reports exactly which operation
-/// ids should be chased with another `WantOps`, enforcing
-/// [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`] on `chase_rounds` (see the
-/// module doc). `pub(super)` so `sync_tests` can drive the round bound
-/// directly without a full network round trip per round.
+/// ids should be chased with another `WantOps`, enforcing both
+/// [`ChaseBudget`] bounds (see the module doc). `pub(super)` so
+/// `sync_tests` can drive the round bounds directly without a full
+/// network round trip per round.
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
     key_grants: Vec<ChannelObjectKeyGrant>,
-    chase_rounds: &mut u32,
+    chase_budget: &mut ChaseBudget,
 ) -> Result<Vec<RoomOperationId>, ScopedSyncError> {
     let store_objects: Vec<RoomScopedAdmissionObject> = objects
         .into_iter()
@@ -833,10 +1046,7 @@ pub(super) fn process_inbound_ops_push(
         return Ok(Vec::new());
     }
 
-    *chase_rounds += 1;
-    if *chase_rounds > SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS {
-        return Err(ScopedSyncError::UnknownReferenceRoundsExceeded);
-    }
+    chase_budget.record_round(!report.admitted.is_empty())?;
     Ok(missing_ids
         .into_iter()
         .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)

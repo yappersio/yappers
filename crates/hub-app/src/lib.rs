@@ -559,15 +559,16 @@ pub use route_publication_runtime::{
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
 pub use scoped_room::{
-    EstablishedScopedSession, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
-    SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
-    SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
-    SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
-    ScopedChannelSummary, ScopedImportRejection, ScopedImportReport, ScopedInviteEndpointHint,
-    ScopedInviteTicket, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceCreated, ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle,
+    EstablishedScopedSession, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, SCOPED_JOIN_FRAME_READ_TIMEOUT,
+    SCOPED_JOIN_FRAME_WRITE_TIMEOUT, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
+    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedChannelSummary, ScopedImportRejection,
+    ScopedImportReport, ScopedInviteEndpointHint, ScopedInviteTicket, ScopedJoinError,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageSent, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
+    ScopedRoomUseCases, ScopedSessionError, ScopedSessionVisibility, ScopedSpaceCreated,
+    ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle, establish_and_join_scoped_session,
     scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};

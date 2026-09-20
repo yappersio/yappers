@@ -22,6 +22,9 @@
 
 mod admission;
 mod authoring;
+mod join;
+#[cfg(test)]
+mod join_tests;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
@@ -37,6 +40,10 @@ mod sync_tests;
 #[cfg(test)]
 mod tests;
 
+pub use join::{
+    SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
+    establish_and_join_scoped_session,
+};
 pub use projection::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
@@ -64,7 +71,9 @@ use hub_core::{
         derive_channel_object_commitment_digest, derive_room_scoped_message_id,
     },
     channel_object_grant::{ChannelObjectKeyGrant, ChannelObjectKeyGrantAad},
-    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+    },
     codec::encode_canonical_body,
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     manifest_authority::ManifestAuthorityCommitment,
@@ -683,6 +692,223 @@ impl ScopedRoomUseCases {
         )?;
 
         Ok(signed)
+    }
+
+    /// Builds and signs the invited account's own `TARGET_INVITE_ACCEPTED`
+    /// operation from `ticket` and `request` (G3/owner decision 16: the
+    /// invited account authors its own acceptance), without reading or
+    /// mutating any local scoped-room state and without committing
+    /// anything. Unlike [`Self::accept_join`], this never calls
+    /// `require_admit`: this is the S11b2 join exchange's own builder for a
+    /// first-time joiner, who has no local Space state yet to authorize
+    /// against -- this operation's own admission is entirely the issuer's
+    /// responsibility (`admit_batch`, over the wire), and this device's own
+    /// copy is admitted later, the same way any other catch-up history is,
+    /// once the ordinary sync loop delivers it back.
+    ///
+    /// `author_seq` is fixed at `1` with no predecessor or causal parents:
+    /// this is necessarily this device's first operation in the Space's
+    /// governance scope (a device with any earlier local history there
+    /// would already be a member and would not need to join). The S3
+    /// reducer's own admission of a target-invite acceptance
+    /// (`hub_room::scoped_space::authorize_target_invite_accepted`) depends
+    /// only on the action's explicit `invite_operation_id` field, never on
+    /// `causal_parents`, so omitting them here does not weaken admission --
+    /// recorded as a decided S11b2 protocol rule in that slice's report.
+    pub fn sign_target_invite_acceptance(
+        &self,
+        device: &DeviceKeyBundle,
+        ticket: &ScopedInviteTicket,
+        request: SignedRoomTargetJoinRequest,
+        now_ms: u64,
+    ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+        let room_id = ticket.room_id;
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+
+        let action = RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: ticket.invite_operation.unsigned.operation_id,
+            target_account_id: account_id,
+            request,
+        };
+        let control = RoomScopedControlAction::target_invite_accepted(&action)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: authoring::space_scope(room_id),
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq: 1,
+            previous_operation_id: None,
+            causal_parents: BoundedVec::new(Vec::new())?,
+            authority: authoring::space_authority(room_id)?,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        Ok(
+            device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id,
+                id_body,
+            })?,
+        )
+    }
+
+    /// Re-seals every retained message in `channel_id` that this device can
+    /// itself already decrypt to `new_member_account_id`'s own current
+    /// devices, so a member who just received a fresh
+    /// `CHANNEL_ACCESS_GRANTED` (`new_member_grant_operation_id`, this
+    /// channel's exact incarnation of their access) can read the channel's
+    /// existing history and not only messages sent from now on (ADR 0055
+    /// gap G10: "the channel-access issuer regrants retained history").
+    /// Called by the S11b2 join exchange's issuer side right after
+    /// [`Self::grant_channel_access`] admits a new member.
+    ///
+    /// A message this device cannot itself open yet (its own key grant, or
+    /// the original grantor's manifest, is not available locally) is
+    /// silently skipped rather than failing the whole join -- the new
+    /// member simply sees that one message as key-pending, exactly as this
+    /// device itself would. This device becomes the new grant's own
+    /// `grantor` (it is the one signing the fresh seal), not the message's
+    /// original author, matching gap G10's own framing of this as the
+    /// *issuer's* responsibility.
+    pub fn regrant_channel_history(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        new_member_account_id: AccountId,
+        new_member_grant_operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(store, room_id, &[space, channel])?;
+
+        let new_member_authority = self.resolve_authority(room_id, new_member_account_id)?;
+        let new_member_manifest_id = new_member_authority.current_manifest().manifest_id;
+
+        let mut entropy = OsEntropy;
+        let mut new_grants = Vec::new();
+        for author_account_id in authoring::channel_member_accounts(store, room_id, channel_id)? {
+            let Some(grant_id) = state.channel_access_grant(channel_id, author_account_id) else {
+                continue;
+            };
+            let writer = authoring::writer_scope(room_id, channel_id, author_account_id, grant_id);
+            for operation in authoring::fetch_scope_operations(store, writer)? {
+                if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+                    continue;
+                }
+                let Ok(publication) = decode_scoped_channel_publication(&operation) else {
+                    continue;
+                };
+                let Ok(object_id) =
+                    derive_channel_object_commitment_digest(&publication.commitment)
+                else {
+                    continue;
+                };
+                let Some(existing_grant) =
+                    store.room_scoped_key_grant(object_id, device.device_id())?
+                else {
+                    // This device cannot itself decrypt this message yet; it
+                    // has nothing to regrant.
+                    continue;
+                };
+                let grantor_aad = existing_grant.unsigned.aad;
+                let Ok(grantor_authority) =
+                    self.resolve_authority(room_id, grantor_aad.grantor_account_id)
+                else {
+                    continue;
+                };
+                let Some(grantor_device) = grantor_authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .find(|entry| {
+                        entry.device_id == grantor_aad.grantor_device_id
+                            && entry.device_generation == grantor_aad.grantor_device_generation
+                    })
+                else {
+                    continue;
+                };
+                let Ok(content_key) = hub_crypto::open_channel_object_key_grant(
+                    device,
+                    grantor_device.signing_public_key,
+                    &existing_grant,
+                ) else {
+                    continue;
+                };
+
+                for entry in new_member_authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                {
+                    let grant_sequence = store
+                        .room_scoped_key_grant_sequence(device.device_id(), entry.device_id)?
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .ok_or(ScopedRoomError::GrantSequenceExhausted)?;
+                    let aad = ChannelObjectKeyGrantAad {
+                        version: WireVersion::new(),
+                        object_commitment_digest: object_id,
+                        origin_publication_operation_id: operation.unsigned.operation_id,
+                        reference_publication_operation_id: operation.unsigned.operation_id,
+                        grantor_account_id: account_id,
+                        grantor_device_id: device.device_id(),
+                        grantor_device_generation: device.generation(),
+                        grantor_manifest_id: manifest_id,
+                        target_account_id: new_member_account_id,
+                        target_device_id: entry.device_id,
+                        target_device_generation: entry.device_generation,
+                        target_manifest_id: new_member_manifest_id,
+                        target_encryption_key_id: derive_encryption_key_id(
+                            &entry.encryption_public_key,
+                        ),
+                        recipient_access_grant_operation_id: new_member_grant_operation_id,
+                        grant_sequence,
+                    };
+                    let grant = hub_crypto::seal_channel_object_key_grant(
+                        device,
+                        entry.encryption_public_key,
+                        aad,
+                        &content_key,
+                        &mut entropy,
+                    )?;
+                    new_grants.push(grant);
+                }
+            }
+        }
+
+        if new_grants.is_empty() {
+            return Ok(());
+        }
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let batch = RoomScopedAdmissionBatch {
+            room_id,
+            operations: BoundedVec::new(Vec::new())?,
+            objects: BoundedVec::new(Vec::new())?,
+            key_grants: BoundedVec::new(new_grants)?,
+        };
+        self.app.store().commit_room_scoped_admission(
+            &batch,
+            &BTreeMap::new(),
+            authoring::SCOPED_ROOM_WORK_LIMIT,
+        )?;
+        Ok(())
     }
 
     /// Opens this device's writer lane for `channel_id`

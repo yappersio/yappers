@@ -1,0 +1,512 @@
+//! In-process tests for ADR 0055 plan slice S11b2: the invitee join
+//! exchange over a scoped session, over `hub_net::scoped_link::MemoryNetwork`
+//! with a paused clock. No real network, iroh endpoint bind, or account
+//! network runtime is started anywhere in this file. `TestAccount` is
+//! trimmed from `scoped_room::tests::TestAccount` to exactly what this file
+//! needs, per that module's own doc comment about copying rather than
+//! sharing across sibling test modules -- matching `sync_tests.rs`'s own
+//! copy.
+//!
+//! Unlike `sync_tests.rs`'s `join_space` helper (which bootstraps
+//! membership directly through the S6/S10 in-process authoring/import path,
+//! deliberately bypassing the network so that module's own sync-loop tests
+//! are unambiguous), every test here drives the *real* S11a handshake
+//! (`scoped_session_initiate`/`scoped_session_accept`) and then the S11b2
+//! join exchange under test (`join::establish_and_join_scoped_session`):
+//! the invited account never imports or registers anything about the room
+//! before dialing in with only its out-of-band invite ticket, exactly the
+//! first-time-joiner scenario this slice exists to cover.
+
+use std::{sync::Arc, time::Duration};
+
+use hub_core::{
+    codec::encode_canonical_body,
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    message::MessageType,
+    room_scoped_control::default_room_target_invite_expiry,
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedWantOpsList,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionVisibility, authoring, join,
+    scoped_session_accept, scoped_session_initiate,
+};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`. Trimmed to exactly what this file's tests use.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Derives a valid Iroh endpoint identity from a byte seed, along with the
+/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
+/// `session_tests.rs`'s/`sync_tests.rs`'s own helper of the same name.
+fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
+    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
+    let public = secret.public();
+    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
+    (public, core_id)
+}
+
+/// Establishes one connected pair of `ScopedLink`s over `network`: the
+/// dialer's own link and the corresponding link the listener accepted.
+/// Copied from `sync_tests.rs`'s own helper of the same name.
+async fn dial_pair(
+    network: &MemoryNetwork,
+    dialer_seed: u8,
+    listener_seed: u8,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial scoped link"),
+        accept_result.expect("accept scoped link"),
+    )
+}
+
+fn has_message_text(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+) -> bool {
+    let Ok(page) = account.app.scoped_rooms().messages(
+        account.device(),
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return false;
+    };
+    page.messages.iter().any(
+        |message| matches!(&message.content, ScopedMessageContent::Text(value) if value == text),
+    )
+}
+
+/// Hard ceiling embedded in [`wait_for`] itself (virtual time). Mirrors
+/// `sync_tests.rs`'s own constant of the same name and purpose.
+const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
+
+/// Polls `condition`, sleeping between checks under a paused clock. See
+/// `sync_tests.rs`'s own `wait_for` doc for why this sleeps rather than
+/// yields.
+async fn wait_for(mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if condition() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition never became true within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Owner creates a Space, a channel, opens its own writer lane and sends
+/// one message -- all before the invitee even exists to the room -- then
+/// issues an out-of-band invite ticket for `member_account`. Returns the
+/// room, channel and ticket; `member` itself imports and registers
+/// nothing, exactly the first-time-joiner starting point this slice's join
+/// exchange must handle on its own.
+fn owner_creates_space_with_history_and_invites(
+    owner: &TestAccount,
+    member_account: AccountId,
+    base_ms: u64,
+) -> (RoomId, RoomChannelId, super::ScopedInviteTicket) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 20)
+        .expect("open owner's writer lane");
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "before you joined",
+            base_ms + 30,
+        )
+        .expect("owner sends text before the invite");
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 40)
+        .expect("invite member");
+    (room_id, channel_id, ticket)
+}
+
+#[tokio::test(start_paused = true)]
+async fn invitee_joins_over_session_and_receives_history() {
+    let owner = TestAccount::create("s11b2-owner-1");
+    let member = TestAccount::create("s11b2-member-1");
+    let member_account = member.account_id();
+
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 70, 71).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_session = init.expect("member initiates the handshake");
+    let owner_session = acc.expect("owner accepts the handshake");
+    assert_eq!(member_session.visibility, ScopedSessionVisibility::Invitee);
+    assert_eq!(owner_session.visibility, ScopedSessionVisibility::Invitee);
+
+    let (member_result, owner_result) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&member.app),
+            dialer_link,
+            member_session,
+            member.device(),
+            Some(&ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            acceptor_link,
+            owner_session,
+            owner.device(),
+            None,
+            2_100,
+        ),
+    );
+    let member_handle = member_result.expect("member joins over the session");
+    let owner_handle = owner_result.expect("owner admits the join");
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| has_message_text(&member, room_id, channel_id, "before you joined")),
+    )
+    .await
+    .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
+
+    let member_state = authoring::fetch_state(
+        member.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .expect("member folds its own space state");
+    assert!(
+        member_state.is_member(member_account),
+        "member's own store must consider it a Space member after joining"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn joined_member_continues_in_the_same_session() {
+    let owner = TestAccount::create("s11b2-owner-2");
+    let member = TestAccount::create("s11b2-member-2");
+    let member_account = member.account_id();
+
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invites(&owner, member_account, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 72, 73).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_session = init.expect("member initiates the handshake");
+    let owner_session = acc.expect("owner accepts the handshake");
+
+    let (member_result, owner_result) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&member.app),
+            dialer_link,
+            member_session,
+            member.device(),
+            Some(&ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            acceptor_link,
+            owner_session,
+            owner.device(),
+            None,
+            2_100,
+        ),
+    );
+    let member_handle = member_result.expect("member joins over the session");
+    let owner_handle = owner_result.expect("owner admits the join");
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| has_message_text(&member, room_id, channel_id, "before you joined")),
+    )
+    .await
+    .expect("member converged on pre-existing history within 30 virtual seconds");
+
+    // A live message sent *after* the join, over the exact same session
+    // (no reconnect anywhere in this test): must arrive through the same
+    // live-push path S11b1 already proves, never a fresh handshake/join.
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "after you joined",
+            2_500,
+        )
+        .expect("owner sends a live message");
+    wait_for(|| has_message_text(&member, room_id, channel_id, "after you joined")).await;
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_invite_join_is_refused() {
+    let owner = TestAccount::create("s11b2-owner-3");
+    let member = TestAccount::create("s11b2-member-3");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space");
+    let room_id = space.room_id;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .expect("invite member");
+    let expires_at_ms =
+        default_room_target_invite_expiry(1_010).expect("default invite expiry fits");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 74, 75).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_session = init.expect("member initiates the handshake");
+    let owner_session = acc.expect("owner accepts the handshake");
+    // The invite is still open as of the handshake's own clock: only the
+    // later join-phase `now_ms` below is past its expiry, so this is
+    // exercising the join exchange's own expiry check, not the handshake's
+    // separate (and already-tested) visibility gate.
+    assert_eq!(owner_session.visibility, ScopedSessionVisibility::Invitee);
+
+    let join_now_ms = expires_at_ms + 1;
+    let (member_result, owner_result) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&member.app),
+            dialer_link,
+            member_session,
+            member.device(),
+            Some(&ticket),
+            join_now_ms,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            acceptor_link,
+            owner_session,
+            owner.device(),
+            None,
+            join_now_ms,
+        ),
+    );
+
+    let owner_error = owner_result.expect_err("owner refuses an expired invite");
+    assert!(
+        matches!(owner_error, join::ScopedJoinError::Unauthorized),
+        "expected Unauthorized, got {owner_error:?}"
+    );
+    let member_error = member_result.expect_err("member observes the owner's refusal");
+    match member_error {
+        join::ScopedJoinError::ClosedByPeer { code, .. } => {
+            assert_eq!(code, RoomScopedCloseCode::UNAUTHORIZED.code());
+        }
+        other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
+    }
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .expect("owner folds its own space state");
+    assert!(
+        !state.is_member(member_account),
+        "nothing must be admitted for a refused join"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn invitee_cannot_send_ops_before_joining() {
+    let owner = TestAccount::create("s11b2-owner-4");
+    let member = TestAccount::create("s11b2-member-4");
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space");
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_010)
+        .expect("invite member");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 76, 77).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let _ = init.expect("member initiates the handshake");
+    let owner_session = acc.expect("owner accepts the handshake");
+    assert_eq!(owner_session.visibility, ScopedSessionVisibility::Invitee);
+
+    // Drive the owner's real join-phase driver concurrently with a
+    // hand-fed "member" that sends a frame the join exchange never allows
+    // as its first move -- `WantOps`, ordinary sync traffic a non-member
+    // must never get to send.
+    let (owner_result, _) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            acceptor_link,
+            owner_session,
+            owner.device(),
+            None,
+            2_100,
+        ),
+        async move {
+            let (mut member_send, _member_recv) = dialer_link
+                .open_bi()
+                .await
+                .expect("member opens the second stream");
+            let bogus = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::WantOps {
+                    operation_ids: RoomScopedWantOpsList::new(vec![RoomOperationId::from_bytes(
+                        [9; 32],
+                    )])
+                    .expect("one bounded operation id"),
+                },
+            };
+            let body = encode_canonical_body(&bogus).expect("encode bogus frame");
+            hub_net::write_frame_generic(
+                &mut member_send,
+                MessageType::RoomScoped,
+                &body,
+                TEST_TIMEOUT,
+            )
+            .await
+            .expect("write bogus frame");
+        },
+    );
+
+    let owner_error = owner_result.expect_err("owner refuses a non-join frame before membership");
+    assert!(
+        matches!(owner_error, join::ScopedJoinError::Protocol(_)),
+        "expected Protocol, got {owner_error:?}"
+    );
+}
