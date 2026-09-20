@@ -58,7 +58,17 @@
 //!    ([`tokio::sync::broadcast::error::RecvError::Lagged`]) is not an
 //!    error here: it simply redoes step 1, the same as an anti-entropy
 //!    tick, since a full heads exchange recovers from any amount of missed
-//!    live traffic.
+//!    live traffic. ADR 0055 plan slice S16: this step also re-derives this
+//!    side's own local judgment of the peer's visible scope set
+//!    ([`visible_scopes_for_peer`]) on every batch and compares it with
+//!    what the last such round already covered ([`note_visible_scopes_grew`]).
+//!    A batch that grows it -- most commonly a `CHANNEL_ACCESS_GRANTED`
+//!    newly admitted for the peer, or for a fellow member of a channel the
+//!    peer can already see -- also redoes step 1 immediately, the same as a
+//!    lagging subscriber, and resets the anti-entropy interval, so a peer
+//!    just given access to a channel reads its existing history at once
+//!    instead of waiting up to one interval. See [`send_live_admission`]'s
+//!    own doc for exactly how that comparison stays cheap and bounded.
 //!
 //! ## Unknown-reference rounds (bounded, G14-adjacent hardening)
 //!
@@ -593,6 +603,17 @@ async fn run_scoped_sync_loop(
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
 ) -> Result<(), ScopedSyncError> {
+    // ADR 0055 plan slice S16: this session's own most-recently-revealed
+    // scope set, advanced every time `send_all_heads` runs (including the
+    // unconditional call immediately below) and consulted by
+    // `send_live_admission` on every live-admitted batch to decide whether
+    // this side just became able to reveal more than it already has -- see
+    // that function's own doc. Starts empty rather than pre-seeded from a
+    // separate lookup: the very first `send_all_heads` call below both
+    // sends this session's first round *and* seeds this set from it, in one
+    // pass, so nothing here duplicates that lookup.
+    let mut known_visible_scopes: BTreeSet<RoomScopeId> = BTreeSet::new();
+
     // Sent unconditionally, as the very first thing this loop does, before
     // any timer or interval exists to gate it on. The previous design
     // consumed `Interval`'s own documented "first tick fires immediately"
@@ -605,7 +626,14 @@ async fn run_scoped_sync_loop(
     // interval is even created (see `joined_space_lifecycle_runtime`'s
     // `reconcile_needed`), never a consumed first tick; this follows that
     // convention instead.
-    send_all_heads(app, room_id, peer_account_id, send).await?;
+    send_all_heads(
+        app,
+        room_id,
+        peer_account_id,
+        send,
+        &mut known_visible_scopes,
+    )
+    .await?;
 
     let mut live_rx = app.scoped_room_runtime.subscribe_live(room_id);
     // The *next* anti-entropy round is one full interval from now: the first
@@ -654,14 +682,37 @@ async fn run_scoped_sync_loop(
             }
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
             LoopStep::Tick => {
-                send_all_heads(app, room_id, peer_account_id, send).await?;
+                send_all_heads(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    send,
+                    &mut known_visible_scopes,
+                )
+                .await?;
             }
             LoopStep::Live(live) => match live {
                 Ok(admission) => {
-                    send_live_admission(app, room_id, peer_account_id, send, admission).await?;
+                    send_live_admission(
+                        app,
+                        room_id,
+                        peer_account_id,
+                        send,
+                        admission,
+                        &mut known_visible_scopes,
+                        &mut interval,
+                    )
+                    .await?;
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    send_all_heads(app, room_id, peer_account_id, send).await?;
+                    send_all_heads(
+                        app,
+                        room_id,
+                        peer_account_id,
+                        send,
+                        &mut known_visible_scopes,
+                    )
+                    .await?;
                 }
                 Err(broadcast::error::RecvError::Closed) => {}
             },
@@ -852,18 +903,87 @@ fn epoch_key_grants_for_peer(
     Ok(grants)
 }
 
+/// Sends one full heads round (module doc step 1/5) and, in the same pass,
+/// advances `known_visible_scopes` to exactly the scope set this round just
+/// revealed (ADR 0055 plan slice S16) -- every caller (the loop's initial
+/// round, an anti-entropy tick, and a lagged live subscriber recovering)
+/// wants this tracker kept current, so it lives here rather than being
+/// duplicated at each call site.
 async fn send_all_heads(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     send: &mut ScopedSendStream,
+    known_visible_scopes: &mut BTreeSet<RoomScopeId>,
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
     let scopes = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    *known_visible_scopes = scope_id_set(&scopes)?;
+    send_heads_for_scopes(store, &scopes, send).await
+}
+
+/// Sends one [`RoomScopedFrameKind::Heads`] round for exactly `scopes`,
+/// already resolved by the caller -- the shared primitive behind both
+/// [`send_all_heads`] (which resolves `scopes` itself, from scratch) and
+/// [`send_live_admission`]'s own ADR 0055 plan slice S16 immediate round
+/// (which reuses the `visible_scopes_for_peer` result it already had to
+/// compute for its own filter, rather than resolving it a second time).
+async fn send_heads_for_scopes(
+    store: &Store,
+    scopes: &[RoomScopeIdBody],
+    send: &mut ScopedSendStream,
+) -> Result<(), ScopedSyncError> {
     for scope in scopes {
-        send_heads_for_scope(store, scope, send).await?;
+        send_heads_for_scope(store, *scope, send).await?;
     }
     Ok(())
+}
+
+/// Hashes a [`visible_scopes_for_peer`] result down to the [`RoomScopeId`]
+/// set form used for the ADR 0055 plan slice S16 growth comparison (and,
+/// identically, [`send_live_admission`]'s own pre-existing visibility
+/// filter). Pure and store-free: `derive_room_scope_id` only hashes fields
+/// the caller already has in hand, never reads anything. `pub(super)` so
+/// `sync_tests` can build the same set form `note_visible_scopes_grew`
+/// compares against real `visible_scopes_for_peer` fixtures.
+pub(super) fn scope_id_set(
+    scopes: &[RoomScopeIdBody],
+) -> Result<BTreeSet<RoomScopeId>, ScopedSyncError> {
+    let mut ids = BTreeSet::new();
+    for scope in scopes {
+        ids.insert(derive_room_scope_id(scope)?);
+    }
+    Ok(ids)
+}
+
+/// ADR 0055 plan slice S16: compares `current` -- the scope set
+/// [`visible_scopes_for_peer`] was just recomputed into, for this session's
+/// peer -- against `known`, that same computation's result the last time
+/// this check ran for this session, then unconditionally advances `known`
+/// to `current` so the next call's own comparison is always against the
+/// immediately preceding state, never a stale one several batches back.
+/// Returns whether `current` names anything `known` did not.
+///
+/// A strict superset is exactly "grew" in this slice's own model: no
+/// revocation exists yet (deferred to M05), so one session's own
+/// `visible_scopes_for_peer` result only ever grows, never shrinks or
+/// changes shape at the same size. [`send_live_admission`] gates its own
+/// immediate heads round on exactly this -- not on "did this batch contain
+/// a control operation", a looser proxy that would both fire on a control
+/// operation that does not actually widen *this* peer's own visibility (a
+/// grant for a channel this peer still cannot see) and cost nothing less,
+/// since `visible_scopes_for_peer` is recomputed there unconditionally
+/// anyway for the pre-existing filter this call's caller already needs.
+///
+/// `pub(super)` so `sync_tests` can exercise the bare comparison directly
+/// against real fixtures, the same way [`ChaseBudget`] already is.
+pub(super) fn note_visible_scopes_grew(
+    known: &mut BTreeSet<RoomScopeId>,
+    current: &BTreeSet<RoomScopeId>,
+) -> bool {
+    let grew = !current.is_subset(known);
+    known.clone_from(current);
+    grew
 }
 
 async fn send_heads_for_scope(
@@ -1151,18 +1271,61 @@ pub(super) fn process_inbound_ops_push(
         .collect())
 }
 
+/// Forwards one live-admitted batch to this session's peer, filtered to
+/// exactly the scopes this side currently judges the peer may see (module
+/// doc step 6), and, before that, runs the ADR 0055 plan slice S16 check:
+/// this call needs `visible_scopes_for_peer`'s result unconditionally
+/// anyway for that very filter, so comparing it against
+/// `known_visible_scopes` (the same tracker [`send_all_heads`] keeps
+/// current on every full round) costs nothing beyond the
+/// [`note_visible_scopes_grew`] set comparison itself -- bounded, like the
+/// recompute it piggybacks on, by this room's own scope count.
+///
+/// A growing result (typically a `CHANNEL_ACCESS_GRANTED` newly admitted
+/// for the peer, or for a fellow member of a channel the peer can already
+/// see) means this side can now legitimately reveal *history* the peer has
+/// had no chance to ask for: the filter below only ever forwards *this
+/// batch's own* operations, never anything admitted earlier, so nothing
+/// else in this loop would otherwise tell the peer that history exists
+/// before the next anti-entropy tick, up to
+/// [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] later. Redoing a full heads round
+/// immediately ([`send_heads_for_scopes`], the same primitive
+/// `send_all_heads` itself calls) closes that gap: the peer's own
+/// `handle_heads` discovers the newly revealed scope's real heads and
+/// chases them exactly as it would on connect. Resetting `anti_entropy`
+/// alongside it means a burst of admissions around the same time collapses
+/// into whatever rounds this check itself fires rather than *also* drawing
+/// an imminent tick.
+///
+/// This cannot drive an unbounded number of rounds between two peers, even
+/// if both sides of a session grow at once (each granting the other access
+/// to a different channel, say): each side's own `known_visible_scopes` is
+/// advanced to the full new set on every check regardless of outcome, so a
+/// side can only ever fire again for a *further* increase, and
+/// `visible_scopes_for_peer`'s result is bounded above by this room's own
+/// total scope count (one Space scope, plus one channel scope and one
+/// writer scope per member for every channel) -- a fixed quantity that
+/// grows only when a genuinely new `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`
+/// admits, never merely because history now flows. The catch-up traffic
+/// these rounds themselves cause (ordinary `MESSAGE` operations) never
+/// itself changes `visible_scopes_for_peer`, so it can never feed back into
+/// firing another one.
 async fn send_live_admission(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     send: &mut ScopedSendStream,
     admission: registry::ScopedLiveAdmission,
+    known_visible_scopes: &mut BTreeSet<RoomScopeId>,
+    anti_entropy: &mut tokio::time::Interval,
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
     let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
-    let mut visible_ids = BTreeSet::new();
-    for scope in &visible {
-        visible_ids.insert(derive_room_scope_id(scope)?);
+    let visible_ids = scope_id_set(&visible)?;
+
+    if note_visible_scopes_grew(known_visible_scopes, &visible_ids) {
+        send_heads_for_scopes(store, &visible, send).await?;
+        anti_entropy.reset();
     }
 
     let mut visible_ops = Vec::new();

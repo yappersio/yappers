@@ -25,14 +25,18 @@
 //! only the helpers this file actually uses are kept. [`message_summaries`]
 //! and [`wait_until_ok`] are new to this file.
 //!
-//! One test falls short of the letter of "no manual session call anywhere"
-//! and says so in its own doc comment rather than silently working around
-//! it: [`a_message_that_arrives_before_its_channel_access_is_delivered_after`]
+//! One test does not fully prove the plan's own exact scenario, and says so
+//! in its own doc comment rather than silently working around it:
+//! [`a_message_that_arrives_before_its_channel_access_is_delivered_after`]
 //! (this codebase's current single-epoch design makes a channel access
 //! grant and its epoch key grant land atomically whenever a full-runtime
 //! peer pair can grant access at all, so the exact "admission blocked on a
 //! not-yet-delivered dependency" ordering the plan asked for cannot be
-//! produced through the public API without a hand-fed frame).
+//! produced through the public API without a hand-fed frame). ADR 0055
+//! plan slice S16 closed the one gap that scenario's own "closest honest"
+//! substitute used to have to work around by hand: the substitute message
+//! now converges through ordinary runtime behaviour alone, with no manual
+//! clock push, exactly like every other test in this file.
 
 use std::{sync::Arc, time::Duration};
 
@@ -986,7 +990,10 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
 /// for: a message the owner authors while the member holds *no* channel
 /// access at all must not be dropped -- it is delivered, and becomes
 /// readable, once the member's access dependency lands, through the two
-/// runtimes' own ordinary mechanics alone.
+/// runtimes' own ordinary mechanics alone. ADR 0055 plan slice S16
+/// sharpens what "delivered" means here: promptly, on the strength of the
+/// very same grant that unblocks it, never waiting on the anti-entropy tick
+/// this test used to have to force by hand (see the assertion below).
 ///
 /// What this does *not* prove, and why: the plan asked for a message whose
 /// *admission* is blocked on a not-yet-delivered dependency (the channel
@@ -1018,10 +1025,17 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
 /// access. That one grant is simultaneously the message's admission
 /// dependency and its read dependency landing; the message itself is not
 /// pushed at grant time (only the grant operation is, over live push -- see
-/// `sync.rs`'s own `send_live_admission`), so its delivery still genuinely
-/// waits for the owner's session's next anti-entropy round, which this test
-/// advances the clock past deterministically rather than guessing how fast
-/// `wait_for`'s own auto-advance would otherwise find it.
+/// `sync.rs`'s own `send_live_admission`), but that same grant's own
+/// admission is exactly what ADR 0055 plan slice S16 makes the owner's
+/// session notice as its own local judgment of what member may see growing
+/// (`sync.rs`'s `note_visible_scopes_grew`), firing an immediate heads round
+/// for the channel's writer lane -- so member's own catch-up chase starts
+/// at once, never waiting on the owner session's next anti-entropy round.
+/// This test used to advance the clock past that interval deterministically
+/// to observe delivery at all; it no longer does, and instead asserts the
+/// elapsed *virtual* time stayed under it, so a regression back to
+/// anti-entropy-only delivery fails this test rather than merely running
+/// slower.
 #[tokio::test(start_paused = true)]
 async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
     init_test_logging();
@@ -1084,6 +1098,7 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
         "a channel scope must stay entirely invisible to a peer with no access grant"
     );
 
+    let before_grant = tokio::time::Instant::now();
     owner
         .app
         .scoped_rooms()
@@ -1098,12 +1113,20 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
         )
         .expect("grant member channel access, sealing the channel's current epoch key to it too");
 
-    // The grant itself reaches member over live push almost at once; the
-    // message authored *before* the grant existed already missed that
-    // round's own visibility filter and only rejoins on the owner's next
-    // anti-entropy round.
-    tokio::time::advance(SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + Duration::from_millis(1)).await;
+    // ADR 0055 plan slice S16: the grant itself reaches member over live
+    // push almost at once, and that same admission also grows what owner's
+    // own session judges member may see -- triggering an immediate heads
+    // round for the channel's writer lane (`sync.rs`'s own
+    // `send_live_admission`/`note_visible_scopes_grew`) instead of waiting
+    // for the owner session's next anti-entropy round. No
+    // `tokio::time::advance` anywhere in this test, past the anti-entropy
+    // interval or otherwise -- that is the whole point.
     wait_for(|| has_message_text(&member, room_id, channel_id, "no access yet")).await;
+    assert!(
+        tokio::time::Instant::now() - before_grant < SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+        "the pre-existing message must arrive well inside one anti-entropy interval, proving \
+         delivery came from the S16 immediate round rather than the anti-entropy tick"
+    );
 
     // Live delivery keeps working normally in both directions from here.
     owner

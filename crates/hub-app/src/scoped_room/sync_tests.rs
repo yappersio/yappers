@@ -896,3 +896,146 @@ fn duplicate_push_is_idempotent() {
         ScopedMessageContent::Text("hello twice".to_string())
     );
 }
+
+/// ADR 0055 plan slice S16: granting a member access to a channel that
+/// already holds messages must deliver those messages promptly, without
+/// waiting on the next anti-entropy round -- the exact gap the plan's own
+/// S16 paragraph names ("a member who has just been added to a channel
+/// should read it immediately"). Unlike `setup_pending_channel`'s other
+/// callers, this test grants access only *after* the session is already
+/// live, so the grant's own admission -- not the on-connect round
+/// `member_catches_up_missing_history_on_connect` already covers -- is
+/// what must trigger `send_live_admission`'s immediate heads round (see
+/// `sync.rs`'s module doc step 6 and `note_visible_scopes_grew`).
+#[tokio::test(start_paused = true)]
+async fn grant_after_connect_delivers_existing_channel_history_promptly() {
+    let owner = TestAccount::create("s16-owner-1");
+    let member = TestAccount::create("s16-member-1");
+    let member_account = member.account_id();
+
+    let (room_id, accept_operation_id) = join_space(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_040)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_050)
+        .expect("open owner's writer lane");
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "already here before access",
+            1_060,
+        )
+        .expect("owner sends text before member has any channel access");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 70, 71).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+    );
+
+    // Settle the on-connect round first: member has no channel access yet,
+    // so this must see nothing of "general" at all -- proving what follows
+    // is about granting access on an *already-live* session, never the
+    // on-connect catch-up.
+    settle().await;
+    assert!(
+        !has_message_text(&member, room_id, channel_id, "already here before access"),
+        "member must not see the channel before being granted access"
+    );
+
+    let before_grant = tokio::time::Instant::now();
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            member_account,
+            accept_operation_id,
+            true,
+            2_100,
+        )
+        .expect("grant member channel access on the live session");
+
+    // No `tokio::time::advance` anywhere in this test, past the
+    // anti-entropy interval or otherwise -- that is the whole point (see
+    // this test's own doc comment). Convergence must come from the S16
+    // immediate heads round `send_live_admission` now fires the instant
+    // this grant's own admission grows what owner's session judges member
+    // may see, never from `sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`'s tick.
+    wait_for(|| has_message_text(&member, room_id, channel_id, "already here before access")).await;
+    assert!(
+        tokio::time::Instant::now() - before_grant < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+        "the pre-existing message must arrive well inside one anti-entropy interval, proving \
+         delivery came from the S16 immediate round rather than the anti-entropy tick"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// ADR 0055 plan slice S16: an ordinary message carries no control action
+/// at all, so it must never grow what a peer may see, and therefore must
+/// never trigger `send_live_admission`'s immediate heads round. Exercises
+/// `note_visible_scopes_grew` directly against a real, already-granted
+/// fixture's own `visible_scopes_for_peer` recompute -- the same style
+/// `unknown_reference_rounds_are_bounded`/`duplicate_push_is_idempotent`
+/// already use for a `sync.rs` internal a real wire round trip cannot
+/// easily observe a *negative* about (there is no black-box way to prove
+/// an extra `Heads` frame was *not* sent, short of instrumenting the
+/// transport).
+#[test]
+fn ordinary_message_does_not_grow_visible_scopes() {
+    let owner = TestAccount::create("s16-owner-3");
+    let member = TestAccount::create("s16-member-3");
+    let member_account = member.account_id();
+
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let visible_before = sync::visible_scopes_for_peer(owner.app.store(), room_id, member_account)
+        .expect("compute visibility before the ordinary message");
+    let mut known = sync::scope_id_set(&visible_before).expect("hash the visible scope set");
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "ordinary", 1_100)
+        .expect("owner sends an ordinary message");
+
+    let visible_after = sync::visible_scopes_for_peer(owner.app.store(), room_id, member_account)
+        .expect("compute visibility after the ordinary message");
+    let after_ids = sync::scope_id_set(&visible_after).expect("hash the visible scope set");
+
+    assert!(
+        !sync::note_visible_scopes_grew(&mut known, &after_ids),
+        "an ordinary message must never grow what a peer may see, so it must never trigger \
+         the S16 immediate heads round"
+    );
+}
