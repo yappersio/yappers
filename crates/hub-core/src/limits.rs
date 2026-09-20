@@ -326,23 +326,24 @@ pub const ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES: usize = ROOM_SCOPED_SESSION_O
     .expect("room scoped objects-batch byte budget overflowed")
     .checked_add(64)
     .expect("room scoped objects-batch byte budget overflowed");
-// Reuses the existing detached key-grant page ceiling: `OpsPush.key_grants`
-// is bounded the same way an existing `ChannelObjectKeyGrantPage` already is.
-pub const ROOM_SCOPED_SESSION_KEY_GRANTS_BATCH_BYTES: usize =
-    crate::channel_object_grant::CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES;
+// Reuses the existing detached epoch-key-grant page ceiling (ADR 0055 owner
+// decision 20): `OpsPush.epoch_key_grants` is bounded the same way an
+// existing `ChannelEpochKeyGrantPage` already is.
+pub const ROOM_SCOPED_SESSION_EPOCH_KEY_GRANTS_BATCH_BYTES: usize =
+    crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES;
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_BYTES
     .checked_mul(ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS)
     .expect("room scoped ops-push operations byte budget overflowed")
     .checked_add(64)
     .expect("room scoped ops-push operations byte budget overflowed");
 /// Dominant `RoomScopedFrameKind` variant: up to 32 maximum-size signed
-/// operations plus their companion objects and detached key grants in one
-/// push. This is a worst-case safety ceiling, comfortably inside
+/// operations plus their companion objects and detached epoch key grants in
+/// one push. This is a worst-case safety ceiling, comfortably inside
 /// `PEAK_FRAME_HEAP_BYTES`, not a typical single-message push size.
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
     .expect("room scoped ops-push byte budget overflowed")
-    .checked_add(ROOM_SCOPED_SESSION_KEY_GRANTS_BATCH_BYTES)
+    .checked_add(ROOM_SCOPED_SESSION_EPOCH_KEY_GRANTS_BATCH_BYTES)
     .expect("room scoped ops-push byte budget overflowed")
     .checked_add(128)
     .expect("room scoped ops-push byte budget overflowed");

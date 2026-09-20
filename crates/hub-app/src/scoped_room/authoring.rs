@@ -296,6 +296,37 @@ pub(super) fn channel_member_accounts(
     Ok(members)
 }
 
+/// This call's next strictly-increasing grant sequence for one exact
+/// (grantor device, target device) pair (G10, reused by K2b for channel
+/// epoch key grants): the durable high-water
+/// (`Store::room_scoped_key_grant_sequence`) plus however many sequences
+/// `cache` has already handed out for `target_device_id` earlier in the
+/// *same* authoring call. A single durable read per target device per call,
+/// seeded into `cache` on first use and incremented locally after that, is
+/// required whenever one call seals more than one artifact (for example
+/// several retained epochs' worth of history) to the same device: reading
+/// the durable high-water fresh each time would hand out the same sequence
+/// more than once, since nothing is committed yet mid-call for a later read
+/// to see.
+pub(super) fn next_epoch_grant_sequence(
+    store: &Store,
+    cache: &mut BTreeMap<DeviceId, u64>,
+    grantor_device_id: DeviceId,
+    target_device_id: DeviceId,
+) -> Result<u64, ScopedRoomError> {
+    let current = match cache.get(&target_device_id) {
+        Some(sequence) => *sequence,
+        None => store
+            .room_scoped_key_grant_sequence(grantor_device_id, target_device_id)?
+            .unwrap_or(0),
+    };
+    let next = current
+        .checked_add(1)
+        .ok_or(ScopedRoomError::GrantSequenceExhausted)?;
+    cache.insert(target_device_id, next);
+    Ok(next)
+}
+
 /// The scopes an already-signed operation itself names: its own scope, the
 /// space-governance scope its `space_proof` always carries, and the
 /// channel-authority scope its `channel_proof` carries when present. Used by

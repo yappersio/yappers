@@ -1,15 +1,23 @@
 //! Process-local bookkeeping for scoped-room admission (ADR 0055 plan slice
 //! S6): accepted account authorities for rooms this process is authoring or
-//! importing into, and a small bounded pending buffer for
-//! [`super::ScopedRoomUseCases::import_operations`].
+//! importing into, a small bounded pending buffer for
+//! [`super::ScopedRoomUseCases::import_operations`], and (K2b, owner
+//! decision 20) a process-local cache of this device's own already-opened
+//! channel epoch keys.
 //!
-//! Neither map is durable. This is a deliberate, recorded gap: the real G11
-//! authority exchange (manifest-authority pages over the scoped room
-//! session, S8-S11) is out of scope for S6, so this registry is the
-//! in-process substitute a caller (today, a test moving operations between
-//! two `HubApp` instances) populates directly through
+//! None of these maps are durable. The authority and pending-buffer gaps are
+//! deliberate, recorded ones: the real G11 authority exchange
+//! (manifest-authority pages over the scoped room session, S8-S11) is out of
+//! scope for S6, so this registry is the in-process substitute a caller
+//! (today, a test moving operations between two `HubApp` instances)
+//! populates directly through
 //! [`super::ScopedRoomUseCases::register_account_authority`]. See the S6
-//! report for the exact follow-up this defers.
+//! report for the exact follow-up this defers. The epoch key cache is a pure
+//! performance amortization, never the sole record of a key: every entry is
+//! always re-derivable from this device's own durable, restart-safe
+//! `ChannelEpochKeyGrant` self-grant (see `super::mod`'s
+//! `resolve_channel_epoch_key`), so losing this cache (a restart, or simply
+//! never having warmed it) costs one extra HPKE-open, never data.
 
 use std::{
     collections::BTreeMap,
@@ -17,10 +25,10 @@ use std::{
 };
 
 use hub_core::{
-    channel_object_grant::ChannelObjectKeyGrant,
-    ids::{AccountId, RoomId},
+    ids::{AccountId, ChannelKeyEpochId, RoomId},
     room_scoped_operation::SignedRoomScopedOperation,
 };
+use hub_crypto::ChannelEpochKey;
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::RoomScopedAdmissionObject;
 use tokio::sync::broadcast;
@@ -51,21 +59,27 @@ pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
 const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OPERATIONS;
 
 /// One still-pending operation, together with the exact companion channel
-/// objects and detached key grants it was supplied alongside on the
-/// `admit_batch` call that most recently could not admit it. Carrying these
-/// here -- rather than the bare operation id the pending buffer held before
-/// this fix -- is what lets a later call that finally resolves the missing
-/// reference still commit the object/grant alongside the now-admitted
-/// operation, even though that later call's own inbound batch (a targeted
-/// `WantOps` chase naming only the missing reference) never re-supplies
-/// them. An operation that the reducer ends up rejecting instead of
-/// admitting never becomes one of these (its objects/grants are dropped,
-/// exactly as an outright rejection already dropped the operation itself).
+/// objects it was supplied alongside on the `admit_batch` call that most
+/// recently could not admit it. Carrying these here -- rather than the bare
+/// operation id the pending buffer held before the original S11b1 fix -- is
+/// what lets a later call that finally resolves the missing reference still
+/// commit the object alongside the now-admitted operation, even though that
+/// later call's own inbound batch (a targeted `WantOps` chase naming only
+/// the missing reference) never re-supplies it. An operation that the
+/// reducer ends up rejecting instead of admitting never becomes one of
+/// these (its objects are dropped, exactly as an outright rejection already
+/// dropped the operation itself).
+///
+/// K2b (owner decision 20): a channel epoch key grant is not per-message, so
+/// it is never part of this per-operation bundle -- unlike a channel
+/// object, it depends only on its own `CHANNEL_KEY_EPOCH` announcement
+/// being admitted, never on any one particular pending `MESSAGE` operation.
+/// `admit_batch` resolves epoch grants against the durable store directly on
+/// every call instead (see `super::admission`'s module doc).
 #[derive(Clone, Debug)]
 pub(super) struct PendingScopedOperation {
     pub(super) operation: SignedRoomScopedOperation,
     pub(super) objects: Vec<RoomScopedAdmissionObject>,
-    pub(super) key_grants: Vec<ChannelObjectKeyGrant>,
 }
 
 fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
@@ -91,9 +105,9 @@ const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
 /// [`super::sync`] session can push it to peers that may see it without
 /// waiting for the next anti-entropy tick. Carries only the newly admitted
 /// operations: a subscriber re-resolves each operation's companion channel
-/// object and detached key grants fresh from the durable store (the same
-/// lookup `super::sync` already performs when serving a `WantOps` request),
-/// so this event never goes stale relative to what is actually committed.
+/// object fresh from the durable store (the same lookup `super::sync`
+/// already performs when serving a `WantOps` request), so this event never
+/// goes stale relative to what is actually committed.
 #[derive(Clone, Debug)]
 pub(super) struct ScopedLiveAdmission {
     pub(super) operations: Vec<SignedRoomScopedOperation>,
@@ -126,6 +140,13 @@ pub(crate) struct ScopedRoomRuntime {
     /// sessions. Reused rather than reinvented; see `super::sync`'s module
     /// doc for exactly how it is acquired and released.
     recovery_budgets: Mutex<BTreeMap<RoomId, Arc<crate::sync::RoomRecoveryBudget>>>,
+    /// K2b (owner decision 20): this device's own already-opened channel
+    /// epoch keys, by epoch id. `ChannelEpochKey` is not `Clone` (hub-crypto
+    /// deliberately exposes no way to duplicate or read out one's raw
+    /// bytes), so entries are kept behind an `Arc`, the same "shared
+    /// reference, rebuild only where required" shape `authorities` above
+    /// already uses for its own non-`Clone` secret-bearing value.
+    channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
 }
 
 impl ScopedRoomRuntime {
@@ -243,6 +264,43 @@ impl ScopedRoomRuntime {
         budgets
             .entry(room_id)
             .or_insert_with(|| Arc::new(crate::sync::RoomRecoveryBudget::new(room_id)))
+            .clone()
+    }
+
+    /// This device's own cached, already-opened key for `epoch_id`, if
+    /// [`Self::cache_channel_epoch_key`] has ever stored one this process
+    /// run. `None` is never itself meaningful evidence -- see
+    /// `super::mod::ScopedRoomUseCases::resolve_channel_epoch_key`'s own
+    /// durable fallback.
+    pub(super) fn cached_channel_epoch_key(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<Arc<ChannelEpochKey>> {
+        let cache = self
+            .channel_epoch_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache.get(&epoch_id).cloned()
+    }
+
+    /// Caches `key` for `epoch_id` and returns the shared handle every
+    /// caller (this one and any later `cached_channel_epoch_key` lookup)
+    /// uses from then on for this process run. A concurrent caller that
+    /// already cached a (necessarily identical, since `epoch_id` derives
+    /// the key's own identity) value keeps that existing entry rather than
+    /// being overwritten, so every caller ends up sharing one `Arc`.
+    pub(super) fn cache_channel_epoch_key(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+        key: ChannelEpochKey,
+    ) -> Arc<ChannelEpochKey> {
+        let mut cache = self
+            .channel_epoch_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache
+            .entry(epoch_id)
+            .or_insert_with(|| Arc::new(key))
             .clone()
     }
 }

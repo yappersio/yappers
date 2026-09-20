@@ -371,6 +371,7 @@ async fn peer_authority_resolves_after_restart() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
+            true,
             1_040,
         )
         .expect("grant member channel access");

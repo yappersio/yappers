@@ -20,19 +20,20 @@
 //! instead maintained incrementally from each operation's own direct
 //! dependencies.
 //!
-//! ADR 0055 owner decision 20 (slice K2a) adds durable storage for detached
+//! ADR 0055 owner decision 20 (slice K2a) added durable storage for detached
 //! channel epoch key grants and the locally opened epoch key material they
-//! unwrap to, alongside the existing per-message object/key-grant tables --
-//! this slice keeps those working unchanged; K2b migrates authoring,
-//! projection and sync onto epoch keys and retires the per-message path.
-//! [`Store::commit_room_scoped_admission_with_epoch_key_grants`] is a
-//! separate entry point rather than a new field on
-//! [`RoomScopedAdmissionBatch`]/a new parameter on
-//! [`Store::commit_room_scoped_admission`], so every existing caller that
-//! already constructs that batch or calls that method through a plain,
-//! exhaustive struct literal keeps compiling unchanged; both entry points
-//! share the same in-transaction core, so K2b can fold the field in later
-//! without changing this module's storage behaviour.
+//! unwrap to, alongside the existing per-message object/key-grant tables.
+//! K2b migrates hub-app's authoring, projection and sync onto epoch keys and
+//! retires its own per-message grant paths; here, that slice folds the K2a
+//! entry point `Store::commit_room_scoped_admission_with_epoch_key_grants`
+//! back into [`Store::commit_room_scoped_admission`] by giving
+//! [`RoomScopedAdmissionBatch`] its own `epoch_key_grants` field, since K2a's
+//! reason for keeping them separate (every existing caller of the plain
+//! entry point staying source-compatible through this exact fold) no longer
+//! applies once hub-app is the one updating every such caller in the same
+//! change. The per-message `key_grants` field and its handling are
+//! unchanged: hub-store's own tests still exercise that path directly, and
+//! nothing here assumes hub-app is its only caller.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -174,14 +175,20 @@ pub struct RoomScopedAdmissionObject {
 }
 
 /// One durable scoped admission batch for exactly one room: every operation,
-/// channel object and detached key grant [`Store::commit_room_scoped_admission`]
-/// should verify and insert together, atomically.
+/// channel object, detached per-message key grant and detached channel
+/// epoch key grant [`Store::commit_room_scoped_admission`] should verify and
+/// insert together, atomically.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionBatch {
     pub room_id: RoomId,
     pub operations: BoundedVec<SignedRoomScopedOperation, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS>,
     pub objects: BoundedVec<RoomScopedAdmissionObject, MAX_ROOM_SCOPED_ADMISSION_OBJECTS>,
     pub key_grants: BoundedVec<ChannelObjectKeyGrant, MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS>,
+    /// ADR 0055 owner decision 20 (slice K2a/K2b): detached channel epoch
+    /// key grants, committed in the same transaction as everything else in
+    /// this batch. Empty for a caller with none to admit.
+    pub epoch_key_grants:
+        BoundedVec<ChannelEpochKeyGrant, MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS>,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -201,12 +208,9 @@ pub struct RoomScopedAdmissionScopeHeads {
     pub heads: Vec<RoomOperationId>,
 }
 
-/// Result of a successful [`Store::commit_room_scoped_admission`] or
-/// [`Store::commit_room_scoped_admission_with_epoch_key_grants`] call.
-/// `operations`/`objects`/`key_grants` are parallel to the batch's own lists,
-/// and `epoch_key_grants` is parallel to that call's own epoch-key-grant
-/// list (always empty for a plain [`Store::commit_room_scoped_admission`]
-/// call), each in the same order.
+/// Result of a successful [`Store::commit_room_scoped_admission`] call.
+/// `operations`/`objects`/`key_grants`/`epoch_key_grants` are each parallel
+/// to the batch's own same-named list, in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionOutcome {
     pub revision: u64,
@@ -522,18 +526,20 @@ impl Store {
     /// each newly admitted operation's causal parents and predecessor are
     /// retired from its scope's current head set and the operation itself is
     /// added; every channel object's commitment shape and ciphertext
-    /// hash/length are checked before it is stored; every detached key grant
-    /// must reference an object already known to this store (inserted
-    /// earlier in this same batch or by an earlier commit) and its sequence
-    /// must be strictly greater than the current high-water mark for its
-    /// exact (grantor device, target device) pair; and the room's scoped
+    /// hash/length are checked before it is stored; every detached
+    /// per-message key grant must reference an object already known to this
+    /// store (inserted earlier in this same batch or by an earlier commit)
+    /// and its sequence must be strictly greater than the current high-water
+    /// mark for its exact (grantor device, target device) pair; every
+    /// detached channel epoch key grant (`batch.epoch_key_grants`) is
+    /// checked the same way against its `CHANNEL_KEY_EPOCH` announcement
+    /// instead of an object, reusing the identical high-water table (ADR
+    /// 0055 owner decision 20: `ChannelEpochKeyGrantAad` carries the same
+    /// `(grantor_device_id, target_device_id, grant_sequence)` fields with
+    /// the same strictly-increasing-per-pair meaning); and the room's scoped
     /// revision counter is bumped exactly once iff anything changed. Any
     /// failure aborts the whole transaction: nothing from this batch is ever
     /// partially durable.
-    ///
-    /// Carries no detached channel epoch key grants; the returned outcome's
-    /// `epoch_key_grants` is always empty. See
-    /// [`Self::commit_room_scoped_admission_with_epoch_key_grants`].
     pub fn commit_room_scoped_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
@@ -543,43 +549,6 @@ impl Store {
         commit_room_scoped_admission_inner(
             self,
             batch,
-            &[],
-            authorities,
-            work_limit,
-            AdmissionFault::None,
-        )
-    }
-
-    /// Exactly [`Self::commit_room_scoped_admission`], plus one detached
-    /// channel epoch key grant list committed atomically in the same write
-    /// transaction (ADR 0055 owner decision 20, slice K2a). Each grant is
-    /// checked for shape, that its `epoch_id` names a `CHANNEL_KEY_EPOCH`
-    /// announcement operation admitted either earlier or by this same call's
-    /// own `batch.operations`, and that its `grant_sequence` is strictly
-    /// greater than the current high-water mark for its exact (grantor
-    /// device, target device) pair -- the same durable
-    /// `ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE` high-water this store already
-    /// maintains for per-message key grants, reused as-is because
-    /// [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrantAad`] carries
-    /// the identical `(grantor_device_id, target_device_id, grant_sequence)`
-    /// fields with the same strictly-increasing-per-pair meaning.
-    ///
-    /// A separate entry point rather than a new field on
-    /// [`RoomScopedAdmissionBatch`] -- see the module doc comment for why.
-    pub fn commit_room_scoped_admission_with_epoch_key_grants(
-        &self,
-        batch: &RoomScopedAdmissionBatch,
-        epoch_key_grants: &BoundedVec<
-            ChannelEpochKeyGrant,
-            MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS,
-        >,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
-        work_limit: u64,
-    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-        commit_room_scoped_admission_inner(
-            self,
-            batch,
-            epoch_key_grants.as_slice(),
             authorities,
             work_limit,
             AdmissionFault::None,
@@ -801,8 +770,8 @@ impl Store {
     /// a later message under the same epoch never needs to re-open a grant;
     /// this call performs no admission of its own and does not check that
     /// `epoch_id` names an admitted `CHANNEL_KEY_EPOCH` announcement or a
-    /// stored grant, unlike
-    /// [`Self::commit_room_scoped_admission_with_epoch_key_grants`].
+    /// stored grant, unlike [`Self::commit_room_scoped_admission`]'s own
+    /// `epoch_key_grants` handling.
     ///
     /// Idempotent for a byte-identical re-write; a conflicting key for the
     /// same `epoch_id` is a typed error, matching every other keyed row this
@@ -929,7 +898,6 @@ impl Store {
 fn commit_room_scoped_admission_inner(
     store: &Store,
     batch: &RoomScopedAdmissionBatch,
-    epoch_key_grants: &[ChannelEpochKeyGrant],
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     work_limit: u64,
     fault: AdmissionFault,
@@ -937,7 +905,7 @@ fn commit_room_scoped_admission_inner(
     let total_items = (batch.operations.len()
         + batch.objects.len()
         + batch.key_grants.len()
-        + epoch_key_grants.len()) as u64;
+        + batch.epoch_key_grants.len()) as u64;
     if total_items > work_limit {
         return Err(RoomScopedAdmissionError::WorkLimit {
             items: total_items,
@@ -947,7 +915,7 @@ fn commit_room_scoped_admission_inner(
 
     let mut write = store.database().begin_write().map_err(StoreError::from)?;
     configure_durable_write(&mut write)?;
-    match commit_batch_in_transaction(&write, batch, epoch_key_grants, authorities, fault) {
+    match commit_batch_in_transaction(&write, batch, authorities, fault) {
         Ok(outcome) => {
             write.commit().map_err(StoreError::from)?;
             Ok(outcome)
@@ -975,15 +943,16 @@ pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     // Open-generation promotion does not yet promote detached epoch key
-    // grants (out of scope for slice K2a); it shares this core with an empty
-    // list, exactly like the plain `commit_room_scoped_admission` entry point.
-    commit_batch_in_transaction(write, batch, &[], authorities, AdmissionFault::None)
+    // grants (out of scope for slice K2a/K2b): the caller-supplied `batch`
+    // it builds never populates `epoch_key_grants`, so this shares the exact
+    // same core the plain `commit_room_scoped_admission` entry point uses
+    // without needing its own special case here.
+    commit_batch_in_transaction(write, batch, authorities, AdmissionFault::None)
 }
 
 fn commit_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
-    epoch_key_grants: &[ChannelEpochKeyGrant],
     authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
@@ -1236,8 +1205,8 @@ fn commit_batch_in_transaction(
         }
     }
 
-    let mut epoch_key_grant_outcomes = Vec::with_capacity(epoch_key_grants.len());
-    for grant in epoch_key_grants {
+    let mut epoch_key_grant_outcomes = Vec::with_capacity(batch.epoch_key_grants.len());
+    for grant in batch.epoch_key_grants.as_slice() {
         grant.validate_shape()?;
         let aad = &grant.unsigned.aad;
         let epoch_id = aad.epoch_id;
@@ -1585,6 +1554,7 @@ mod tests {
             operations: BoundedVec::new(operations).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
             key_grants: BoundedVec::new(Vec::new()).unwrap(),
+            epoch_key_grants: BoundedVec::new(Vec::new()).unwrap(),
         }
     }
 
@@ -1602,7 +1572,6 @@ mod tests {
         let result = commit_room_scoped_admission_inner(
             &store,
             &batch,
-            &[],
             &authorities,
             64,
             AdmissionFault::CorruptFirstOperation,

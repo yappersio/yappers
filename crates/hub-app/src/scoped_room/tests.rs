@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
@@ -138,8 +139,12 @@ fn channel_grant_id(
 }
 
 /// Reads the message `operation_id` back out of `app`'s own writer-lane
-/// scope, opens its detached key grant for `recipient_device` (signed by
-/// `author_signing_public_key`), and decrypts the channel object.
+/// scope, resolves the channel's current epoch key from `app`'s own store
+/// (ADR 0055 owner decision 20: the content key is derived from the
+/// channel's epoch key, never sealed per message), opening
+/// `recipient_device`'s own detached epoch key grant (signed by
+/// `epoch_grantor_signing_public_key`) if it is not already cached, and
+/// decrypts the channel object.
 fn open_stored_message(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -148,7 +153,7 @@ fn open_stored_message(
     author_grant_id: RoomOperationId,
     operation_id: RoomOperationId,
     recipient_device: &DeviceKeyBundle,
-    author_signing_public_key: Ed25519PublicKey,
+    epoch_grantor_signing_public_key: Ed25519PublicKey,
 ) -> Vec<u8> {
     let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_grant_id);
     let message_op = authoring::fetch_scope_operations(app.store(), writer)
@@ -158,35 +163,116 @@ fn open_stored_message(
         .expect("message operation is durably admitted");
     let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
         .expect("decode channel publication");
-    let object_id =
-        hub_core::channel_object::derive_channel_object_commitment_digest(&publication.commitment)
-            .expect("derive channel object commitment digest");
     let object = app
         .store()
-        .room_scoped_object(object_id)
+        .room_scoped_object(
+            hub_core::channel_object::derive_channel_object_commitment_digest(
+                &publication.commitment,
+            )
+            .expect("derive channel object commitment digest"),
+        )
         .expect("read channel object")
         .expect("channel object is durable");
+    let epoch_key = channel_epoch_key(
+        app,
+        room_id,
+        channel_id,
+        recipient_device,
+        epoch_grantor_signing_public_key,
+    );
+    hub_crypto::open_channel_object_with_epoch(
+        &epoch_key,
+        &publication.commitment,
+        &object.ciphertext,
+    )
+    .expect("decrypt channel object")
+}
+
+/// Resolves `channel_id`'s current epoch key for `device`, opening
+/// `device`'s own detached epoch key grant (signed by
+/// `grantor_signing_public_key`) out of `app`'s own store.
+fn channel_epoch_key(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    device: &DeviceKeyBundle,
+    grantor_signing_public_key: Ed25519PublicKey,
+) -> hub_crypto::ChannelEpochKey {
+    let state = authoring::fetch_state(
+        app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold space and channel state");
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch");
+    let epoch_id =
+        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
     let grant = app
         .store()
-        .room_scoped_key_grant(object_id, recipient_device.device_id())
-        .expect("read key grant")
-        .expect("recipient device has a key grant");
-    let content_key = hub_crypto::open_channel_object_key_grant(
-        recipient_device,
-        author_signing_public_key,
-        &grant,
+        .room_scoped_channel_epoch_grant(epoch_id, device.device_id())
+        .expect("read channel epoch key grant")
+        .expect("device has a channel epoch key grant");
+    hub_crypto::open_channel_epoch_key_grant(device, grantor_signing_public_key, &grant)
+        .expect("open channel epoch key grant")
+}
+
+/// Copies `room_id`/`channel_id`'s current channel epoch key grant
+/// addressed to `target_device_id` from `from_app`'s own store (where the
+/// channel's issuer already sealed it, at creation or a later access grant)
+/// into `to_app`'s store, so `to_app` can decrypt every message in the
+/// channel from every author under that one epoch (ADR 0055 owner decision
+/// 20's scaling win: one grant per device, never one per message).
+/// `to_app` must already locally know the channel's own `CHANNEL_KEY_EPOCH`
+/// announcement (part of its channel scope) before this call succeeds.
+fn deliver_channel_epoch_grant(
+    from_app: &Arc<HubApp>,
+    to_app: &Arc<HubApp>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target_device_id: DeviceId,
+) {
+    let state = authoring::fetch_state(
+        from_app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
     )
-    .expect("open key grant");
-    hub_crypto::open_channel_object(&publication.commitment, &object.ciphertext, &content_key)
-        .expect("decrypt channel object")
+    .expect("fold space and channel state");
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch");
+    let epoch_id =
+        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
+    let grant = from_app
+        .store()
+        .room_scoped_channel_epoch_grant(epoch_id, target_device_id)
+        .expect("read channel epoch key grant")
+        .expect("target device has a channel epoch key grant");
+    let report = to_app
+        .scoped_rooms()
+        .import_operations(room_id, Vec::new(), Vec::new(), vec![grant])
+        .expect("import channel epoch key grant");
+    assert!(
+        report.rejected.is_empty(),
+        "epoch key grant import rejected: {report:?}"
+    );
 }
 
 /// Moves one author's complete writer lane (its `OPENED` control operation
 /// plus every message so far, including `operation_id`) from `from_app` to
-/// `to_app`, along with the target message's channel object and the
-/// detached key grants naming `recipient_devices`. Moving the whole lane
-/// (not just the target message) carries the `OPENED` operation the
-/// message's own `previous_operation_id` depends on.
+/// `to_app`, along with the target message's channel object. Moving the
+/// whole lane (not just the target message) carries the `OPENED` operation
+/// the message's own `previous_operation_id` depends on. Unlike the retired
+/// per-message key grant model, no key material travels with the lane here:
+/// a recipient's own channel epoch key grant is a channel-wide, one-time
+/// artifact delivered separately by [`deliver_channel_epoch_grant`].
 fn move_message(
     from_app: &Arc<HubApp>,
     to_app: &Arc<HubApp>,
@@ -195,7 +281,6 @@ fn move_message(
     author_account_id: AccountId,
     author_grant_id: RoomOperationId,
     operation_id: RoomOperationId,
-    recipient_devices: &[DeviceId],
 ) {
     let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_grant_id);
     let lane_ops =
@@ -215,18 +300,9 @@ fn move_message(
         .room_scoped_object(object_id)
         .expect("read channel object")
         .expect("channel object is durable");
-    let grants = recipient_devices
-        .iter()
-        .filter_map(|device_id| {
-            from_app
-                .store()
-                .room_scoped_key_grant(object_id, *device_id)
-                .expect("read key grant")
-        })
-        .collect::<Vec<_>>();
     let report = to_app
         .scoped_rooms()
-        .import_operations(room_id, lane_ops, vec![object], grants)
+        .import_operations(room_id, lane_ops, vec![object], Vec::new())
         .expect("import writer lane");
     assert!(report.rejected.is_empty(), "lane rejected: {report:?}");
     assert!(report.pending.is_empty(), "lane still pending: {report:?}");
@@ -425,6 +501,7 @@ fn invitee_joins_and_both_exchange_text() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
+            true,
             1_050,
         )
         .unwrap();
@@ -440,6 +517,18 @@ fn invitee_joins_and_both_exchange_text() {
         )
         .unwrap();
     assert!(report.rejected.is_empty());
+    // K2b (owner decision 20): `grant_channel_access` sealed member's own
+    // epoch key grant into *owner's* store as a side effect; deliver it to
+    // member directly, exactly as `register_account_authority` already
+    // substitutes for the still-deferred G11 wire exchange (there is no
+    // wire carrier for this grant kind either -- see the K2b report).
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
 
     owner
         .app
@@ -468,7 +557,6 @@ fn invitee_joins_and_both_exchange_text() {
         owner_account,
         owner_grant_id,
         owner_sent.operation_id,
-        &[member.device().device_id()],
     );
 
     let member_sent = member
@@ -490,9 +578,13 @@ fn invitee_joins_and_both_exchange_text() {
         member_account,
         member_grant_id,
         member_sent.operation_id,
-        &[owner.device().device_id()],
     );
 
+    // Owner issued every epoch key grant in this test (its own self-grant
+    // at channel creation, and member's at the access grant above), so it
+    // is the grantor to verify against in both directions -- never the
+    // message's own author, which K2b's epoch-keyed model no longer ties
+    // the content key to at all.
     let owner_text = open_stored_message(
         &member.app,
         room_id,
@@ -513,7 +605,7 @@ fn invitee_joins_and_both_exchange_text() {
         member_grant_id,
         member_sent.operation_id,
         owner.device(),
-        member.device().signing_key().public_key(),
+        owner.device().signing_key().public_key(),
     );
     assert_eq!(member_text, b"hi from member");
 }
@@ -798,115 +890,7 @@ fn restart_preserves_scoped_room_state() {
     assert!(owner.app.store().room_scoped_revision(room_id).unwrap() > revision_after);
 }
 
-#[test]
-fn message_key_grant_opens_for_recipient_device() {
-    let owner = TestAccount::create("s6-owner-7");
-    let member = TestAccount::create("s6-member-7");
-    let owner_account = owner.account_id();
-    let member_account = member.account_id();
-
-    let space = owner
-        .app
-        .scoped_rooms()
-        .create_space(owner.device(), "Space", 1_000)
-        .unwrap();
-    let room_id = space.room_id;
-    let channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .unwrap();
-
-    owner.app.scoped_rooms().register_account_authority(
-        member
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-
-    let ticket = owner
-        .app
-        .scoped_rooms()
-        .invite(owner.device(), room_id, member_account, 1_020)
-        .unwrap();
-    member.app.scoped_rooms().register_account_authority(
-        owner
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-    member
-        .app
-        .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap();
-    let request = member
-        .app
-        .scoped_rooms()
-        .request_join(member.device(), &ticket, 1_030)
-        .unwrap();
-    let accept_op = member
-        .app
-        .scoped_rooms()
-        .accept_join(member.device(), &ticket, request, 1_040)
-        .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
-        .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .grant_channel_access(
-            owner.device(),
-            room_id,
-            channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
-            1_050,
-        )
-        .unwrap();
-
-    owner
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_060)
-        .unwrap();
-    let sent = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "grant check", 1_070)
-        .unwrap();
-
-    // The grant and its object are verified directly out of the author's
-    // own store: `send_text` already sealed a grant for every current
-    // member's every current device, including a member the author's app
-    // never received anything from directly (only its registered account
-    // authority, above).
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let plaintext = open_stored_message(
-        &owner.app,
-        room_id,
-        channel_id,
-        owner_account,
-        owner_grant_id,
-        sent.operation_id,
-        member.device(),
-        owner.device().signing_key().public_key(),
-    );
-    assert_eq!(plaintext, b"grant check");
-}
-
-// ADR 0055 plan slice S10 (inbound admission): `admit_batch` and the
-// `send_text` grant-sequence change it depends on.
+// ADR 0055 plan slice S10 (inbound admission): `admit_batch`.
 
 #[test]
 fn batch_admits_dependent_ops_in_one_commit() {
@@ -1240,13 +1224,31 @@ fn duplicate_batch_is_idempotent() {
         .room_scoped_object(object_id)
         .expect("read channel object")
         .expect("channel object is durable");
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold space and channel state");
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch");
+    let epoch_id =
+        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
     let grant = owner
         .app
         .store()
-        .room_scoped_key_grant(object_id, owner.device().device_id())
-        .expect("read key grant")
-        .expect("owner device has a self key grant");
+        .room_scoped_channel_epoch_grant(epoch_id, owner.device().device_id())
+        .expect("read channel epoch key grant")
+        .expect("owner device has a self epoch key grant");
 
+    // `channel_ops` carries the channel's own `CHANNEL_KEY_EPOCH`
+    // announcement alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`, so
+    // `grant`'s own announcement is admitted in this exact same call.
     let mut ops = space_ops(&owner.app, room_id);
     ops.extend(channel_ops(&owner.app, room_id, channel_id));
     ops.extend(writer_ops);
@@ -1265,6 +1267,15 @@ fn duplicate_batch_is_idempotent() {
     assert!(first.pending.is_empty(), "{first:?}");
     let revision_after_first = importer.app.store().room_scoped_revision(room_id).unwrap();
     assert!(revision_after_first > 0);
+    assert_eq!(
+        importer
+            .app
+            .store()
+            .room_scoped_channel_epoch_grant(epoch_id, owner.device().device_id())
+            .unwrap(),
+        Some(grant.clone()),
+        "the epoch key grant must be durably admitted alongside the operations"
+    );
 
     let second = importer
         .app
@@ -1287,10 +1298,9 @@ fn duplicate_batch_is_idempotent() {
 }
 
 #[test]
-fn key_grant_for_unadmitted_object_is_not_stored() {
+fn epoch_key_grant_for_unadmitted_announcement_is_not_stored() {
     let owner = TestAccount::create("s10-owner-6");
     let importer = TestAccount::create("s10-importer-6");
-    let owner_account = owner.account_id();
 
     let space = owner
         .app
@@ -1303,16 +1313,6 @@ fn key_grant_for_unadmitted_object_is_not_stored() {
         .scoped_rooms()
         .create_channel(owner.device(), room_id, "general", 1_010)
         .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
-        .unwrap();
-    let sent = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
-        .unwrap();
 
     importer.app.scoped_rooms().register_account_authority(
         owner
@@ -1322,28 +1322,30 @@ fn key_grant_for_unadmitted_object_is_not_stored() {
             .unwrap(),
     );
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
-    let message_op = authoring::fetch_scope_operations(owner.app.store(), writer)
-        .expect("read writer lane operations")
-        .into_iter()
-        .find(|op| op.unsigned.operation_id == sent.operation_id)
-        .expect("message operation exists");
-    let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
-        .expect("decode channel publication");
-    let object_id =
-        hub_core::channel_object::derive_channel_object_commitment_digest(&publication.commitment)
-            .expect("derive channel object commitment digest");
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold space and channel state");
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch");
+    let epoch_id =
+        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
     let grant = owner
         .app
         .store()
-        .room_scoped_key_grant(object_id, owner.device().device_id())
-        .expect("read key grant")
-        .expect("owner device has a self key grant");
+        .room_scoped_channel_epoch_grant(epoch_id, owner.device().device_id())
+        .expect("read channel epoch key grant")
+        .expect("owner device has a self epoch key grant");
 
-    // Import only the detached key grant, deliberately omitting both the
-    // message operation and its channel object, so the object this grant
-    // names is never admitted at the importer.
+    // Import only the detached epoch key grant, deliberately omitting the
+    // channel's own `CHANNEL_KEY_EPOCH` announcement operation, so the
+    // epoch this grant names is never admitted at the importer.
     let report = importer
         .app
         .scoped_rooms()
@@ -1357,115 +1359,27 @@ fn key_grant_for_unadmitted_object_is_not_stored() {
         importer
             .app
             .store()
-            .room_scoped_key_grant(object_id, owner.device().device_id())
+            .room_scoped_channel_epoch_grant(epoch_id, owner.device().device_id())
             .unwrap(),
         None,
-        "a key grant for an unadmitted object must never be stored"
-    );
-}
-
-#[test]
-fn grant_sequence_increases_without_clock() {
-    let owner = TestAccount::create("s10-owner-7");
-    let owner_account = owner.account_id();
-
-    let space = owner
-        .app
-        .scoped_rooms()
-        .create_space(owner.device(), "Space", 1_000)
-        .unwrap();
-    let room_id = space.room_id;
-    let channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
-        .unwrap();
-
-    let first = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "first", 5_000)
-        .unwrap();
-    // The same or an earlier `now_ms` than the previous send: the grant
-    // sequence must still strictly increase.
-    let second = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "second", 1_000)
-        .unwrap();
-
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
-    let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
-        .expect("read writer lane operations");
-    let first_op = writer_ops
-        .iter()
-        .find(|op| op.unsigned.operation_id == first.operation_id)
-        .expect("first message operation exists");
-    let second_op = writer_ops
-        .iter()
-        .find(|op| op.unsigned.operation_id == second.operation_id)
-        .expect("second message operation exists");
-
-    let first_publication =
-        hub_core::channel_publication::decode_scoped_channel_publication(first_op)
-            .expect("decode first channel publication");
-    let second_publication =
-        hub_core::channel_publication::decode_scoped_channel_publication(second_op)
-            .expect("decode second channel publication");
-    let first_object_id = hub_core::channel_object::derive_channel_object_commitment_digest(
-        &first_publication.commitment,
-    )
-    .unwrap();
-    let second_object_id = hub_core::channel_object::derive_channel_object_commitment_digest(
-        &second_publication.commitment,
-    )
-    .unwrap();
-
-    let first_grant = owner
-        .app
-        .store()
-        .room_scoped_key_grant(first_object_id, owner.device().device_id())
-        .unwrap()
-        .expect("owner device has a self key grant for the first message");
-    let second_grant = owner
-        .app
-        .store()
-        .room_scoped_key_grant(second_object_id, owner.device().device_id())
-        .unwrap()
-        .expect("owner device has a self key grant for the second message");
-
-    assert_eq!(first_grant.unsigned.aad.grant_sequence, 1);
-    assert_eq!(second_grant.unsigned.aad.grant_sequence, 2);
-    assert!(second_grant.unsigned.aad.grant_sequence > first_grant.unsigned.aad.grant_sequence);
-
-    assert_eq!(
-        owner
-            .app
-            .store()
-            .room_scoped_key_grant_sequence(owner.device().device_id(), owner.device().device_id())
-            .unwrap(),
-        Some(2)
+        "an epoch key grant for an unadmitted announcement must never be stored"
     );
 }
 
 /// Regression test for the S11b1 pending-buffer fix: a `MESSAGE` operation
-/// pushed together with its own channel object and detached key grant, but
-/// *before* its writer lane's own `OPENED` operation, must not lose that
-/// object/grant just because they could not be committed on the round that
-/// first saw them. `admit_batch`'s pending buffer must carry them forward
-/// and commit them once the missing `OPENED` reference finally arrives on
-/// a later round that resupplies only the operation itself -- exactly the
-/// shape a real "chase" `WantOps`/`OpsPush` round takes (see
-/// `super::sync`'s own module doc), which never re-sends an object or key
-/// grant it already sent once.
+/// pushed together with its own channel object, but *before* its writer
+/// lane's own `OPENED` operation, must not lose that object just because it
+/// could not be committed on the round that first saw it. `admit_batch`'s
+/// pending buffer must carry it forward and commit it once the missing
+/// `OPENED` reference finally arrives on a later round that resupplies only
+/// the operation itself -- exactly the shape a real "chase"
+/// `WantOps`/`OpsPush` round takes (see `super::sync`'s own module doc),
+/// which never re-sends an object it already sent once. (K2b: the object is
+/// the only companion evidence left to carry forward this way -- a channel
+/// epoch key grant is never tied to one particular pending message; see
+/// `admission`'s own module doc.)
 #[test]
-fn pending_message_keeps_object_and_key_grant_until_admitted() {
+fn pending_message_keeps_object_until_admitted() {
     let owner = TestAccount::create("s10-owner-6");
     let importer = TestAccount::create("s10-importer-6");
     let owner_account = owner.account_id();
@@ -1541,6 +1455,7 @@ fn pending_message_keeps_object_and_key_grant_until_admitted() {
             channel_id,
             importer_account,
             accept_op.unsigned.operation_id,
+            true,
             1_050,
         )
         .unwrap();
@@ -1560,6 +1475,13 @@ fn pending_message_keeps_object_and_key_grant_until_admitted() {
         )
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &importer.app,
+        room_id,
+        channel_id,
+        importer.device().device_id(),
+    );
 
     owner
         .app
@@ -1598,22 +1520,16 @@ fn pending_message_keeps_object_and_key_grant_until_admitted() {
         .room_scoped_object(object_id)
         .expect("read channel object")
         .expect("channel object is durable");
-    let grant = owner
-        .app
-        .store()
-        .room_scoped_key_grant(object_id, importer.device().device_id())
-        .expect("read key grant")
-        .expect("importer device has a key grant");
 
-    // Round 1: push the `MESSAGE` alone, with its object and key grant, but
-    // *without* its lane's own `OPENED` operation. This is exactly the
-    // scenario the fix targets: the message is pending on a missing
-    // reference, and the object/key grant supplied alongside it must not
-    // be silently dropped just because they cannot be committed yet.
+    // Round 1: push the `MESSAGE` alone, with its object, but *without* its
+    // lane's own `OPENED` operation. This is exactly the scenario the fix
+    // targets: the message is pending on a missing reference, and the
+    // object supplied alongside it must not be silently dropped just
+    // because it cannot be committed yet.
     let report = importer
         .app
         .scoped_rooms()
-        .admit_batch(room_id, vec![message_op.clone()], vec![object], vec![grant])
+        .admit_batch(room_id, vec![message_op.clone()], vec![object], Vec::new())
         .unwrap();
     assert!(report.admitted.is_empty(), "{report:?}");
     assert!(report.rejected.is_empty(), "{report:?}");
@@ -1627,11 +1543,11 @@ fn pending_message_keeps_object_and_key_grant_until_admitted() {
         admission::ScopedAdmissionPendingReason::MissingReference { .. }
     ));
 
-    // Round 2: push only the `OPENED` operation -- no object, no key grant,
-    // exactly like a real "chase" `WantOps`/`OpsPush` round that names only
-    // the missing reference. The fix must resolve round 1's buffered
-    // object/grant from the pending entry itself and commit them alongside
-    // the now-admitted message.
+    // Round 2: push only the `OPENED` operation -- no object, exactly like
+    // a real "chase" `WantOps`/`OpsPush` round that names only the missing
+    // reference. The fix must resolve round 1's buffered object from the
+    // pending entry itself and commit it alongside the now-admitted
+    // message.
     let report = importer
         .app
         .scoped_rooms()
@@ -1658,5 +1574,493 @@ fn pending_message_keeps_object_and_key_grant_until_admitted() {
     assert_eq!(
         page.messages[0].content,
         super::ScopedMessageContent::Text("hello pending".to_string())
+    );
+}
+
+// ADR 0055 owner decision 20 (slice K2b): channel epoch keys instead of
+// per-message key grants.
+
+#[test]
+fn channel_creation_announces_first_epoch_and_seals_it() {
+    let owner = TestAccount::create("k2b-owner-1");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .unwrap();
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("create_channel must announce the channel's first epoch");
+    assert_eq!(epoch.epoch, 1);
+    let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
+
+    let grant = owner
+        .app
+        .store()
+        .room_scoped_channel_epoch_grant(epoch_id, owner.device().device_id())
+        .unwrap()
+        .expect("the owner's own device must already hold a self-sealed epoch key grant");
+    assert_eq!(grant.unsigned.aad.epoch_id, epoch_id);
+    assert_eq!(
+        grant.unsigned.aad.target_device_id,
+        owner.device().device_id()
+    );
+}
+
+#[test]
+fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
+    let owner = TestAccount::create("k2b-owner-2");
+    let member = TestAccount::create("k2b-member-2");
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_020)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_030)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_040)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            member_account,
+            accept_op.unsigned.operation_id,
+            true,
+            1_050,
+        )
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_060)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "welcome new member",
+            1_070,
+        )
+        .unwrap();
+    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    move_message(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+        sent.operation_id,
+    );
+
+    let plaintext = open_stored_message(
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+        sent.operation_id,
+        member.device(),
+        owner.device().signing_key().public_key(),
+    );
+    assert_eq!(plaintext, b"welcome new member");
+}
+
+#[test]
+fn new_member_with_history_reads_earlier_messages() {
+    let owner = TestAccount::create("k2b-owner-3");
+    let member = TestAccount::create("k2b-member-3");
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    // Sent entirely before the member even exists to this room: nothing
+    // about `member` is known here yet.
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "before you joined",
+            1_030,
+        )
+        .unwrap();
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, 1_040)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_050)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_060)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+
+    // `include_history: true` is what lets the member decrypt a message
+    // sent *before* it ever joined: this slice's channel epoch never
+    // rotates, so the one grant this seals covers every retained message.
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            member_account,
+            accept_op.unsigned.operation_id,
+            true,
+            1_070,
+        )
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
+
+    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    move_message(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+        sent.operation_id,
+    );
+
+    let plaintext = open_stored_message(
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+        sent.operation_id,
+        member.device(),
+        owner.device().signing_key().public_key(),
+    );
+    assert_eq!(plaintext, b"before you joined");
+}
+
+/// Proves the scaling fix owner decision 20 exists for: five messages
+/// authored into a channel with three authorized devices (the owner's own,
+/// plus one each for two invited members) must leave exactly three stored
+/// epoch key grants -- one per device -- never one per message.
+#[test]
+fn message_count_does_not_grow_key_grants() {
+    let owner = TestAccount::create("k2b-owner-4");
+    let member_a = TestAccount::create("k2b-member-4a");
+    let member_b = TestAccount::create("k2b-member-4b");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    // Cross-register member_a's and member_b's own authorities with each
+    // other too, not only with owner: owner's own space-scope operation
+    // log is one append-only chain shared by every author, so by the time
+    // member_b is invited below, that invite's own causal parent is
+    // whichever operation owner most recently admitted into the scope --
+    // here, member_a's own `TARGET_INVITE_ACCEPTED`. Admitting member_b's
+    // invite therefore requires verifying member_a's signature too, even
+    // though the two members never otherwise interact. Real production
+    // resolves this through G11's account authority exchange; this test
+    // stands in for it exactly the way it already stands in for owner's
+    // own authority below.
+    member_a.app.scoped_rooms().register_account_authority(
+        member_b
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    member_b.app.scoped_rooms().register_account_authority(
+        member_a
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    for (member, member_account, base_ms) in [
+        (&member_a, member_a.account_id(), 1_100_u64),
+        (&member_b, member_b.account_id(), 1_200_u64),
+    ] {
+        member.app.scoped_rooms().register_account_authority(
+            owner
+                .app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+        owner.app.scoped_rooms().register_account_authority(
+            member
+                .app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .unwrap(),
+        );
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(owner.device(), room_id, member_account, base_ms)
+            .unwrap();
+        member
+            .app
+            .scoped_rooms()
+            .import_operations(
+                room_id,
+                space_ops(&owner.app, room_id),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(member.device(), &ticket, base_ms + 10)
+            .unwrap();
+        let accept_op = member
+            .app
+            .scoped_rooms()
+            .accept_join(member.device(), &ticket, request, base_ms + 20)
+            .unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+            .unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                member_account,
+                accept_op.unsigned.operation_id,
+                true,
+                base_ms + 30,
+            )
+            .unwrap();
+    }
+
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_300)
+        .unwrap();
+    for (index, now_ms) in (1_310_u64..).step_by(10).take(5).enumerate() {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                now_ms,
+            )
+            .unwrap();
+    }
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .unwrap();
+    let epoch = state.channel_key_epoch(channel_id).unwrap();
+    let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
+
+    let mut stored_grants = 0;
+    for device_id in [
+        owner.device().device_id(),
+        member_a.device().device_id(),
+        member_b.device().device_id(),
+    ] {
+        if owner
+            .app
+            .store()
+            .room_scoped_channel_epoch_grant(epoch_id, device_id)
+            .unwrap()
+            .is_some()
+        {
+            stored_grants += 1;
+        }
+    }
+    assert_eq!(
+        stored_grants, 3,
+        "exactly one epoch key grant per device, independent of the five messages just sent"
     );
 }

@@ -45,8 +45,8 @@ use hub_crypto::{
 };
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{
-    MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
-    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedDurableStoreError, Store,
+    RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionItem,
+    RoomScopedAdmissionObject, RoomScopedDurableStoreError, Store,
 };
 use redb::TableDefinition;
 
@@ -283,11 +283,22 @@ fn batch(
     objects: Vec<RoomScopedAdmissionObject>,
     key_grants: Vec<ChannelObjectKeyGrant>,
 ) -> RoomScopedAdmissionBatch {
+    batch_with_epoch_grants(room_id, operations, objects, key_grants, Vec::new())
+}
+
+fn batch_with_epoch_grants(
+    room_id: RoomId,
+    operations: Vec<SignedRoomScopedOperation>,
+    objects: Vec<RoomScopedAdmissionObject>,
+    key_grants: Vec<ChannelObjectKeyGrant>,
+    epoch_key_grants: Vec<ChannelEpochKeyGrant>,
+) -> RoomScopedAdmissionBatch {
     RoomScopedAdmissionBatch {
         room_id,
         operations: BoundedVec::new(operations).unwrap(),
         objects: BoundedVec::new(objects).unwrap(),
         key_grants: BoundedVec::new(key_grants).unwrap(),
+        epoch_key_grants: BoundedVec::new(epoch_key_grants).unwrap(),
     }
 }
 
@@ -433,29 +444,6 @@ fn epoch_key_grant(
         },
         device_signature: Ed25519Signature::from_bytes([marker; 64]),
     }
-}
-
-/// Like [`batch`], but for
-/// `Store::commit_room_scoped_admission_with_epoch_key_grants`: that method
-/// takes the epoch key grant list as a separate parameter rather than a
-/// batch field (see `room_scoped_admission`'s module doc comment for why),
-/// so this is a second, additive fixture rather than a change to `batch`'s
-/// own signature.
-fn batch_with_epoch_grants(
-    room_id: RoomId,
-    operations: Vec<SignedRoomScopedOperation>,
-) -> RoomScopedAdmissionBatch {
-    batch(room_id, operations, Vec::new(), Vec::new())
-}
-
-/// Bounds `items` for
-/// `Store::commit_room_scoped_admission_with_epoch_key_grants`'s own
-/// epoch-key-grant parameter, named explicitly rather than inferred at each
-/// call site.
-fn epoch_grants(
-    items: Vec<ChannelEpochKeyGrant>,
-) -> BoundedVec<ChannelEpochKeyGrant, MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS> {
-    BoundedVec::new(items).unwrap()
 }
 
 fn poke_operation_row(
@@ -1034,15 +1022,16 @@ fn admission_commits_epoch_key_grants_with_their_announcement() {
     let announcement =
         channel_key_epoch_operation(&account, ROOM, CHANNEL, epoch_body, 1, None, 151);
     let grant = epoch_key_grant(epoch_id, &account, account.device.device_id(), 1, 152);
-    let b = batch_with_epoch_grants(ROOM, vec![announcement]);
+    let b = batch_with_epoch_grants(
+        ROOM,
+        vec![announcement],
+        Vec::new(),
+        Vec::new(),
+        vec![grant.clone()],
+    );
 
     let outcome = store
-        .commit_room_scoped_admission_with_epoch_key_grants(
-            &b,
-            &epoch_grants(vec![grant.clone()]),
-            &authorities,
-            64,
-        )
+        .commit_room_scoped_admission(&b, &authorities, 64)
         .unwrap();
 
     assert_eq!(outcome.operations, vec![RoomScopedAdmissionItem::Inserted]);
@@ -1061,12 +1050,7 @@ fn admission_commits_epoch_key_grants_with_their_announcement() {
     // Idempotent replay of the exact same call inserts nothing new and does
     // not bump the revision again.
     let second = store
-        .commit_room_scoped_admission_with_epoch_key_grants(
-            &b,
-            &epoch_grants(vec![grant]),
-            &authorities,
-            64,
-        )
+        .commit_room_scoped_admission(&b, &authorities, 64)
         .unwrap();
     assert_eq!(
         second.operations,
@@ -1090,14 +1074,9 @@ fn admission_rejects_epoch_grant_without_its_announcement() {
     let epoch_body = channel_key_epoch_body(&account, ROOM, CHANNEL, 1, 160);
     let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
     let grant = epoch_key_grant(epoch_id, &account, account.device.device_id(), 1, 161);
-    let b = batch_with_epoch_grants(ROOM, Vec::new());
+    let b = batch_with_epoch_grants(ROOM, Vec::new(), Vec::new(), Vec::new(), vec![grant]);
 
-    let result = store.commit_room_scoped_admission_with_epoch_key_grants(
-        &b,
-        &epoch_grants(vec![grant]),
-        &authorities,
-        64,
-    );
+    let result = store.commit_room_scoped_admission(&b, &authorities, 64);
     assert!(matches!(
         result,
         Err(RoomScopedAdmissionError::UnknownChannelKeyEpoch { epoch_id: actual })
@@ -1126,14 +1105,15 @@ fn admission_rejects_non_increasing_epoch_grant_sequence() {
         channel_key_epoch_operation(&account, ROOM, CHANNEL, epoch1_body, 1, None, 171);
     let grant1 = epoch_key_grant(epoch1_id, &account, account.device.device_id(), 5, 172);
 
-    let first_batch = batch_with_epoch_grants(ROOM, vec![announcement1.clone()]);
+    let first_batch = batch_with_epoch_grants(
+        ROOM,
+        vec![announcement1.clone()],
+        Vec::new(),
+        Vec::new(),
+        vec![grant1],
+    );
     store
-        .commit_room_scoped_admission_with_epoch_key_grants(
-            &first_batch,
-            &epoch_grants(vec![grant1]),
-            &authorities,
-            64,
-        )
+        .commit_room_scoped_admission(&first_batch, &authorities, 64)
         .unwrap();
     assert_eq!(
         store
@@ -1159,14 +1139,15 @@ fn admission_rejects_non_increasing_epoch_grant_sequence() {
     );
     let announcement2_id = announcement2.unsigned.operation_id;
     let grant2 = epoch_key_grant(epoch2_id, &account, account.device.device_id(), 5, 175);
-    let second_batch = batch_with_epoch_grants(ROOM, vec![announcement2]);
-
-    let result = store.commit_room_scoped_admission_with_epoch_key_grants(
-        &second_batch,
-        &epoch_grants(vec![grant2]),
-        &authorities,
-        64,
+    let second_batch = batch_with_epoch_grants(
+        ROOM,
+        vec![announcement2],
+        Vec::new(),
+        Vec::new(),
+        vec![grant2],
     );
+
+    let result = store.commit_room_scoped_admission(&second_batch, &authorities, 64);
     assert!(matches!(
         result,
         Err(RoomScopedAdmissionError::NonMonotonicGrantSequence {
@@ -1298,19 +1279,20 @@ fn epoch_grants_for_target_are_bounded_and_sorted() {
     let grant_a3 = epoch_key_grant(epoch3_id, &grantor, target_a, 3, 208);
     let grant_b1 = epoch_key_grant(epoch1_id, &grantor, target_b, 1, 209);
 
-    let b = batch_with_epoch_grants(ROOM, vec![announcement1, announcement2, announcement3]);
+    let b = batch_with_epoch_grants(
+        ROOM,
+        vec![announcement1, announcement2, announcement3],
+        Vec::new(),
+        Vec::new(),
+        vec![
+            grant_a1.clone(),
+            grant_a2.clone(),
+            grant_a3.clone(),
+            grant_b1.clone(),
+        ],
+    );
     store
-        .commit_room_scoped_admission_with_epoch_key_grants(
-            &b,
-            &epoch_grants(vec![
-                grant_a1.clone(),
-                grant_a2.clone(),
-                grant_a3.clone(),
-                grant_b1.clone(),
-            ]),
-            &authorities,
-            64,
-        )
+        .commit_room_scoped_admission(&b, &authorities, 64)
         .unwrap();
 
     let mut expected_a = vec![grant_a1, grant_a2, grant_a3];

@@ -46,6 +46,7 @@
 //! per-method docs).
 
 use hub_core::{
+    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
@@ -383,11 +384,23 @@ impl ScopedRoomUseCases {
     }
 
     /// Resolves one message's content, treating every kind of missing
-    /// evidence (object, key grant, or the author's registered account
-    /// authority) as [`ScopedMessageContent::KeyPending`]/
+    /// evidence (channel object, admitted epoch, or this device's own
+    /// epoch key) as [`ScopedMessageContent::KeyPending`]/
     /// [`ScopedMessageContent::ContentPending`] rather than a hard error --
     /// only a genuine decode/crypto failure on evidence that *is* present
     /// propagates as [`ScopedProjectionError`].
+    ///
+    /// ADR 0055 owner decision 20: a message's content key is derived from
+    /// its channel's epoch key plus its own identity
+    /// ([`hub_crypto::open_channel_object_with_epoch`]), never sealed per
+    /// message. A message carries no explicit epoch id of its own (see the
+    /// K2b report's protocol-visible decision on this): this slice resolves
+    /// a message's epoch as its channel's *current* one, which is exactly
+    /// correct as long as nothing ever rotates a channel's epoch -- true
+    /// for every path this slice's own authoring builds. A future slice
+    /// that adds rotation must bind the epoch id into the message's own
+    /// identity or publication first, or an older message would resolve
+    /// against the wrong (newer) epoch key here.
     fn open_scoped_message_content(
         &self,
         device: &DeviceKeyBundle,
@@ -411,47 +424,28 @@ impl ScopedRoomUseCases {
         else {
             return Ok(ScopedMessageContent::ContentPending);
         };
-        let Some(grant) = store
-            .room_scoped_key_grant(object_id, device.device_id())
-            .map_err(ScopedRoomError::from)?
-        else {
+
+        let Some(channel_id) = body.scope.channel_id else {
+            // Never reachable for an admitted `MESSAGE` (its `WRITER_LANE`
+            // scope always carries one), kept total rather than panicking.
+            return Ok(ScopedMessageContent::KeyPending);
+        };
+        let space_scope = authoring::space_scope(room_id);
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        let Some(epoch) = state.channel_key_epoch(channel_id) else {
+            return Ok(ScopedMessageContent::KeyPending);
+        };
+        let epoch_id =
+            derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
+        let Some(epoch_key) = self.resolve_channel_epoch_key(room_id, device, epoch_id)? else {
             return Ok(ScopedMessageContent::KeyPending);
         };
 
-        let authority = match self.resolve_authority(room_id, body.author_account_id) {
-            Ok(authority) => authority,
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
-                return Ok(ScopedMessageContent::KeyPending);
-            }
-            Err(other) => return Err(other.into()),
-        };
-        let Some(author_device) = authority
-            .current_manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == body.author_device_id
-                    && entry.device_generation == body.author_device_generation
-            })
-        else {
-            // The author's device is not (or no longer) in their current
-            // manifest: this projection has no historical manifest lookup to
-            // recover its signing key from. See the module report.
-            return Ok(ScopedMessageContent::KeyPending);
-        };
-
-        let content_key = hub_crypto::open_channel_object_key_grant(
-            device,
-            author_device.signing_public_key,
-            &grant,
-        )
-        .map_err(ScopedRoomError::from)?;
-        let plaintext = hub_crypto::open_channel_object(
+        let plaintext = hub_crypto::open_channel_object_with_epoch(
+            &epoch_key,
             &publication.commitment,
             &object.ciphertext,
-            &content_key,
         )
         .map_err(ScopedRoomError::from)?;
         let text =

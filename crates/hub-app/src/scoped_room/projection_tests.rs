@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use hub_core::{
+    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
@@ -152,6 +153,7 @@ fn setup_shared_channel(
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
+            true,
             base_ms + 50,
         )
         .unwrap();
@@ -213,11 +215,12 @@ fn channel_grant_id(
 
 /// Moves one author's complete writer lane (its `OPENED` control operation
 /// plus every message so far) from `from_app` to `to_app`, along with every
-/// message's channel object and, when `include_key_grants` is set, the
-/// detached key grant sealed for `recipient_device_id`. Mirrors
-/// `super::tests::move_message`, generalised to move a whole lane at once
-/// and to optionally withhold the key grants (exercising
-/// [`ScopedMessageContent::KeyPending`]).
+/// message's channel object. Mirrors `super::tests::move_message`,
+/// generalised to move a whole lane at once. Unlike the retired per-message
+/// key grant model, no key material moves with the lane: `to_app` reads
+/// [`ScopedMessageContent::KeyPending`] for everything moved here until
+/// [`deliver_channel_epoch_grant`] separately delivers the channel's own
+/// epoch key grant.
 fn move_writer_lane(
     from_app: &Arc<HubApp>,
     to_app: &Arc<HubApp>,
@@ -225,14 +228,11 @@ fn move_writer_lane(
     channel_id: RoomChannelId,
     author_account_id: AccountId,
     grant_id: RoomOperationId,
-    recipient_device_id: DeviceId,
-    include_key_grants: bool,
 ) {
     let writer = authoring::writer_scope(room_id, channel_id, author_account_id, grant_id);
     let lane_ops =
         authoring::fetch_scope_operations(from_app.store(), writer).expect("read writer lane");
     let mut objects = Vec::new();
-    let mut key_grants = Vec::new();
     for operation in &lane_ops {
         if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
             continue;
@@ -247,21 +247,55 @@ fn move_writer_lane(
         {
             objects.push(object);
         }
-        if include_key_grants {
-            if let Some(grant) = from_app
-                .store()
-                .room_scoped_key_grant(object_id, recipient_device_id)
-                .expect("read key grant")
-            {
-                key_grants.push(grant);
-            }
-        }
     }
     let report = to_app
         .scoped_rooms()
-        .import_operations(room_id, lane_ops, objects, key_grants)
+        .import_operations(room_id, lane_ops, objects, Vec::new())
         .expect("import writer lane");
     assert!(report.rejected.is_empty(), "lane rejected: {report:?}");
+}
+
+/// Copies `room_id`/`channel_id`'s current channel epoch key grant
+/// addressed to `target_device_id`, from `from_app`'s own store (where the
+/// channel's issuer already sealed it) into `to_app`'s store. Mirrors
+/// `super::tests::deliver_channel_epoch_grant`; `to_app` must already
+/// locally know the channel's own `CHANNEL_KEY_EPOCH` announcement (part of
+/// its channel scope, imported by `setup_shared_channel`) before this call
+/// succeeds.
+fn deliver_channel_epoch_grant(
+    from_app: &Arc<HubApp>,
+    to_app: &Arc<HubApp>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target_device_id: DeviceId,
+) {
+    let state = authoring::fetch_state(
+        from_app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold space and channel state");
+    let epoch = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch");
+    let epoch_id =
+        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
+    let grant = from_app
+        .store()
+        .room_scoped_channel_epoch_grant(epoch_id, target_device_id)
+        .expect("read channel epoch key grant")
+        .expect("target device has a channel epoch key grant");
+    let report = to_app
+        .scoped_rooms()
+        .import_operations(room_id, Vec::new(), Vec::new(), vec![grant])
+        .expect("import channel epoch key grant");
+    assert!(
+        report.rejected.is_empty(),
+        "epoch key grant import rejected: {report:?}"
+    );
 }
 
 #[test]
@@ -270,6 +304,17 @@ fn messages_are_ordered_by_time_then_operation_id() {
     let member = TestAccount::create("s7-member-1");
     let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
     let member_account = member.account_id();
+
+    // The owner already holds its own self-sealed epoch key grant from
+    // channel creation; member needs its own delivered before it can
+    // encrypt anything at all, including its own send below.
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
 
     // Two independent authors' own first sends, at the identical
     // timestamp: G9 has no clock authority to break this tie with, only
@@ -299,8 +344,6 @@ fn messages_are_ordered_by_time_then_operation_id() {
         channel_id,
         member_account,
         member_grant_id,
-        owner.device().device_id(),
-        true,
     );
 
     let page = owner
@@ -342,6 +385,18 @@ fn recipient_reads_text_of_both_authors() {
     let owner_account = owner.account_id();
     let member_account = member.account_id();
 
+    // The owner already holds its own self-sealed epoch key grant from
+    // channel creation (so it can already read member's message once the
+    // operation/object below arrive); member needs its own delivered
+    // before it can encrypt anything at all, including its own send below.
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
+
     let owner_sent = owner
         .app
         .scoped_rooms()
@@ -368,8 +423,6 @@ fn recipient_reads_text_of_both_authors() {
         channel_id,
         owner_account,
         owner_grant_id,
-        member.device().device_id(),
-        true,
     );
     move_writer_lane(
         &member.app,
@@ -378,8 +431,6 @@ fn recipient_reads_text_of_both_authors() {
         channel_id,
         member_account,
         member_grant_id,
-        owner.device().device_id(),
-        true,
     );
 
     let request = ScopedMessagePageRequest {
@@ -421,7 +472,7 @@ fn recipient_reads_text_of_both_authors() {
 }
 
 #[test]
-fn message_without_key_grant_is_key_pending() {
+fn message_without_epoch_key_is_key_pending() {
     let owner = TestAccount::create("s7-owner-3");
     let member = TestAccount::create("s7-member-3");
     let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
@@ -434,8 +485,8 @@ fn message_without_key_grant_is_key_pending() {
         .unwrap();
 
     let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
-    // Move the operation and its encrypted object, but withhold the
-    // detached key grant sealed for the member's device.
+    // Move the operation and its encrypted object, but never deliver the
+    // channel's epoch key grant to member's device at all.
     move_writer_lane(
         &owner.app,
         &member.app,
@@ -443,8 +494,6 @@ fn message_without_key_grant_is_key_pending() {
         channel_id,
         owner_account,
         owner_grant_id,
-        member.device().device_id(),
-        false,
     );
 
     let page = member

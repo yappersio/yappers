@@ -22,10 +22,10 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{
     bounded::BoundedBytes,
+    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::derive_channel_object_commitment_digest,
-    channel_object_grant::ChannelObjectKeyGrant,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::RoomScopeKind,
@@ -221,6 +221,7 @@ fn setup_pending_channel(
             channel_id,
             member_account,
             accept_operation_id,
+            true,
             base_ms + 50,
         )
         .expect("grant member channel access");
@@ -257,26 +258,20 @@ fn channel_grant_id(
 
 /// `author_account_id`'s complete writer lane for `channel_id` (its
 /// `OPENED` control operation plus every message so far), alongside each
-/// message's channel object and the detached key grant sealed to
-/// `recipient_device_id`, in exactly the shape [`sync::process_inbound_ops_push`]
-/// takes. Mirrors `projection_tests.rs`'s own `move_writer_lane`, returning
-/// the payload instead of importing it through a different app.
+/// message's channel object, in exactly the shape
+/// [`sync::process_inbound_ops_push`] takes. Mirrors `projection_tests.rs`'s
+/// own `move_writer_lane`, returning the payload instead of importing it
+/// through a different app.
 fn writer_lane_payload(
     app: &Arc<HubApp>,
     room_id: RoomId,
     channel_id: RoomChannelId,
     author_account_id: AccountId,
     grant_id: RoomOperationId,
-    recipient_device_id: DeviceId,
-) -> (
-    Vec<SignedRoomScopedOperation>,
-    Vec<RoomScopedObjectPush>,
-    Vec<ChannelObjectKeyGrant>,
-) {
+) -> (Vec<SignedRoomScopedOperation>, Vec<RoomScopedObjectPush>) {
     let writer = authoring::writer_scope(room_id, channel_id, author_account_id, grant_id);
     let ops = authoring::fetch_scope_operations(app.store(), writer).expect("read writer lane");
     let mut objects = Vec::new();
-    let mut key_grants = Vec::new();
     for operation in &ops {
         if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
             continue;
@@ -294,15 +289,8 @@ fn writer_lane_payload(
                 ciphertext: BoundedBytes::new(object.ciphertext).expect("bound ciphertext"),
             });
         }
-        if let Some(grant) = app
-            .store()
-            .room_scoped_key_grant(object_id, recipient_device_id)
-            .expect("read key grant")
-        {
-            key_grants.push(grant);
-        }
     }
-    (ops, objects, key_grants)
+    (ops, objects)
 }
 
 fn has_message_text(
@@ -829,16 +817,38 @@ fn duplicate_push_is_idempotent() {
         authoring::channel_scope(room_id, channel_id),
     )
     .expect("read channel scope operations");
-    let (writer_ops, objects, key_grants) = writer_lane_payload(
-        &owner.app,
-        room_id,
-        channel_id,
-        owner_account,
-        grant_id,
-        member.device().device_id(),
-    );
+    let (writer_ops, objects) =
+        writer_lane_payload(&owner.app, room_id, channel_id, owner_account, grant_id);
     let mut ops = channel_ops;
     ops.extend(writer_ops);
+
+    // `ops` carries the channel's own `CHANNEL_KEY_EPOCH` announcement
+    // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`, so the matching
+    // epoch key grant owner already sealed to member's device can be pushed
+    // in the very same batch -- exactly how `sync::serve_want_ops` attaches
+    // one over the real wire (see that module's "Channel epoch key grants").
+    let owner_state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold owner state");
+    let epoch_id = derive_channel_key_epoch_id(
+        &owner_state
+            .channel_key_epoch(channel_id)
+            .expect("channel has an epoch")
+            .epoch_id_body,
+    )
+    .expect("derive epoch id");
+    let epoch_grant = owner
+        .app
+        .store()
+        .room_scoped_channel_epoch_grant(epoch_id, member.device().device_id())
+        .expect("read owner's store")
+        .expect("owner sealed member's epoch grant");
 
     let mut chase_rounds = sync::ChaseBudget::default();
     let first = sync::process_inbound_ops_push(
@@ -846,7 +856,7 @@ fn duplicate_push_is_idempotent() {
         room_id,
         ops.clone(),
         objects.clone(),
-        key_grants.clone(),
+        vec![epoch_grant.clone()],
         &mut chase_rounds,
     )
     .expect("first push admits");
@@ -856,7 +866,7 @@ fn duplicate_push_is_idempotent() {
         room_id,
         ops,
         objects,
-        key_grants,
+        vec![epoch_grant],
         &mut chase_rounds,
     )
     .expect("duplicate push is idempotent, not an error");

@@ -1,10 +1,10 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_epoch_key_grant::{
+        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
+    },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
-    },
-    channel_object_grant::{
-        ChannelObjectKeyGrant, ChannelObjectKeyGrantAad, ChannelObjectKeyGrantUnsigned,
     },
     codec::{decode_canonical_body, encode_canonical_body},
     content::{
@@ -15,10 +15,9 @@ use hub_core::{
         RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
-        AccountId, ChannelObjectCommitmentDigest, CiphertextBlobHash, ContentId, DeviceId,
-        EncryptionKeyId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
-        RoomScopeId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, DeviceId, EncryptionKeyId,
+        GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash,
+        ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::{ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
     manifest_authority::ManifestAuthorityCommitment,
@@ -120,16 +119,14 @@ fn object_push(len: usize) -> RoomScopedObjectPush {
     }
 }
 
-fn key_grant(sequence: u64) -> ChannelObjectKeyGrant {
-    ChannelObjectKeyGrant {
+fn epoch_key_grant(sequence: u64) -> ChannelEpochKeyGrant {
+    ChannelEpochKeyGrant {
         version: WireVersion::new(),
-        unsigned: ChannelObjectKeyGrantUnsigned {
+        unsigned: ChannelEpochKeyGrantUnsigned {
             version: WireVersion::new(),
-            aad: ChannelObjectKeyGrantAad {
+            aad: ChannelEpochKeyGrantAad {
                 version: WireVersion::new(),
-                object_commitment_digest: ChannelObjectCommitmentDigest::from_bytes([1; 32]),
-                origin_publication_operation_id: RoomOperationId::from_bytes([2; 32]),
-                reference_publication_operation_id: RoomOperationId::from_bytes([3; 32]),
+                epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
                 grantor_account_id: AccountId::from_bytes([4; 32]),
                 grantor_device_id: DeviceId::from_bytes([5; 32]),
                 grantor_device_generation: 1,
@@ -286,7 +283,7 @@ fn ops_push_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![anchor()]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
-        key_grants: RoomScopedKeyGrantBatch::new(vec![key_grant(1)]).unwrap(),
+        epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1)]).unwrap(),
     }
 }
 
@@ -664,10 +661,15 @@ fn ops_push_and_want_respect_bounds() {
     RoomScopedOpsList::new(vec![op.clone(); 32]).unwrap();
     assert!(RoomScopedOpsList::new(vec![op.clone(); 33]).is_err());
 
+    // ADR 0055 owner decision 20: `OpsPush.epoch_key_grants` bounds at 32
+    // entries, exactly like every other `ChannelEpochKeyGrantPage`-style list.
+    RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1); 32]).unwrap();
+    assert!(RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1); 33]).is_err());
+
     let ok = RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![op; 32]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
-        key_grants: RoomScopedKeyGrantBatch::new(vec![key_grant(1)]).unwrap(),
+        epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1)]).unwrap(),
     };
     ok.validate_shape().unwrap();
 

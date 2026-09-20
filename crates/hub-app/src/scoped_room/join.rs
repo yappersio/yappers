@@ -55,9 +55,9 @@
 //!    other inbound operation. On success, grants the new member access to
 //!    every channel of the Space ([`super::ScopedRoomUseCases::grant_channel_access`]
 //!    -- this slice has no private/restricted channels yet, so that is
-//!    every channel [`super::projection::known_channel_ids`] names) and
-//!    regrants that channel's retained message history to them
-//!    ([`super::ScopedRoomUseCases::regrant_channel_history`], gap G10).
+//!    every channel [`super::projection::known_channel_ids`] names),
+//!    including (K2b, `include_history: true`) sealing that channel's
+//!    retained epoch key(s) to the new member's own devices.
 //! 5. **Issuer -> invitee:** [`RoomScopedFrameKind::JoinAccepted`] again,
 //!    echoing the now-admitted operation back as the success
 //!    acknowledgement -- no new frame kind is needed for this: the same
@@ -69,8 +69,25 @@
 //!    ordinary S11b1 sync loop, over this exact same stream, which is what
 //!    actually carries the Space, channel, grant and message history back
 //!    to the new member's own local store (its own copy of every operation
-//!    above, plus the newly regranted keys already sitting in the issuer's
-//!    store waiting to be served).
+//!    above, plus every message's already-durable channel object).
+//!
+//! ## Channel epoch key grants reach the new member too (owner decision 20)
+//!
+//! Step 4's epoch key grant is committed to the issuer's own store exactly
+//! like the channel's `CHANNEL_KEY_EPOCH` announcement and every other
+//! operation that step admits -- there is nothing join-exchange-specific
+//! left to do about it here. Once both sides fall through to the ordinary
+//! sync loop ([`super::sync::spawn_from_established_stream`]), the new
+//! member already reads as a current Space/channel member from the
+//! issuer's own local state, so [`super::sync::visible_scopes_for_peer`]
+//! names its channel scope and [`super::sync::serve_want_ops`] (or, for a
+//! message sent after the join finishes, [`super::sync::send_live_admission`])
+//! attaches the new member's own devices' current channel epoch key grant to
+//! the very first `OpsPush` that serves the channel's operations
+//! ([`super::sync::epoch_key_grants_for_peer`] -- see that module's own
+//! "Channel epoch key grants"). Nothing about that path is specific to a
+//! freshly joined member: it is the exact mechanism any already-member
+//! peer's own catch-up or live push already goes through.
 //!
 //! This step's own echo is always fully drained (invitee) or delivered
 //! (issuer) before either side hands the stream to that ordinary loop:
@@ -315,20 +332,19 @@ async fn run_issuer_join(
     }
 
     for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
-        let grant_operation_id = use_cases.grant_channel_access(
+        // ADR 0055 owner decision 20: `grant_channel_access` itself now
+        // seals the channel's retained epoch keys to the new member
+        // (`include_history: true`), replacing the separate
+        // `regrant_channel_history` call this join exchange used to make
+        // right after it.
+        use_cases.grant_channel_access(
             device,
             room_id,
             channel_id,
             peer_account_id,
             operation_id,
+            true,
             now_ms,
-        )?;
-        use_cases.regrant_channel_history(
-            device,
-            room_id,
-            channel_id,
-            peer_account_id,
-            grant_operation_id,
         )?;
     }
 
