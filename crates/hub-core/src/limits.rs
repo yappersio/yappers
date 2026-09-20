@@ -20,6 +20,17 @@ pub const ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES: usize = 33;
 pub const ROOM_SCOPED_MESSAGE_ID_BODY_BYTES: usize = 129;
 pub const CHANNEL_OBJECT_IDENTITY_BYTES: usize = 366;
 pub const CHANNEL_OBJECT_COMMITMENT_BYTES: usize = 446;
+/// Exact maximum inline plaintext one encrypted channel object may carry:
+/// G10 keeps channel-object ciphertext transport inline-only for the MVP
+/// (ADR 0055 owner decision item 10, "Up to 16 KiB inline"); blob-carried
+/// channel objects are post-MVP. This is the single home for that ceiling:
+/// `hub-crypto`'s own `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` and `hub-store`'s
+/// own `MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES` both point back here instead of
+/// each restating it (or the arithmetic built on it) a second time, and
+/// `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` below is derived from it --
+/// so anything the crypto layer will encrypt and the store will hold, the
+/// wire can always carry.
+pub const CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 16 * 1_024;
 /// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce.
 pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
 /// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id.
@@ -312,9 +323,28 @@ pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
 pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
 pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
-/// Per-object inline ciphertext ceiling (ADR 0055 owner decision item 10:
-/// "Up to 16 KiB inline").
-pub const ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES: usize = 16 * 1_024;
+/// Per-object inline wire ciphertext ceiling (ADR 0055 owner decision item
+/// 10: "Up to 16 KiB inline"). Deliberately not the round `16 * 1_024` that
+/// decision states: `CHANNEL_OBJECT_PLAINTEXT_BYTES` bounds the *plaintext*
+/// `hub_crypto::channel_object::encrypt_channel_object` accepts, and
+/// encryption always makes the ciphertext larger than that -- the canonical
+/// identity prefix it authenticates ahead of the payload, plus the
+/// one-chunk content-container framing and AEAD tag that format always
+/// adds. A flat `16 * 1_024` here once let a maximum-size plaintext
+/// encrypt, commit to the store (whose own `MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES`
+/// already accounted for that overhead), and then fail forever to be
+/// pushed back out over the wire, wedging sync with any peer who still
+/// needed that object. This must always cover the largest ciphertext the
+/// store can ever durably hold, so it is derived with that exact same
+/// formula instead of being restated as a number -- do not "tidy" it back
+/// to `16 * 1_024`.
+pub const ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES
+    .checked_add(CHANNEL_OBJECT_IDENTITY_BYTES)
+    .expect("room scoped object ciphertext byte budget overflowed")
+    .checked_add(crate::content::CONTENT_CONTAINER_PREFIX_BYTES)
+    .expect("room scoped object ciphertext byte budget overflowed")
+    .checked_add(crate::content::CONTENT_AEAD_TAG_BYTES)
+    .expect("room scoped object ciphertext byte budget overflowed");
 
 pub const ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES: usize = CHANNEL_OBJECT_COMMITMENT_BYTES
     .checked_add(ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES)

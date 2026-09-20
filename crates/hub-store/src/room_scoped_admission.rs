@@ -47,17 +47,16 @@ use hub_core::{
     },
     channel_object_grant::{ChannelObjectKeyGrant, ChannelObjectKeyGrantShapeError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
     ids::{
         AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, DeviceId, RoomId,
         RoomOperationId, RoomScopeGenerationId, RoomScopeId,
     },
-    limits::{CHANNEL_OBJECT_IDENTITY_BYTES, DOCUMENT_SYNC_HEADS},
+    limits::{DOCUMENT_SYNC_HEADS, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
 };
-use hub_crypto::{ChannelEpochKey, channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES};
+use hub_crypto::ChannelEpochKey;
 use hub_room::{AcceptedRoomAccountAuthority, MAX_SCOPED_LOG_ACTIONS};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
@@ -158,11 +157,13 @@ pub const MAX_ROOM_SCOPED_KNOWN_SCOPES: usize = MAX_ROOM_SCOPED_ADMISSION_OPERAT
 /// its own inline-plaintext cap, plus the canonical identity prefix it
 /// authenticates ahead of that payload, plus the one-chunk content-container
 /// framing overhead (header, encrypted manifest, and AEAD tag) that format
-/// always adds.
-const MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES: usize = MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES
-    + CHANNEL_OBJECT_IDENTITY_BYTES
-    + CONTENT_CONTAINER_PREFIX_BYTES
-    + CONTENT_AEAD_TAG_BYTES;
+/// always adds. hub-core's own `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`
+/// wire ceiling is derived with this exact same formula from the same
+/// underlying plaintext ceiling, so this store can never again durably hold
+/// an object the wire cannot also carry; this points at that one
+/// already-derived constant instead of restating the arithmetic here a
+/// second time.
+const MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES;
 
 /// One channel object to admit: an immutable commitment plus the exact
 /// ciphertext bytes it commits to. Mirrors

@@ -712,10 +712,9 @@ fn objects_reject_oversized_ciphertext() {
     ok.validate_shape().unwrap();
 
     // Oversized ciphertext is rejected at construction, before any shape check.
-    assert!(
-        BoundedBytes::<ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES>::new(vec![9_u8; 16_385])
-            .is_err()
-    );
+    let oversized_len = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES + 1;
+    let oversized = vec![9_u8; oversized_len];
+    assert!(BoundedBytes::<ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES>::new(oversized).is_err());
 
     // A ciphertext whose length disagrees with the commitment's own declared
     // length is rejected, even though it fits the 16 KiB bound.

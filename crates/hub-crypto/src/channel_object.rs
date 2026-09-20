@@ -19,6 +19,7 @@ use hub_core::{
         ContentContainerHeader, ContentDescriptorBinding, ContentKind,
     },
     ids::CiphertextBlobHash,
+    limits::CHANNEL_OBJECT_PLAINTEXT_BYTES,
     wire::{KeyWrapSuite, WireVersion},
 };
 use zeroize::Zeroizing;
@@ -31,8 +32,12 @@ use crate::{
 /// Exact maximum inline plaintext accepted by [`encrypt_channel_object`].
 ///
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP;
-/// blob-carried channel objects are post-MVP.
-pub const MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 16 * 1024;
+/// blob-carried channel objects are post-MVP. This crate's own established
+/// public name for hub-core's `CHANNEL_OBJECT_PLAINTEXT_BYTES` -- the single
+/// source of truth this ceiling, hub-store's own stored-ciphertext ceiling,
+/// and the wire's `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` all derive
+/// from, so the three can never again silently drift apart.
+pub const MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
 
 /// One freshly encrypted, self-committing channel object.
 pub struct EncryptedChannelObject {

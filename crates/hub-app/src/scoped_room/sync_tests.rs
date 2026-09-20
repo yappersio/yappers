@@ -35,7 +35,7 @@ use hub_core::{
         RoomScopedObjectPush,
     },
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{DeviceKeyBundle, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES, VaultPassword};
 use hub_net::{MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
 use hub_store::LocalIdentity;
 use tokio::io::AsyncWriteExt;
@@ -1038,4 +1038,70 @@ fn ordinary_message_does_not_grow_visible_scopes() {
         "an ordinary message must never grow what a peer may see, so it must never trigger \
          the S16 immediate heads round"
     );
+}
+
+/// A message whose plaintext sits exactly at `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`
+/// -- the largest `encrypt_channel_object` will ever accept, and so the
+/// largest channel object the store will ever durably hold -- must still
+/// reach a live peer and be readable there. Before the wire's own
+/// per-object ceiling (`ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`) was
+/// derived from that same plaintext ceiling (plus the identity prefix and
+/// content-container framing encryption always adds), this exact object
+/// encrypted and committed to the store just fine, but
+/// `resolve_object_for_operation`'s `BoundedBytes::new(stored.ciphertext)`
+/// then refused it on every push -- ending the session and wedging sync
+/// with that peer permanently, since the oversized object never left the
+/// store. Mirrors `live_message_reaches_connected_peer`'s own shape.
+#[tokio::test(start_paused = true)]
+async fn maximum_plaintext_message_reaches_connected_peer() {
+    let owner = TestAccount::create("s11b1-owner-8");
+    let member = TestAccount::create("s11b1-member-8");
+
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 80, 81).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+    );
+
+    // Let the initial (empty) catch-up round settle before authoring
+    // anything, so the assertion below is unambiguously about the live
+    // push path, never the on-connect exchange.
+    settle().await;
+
+    let text = "m".repeat(MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, &text, 2_500)
+        .expect("owner sends a maximum-plaintext text message");
+
+    // No `tokio::time::advance` anywhere in this test: convergence here can
+    // only come from real (non-timer) work, i.e. the live broadcast, since
+    // the 30s anti-entropy interval never fires under a paused clock that
+    // nothing here advances -- so this fails the same way it used to before
+    // the wire ceiling was fixed, rather than passing on a later
+    // anti-entropy retry that this bug never actually recovers from either.
+    wait_for(|| has_message_text(&member, room_id, channel_id, &text)).await;
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
 }
