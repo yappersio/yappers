@@ -31,6 +31,9 @@ pub(crate) mod registry;
 mod session;
 #[cfg(test)]
 mod session_tests;
+mod sync;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +46,10 @@ pub use session::{
     EstablishedScopedSession, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
     SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
+};
+pub use sync::{
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
+    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
 
 use std::{
@@ -1225,6 +1232,16 @@ impl ScopedRoomUseCases {
             authorities,
             authoring::SCOPED_ROOM_WORK_LIMIT,
         )?;
+        // ADR 0055 plan slice S11b1: fan the freshly committed operation out
+        // to every connected sync session live, so it need not wait for the
+        // next anti-entropy tick. `batch` is only ever borrowed above, so its
+        // own operation list is still available to publish from here.
+        self.app.scoped_room_runtime.publish_live(
+            room_id,
+            registry::ScopedLiveAdmission {
+                operations: batch.operations.as_slice().to_vec(),
+            },
+        );
         Ok(())
     }
 }

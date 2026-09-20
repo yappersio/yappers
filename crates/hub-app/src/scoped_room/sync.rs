@@ -1,0 +1,1052 @@
+//! ADR 0055 plan slice S11b1: the scoped session sync loop between two
+//! members, over one [`hub_net::ScopedLink`] whose S11a handshake
+//! ([`super::scoped_session_initiate`]/[`super::scoped_session_accept`])
+//! already completed. No ALPN registration and no invitee join exchange
+//! live here (S11c and S11b2 respectively): [`spawn_scoped_sync`] only
+//! drives an already-established session's post-handshake traffic.
+//!
+//! ## The protocol loop
+//!
+//! The handshake's own bidirectional stream is not reused (`session.rs`
+//! never returns it); this module opens a *second* bidirectional stream on
+//! the same link, exactly the way one link carries many independent QUIC
+//! streams in production. Whichever side was the handshake's
+//! [`RoomScopedSessionRole::INITIATOR`] calls [`hub_net::ScopedLink::open_bi`]
+//! for this second stream; the [`RoomScopedSessionRole::RESPONDER`] calls
+//! [`hub_net::ScopedLink::accept_bi`] (and, in doing so, first clears the
+//! inbound admission gate below). Both sides then run the identical loop:
+//!
+//! 1. **On start:** send [`RoomScopedFrameKind::Heads`] for every scope this
+//!    side currently judges the peer may see ([`visible_scopes_for_peer`],
+//!    G12), one frame per scope (paginated at
+//!    [`hub_core::limits::ROOM_SCOPED_SESSION_HEADS_PER_PAGE`] heads).
+//! 2. **On an incoming `Heads`:** look up each declared head directly
+//!    against this device's durable per-scope store
+//!    ([`hub_store::Store::room_scoped_durable_operation`]); anything not
+//!    already known is requested with [`RoomScopedFrameKind::WantOps`]
+//!    (paginated at [`hub_core::limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS`]).
+//! 3. **On an incoming `WantOps`:** resolve every requested id against the
+//!    *same* visible-scope set this side would send heads for (never a
+//!    scope the peer may not see), then answer with
+//!    [`RoomScopedFrameKind::OpsPush`] batches -- the resolved operations,
+//!    each `MESSAGE` operation's channel object, and the detached key
+//!    grants sealed to the requesting peer's own current devices only --
+//!    chunked to respect the frame's per-kind bounds.
+//! 4. **On an incoming `OpsPush`:** feed everything into
+//!    [`super::ScopedRoomUseCases::admit_batch`] in one call. Operations
+//!    still `Pending` on a named missing reference are chased with one more
+//!    `WantOps` naming exactly those ids; see "Unknown-reference rounds"
+//!    below for the bound on this.
+//! 5. **Anti-entropy:** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
+//!    [`tokio::time::interval`], so a paused-clock test can drive it), redo
+//!    step 1 unconditionally.
+//! 6. **Live push:** every room this device authors into or admits into
+//!    publishes the newly admitted operations on a per-room broadcast
+//!    (`registry::ScopedRoomRuntime::publish_live`, subscribed here via
+//!    `subscribe_live`). On receipt, this side filters the batch down to
+//!    operations in a currently visible scope and answers with `OpsPush`
+//!    exactly as step 3 does -- so a live message reaches a connected peer
+//!    without waiting for step 5. A lagging subscriber
+//!    ([`tokio::sync::broadcast::error::RecvError::Lagged`]) is not an
+//!    error here: it simply redoes step 1, the same as an anti-entropy
+//!    tick, since a full heads exchange recovers from any amount of missed
+//!    live traffic.
+//!
+//! ## Unknown-reference rounds (bounded, G14-adjacent hardening)
+//!
+//! Every "chase" `WantOps` sent in step 4 above increments a per-session
+//! counter that never resets; once it exceeds
+//! [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`] the session ends with
+//! [`ScopedSyncError::UnknownReferenceRoundsExceeded`] (closed `PROTOCOL`)
+//! instead of chasing forever. The initial, ordinary `WantOps` a `Heads`
+//! frame provokes (step 2) does not count against this bound: only a
+//! *missing reference discovered while admitting an `OpsPush`* does, since
+//! that is the pattern a peer stuck (or adversarial) about its own causal
+//! history would repeat without limit.
+//!
+//! ## Inbound admission control (G14, owner decision 12)
+//!
+//! [`accept_inbound_sync_stream`] is the *only* place this module acquires
+//! anything from a budget: the responder side, right after accepting the
+//! second bidirectional stream, tries
+//! [`crate::sync::RoomRecoveryBudget::try_acquire_inbound`] on this room's
+//! own independent budget instance
+//! (`registry::ScopedRoomRuntime::recovery_budget` -- reused, not
+//! reinvented, exactly as directed). A refusal writes
+//! `Close { BUSY, retry_after_ms: Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS) }`
+//! (bounded `250..=5_000` by the carrier itself) and ends the session
+//! before anything else runs; a grant is held for the session's entire
+//! lifetime and released on drop when it ends, for any reason. The
+//! initiator side acquires nothing: only inbound (serving) sessions are
+//! rate-limited here, matching the budget's own inbound/outbound split.
+//!
+//! ## Session shutdown
+//!
+//! [`ScopedSyncHandle::stop`] cancels a [`tokio_util::sync::CancellationToken`]
+//! the loop selects on; the loop answers with a clean
+//! `Close { DONE, .. }` and returns `Ok(())`. The loop also independently
+//! races [`hub_net::ScopedLink::closed`] and ends the session with
+//! [`ScopedSyncError::LinkClosed`] the moment the link itself reports
+//! closed (covering a transport that tears the whole connection down on
+//! close/partition without necessarily failing this session's own stream
+//! read/write first -- exactly `hub_net::MemoryNetwork::partition`'s own
+//! documented behavior). Any other termination --a
+//! protocol violation, the unknown-reference bound, or the peer's own
+//! `Close`-- maps through `close_code_for` to the closest typed close code
+//! (best-effort; a failure to write it is not itself reported) before the
+//! loop's error propagates to the spawned task's own result, which `stop`
+//! (or simply awaiting the task) surfaces. Every network await in this
+//! module carries an explicit timeout, and the loop's own per-iteration
+//! `select!` (whose `live_rx.recv()`/`frame_rx.recv()` branches are
+//! otherwise unbounded on their own, since they wait on real work rather
+//! than a timer) is additionally wrapped end-to-end in
+//! [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`], so a step that fails to resolve for
+//! any reason ends the session with a typed error at that exact step
+//! rather than hanging.
+//!
+//! Frame kinds this slice does not serve at all (`SupportFetchRequest`/
+//! `SupportFetchResponse` -- bounded recovery is S12; `ObjectFetch`/
+//! `Objects` -- this slice only ever pushes objects inline alongside their
+//! owning operation, never on a separate fetch; `JoinRequest`/
+//! `JoinAccepted` -- the invitee join exchange is S11b2; `AuthorityPage` --
+//! only exchanged during the S11a handshake) are a decided, typed
+//! `Protocol` violation if received here, closed `PROTOCOL`.
+
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+
+use hub_core::{
+    bounded::{BoundedBytes, LimitError},
+    channel_object::derive_channel_object_commitment_digest,
+    channel_object_grant::{CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS, ChannelObjectKeyGrant},
+    channel_publication::decode_scoped_channel_publication,
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId},
+    limits::{
+        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+    },
+    message::MessageType,
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_session::{
+        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList,
+        RoomScopedKeyGrantBatch, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
+        RoomScopedSessionRole, RoomScopedWantOpsList,
+    },
+    wire::WireVersion,
+};
+use hub_net::{
+    GenericFrameIoError, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedRecvStream,
+    ScopedSendStream,
+};
+use hub_store::{RoomScopedAdmissionObject, Store};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::HubApp;
+
+use super::{EstablishedScopedSession, ScopedRoomError, admission, authoring, registry};
+
+/// Re-exchange heads with a connected peer this often, unconditionally,
+/// independent of any live push (plan slice S11 row's own stated interval).
+/// A [`tokio::time::interval`] rather than a plain `sleep` loop so a
+/// paused-clock test can advance exactly one period at a time.
+pub const SCOPED_SYNC_ANTI_ENTROPY_INTERVAL: Duration = Duration::from_secs(30);
+/// Hard ceiling on the number of "chase" `WantOps` rounds one sync session
+/// will send in response to a missing reference discovered while admitting
+/// an `OpsPush` (see the module doc's "Unknown-reference rounds"). Exceeding
+/// it ends the session with [`ScopedSyncError::UnknownReferenceRoundsExceeded`]
+/// rather than chasing a stuck or adversarial peer forever.
+pub const SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS: u32 = 8;
+/// `retry_after_ms` this module issues on a `BUSY` close (gap G14 / owner
+/// decision 12), bounded well inside the carrier's own
+/// `250..=5_000` range.
+pub const SCOPED_SYNC_BUSY_RETRY_AFTER_MS: u32 = 1_000;
+/// Bound on reading the next post-handshake frame. Generous, since the
+/// anti-entropy interval and any live push both race the same read inside
+/// one `select!`, so this is a dead-peer backstop rather than the loop's
+/// normal cadence.
+const SCOPED_SYNC_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(300);
+/// Bound on writing any one post-handshake frame.
+const SCOPED_SYNC_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound on opening or accepting this module's own second bidirectional
+/// stream over an already-established link.
+const SCOPED_SYNC_STREAM_ESTABLISH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Bound on [`ScopedSyncHandle::stop`] waiting for the loop to notice
+/// cancellation, write its clean close and return.
+const SCOPED_SYNC_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Defensive backstop on one `run_scoped_sync_loop` iteration (see that
+/// function's own doc). Comfortably above [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]
+/// (which, together with [`SCOPED_SYNC_FRAME_READ_TIMEOUT`], already bounds
+/// every branch on its own) so it never fires in ordinary operation; it
+/// exists purely so an unanticipated stall ends the session with a typed
+/// `Protocol` error at a specific step instead of hanging silently.
+const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedSyncError {
+    #[error(transparent)]
+    App(#[from] ScopedRoomError),
+    #[error(transparent)]
+    Link(#[from] ScopedLinkError),
+    #[error(transparent)]
+    Frame(#[from] GenericFrameIoError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    /// The peer closed the session with a typed `RoomScopedFrame::Close`
+    /// other than a clean `DONE`.
+    #[error("scoped sync session peer closed with code {code} (retry_after_ms {retry_after_ms:?})")]
+    ClosedByPeer {
+        code: u16,
+        retry_after_ms: Option<u32>,
+    },
+    /// This room's inbound recovery budget had no free permit (G14).
+    #[error("scoped sync session refused: this room's inbound recovery budget is busy")]
+    Busy { retry_after_ms: u32 },
+    /// A structural protocol violation: an unexpected/unsupported frame
+    /// kind, or a bound this module itself enforces overflowing.
+    #[error("scoped sync session protocol violation: {0}")]
+    Protocol(&'static str),
+    /// The unknown-reference chase bound was exceeded; see the module doc.
+    #[error("scoped sync session exceeded its bound on unknown-reference chase rounds")]
+    UnknownReferenceRoundsExceeded,
+    /// The underlying [`hub_net::ScopedLink`] itself reported closed (a real
+    /// transport drop, or -- in `MemoryNetwork` tests --
+    /// [`hub_net::MemoryNetwork::partition`]). Watched independently of any
+    /// stream-level read/write error, since this in-memory transport double
+    /// only tears down *new* stream establishment on a link close/partition,
+    /// never a stream already handed out; production Iroh links do tear
+    /// existing streams down, but watching the link directly costs nothing
+    /// there and is exactly what lets a paused-clock test simulate a harder
+    /// failure than "the next read timed out".
+    #[error("scoped sync session's underlying link closed: {0:?}")]
+    LinkClosed(ScopedLinkClosed),
+    /// The spawned session task panicked instead of returning.
+    #[error("scoped sync session task panicked")]
+    TaskPanicked,
+    /// [`ScopedSyncHandle::stop`] did not observe the task finish within
+    /// [`SCOPED_SYNC_STOP_TIMEOUT`] of asking it to.
+    #[error("scoped sync session did not stop within its bound after being asked to")]
+    StopTimedOut,
+}
+
+/// A running sync session's handle (see the module doc's "Session
+/// shutdown"). Dropping this without calling [`Self::stop`] leaves the
+/// session running detached; callers that need a clean shutdown call
+/// `stop`.
+pub struct ScopedSyncHandle {
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
+}
+
+impl ScopedSyncHandle {
+    /// Signals the loop to stop, waits (bounded by [`SCOPED_SYNC_STOP_TIMEOUT`])
+    /// for it to write its clean close and return, and surfaces the loop's
+    /// own result. A session that had already ended (for any reason) before
+    /// this call simply returns that same result.
+    pub async fn stop(self) -> Result<(), ScopedSyncError> {
+        self.cancel.cancel();
+        match tokio::time::timeout(SCOPED_SYNC_STOP_TIMEOUT, self.task).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_join_error)) => Err(ScopedSyncError::TaskPanicked),
+            Err(_elapsed) => Err(ScopedSyncError::StopTimedOut),
+        }
+    }
+
+    /// Whether the session has already ended, for any reason.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+}
+
+/// Spawns the sync loop for one already-established session (see the module
+/// doc). `link` must be the same link `session`'s handshake ran over; this
+/// opens (or accepts) a *second* bidirectional stream on it.
+#[must_use]
+pub fn spawn_scoped_sync(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+) -> ScopedSyncHandle {
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task =
+        tokio::spawn(async move { establish_and_drive(app, link, session, task_cancel).await });
+    ScopedSyncHandle { cancel, task }
+}
+
+async fn establish_and_drive(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+    cancel: CancellationToken,
+) -> Result<(), ScopedSyncError> {
+    let room_id = session.room_id;
+    let peer_account_id = session.peer_account_id;
+
+    let (mut send, recv, _inbound_permit) =
+        if session.local_role == RoomScopedSessionRole::RESPONDER {
+            let (send, recv, permit) = accept_inbound_sync_stream(&app, &link, room_id).await?;
+            (send, recv, Some(permit))
+        } else {
+            let (send, recv) = timeout_link(link.open_bi()).await?;
+            (send, recv, None)
+        };
+
+    let result = run_scoped_sync_loop(
+        &app,
+        room_id,
+        peer_account_id,
+        &mut send,
+        recv,
+        &link,
+        &cancel,
+    )
+    .await;
+    if let Err(ref error) = result {
+        if let Some((code, retry_after_ms)) = close_code_for(error) {
+            let _ = write_close(
+                &mut send,
+                code,
+                retry_after_ms,
+                SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
+            )
+            .await;
+        }
+    }
+    result
+}
+
+/// Accepts this module's own second bidirectional stream and clears this
+/// room's inbound admission gate (G14). See the module doc's "Inbound
+/// admission control". Exposed `pub(super)` so `sync_tests` can exercise the
+/// busy path directly, without a full S11a handshake on each of the
+/// concurrent sessions it needs.
+pub(super) async fn accept_inbound_sync_stream(
+    app: &Arc<HubApp>,
+    link: &Arc<dyn ScopedLink>,
+    room_id: RoomId,
+) -> Result<
+    (
+        ScopedSendStream,
+        ScopedRecvStream,
+        crate::sync::RoomRecoveryPermit,
+    ),
+    ScopedSyncError,
+> {
+    let (mut send, recv) = timeout_link(link.accept_bi()).await?;
+    match app
+        .scoped_room_runtime
+        .recovery_budget(room_id)
+        .try_acquire_inbound()
+    {
+        Ok(permit) => Ok((send, recv, permit)),
+        Err(_busy) => {
+            let _ = write_close(
+                &mut send,
+                RoomScopedCloseCode::BUSY,
+                Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS),
+                SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
+            )
+            .await;
+            Err(ScopedSyncError::Busy {
+                retry_after_ms: SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
+            })
+        }
+    }
+}
+
+async fn timeout_link<F, T>(future: F) -> Result<T, ScopedSyncError>
+where
+    F: std::future::Future<Output = Result<T, ScopedLinkError>>,
+{
+    match tokio::time::timeout(SCOPED_SYNC_STREAM_ESTABLISH_TIMEOUT, future).await {
+        Ok(result) => Ok(result?),
+        Err(_elapsed) => Err(ScopedSyncError::Protocol(
+            "scoped sync stream establishment timed out",
+        )),
+    }
+}
+
+enum LoopControl {
+    Continue,
+    Stop,
+}
+
+/// Aborts the wrapped task on drop. Used so every exit path out of
+/// [`run_scoped_sync_loop`] (an early `?`, the clean-close `return`, or any
+/// other `return`) uniformly stops [`spawn_frame_reader`]'s task and drops
+/// its exclusively owned [`ScopedRecvStream`], without repeating
+/// `reader.abort()` at each one.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Spawns a dedicated task that owns `recv` exclusively for the rest of
+/// this session and forwards each frame it reads through a one-slot
+/// channel. `run_scoped_sync_loop` below races that channel -- never the
+/// raw stream read itself -- against the anti-entropy interval and the live
+/// broadcast inside one `select!`. That distinction matters:
+/// `tokio::select!` drops every losing branch's future on each pass, and a
+/// `read_next_frame` cancelled partway through would silently discard bytes
+/// already consumed off the underlying stream, desyncing every frame after
+/// it; a channel receive has no such partial-progress state to lose. The
+/// one-slot channel means the reader always waits for this loop to drain
+/// the previous frame before it starts reading the next, so nothing here
+/// buffers unboundedly. The reader stops on its own once it hits a read
+/// error (after forwarding it) or once nobody drains its channel anymore.
+fn spawn_frame_reader(
+    recv: ScopedRecvStream,
+) -> (
+    tokio::sync::mpsc::Receiver<Result<RoomScopedFrame, ScopedSyncError>>,
+    AbortOnDrop,
+) {
+    let (frame_tx, frame_rx) = tokio::sync::mpsc::channel(1);
+    let task = tokio::spawn(async move {
+        let mut recv = recv;
+        loop {
+            let outcome = read_next_frame(&mut recv, SCOPED_SYNC_FRAME_READ_TIMEOUT).await;
+            let stop = outcome.is_err();
+            if frame_tx.send(outcome).await.is_err() || stop {
+                return;
+            }
+        }
+    });
+    (frame_rx, AbortOnDrop(task))
+}
+
+/// One `run_scoped_sync_loop` iteration's outcome, produced *inside* the
+/// [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`]-bounded `select!` and matched on
+/// *outside* it, so every `return`/error path below runs unconditionally
+/// rather than racing the timeout a second time.
+enum LoopStep {
+    Cancelled,
+    LinkClosed(ScopedLinkClosed),
+    Tick,
+    Live(Result<registry::ScopedLiveAdmission, broadcast::error::RecvError>),
+    Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
+}
+
+async fn run_scoped_sync_loop(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: &mut ScopedSendStream,
+    recv: ScopedRecvStream,
+    link: &Arc<dyn ScopedLink>,
+    cancel: &CancellationToken,
+) -> Result<(), ScopedSyncError> {
+    // Sent unconditionally, as the very first thing this loop does, before
+    // any timer or interval exists to gate it on. The previous design
+    // consumed `Interval`'s own documented "first tick fires immediately"
+    // behaviour to trigger this send; that made the loop's very first
+    // network action depend on Tokio's timer machinery behaving exactly as
+    // expected inside a freshly spawned task under a paused clock, which is
+    // an unproven assumption to build the loop's own liveness on. This
+    // codebase's own established convention for "run one action immediately,
+    // then periodically" is an explicit flag/action checked before any
+    // interval is even created (see `joined_space_lifecycle_runtime`'s
+    // `reconcile_needed`), never a consumed first tick; this follows that
+    // convention instead.
+    send_all_heads(app, room_id, peer_account_id, send).await?;
+
+    let mut live_rx = app.scoped_room_runtime.subscribe_live(room_id);
+    // The *next* anti-entropy round is one full interval from now: the first
+    // round already ran, unconditionally, immediately above. `interval_at`
+    // (rather than `interval`) makes this deliberate -- this interval's own
+    // first tick is never meant to fire immediately, sidestepping the
+    // ambiguity above entirely instead of merely working around it.
+    let mut interval = tokio::time::interval_at(
+        tokio::time::Instant::now() + SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+        SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+    );
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let (mut frame_rx, _reader) = spawn_frame_reader(recv);
+    let mut chase_rounds: u32 = 0;
+    loop {
+        // Every branch below is already bounded on its own (a timer, or
+        // real non-timer work raced against one); this outer timeout is a
+        // defensive backstop so a step that unexpectedly never resolves --
+        // for any reason, including one this module's author did not
+        // anticipate -- surfaces as a typed `Protocol` error here, at this
+        // exact step, instead of hanging the session silently.
+        let step = tokio::time::timeout(SCOPED_SYNC_LOOP_STEP_TIMEOUT, async {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => LoopStep::Cancelled,
+                closed = link.closed() => LoopStep::LinkClosed(closed),
+                _ = interval.tick() => LoopStep::Tick,
+                live = live_rx.recv() => LoopStep::Live(live),
+                next = frame_rx.recv() => LoopStep::Frame(next),
+            }
+        })
+        .await
+        .map_err(|_elapsed| ScopedSyncError::Protocol("scoped sync loop step timed out"))?;
+
+        match step {
+            LoopStep::Cancelled => {
+                let _ = write_close(
+                    send,
+                    RoomScopedCloseCode::DONE,
+                    None,
+                    SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
+                )
+                .await;
+                return Ok(());
+            }
+            LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
+            LoopStep::Tick => {
+                send_all_heads(app, room_id, peer_account_id, send).await?;
+            }
+            LoopStep::Live(live) => match live {
+                Ok(admission) => {
+                    send_live_admission(app, room_id, peer_account_id, send, admission).await?;
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    send_all_heads(app, room_id, peer_account_id, send).await?;
+                }
+                Err(broadcast::error::RecvError::Closed) => {}
+            },
+            LoopStep::Frame(next) => {
+                let frame = next.ok_or(ScopedSyncError::Protocol(
+                    "scoped sync frame reader ended without a final error",
+                ))??;
+                let outcome = handle_inbound_frame(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    send,
+                    frame,
+                    &mut chase_rounds,
+                )
+                .await?;
+                match outcome {
+                    LoopControl::Continue => {}
+                    LoopControl::Stop => return Ok(()),
+                }
+            }
+        }
+    }
+}
+
+async fn handle_inbound_frame(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: &mut ScopedSendStream,
+    frame: RoomScopedFrame,
+    chase_rounds: &mut u32,
+) -> Result<LoopControl, ScopedSyncError> {
+    match frame.kind {
+        RoomScopedFrameKind::Heads { scope, heads, .. } => {
+            handle_heads(app.store(), send, scope, heads.as_slice()).await?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::WantOps { operation_ids } => {
+            serve_want_ops(
+                app,
+                room_id,
+                peer_account_id,
+                send,
+                operation_ids.as_slice(),
+            )
+            .await?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::OpsPush {
+            ops,
+            objects,
+            key_grants,
+        } => {
+            handle_ops_push(
+                app,
+                room_id,
+                send,
+                ops.into_inner(),
+                objects.into_inner(),
+                key_grants.into_inner(),
+                chase_rounds,
+            )
+            .await?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        } => {
+            if code == RoomScopedCloseCode::DONE {
+                Ok(LoopControl::Stop)
+            } else {
+                Err(ScopedSyncError::ClosedByPeer {
+                    code: code.code(),
+                    retry_after_ms,
+                })
+            }
+        }
+        RoomScopedFrameKind::SupportFetchRequest(_)
+        | RoomScopedFrameKind::SupportFetchResponse(_)
+        | RoomScopedFrameKind::ObjectFetch { .. }
+        | RoomScopedFrameKind::Objects { .. }
+        | RoomScopedFrameKind::JoinRequest(..)
+        | RoomScopedFrameKind::JoinAccepted(_)
+        | RoomScopedFrameKind::AuthorityPage { .. } => Err(ScopedSyncError::Protocol(
+            "frame kind is not served by the S11b1 sync loop",
+        )),
+    }
+}
+
+/// G12 visibility filter: every scope `peer_account_id` may currently see,
+/// from this device's own local state alone -- never the peer's own claims.
+/// Empty when the peer is not (per local state) a current Space member at
+/// all. `pub(super)` so `sync_tests` can assert the filter directly.
+pub(super) fn visible_scopes_for_peer(
+    store: &Store,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    let space_scope = authoring::space_scope(room_id);
+    let space_state = authoring::fetch_state(store, room_id, &[space_scope])?;
+    if !space_state.is_member(peer_account_id) {
+        return Ok(Vec::new());
+    }
+
+    let mut scopes = vec![space_scope];
+    for channel_id in super::projection::known_channel_ids(store, room_id)? {
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        if state
+            .channel_access_grant(channel_id, peer_account_id)
+            .is_none()
+        {
+            continue;
+        }
+        scopes.push(channel_scope);
+        for member_account_id in authoring::channel_member_accounts(store, room_id, channel_id)? {
+            if let Some(grant_id) = state.channel_access_grant(channel_id, member_account_id) {
+                scopes.push(authoring::writer_scope(
+                    room_id,
+                    channel_id,
+                    member_account_id,
+                    grant_id,
+                ));
+            }
+        }
+    }
+    Ok(scopes)
+}
+
+async fn send_all_heads(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: &mut ScopedSendStream,
+) -> Result<(), ScopedSyncError> {
+    let store = app.store();
+    let scopes = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    for scope in scopes {
+        send_heads_for_scope(store, scope, send).await?;
+    }
+    Ok(())
+}
+
+async fn send_heads_for_scope(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    send: &mut ScopedSendStream,
+) -> Result<(), ScopedSyncError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let generation = authoring::genesis_scope_proof(scope)?.generation;
+    let generation_id = authoring::genesis_generation_id(scope_id)?;
+    let heads = store
+        .room_scoped_heads(scope_id, generation_id)
+        .map_err(ScopedRoomError::from)?;
+
+    if heads.is_empty() {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Heads {
+                scope,
+                generation,
+                heads: RoomScopedHeadsList::new(Vec::new())?,
+                page: 0,
+            },
+        };
+        return write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await;
+    }
+
+    for (index, chunk) in heads.chunks(ROOM_SCOPED_SESSION_HEADS_PER_PAGE).enumerate() {
+        let page = u16::try_from(index)
+            .map_err(|_| ScopedSyncError::Protocol("scoped sync heads page count overflowed"))?;
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Heads {
+                scope,
+                generation,
+                heads: RoomScopedHeadsList::new(chunk.to_vec())?,
+                page,
+            },
+        };
+        write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await?;
+    }
+    Ok(())
+}
+
+async fn handle_heads(
+    store: &Store,
+    send: &mut ScopedSendStream,
+    scope: RoomScopeIdBody,
+    heads: &[RoomOperationId],
+) -> Result<(), ScopedSyncError> {
+    if heads.is_empty() {
+        return Ok(());
+    }
+    let scope_id = derive_room_scope_id(&scope)?;
+    let mut unknown = Vec::new();
+    for head in heads {
+        if store
+            .room_scoped_durable_operation(scope_id, *head)
+            .map_err(ScopedRoomError::from)?
+            .is_none()
+        {
+            unknown.push(*head);
+        }
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort_unstable();
+    unknown.dedup();
+    for chunk in unknown.chunks(ROOM_SCOPED_SESSION_WANT_OPERATIONS) {
+        send_want_ops(send, chunk).await?;
+    }
+    Ok(())
+}
+
+async fn send_want_ops(
+    send: &mut ScopedSendStream,
+    ids: &[RoomOperationId],
+) -> Result<(), ScopedSyncError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::WantOps {
+            operation_ids: RoomScopedWantOpsList::new(ids.to_vec())?,
+        },
+    };
+    write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await
+}
+
+async fn serve_want_ops(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: &mut ScopedSendStream,
+    operation_ids: &[RoomOperationId],
+) -> Result<(), ScopedSyncError> {
+    let store = app.store();
+    let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    let mut scope_ids = Vec::with_capacity(visible.len());
+    for scope in visible {
+        scope_ids.push(derive_room_scope_id(&scope)?);
+    }
+
+    let mut resolved = Vec::new();
+    for operation_id in operation_ids {
+        for scope_id in &scope_ids {
+            if let Some(operation) = store
+                .room_scoped_durable_operation(*scope_id, *operation_id)
+                .map_err(ScopedRoomError::from)?
+            {
+                resolved.push(operation);
+                break;
+            }
+        }
+    }
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    let peer_devices = peer_device_ids(app, room_id, peer_account_id)?;
+    send_ops_push_batches(store, send, resolved, &peer_devices).await
+}
+
+async fn handle_ops_push(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    send: &mut ScopedSendStream,
+    ops: Vec<SignedRoomScopedOperation>,
+    objects: Vec<RoomScopedObjectPush>,
+    key_grants: Vec<ChannelObjectKeyGrant>,
+    chase_rounds: &mut u32,
+) -> Result<(), ScopedSyncError> {
+    let missing = process_inbound_ops_push(app, room_id, ops, objects, key_grants, chase_rounds)?;
+    if !missing.is_empty() {
+        send_want_ops(send, &missing).await?;
+    }
+    Ok(())
+}
+
+/// Admits one inbound `OpsPush` batch and reports exactly which operation
+/// ids should be chased with another `WantOps`, enforcing
+/// [`SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS`] on `chase_rounds` (see the
+/// module doc). `pub(super)` so `sync_tests` can drive the round bound
+/// directly without a full network round trip per round.
+pub(super) fn process_inbound_ops_push(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    ops: Vec<SignedRoomScopedOperation>,
+    objects: Vec<RoomScopedObjectPush>,
+    key_grants: Vec<ChannelObjectKeyGrant>,
+    chase_rounds: &mut u32,
+) -> Result<Vec<RoomOperationId>, ScopedSyncError> {
+    let store_objects: Vec<RoomScopedAdmissionObject> = objects
+        .into_iter()
+        .map(|object| RoomScopedAdmissionObject {
+            commitment: object.commitment,
+            ciphertext: object.ciphertext.into_inner(),
+        })
+        .collect();
+
+    let use_cases = app.scoped_rooms();
+    let report = use_cases
+        .admit_batch(room_id, ops, store_objects, key_grants)
+        .map_err(ScopedSyncError::App)?;
+
+    let mut missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
+    for pending in &report.pending {
+        let admission::ScopedAdmissionPendingReason::MissingReference { missing } = &pending.reason
+        else {
+            continue;
+        };
+        for (_scope, operation_id) in missing {
+            missing_ids.insert(*operation_id);
+        }
+    }
+    if missing_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    *chase_rounds += 1;
+    if *chase_rounds > SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS {
+        return Err(ScopedSyncError::UnknownReferenceRoundsExceeded);
+    }
+    Ok(missing_ids
+        .into_iter()
+        .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)
+        .collect())
+}
+
+async fn send_live_admission(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    send: &mut ScopedSendStream,
+    admission: registry::ScopedLiveAdmission,
+) -> Result<(), ScopedSyncError> {
+    let store = app.store();
+    let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    let mut visible_ids = BTreeSet::new();
+    for scope in visible {
+        visible_ids.insert(derive_room_scope_id(&scope)?);
+    }
+
+    let mut visible_ops = Vec::new();
+    for operation in admission.operations {
+        let scope_id = derive_room_scope_id(&operation.unsigned.id_body.scope)?;
+        if visible_ids.contains(&scope_id) {
+            visible_ops.push(operation);
+        }
+    }
+    if visible_ops.is_empty() {
+        return Ok(());
+    }
+    let peer_devices = peer_device_ids(app, room_id, peer_account_id)?;
+    send_ops_push_batches(store, send, visible_ops, &peer_devices).await
+}
+
+fn peer_device_ids(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Result<Vec<DeviceId>, ScopedSyncError> {
+    let authority = app
+        .scoped_rooms()
+        .resolve_authority(room_id, peer_account_id)
+        .map_err(ScopedSyncError::App)?;
+    Ok(authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .map(|entry| entry.device_id)
+        .collect())
+}
+
+/// One operation's companion channel object (if it is a `MESSAGE` whose
+/// object this device holds) and the detached key grants sealed to
+/// `peer_device_ids` specifically -- never another member's grant.
+fn resolve_object_and_grants(
+    store: &Store,
+    operation: &SignedRoomScopedOperation,
+    peer_device_ids: &[DeviceId],
+) -> Result<(Option<RoomScopedObjectPush>, Vec<ChannelObjectKeyGrant>), ScopedSyncError> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return Ok((None, Vec::new()));
+    }
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return Ok((None, Vec::new()));
+    };
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)?;
+    let object = store
+        .room_scoped_object(object_id)
+        .map_err(ScopedRoomError::from)?
+        .map(|stored| -> Result<RoomScopedObjectPush, ScopedSyncError> {
+            Ok(RoomScopedObjectPush {
+                commitment: stored.commitment,
+                ciphertext: BoundedBytes::new(stored.ciphertext)?,
+            })
+        })
+        .transpose()?;
+
+    let mut grants = Vec::new();
+    for device_id in peer_device_ids {
+        if let Some(grant) = store
+            .room_scoped_key_grant(object_id, *device_id)
+            .map_err(ScopedRoomError::from)?
+        {
+            grants.push(grant);
+        }
+    }
+    Ok((object, grants))
+}
+
+/// Packs `ops` into as few [`RoomScopedFrameKind::OpsPush`] frames as
+/// possible while respecting every per-kind bound
+/// (`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`,
+/// `ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`,
+/// `CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS`), starting a fresh frame whenever
+/// the next operation (and its own object/grants) would overflow any one of
+/// them.
+async fn send_ops_push_batches(
+    store: &Store,
+    send: &mut ScopedSendStream,
+    ops: Vec<SignedRoomScopedOperation>,
+    peer_device_ids: &[DeviceId],
+) -> Result<(), ScopedSyncError> {
+    let mut current_ops: Vec<SignedRoomScopedOperation> = Vec::new();
+    let mut current_objects: Vec<RoomScopedObjectPush> = Vec::new();
+    let mut current_grants: Vec<ChannelObjectKeyGrant> = Vec::new();
+
+    for operation in ops {
+        let (object, grants) = resolve_object_and_grants(store, &operation, peer_device_ids)?;
+        let added_objects = usize::from(object.is_some());
+        let added_grants = grants.len();
+        if !current_ops.is_empty()
+            && (current_ops.len() + 1 > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
+                || current_objects.len() + added_objects > ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH
+                || current_grants.len() + added_grants > CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS)
+        {
+            flush_ops_push(
+                send,
+                &mut current_ops,
+                &mut current_objects,
+                &mut current_grants,
+            )
+            .await?;
+        }
+        current_ops.push(operation);
+        if let Some(object) = object {
+            current_objects.push(object);
+        }
+        current_grants.extend(grants);
+    }
+    if !current_ops.is_empty() {
+        flush_ops_push(
+            send,
+            &mut current_ops,
+            &mut current_objects,
+            &mut current_grants,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn flush_ops_push(
+    send: &mut ScopedSendStream,
+    ops: &mut Vec<SignedRoomScopedOperation>,
+    objects: &mut Vec<RoomScopedObjectPush>,
+    key_grants: &mut Vec<ChannelObjectKeyGrant>,
+) -> Result<(), ScopedSyncError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::OpsPush {
+            ops: RoomScopedOpsList::new(std::mem::take(ops))?,
+            objects: RoomScopedObjectBatch::new(std::mem::take(objects))?,
+            key_grants: RoomScopedKeyGrantBatch::new(std::mem::take(key_grants))?,
+        },
+    };
+    write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await
+}
+
+async fn read_next_frame(
+    recv: &mut ScopedRecvStream,
+    deadline: Duration,
+) -> Result<RoomScopedFrame, ScopedSyncError> {
+    let frame = hub_net::read_frame_generic(recv, &[MessageType::RoomScoped], deadline).await?;
+    Ok(decode_canonical_body(frame.body())?)
+}
+
+async fn write_frame(
+    send: &mut ScopedSendStream,
+    frame: &RoomScopedFrame,
+    deadline: Duration,
+) -> Result<(), ScopedSyncError> {
+    let body = encode_canonical_body(frame)?;
+    hub_net::write_frame_generic(send, MessageType::RoomScoped, &body, deadline).await?;
+    Ok(())
+}
+
+async fn write_close(
+    send: &mut ScopedSendStream,
+    code: RoomScopedCloseCode,
+    retry_after_ms: Option<u32>,
+    deadline: Duration,
+) -> Result<(), ScopedSyncError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        },
+    };
+    write_frame(send, &frame, deadline).await
+}
+
+fn close_code_for(error: &ScopedSyncError) -> Option<(RoomScopedCloseCode, Option<u32>)> {
+    match error {
+        ScopedSyncError::Busy { retry_after_ms } => {
+            Some((RoomScopedCloseCode::BUSY, Some(*retry_after_ms)))
+        }
+        ScopedSyncError::UnknownReferenceRoundsExceeded | ScopedSyncError::Protocol(_) => {
+            Some((RoomScopedCloseCode::PROTOCOL, None))
+        }
+        ScopedSyncError::Canonical(_) => Some((RoomScopedCloseCode::PROTOCOL, None)),
+        ScopedSyncError::App(_)
+        | ScopedSyncError::Link(_)
+        | ScopedSyncError::Frame(_)
+        | ScopedSyncError::Limit(_)
+        | ScopedSyncError::ClosedByPeer { .. }
+        | ScopedSyncError::LinkClosed(_)
+        | ScopedSyncError::TaskPanicked
+        | ScopedSyncError::StopTimedOut => None,
+    }
+}

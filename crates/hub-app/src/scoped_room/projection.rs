@@ -468,7 +468,11 @@ impl ScopedRoomUseCases {
 /// turn `room_scoped_known_scopes`'s general scope listing into exactly the
 /// IDs [`ScopedRoomUseCases::list_spaces`] and [`ScopedRoomUseCases::channels`]
 /// need to fold state for.
-fn known_channel_ids(
+///
+/// `pub(super)`: `super::sync` (ADR 0055 plan slice S11b1) reuses this exact
+/// discovery to build its own G12 visibility filter over every locally known
+/// channel, rather than re-deriving the same registry scan.
+pub(super) fn known_channel_ids(
     store: &Store,
     room_id: RoomId,
 ) -> Result<Vec<RoomChannelId>, ScopedRoomError> {

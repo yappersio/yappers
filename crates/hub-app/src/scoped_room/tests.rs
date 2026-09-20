@@ -1453,3 +1453,210 @@ fn grant_sequence_increases_without_clock() {
         Some(2)
     );
 }
+
+/// Regression test for the S11b1 pending-buffer fix: a `MESSAGE` operation
+/// pushed together with its own channel object and detached key grant, but
+/// *before* its writer lane's own `OPENED` operation, must not lose that
+/// object/grant just because they could not be committed on the round that
+/// first saw them. `admit_batch`'s pending buffer must carry them forward
+/// and commit them once the missing `OPENED` reference finally arrives on
+/// a later round that resupplies only the operation itself -- exactly the
+/// shape a real "chase" `WantOps`/`OpsPush` round takes (see
+/// `super::sync`'s own module doc), which never re-sends an object or key
+/// grant it already sent once.
+#[test]
+fn pending_message_keeps_object_and_key_grant_until_admitted() {
+    let owner = TestAccount::create("s10-owner-6");
+    let importer = TestAccount::create("s10-importer-6");
+    let owner_account = owner.account_id();
+    let importer_account = importer.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        importer
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, importer_account, 1_020)
+        .unwrap();
+    let report = importer
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+
+    let request = importer
+        .app
+        .scoped_rooms()
+        .request_join(importer.device(), &ticket, 1_030)
+        .unwrap();
+    let accept_op = importer
+        .app
+        .scoped_rooms()
+        .accept_join(importer.device(), &ticket, request, 1_040)
+        .unwrap();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert_eq!(report.admitted, vec![accept_op.unsigned.operation_id]);
+
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            importer_account,
+            accept_op.unsigned.operation_id,
+            1_050,
+        )
+        .unwrap();
+
+    // `importer` learns the Space and the channel (so the message's own
+    // authority resolves), but never learns anything about the writer lane
+    // -- this test drives that scope's own admission directly, out of
+    // causal order, through `admit_batch`.
+    let report = importer
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_060)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello pending", 1_070)
+        .unwrap();
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read writer lane operations");
+    let opened_op = lane_ops
+        .iter()
+        .find(|op| op.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL)
+        .cloned()
+        .expect("writer lane OPENED operation exists");
+    let message_op = lane_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == sent.operation_id)
+        .cloned()
+        .expect("message operation exists");
+
+    let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
+        .expect("decode channel publication");
+    let object_id =
+        hub_core::channel_object::derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object commitment digest");
+    let object = owner
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read channel object")
+        .expect("channel object is durable");
+    let grant = owner
+        .app
+        .store()
+        .room_scoped_key_grant(object_id, importer.device().device_id())
+        .expect("read key grant")
+        .expect("importer device has a key grant");
+
+    // Round 1: push the `MESSAGE` alone, with its object and key grant, but
+    // *without* its lane's own `OPENED` operation. This is exactly the
+    // scenario the fix targets: the message is pending on a missing
+    // reference, and the object/key grant supplied alongside it must not
+    // be silently dropped just because they cannot be committed yet.
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![message_op.clone()], vec![object], vec![grant])
+        .unwrap();
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), 1);
+    assert_eq!(
+        report.pending[0].operation_id,
+        message_op.unsigned.operation_id
+    );
+    assert!(matches!(
+        report.pending[0].reason,
+        admission::ScopedAdmissionPendingReason::MissingReference { .. }
+    ));
+
+    // Round 2: push only the `OPENED` operation -- no object, no key grant,
+    // exactly like a real "chase" `WantOps`/`OpsPush` round that names only
+    // the missing reference. The fix must resolve round 1's buffered
+    // object/grant from the pending entry itself and commit them alongside
+    // the now-admitted message.
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![opened_op], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.admitted.contains(&message_op.unsigned.operation_id));
+
+    let page = importer
+        .app
+        .scoped_rooms()
+        .messages(
+            importer.device(),
+            room_id,
+            channel_id,
+            super::ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("importer reads messages");
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(
+        page.messages[0].content,
+        super::ScopedMessageContent::Text("hello pending".to_string())
+    );
+}

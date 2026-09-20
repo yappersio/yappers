@@ -48,6 +48,19 @@
 //!    this module rejects, and no object or key grant this module cannot
 //!    verify, is ever stored.
 //!
+//! A candidate's companion objects and detached key grants -- whether
+//! supplied on this exact call or carried forward from an earlier call's
+//! [`registry::PendingScopedOperation`] entry -- are pooled together before
+//! step 4 decides what to commit, and an operation that is still pending
+//! after this call keeps its own pool entries in the new pending buffer.
+//! This matters because a later call that finally resolves a missing
+//! reference is typically a targeted "chase" `WantOps`/`OpsPush` naming
+//! only that reference (see `super::sync`): it never re-supplies the
+//! object/grant a still-pending `MESSAGE` operation needed on the call that
+//! first saw it, so without carrying them forward here, admitting that
+//! operation later would leave its ciphertext and key grant permanently
+//! unrecoverable even though the operation itself is durably admitted.
+//!
 //! No Automerge/CRDT document is built anywhere on this path (the
 //! "quadratic staging" risk this slice's plan calls out): every dependency
 //! and authorization decision above is either a direct point lookup or a
@@ -63,7 +76,9 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_object_grant::ChannelObjectKeyGrant,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, ChannelObjectCommitmentDigest, RoomId, RoomOperationId, RoomScopeId},
+    ids::{
+        AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomId, RoomOperationId, RoomScopeId,
+    },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
@@ -160,6 +175,35 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
     }
 }
 
+/// `operation`'s own companion object (if it is a `MESSAGE` naming one
+/// present in `carried_objects`) and every key grant in `carried_key_grants`
+/// addressed against that exact object -- the pool lookup that lets a
+/// still-pending operation keep exactly its own evidence in the new pending
+/// buffer, per the module doc. Anything other than a `MESSAGE`, or one
+/// whose publication does not decode, simply has none.
+fn objects_and_grants_for_operation(
+    operation: &SignedRoomScopedOperation,
+    carried_objects: &BTreeMap<ChannelObjectCommitmentDigest, RoomScopedAdmissionObject>,
+    carried_key_grants: &BTreeMap<(ChannelObjectCommitmentDigest, DeviceId), ChannelObjectKeyGrant>,
+) -> (Vec<RoomScopedAdmissionObject>, Vec<ChannelObjectKeyGrant>) {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return (Vec::new(), Vec::new());
+    }
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(digest) = derive_channel_object_commitment_digest(&publication.commitment) else {
+        return (Vec::new(), Vec::new());
+    };
+    let objects = carried_objects.get(&digest).cloned().into_iter().collect();
+    let key_grants = carried_key_grants
+        .iter()
+        .filter(|((object_digest, _), _)| *object_digest == digest)
+        .map(|(_, grant)| grant.clone())
+        .collect();
+    (objects, key_grants)
+}
+
 impl ScopedRoomUseCases {
     /// The full S10 inbound admission pipeline: see the module documentation
     /// for the exact per-operation order and the one atomic commit this
@@ -176,10 +220,55 @@ impl ScopedRoomUseCases {
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
 
+        // Pool every candidate operation together with every companion
+        // object/key grant available for this call -- both what this call
+        // was freshly handed and whatever an earlier call already buffered
+        // alongside a still-pending operation (see the module doc and
+        // `registry::PendingScopedOperation`). Later insertions win on a
+        // key collision, but a byte-identical resend is expected to be the
+        // only way that happens in practice.
         let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
+        let mut carried_objects: BTreeMap<
+            ChannelObjectCommitmentDigest,
+            RoomScopedAdmissionObject,
+        > = BTreeMap::new();
+        let mut carried_key_grants: BTreeMap<
+            (ChannelObjectCommitmentDigest, DeviceId),
+            ChannelObjectKeyGrant,
+        > = BTreeMap::new();
+
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
-        for operation in existing_pending.into_iter().chain(operations) {
+        for entry in existing_pending {
+            for object in entry.objects {
+                if let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) {
+                    carried_objects.entry(digest).or_insert(object);
+                }
+            }
+            for grant in entry.key_grants {
+                let key = (
+                    grant.unsigned.aad.object_commitment_digest,
+                    grant.unsigned.aad.target_device_id,
+                );
+                carried_key_grants.entry(key).or_insert(grant);
+            }
+            if seen.insert(entry.operation.unsigned.operation_id) {
+                candidates.push(entry.operation);
+            }
+        }
+        for object in objects {
+            if let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) {
+                carried_objects.insert(digest, object);
+            }
+        }
+        for grant in key_grants {
+            let key = (
+                grant.unsigned.aad.object_commitment_digest,
+                grant.unsigned.aad.target_device_id,
+            );
+            carried_key_grants.insert(key, grant);
+        }
+        for operation in operations {
             if seen.insert(operation.unsigned.operation_id) {
                 candidates.push(operation);
             }
@@ -350,13 +439,14 @@ impl ScopedRoomUseCases {
             admitted_object_digests.insert(digest);
         }
 
+        // Sourced from the full carried pool (this call's own objects plus
+        // whatever an earlier call buffered alongside a now-admitted
+        // pending operation), not only what this exact call was handed --
+        // see the module doc.
         let mut objects_to_commit = Vec::new();
-        for object in objects {
-            let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) else {
-                continue;
-            };
-            if admitted_object_digests.contains(&digest) {
-                objects_to_commit.push(object);
+        for (digest, object) in &carried_objects {
+            if admitted_object_digests.contains(digest) {
+                objects_to_commit.push(object.clone());
             }
         }
 
@@ -366,9 +456,10 @@ impl ScopedRoomUseCases {
         // signature-verified entry of a resolvable account authority.
         // Anything that fails any of these checks is silently omitted, not
         // an error for the batch: a key grant is not itself an admitted
-        // operation this report tracks.
+        // operation this report tracks. Sourced from the full carried pool,
+        // same reasoning as `objects_to_commit` just above.
         let mut key_grants_to_commit = Vec::new();
-        for grant in key_grants {
+        for grant in carried_key_grants.values() {
             if grant.validate_shape().is_err() {
                 continue;
             }
@@ -411,7 +502,7 @@ impl ScopedRoomUseCases {
             };
             if hub_crypto::verify_channel_object_key_grant_signature(
                 grantor_signing_public_key,
-                &grant,
+                grant,
             )
             .is_err()
             {
@@ -442,7 +533,7 @@ impl ScopedRoomUseCases {
                 continue;
             }
 
-            key_grants_to_commit.push(grant);
+            key_grants_to_commit.push(grant.clone());
         }
 
         // Step 4c: exactly one atomic commit for everything this call
@@ -466,11 +557,35 @@ impl ScopedRoomUseCases {
                 &authorities_for_commit,
                 authoring::SCOPED_ROOM_WORK_LIMIT,
             )?;
+            // ADR 0055 plan slice S11b1: live-push exactly the operations
+            // this call newly admitted (never an idempotent re-admission
+            // already reported above, and never a rejection) to every
+            // connected sync session for this room.
+            self.app.scoped_room_runtime.publish_live(
+                room_id,
+                registry::ScopedLiveAdmission {
+                    operations: batch.operations.as_slice().to_vec(),
+                },
+            );
         }
 
+        // Bundle each still-pending operation with its own companion
+        // objects/key grants (looked up from the full carried pool, never
+        // only this call's own freshly supplied ones) before buffering it,
+        // exactly the fix this module doc describes.
+        let mut pending_entries = Vec::with_capacity(pending_operations.len());
+        for operation in pending_operations {
+            let (pending_objects, pending_key_grants) =
+                objects_and_grants_for_operation(&operation, &carried_objects, &carried_key_grants);
+            pending_entries.push(registry::PendingScopedOperation {
+                operation,
+                objects: pending_objects,
+                key_grants: pending_key_grants,
+            });
+        }
         self.app
             .scoped_room_runtime
-            .set_pending(room_id, pending_operations);
+            .set_pending(room_id, pending_entries);
 
         Ok(report)
     }
