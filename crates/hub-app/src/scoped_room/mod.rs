@@ -30,6 +30,11 @@ mod join_tests;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
+// ADR 0055 plan slice S14: the only test module under `scoped_room` that
+// runs real Iroh endpoints (`EndpointMode::LocalOnly`) instead of
+// `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
+#[cfg(test)]
+mod real_iroh_tests;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
