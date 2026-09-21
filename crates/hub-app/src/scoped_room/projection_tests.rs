@@ -13,7 +13,9 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_operation::RoomOperationKind,
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_store::LocalIdentity;
@@ -22,7 +24,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedRoomError, authoring,
+    ScopedChannelNeighbors, ScopedRoomError, authoring,
     projection::{
         MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessagePageRequest,
         ScopedProjectionError,
@@ -1107,4 +1109,336 @@ fn channel_unread_count_saturates_at_cap() {
         .expect("channel listed")
         .unread_count;
     assert_eq!(unread_count, MAX_SCOPED_CHANNEL_UNREAD_COUNT);
+}
+
+/// ADR 0055 plan slice S20: `categories` returns only active categories, in
+/// their `(order_key, category_id)` order, with an archived category left
+/// out entirely rather than flagged -- see that method's own doc for why.
+#[test]
+fn categories_query_returns_active_categories_in_order_excluding_archived() {
+    let owner = TestAccount::create("s20-owner-proj-4");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "First", 1_010)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Second", 1_020)
+        .unwrap();
+    let third = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Third", 1_030)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .archive_category(owner.device(), room_id, second, 1_040)
+        .unwrap();
+
+    let categories = owner.app.scoped_rooms().categories(room_id).unwrap();
+    let ids: Vec<_> = categories
+        .iter()
+        .map(|summary| summary.category_id)
+        .collect();
+    assert_eq!(ids, vec![first, third]);
+    assert_eq!(categories[0].name.as_str(), "First");
+    assert_eq!(categories[1].name.as_str(), "Third");
+}
+
+/// ADR 0055 plan slice S20: `move_channel` to the start, to the end and
+/// between two neighbours of a category each land exactly where asked in
+/// `channels`'s own returned order, and each move writes exactly one
+/// `CHANNEL_PLACEMENT_SET` operation into the moved channel's own scope.
+#[test]
+fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
+    let owner = TestAccount::create("s20-owner-proj-5");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_010)
+        .unwrap();
+
+    let channel_a = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "alpha", 1_020)
+        .unwrap();
+    let channel_b = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "bravo", 1_030)
+        .unwrap();
+    let channel_c = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "charlie", 1_040)
+        .unwrap();
+
+    // The only channel in the category yet: the sole-item shape.
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_a,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_050,
+        )
+        .unwrap();
+    // To the very start, before alpha.
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_b,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: Some(channel_a),
+            },
+            1_060,
+        )
+        .unwrap();
+    // To the very end, after alpha (today's order is bravo, alpha).
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_c,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: Some(channel_a),
+                before: None,
+            },
+            1_070,
+        )
+        .unwrap();
+
+    let ops_for = |channel_id| {
+        authoring::fetch_scope_operations(
+            owner.app.store(),
+            authoring::channel_scope(room_id, channel_id),
+        )
+        .unwrap()
+    };
+    // Each channel: CHANNEL_CREATED, the owner's own self-grant and its
+    // initial epoch announcement (three, from `create_channel`), plus
+    // exactly one CHANNEL_PLACEMENT_SET from its own `move_channel` call.
+    assert_eq!(ops_for(channel_a).len(), 4);
+    assert_eq!(ops_for(channel_b).len(), 4);
+    assert_eq!(ops_for(channel_c).len(), 4);
+
+    let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
+    let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
+    assert_eq!(order, vec![channel_b, channel_a, channel_c]);
+    for summary in &channels {
+        assert_eq!(summary.category_id, Some(category_id));
+    }
+
+    // Now bravo moves to sit strictly between alpha and charlie.
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_b,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: Some(channel_a),
+                before: Some(channel_c),
+            },
+            1_080,
+        )
+        .unwrap();
+    assert_eq!(ops_for(channel_b).len(), 5);
+    let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
+    let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
+    assert_eq!(order, vec![channel_a, channel_b, channel_c]);
+}
+
+/// ADR 0055 plan slice S20: `channels` resolves a placement naming an
+/// archived category, or one this device has never admitted
+/// `CATEGORY_CREATED` for at all, to uncategorised -- the read half of
+/// `hub_room`'s S20a rule that a channel's visibility must never depend on
+/// unrelated category state. Neither channel disappears from the list.
+#[test]
+fn archived_or_unknown_category_placement_reads_as_uncategorised() {
+    let owner = TestAccount::create("s20-owner-proj-6");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    let archived_category = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Old", 1_010)
+        .unwrap();
+    let channel_archived = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "was-categorised", 1_020)
+        .unwrap();
+    let channel_dangling = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "dangling", 1_030)
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_archived,
+            Some(archived_category),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .archive_category(owner.device(), room_id, archived_category, 1_050)
+        .unwrap();
+
+    // A category id this device has never admitted `CATEGORY_CREATED` for
+    // at all -- constructed the same way one genuinely would be, but never
+    // authored or imported here.
+    let unknown_category_body = RoomCategoryIdBody {
+        version: WireVersion::new(),
+        room_id,
+        nonce: [7_u8; 32],
+    };
+    let unknown_category_id = derive_room_category_id(&unknown_category_body).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_dangling,
+            Some(unknown_category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_060,
+        )
+        .unwrap();
+
+    let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
+    let archived_summary = channels
+        .iter()
+        .find(|summary| summary.channel_id == channel_archived)
+        .expect("archived-category channel still listed");
+    let dangling_summary = channels
+        .iter()
+        .find(|summary| summary.channel_id == channel_dangling)
+        .expect("dangling-category channel still listed");
+    assert_eq!(archived_summary.category_id, None);
+    assert_eq!(dangling_summary.category_id, None);
+}
+
+/// ADR 0055 plan slice S20: two channels moved with no stated neighbours
+/// both legitimately land on the identical seed key
+/// (`ScopedChannelNeighbors`'s own doc: "I do not care where amongst
+/// today's siblings this lands"), and `channels` still orders them
+/// deterministically, by `channel_id` -- exactly the `(order_key, id)`
+/// total order `hub_core::fractional_index`'s module doc requires.
+#[test]
+fn channels_with_equal_order_keys_tie_break_by_channel_id() {
+    let owner = TestAccount::create("s20-owner-proj-7");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_010)
+        .unwrap();
+
+    let channel_one = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "one", 1_020)
+        .unwrap();
+    let channel_two = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "two", 1_030)
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_one,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_two,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_050,
+        )
+        .unwrap();
+
+    let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
+    assert_eq!(channels[0].order_key, channels[1].order_key);
+    let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
+    let mut expected = vec![channel_one, channel_two];
+    expected.sort();
+    assert_eq!(order, expected);
 }

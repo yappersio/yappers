@@ -14,6 +14,7 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
     ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -28,7 +29,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
-use super::{ScopedRoomError, admission, authoring};
+use super::{ScopedChannelNeighbors, ScopedRoomError, admission, authoring};
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. `restart` closes and reopens it from the same directory to
@@ -137,6 +138,83 @@ fn channel_grant_id(
     state
         .channel_access_grant(channel_id, account_id)
         .expect("account holds a channel access grant")
+}
+
+/// Creates a Space as `owner` and admits `member` as an accepted Space
+/// member -- no channel, no channel access -- the minimal join sequence
+/// every ADR 0055 plan slice S20 permission test below needs, since every
+/// category action and `CHANNEL_PLACEMENT_SET` is gated on Space-wide
+/// `manage_channels` alone, never on channel access (unlike
+/// `send_text`/`ensure_writer_lane`). Mirrors
+/// `projection_tests::setup_space_membership`'s own sequence, copied here
+/// rather than shared across the two independent test modules -- this
+/// file's own existing convention (see this module's own doc comment; every
+/// other cross-file helper here, `channel_grant_id` included, is likewise
+/// duplicated rather than shared). Consumes `base_ms .. base_ms + 30`.
+fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u64) -> RoomId {
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 10)
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "space import rejected: {report:?}"
+    );
+
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 20)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 30)
+        .unwrap();
+
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+    room_id
 }
 
 /// Reads the message `operation_id` back out of `app`'s own writer-lane
@@ -2750,4 +2828,539 @@ fn message_count_does_not_grow_key_grants() {
         stored_grants, 3,
         "exactly one epoch key grant per device, independent of the five messages just sent"
     );
+}
+
+/// ADR 0055 plan slice S20: an owner creates a category, renames it, then
+/// archives it, and each step's effect is visible in the owner's own folded
+/// `ScopedSpaceState` immediately.
+#[test]
+fn owner_creates_renames_and_archives_category() {
+    let owner = TestAccount::create("s20-owner-1");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_010)
+        .unwrap();
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .unwrap();
+    let category = state.category(category_id).expect("category admitted");
+    assert_eq!(category.name.as_str(), "General");
+    assert!(!category.archived);
+
+    owner
+        .app
+        .scoped_rooms()
+        .rename_category(owner.device(), room_id, category_id, "Renamed", 1_020)
+        .unwrap();
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .unwrap();
+    assert_eq!(
+        state.category(category_id).unwrap().name.as_str(),
+        "Renamed"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .archive_category(owner.device(), room_id, category_id, 1_030)
+        .unwrap();
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .unwrap();
+    assert!(state.category(category_id).unwrap().archived);
+}
+
+/// ADR 0055 plan slice S20: `create_category`'s own "append at the end"
+/// rule ([`super::authoring::next_category_order_key`]) -- a second
+/// category sorts strictly after the first with no neighbours supplied.
+#[test]
+fn categories_append_at_the_end_in_creation_order() {
+    let owner = TestAccount::create("s20-owner-2");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "First", 1_010)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Second", 1_020)
+        .unwrap();
+
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .unwrap();
+    let first_key = state.category(first).unwrap().order_key.clone();
+    let second_key = state.category(second).unwrap().order_key.clone();
+    assert!(
+        first_key < second_key,
+        "second category must sort after the first"
+    );
+}
+
+/// ADR 0055 plan slice S20: every one of the four new authoring methods is
+/// gated on `manage_channels`, which an ordinary joined member (default
+/// permissions: view plus send) does not hold -- each is refused with its
+/// own exact reducer reason, not a generic denial.
+#[test]
+fn member_without_manage_channels_cannot_manage_categories_or_move_channels() {
+    let owner = TestAccount::create("s20-owner-3");
+    let member = TestAccount::create("s20-member-3");
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_040)
+        .unwrap();
+    // Renaming and archiving check the category exists before they check
+    // the author's permission (`hub_room`'s `authorize_category_updated`/
+    // `authorize_category_archived`, like `move_channel` below), so the
+    // member must hold the owner's `CATEGORY_CREATED` locally or both
+    // refusals below would be `UnknownCategory` and prove nothing about
+    // permission. It lives in the Space governance scope.
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "space import rejected: {report:?}"
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .create_category(member.device(), room_id, "Member Category", 1_050)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::CategoryCreatePermissionDenied)
+        ),
+        "expected CategoryCreatePermissionDenied, got {error:?}"
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .rename_category(member.device(), room_id, category_id, "Renamed", 1_060)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::CategoryUpdatePermissionDenied)
+        ),
+        "expected CategoryUpdatePermissionDenied, got {error:?}"
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .archive_category(member.device(), room_id, category_id, 1_070)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::CategoryArchivePermissionDenied)
+        ),
+        "expected CategoryArchivePermissionDenied, got {error:?}"
+    );
+
+    // `move_channel`'s own permission check needs the channel to be known
+    // locally first -- channel existence is checked before permission in
+    // `hub_room::authorize_channel_placement_set` -- so the owner creates
+    // one and the member imports its channel scope before attempting the
+    // move.
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_080)
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "channel import rejected: {report:?}"
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .move_channel(
+            member.device(),
+            room_id,
+            channel_id,
+            None,
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_090,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::ChannelPlacementPermissionDenied)
+        ),
+        "expected ChannelPlacementPermissionDenied, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S18/S20: `create_category`/`rename_category`/
+/// `archive_category` each publish only `Space { room_id }` (Space-wide
+/// category-list organisation, no per-channel effect); `move_channel`
+/// additionally publishes `SpaceChannel` for the one channel it moved --
+/// see each method's own S18/S20 commit comment in `mod.rs` for the
+/// reasoning, replayed here on a fresh subscription exactly like
+/// `space_channel_and_message_authoring_publish_chosen_scopes_only` above.
+#[test]
+fn category_and_placement_authoring_publish_expected_scopes() {
+    let owner = TestAccount::create("s20-owner-4");
+    let owner_account = owner.account_id();
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_020)
+        .unwrap();
+    let created = invalidations
+        .try_recv()
+        .expect("create_category invalidation");
+    assert_eq!(created.account_id, owner_account);
+    assert_eq!(
+        created.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .rename_category(owner.device(), room_id, category_id, "Renamed", 1_030)
+        .unwrap();
+    let renamed = invalidations
+        .try_recv()
+        .expect("rename_category invalidation");
+    assert_eq!(
+        renamed.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_id,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    let moved = invalidations.try_recv().expect("move_channel invalidation");
+    assert_eq!(
+        moved.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .archive_category(owner.device(), room_id, category_id, 1_050)
+        .unwrap();
+    let archived = invalidations
+        .try_recv()
+        .expect("archive_category invalidation");
+    assert_eq!(
+        archived.scopes.as_ref(),
+        &[StateInvalidationScope::Space { room_id }]
+    );
+
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
+/// ADR 0055 plan slice S20: a named neighbour this device has never
+/// admitted anything for at all is refused locally, before anything is
+/// authored or signed -- [`ScopedRoomError::UnknownChannelNeighbor`], never
+/// a `Pending` that would wait forever on an id that is simply wrong.
+#[test]
+fn move_channel_rejects_an_unknown_local_neighbor() {
+    let owner = TestAccount::create("s20-owner-5");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    // A syntactically valid channel id this device has never admitted
+    // anything for at all -- built the same way a genuine `CHANNEL_CREATED`
+    // would be, but never authored or imported here.
+    let unknown_channel_body = RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id,
+        nonce: [9_u8; 32],
+    };
+    let unknown_channel_id = derive_room_channel_id(&unknown_channel_body).unwrap();
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_id,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(unknown_channel_id),
+                before: None,
+            },
+            1_020,
+        )
+        .unwrap_err();
+    match error {
+        ScopedRoomError::UnknownChannelNeighbor {
+            room_id: error_room_id,
+            neighbor_channel_id,
+        } => {
+            assert_eq!(error_room_id, room_id);
+            assert_eq!(neighbor_channel_id, unknown_channel_id);
+        }
+        other => panic!("expected UnknownChannelNeighbor, got {other:?}"),
+    }
+}
+
+/// ADR 0055 plan slice S20: a named neighbour that is a real, locally known
+/// channel but currently resolves to a different bucket than the move
+/// targets is refused -- [`ScopedRoomError::ChannelNeighborWrongBucket`],
+/// never silently reinterpreted by dropping that side or borrowing its
+/// bucket instead.
+#[test]
+fn move_channel_rejects_a_neighbor_in_a_different_bucket() {
+    let owner = TestAccount::create("s20-owner-6");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "General", 1_010)
+        .unwrap();
+    let categorised = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "categorised", 1_020)
+        .unwrap();
+    let uncategorised = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "uncategorised", 1_030)
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            categorised,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    // `uncategorised` is never placed at all, so it defaults to the
+    // uncategorised bucket -- a different bucket than `category_id`.
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            categorised,
+            Some(category_id),
+            ScopedChannelNeighbors {
+                after: Some(uncategorised),
+                before: None,
+            },
+            1_050,
+        )
+        .unwrap_err();
+    match error {
+        ScopedRoomError::ChannelNeighborWrongBucket {
+            room_id: error_room_id,
+            neighbor_channel_id,
+        } => {
+            assert_eq!(error_room_id, room_id);
+            assert_eq!(neighbor_channel_id, uncategorised);
+        }
+        other => panic!("expected ChannelNeighborWrongBucket, got {other:?}"),
+    }
+}
+
+/// ADR 0055 plan slice S20: `OrderKey::between`'s `NotOrdered` precondition
+/// failure -- the resolved `after`/`before` keys are no longer strictly
+/// ordered -- folds into the same [`ScopedRoomError::OrderKeyBoundReached`]
+/// refusal as a genuinely exhausted key
+/// (`authoring::resolve_move_order_key`'s own doc explains why). Two
+/// channels moved with no stated neighbours land on the identical seed key,
+/// which is the cheapest way to reach this precondition failure for real
+/// rather than only by assertion.
+#[test]
+fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
+    let owner = TestAccount::create("s20-owner-7");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_x = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "x", 1_010)
+        .unwrap();
+    let channel_y = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "y", 1_020)
+        .unwrap();
+    let channel_z = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "z", 1_030)
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_x,
+            None,
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_040,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_y,
+            None,
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_050,
+        )
+        .unwrap();
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .move_channel(
+            owner.device(),
+            room_id,
+            channel_z,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(channel_x),
+                before: Some(channel_y),
+            },
+            1_060,
+        )
+        .unwrap_err();
+    match error {
+        ScopedRoomError::OrderKeyBoundReached {
+            room_id: error_room_id,
+        } => {
+            assert_eq!(error_room_id, room_id);
+        }
+        other => panic!("expected OrderKeyBoundReached, got {other:?}"),
+    }
 }

@@ -69,9 +69,10 @@ pub use join::{
     establish_and_join_scoped_session,
 };
 pub use projection::{
-    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageView, ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
+    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedCategorySummary,
+    ScopedChannelSummary, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedSpaceMember,
+    ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use session::{
@@ -114,11 +115,12 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, RoomChannelId, RoomId,
-        RoomMessageId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, RoomCategoryId, RoomChannelId,
+        RoomId, RoomMessageId, RoomOperationId,
     },
     manifest_authority::ManifestAuthorityCommitment,
     room::RoomName,
+    room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -126,12 +128,13 @@ use hub_core::{
     room_scope::RoomScopedWriterLaneIdBody,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
-        DecodedRoomScopedControlAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomScopedControlAction, RoomScopedGenesisIdBody,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        DecodedRoomScopedControlAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
+        RoomCategoryCreatedKind, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelPlacementSetAction,
+        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -186,6 +189,41 @@ pub struct ScopedInviteEndpointHint {
 pub struct ScopedMessageSent {
     pub message_id: RoomMessageId,
     pub operation_id: RoomOperationId,
+}
+
+/// The neighbour(s) a channel should land between after
+/// [`ScopedRoomUseCases::move_channel`] (ADR 0055 plan slice S20), naming
+/// siblings by id rather than a caller-computed
+/// [`hub_core::fractional_index::OrderKey`] -- a UI knows "put this channel
+/// after #general", never a byte string, so `move_channel` computes the
+/// fresh key itself from whichever of these two are named. Both must name a
+/// channel currently in the *same target bucket* `move_channel`'s own
+/// `category_id` argument names (the same category, or both uncategorised,
+/// using the exact "reads as uncategorised" resolution
+/// [`ScopedRoomUseCases::channels`] itself applies) -- naming one from a
+/// different bucket is refused
+/// ([`ScopedRoomError::ChannelNeighborWrongBucket`]), never silently
+/// reinterpreted.
+///
+/// - `after: None, before: None` -- the sole channel in an empty bucket, or
+///   simply "I do not care where amongst today's current siblings this
+///   lands": seeded with [`hub_core::fractional_index::OrderKey::first`].
+/// - `after: Some(x), before: None` -- append at the end, immediately after
+///   `x`: [`hub_core::fractional_index::OrderKey::after`].
+/// - `after: None, before: Some(y)` -- insert at the very start, immediately
+///   before `y`: [`hub_core::fractional_index::OrderKey::before`].
+/// - `after: Some(x), before: Some(y)` -- insert strictly between the two:
+///   [`hub_core::fractional_index::OrderKey::between`]. This module trusts
+///   that `x` and `y` are the caller's own current visual neighbours; it
+///   only checks that both sit in the target bucket, not that nothing else
+///   already sorts between their keys, since a fractional key generated
+///   between two stale neighbours is still a value strictly between them --
+///   exactly what was asked for -- even if the caller's view of the list was
+///   briefly out of date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedChannelNeighbors {
+    pub after: Option<RoomChannelId>,
+    pub before: Option<RoomChannelId>,
 }
 
 /// One rejected operation from [`ScopedRoomUseCases::import_operations`].
@@ -295,6 +333,60 @@ pub enum ScopedRoomError {
     Rejected(#[from] ScopedRejectReason),
     #[error("import pending buffer for room {room_id:?} would exceed its bound")]
     PendingBufferOverflow { room_id: RoomId },
+    /// ADR 0055 plan slice S20: the fractional-index generator
+    /// (`hub_core::fractional_index::OrderKey::before`/`after`/`between`)
+    /// could not produce a key for the position
+    /// [`ScopedRoomUseCases::create_category`]/[`ScopedRoomUseCases::move_channel`]
+    /// asked for -- see [`ScopedRoomUseCases::move_channel`]'s own doc for
+    /// the two distinct generator failures this folds together (running out
+    /// of room entirely, or the two supplied neighbours no longer sorting
+    /// in that order) and why a caller would act on them identically either
+    /// way. Rare -- it takes many insertions crowded into the same spot to
+    /// reach -- but permanent for that exact request: retrying with the
+    /// same neighbours fails again, so this is a typed refusal, never a
+    /// panic and never a silent fallback to some other position the caller
+    /// did not ask for. The caller should re-read the current order and
+    /// retry against different (or freshly re-resolved) neighbours.
+    #[error("room {room_id:?}: no order key is available for the requested position")]
+    OrderKeyBoundReached { room_id: RoomId },
+    /// ADR 0055 plan slice S20: [`ScopedRoomUseCases::move_channel`]'s own
+    /// typed refusal when a named neighbour
+    /// ([`ScopedChannelNeighbors::after`]/[`ScopedChannelNeighbors::before`])
+    /// does not resolve to any channel this device's local state has
+    /// admitted at all -- caught before anything is authored or signed, the
+    /// same "resolve against local state first" shape [`Self::InviteNotFound`]
+    /// already uses for a caller-supplied reference this reducer would
+    /// otherwise answer with an unresolvable `Pending`. Distinct from
+    /// [`Self::ChannelNeighborWrongBucket`] (the channel is known, just not
+    /// a sibling of the target position) -- see that variant's own doc for
+    /// why the two are not folded into one.
+    #[error(
+        "room {room_id:?} has no locally admitted channel {neighbor_channel_id:?} to anchor a move against"
+    )]
+    UnknownChannelNeighbor {
+        room_id: RoomId,
+        neighbor_channel_id: RoomChannelId,
+    },
+    /// ADR 0055 plan slice S20: [`ScopedRoomUseCases::move_channel`]'s own
+    /// typed refusal when a named neighbour is a real, locally known
+    /// channel, but its own *resolved* placement bucket -- exactly what
+    /// [`ScopedRoomUseCases::channels`]'s projection would currently show
+    /// it grouped under -- is not the same bucket this move targets. A
+    /// neighbour must already be a sibling of the position being
+    /// requested: accepting one from a different bucket would generate a
+    /// key fractional to the wrong list, silently misplacing the moved
+    /// channel relative to what the caller actually asked for. Never
+    /// reinterpreted as "ignore this side and use the other neighbour
+    /// instead" -- the caller gets a precise refusal naming exactly which
+    /// neighbour was the problem, and chooses how to retry, rather than a
+    /// best-effort guess.
+    #[error(
+        "room {room_id:?} channel {neighbor_channel_id:?} is not currently in the move's target bucket"
+    )]
+    ChannelNeighborWrongBucket {
+        room_id: RoomId,
+        neighbor_channel_id: RoomChannelId,
+    },
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
@@ -938,6 +1030,444 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(grants)
+    }
+
+    /// Creates a category (`CATEGORY_CREATED`, ADR 0055 plan slice S20) at
+    /// the end of the Space's current, active category list -- no
+    /// caller-supplied neighbours, unlike [`Self::move_channel`]: a freshly
+    /// created category has no existing position to be "between" yet, and
+    /// every comparable product convention creates a new category at the
+    /// bottom, leaving the caller free to reorder it afterwards the same
+    /// way any existing category is reordered (nothing in ADR 0055 pins
+    /// this down further; this is this slice's own conventional MVP
+    /// choice). `order_key` is generated from the current active category
+    /// list's own maximum key ([`authoring::next_category_order_key`]); an
+    /// archived category's key is excluded from that computation for the
+    /// same reason [`Self::categories`] excludes it from what it returns --
+    /// it is dead weight that should never influence where a new, live
+    /// category lands.
+    ///
+    /// Fails with [`ScopedRoomError::OrderKeyBoundReached`] in the
+    /// vanishingly rare case where the current maximum key already has no
+    /// room after it (see that variant's own doc). Fails with
+    /// `ScopedRejectReason::CategoryCreatePermissionDenied` (surfaced as
+    /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
+    /// `manage_channels` in the folded Space state.
+    pub fn create_category(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<RoomCategoryId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+        let order_key = authoring::next_category_order_key(&state, room_id)?;
+
+        let mut entropy = OsEntropy;
+        let mut nonce = [0_u8; 32];
+        entropy.fill(&mut nonce)?;
+        let category_body = RoomCategoryIdBody {
+            version: WireVersion::new(),
+            room_id,
+            nonce,
+        };
+        let category_id = derive_room_category_id(&category_body)?;
+
+        let action = RoomCategoryCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomCategoryCreatedKind::GENESIS,
+            category: category_body,
+            name: RoomChannelName::new(name.to_string())?,
+            order_key,
+        };
+        let control = RoomScopedControlAction::category_created(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18/S20: a new category changes this Space's
+        // own grouped/ordered channel list -- `Space` is the same scope
+        // `create_channel`/`grant_channel_access` already publish for "the
+        // channel list changed"; a category is now part of what that list
+        // groups by, and it is also this new query's own
+        // `ScopedRoomUseCases::categories` result.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(category_id)
+    }
+
+    /// Renames `category_id` (`CATEGORY_UPDATED`, ADR 0055 plan slice S20;
+    /// `order_key: None` always -- this method only ever renames, never
+    /// reorders, so there is no caller-computed-key concern the way there
+    /// is for [`Self::move_channel`]'s own placement). Does not check
+    /// `category_id` locally before authoring: an unresolvable id is not
+    /// this method's own concept to invent a refusal for, the way an
+    /// unresolvable neighbour is for `move_channel` (the reducer has no
+    /// notion of "neighbour" at all). The S3 reducer already has an exact,
+    /// permanent, named verdict for an unknown category
+    /// (`ScopedRejectReason::UnknownCategory`), so this defers to
+    /// [`require_admit`] rather than second-guessing it -- the same
+    /// deferral [`Self::grant_channel_access`] already gives an unknown
+    /// channel id. Renaming an already-archived category is *not* itself
+    /// rejected (archival and rename are independent per
+    /// `hub_room`'s own reducer); it simply changes a name nothing
+    /// currently displays until the category is unarchived, which nothing
+    /// in this slice ever does -- an accepted, low-consequence write, not a
+    /// caller error.
+    ///
+    /// Fails with `ScopedRejectReason::CategoryUpdatePermissionDenied`
+    /// (surfaced as [`ScopedRoomError::Rejected`]) if the caller's account
+    /// does not hold `manage_channels`.
+    pub fn rename_category(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        category_id: RoomCategoryId,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+
+        let action = RoomCategoryUpdatedAction {
+            version: WireVersion::new(),
+            category_id,
+            name: Some(RoomChannelName::new(name.to_string())?),
+            order_key: None,
+        };
+        let control = RoomScopedControlAction::category_updated(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18/S20: same reasoning as `create_category`'s
+        // own commit comment -- a rename changes this Space's own category
+        // list.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(operation_id)
+    }
+
+    /// Archives `category_id` (`CATEGORY_ARCHIVED`, ADR 0055 plan slice
+    /// S20): terminal, like [`Self::cancel_invite`]'s own cancellation --
+    /// nothing resurrects an archived category. Every channel currently
+    /// placed into `category_id` is left exactly as admitted (this
+    /// operation never touches any `CHANNEL_PLACEMENT_SET`); it simply now
+    /// *reads* as uncategorised the next time [`Self::channels`] is
+    /// queried, per that method's own resolution rule -- archiving a
+    /// category must never make a channel disappear.
+    ///
+    /// Does not pre-check `category_id` locally, the same deferral
+    /// [`Self::rename_category`]'s own doc explains: the S3 reducer already
+    /// answers an unknown or already-archived category with an exact,
+    /// permanent `Reject` (`ScopedRejectReason::UnknownCategory`/
+    /// `CategoryAlreadyArchived`), so [`require_admit`] surfaces it rather
+    /// than this method guessing first. Fails with
+    /// `ScopedRejectReason::CategoryArchivePermissionDenied` (surfaced as
+    /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
+    /// `manage_channels`.
+    pub fn archive_category(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        category_id: RoomCategoryId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+
+        let action = RoomCategoryArchivedAction {
+            version: WireVersion::new(),
+            category_id,
+        };
+        let control = RoomScopedControlAction::category_archived(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18/S20: same reasoning as `create_category`'s
+        // own commit comment -- archiving changes this Space's own category
+        // list and, transitively, how `Self::channels` groups every channel
+        // that was placed into it; a single `Space` publish covers both,
+        // since neither query caches anything `Space` would fail to
+        // invalidate (see `Self::channels`'s own doc for why no additional
+        // per-channel `SpaceChannel` scopes are enumerated here).
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(operation_id)
+    }
+
+    /// Sets `channel_id`'s placement (`CHANNEL_PLACEMENT_SET`, ADR 0055 plan
+    /// slice S20): which category it sits in (`category_id`, `None` for
+    /// uncategorised) and where, expressed as [`ScopedChannelNeighbors`]
+    /// rather than a caller-computed
+    /// [`hub_core::fractional_index::OrderKey`] -- a UI knows "put this
+    /// channel after #general", never a byte string. The fresh key is
+    /// generated from the neighbours' own *current* keys
+    /// ([`authoring::resolve_move_order_key`]), read fresh from this call's
+    /// own folded state immediately before signing -- never stale, and
+    /// never supplied by the caller.
+    ///
+    /// **Neighbour resolution failures** (checked locally, before anything
+    /// is authored or signed -- neither is a concept the S3 reducer itself
+    /// has a verdict for, since `RoomChannelPlacementSetAction` carries only
+    /// the final `order_key`, never a neighbour reference):
+    /// - [`ScopedRoomError::UnknownChannelNeighbor`]: a named neighbour is
+    ///   not a channel this device's local state has admitted at all.
+    /// - [`ScopedRoomError::ChannelNeighborWrongBucket`]: a named neighbour
+    ///   is a real, known channel, but its own current *resolved* bucket
+    ///   (exactly what [`Self::channels`] would currently show it grouped
+    ///   under -- so an archived or dangling category placement counts as
+    ///   uncategorised here too) is not the same bucket this move targets.
+    ///   Neither is silently reinterpreted (dropping the bad side, using the
+    ///   other neighbour's bucket instead, ...); both are a precise refusal
+    ///   naming exactly which neighbour was the problem.
+    ///
+    /// **Order key exhaustion.** [`ScopedRoomError::OrderKeyBoundReached`]
+    /// when the generator finds no room at the requested position -- either
+    /// genuinely out of room, or the two neighbours are no longer in that
+    /// relative order because a concurrent move already changed one of them
+    /// since the caller last read the list. See
+    /// [`authoring::resolve_move_order_key`]'s own doc for why both fold
+    /// into the one refusal. Never panics and never silently places the
+    /// channel somewhere the caller did not ask for.
+    ///
+    /// **Permission.** Fails with
+    /// `ScopedRejectReason::ChannelPlacementPermissionDenied` (surfaced as
+    /// [`ScopedRoomError::Rejected`], through [`require_admit`], exactly
+    /// like every other permission failure in this module) if the caller's
+    /// account does not hold `manage_channels`. A `channel_id` this
+    /// reduction does not know as an existing channel at all is likewise
+    /// left to `ScopedRejectReason::UnknownChannel`, never pre-checked here
+    /// (the same deferral [`Self::rename_category`]'s own doc explains).
+    pub fn move_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        category_id: Option<RoomCategoryId>,
+        neighbors: ScopedChannelNeighbors,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let mut scopes = vec![space, channel];
+        for neighbor_channel_id in [neighbors.after, neighbors.before].into_iter().flatten() {
+            let neighbor_scope = authoring::channel_scope(room_id, neighbor_channel_id);
+            if !scopes.contains(&neighbor_scope) {
+                scopes.push(neighbor_scope);
+            }
+        }
+        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let order_key = authoring::resolve_move_order_key(&state, room_id, category_id, neighbors)?;
+
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            channel,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, channel, previous)?;
+
+        let action = RoomChannelPlacementSetAction {
+            version: WireVersion::new(),
+            category_id,
+            order_key,
+        };
+        let control = RoomScopedControlAction::channel_placement_set(&action)?;
+        let authority = authoring::channel_grant_authority(room_id, channel_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: channel,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18/S20: a placement changes this Space's own
+        // grouped/ordered channel list (`Space`, same as `create_category`)
+        // and this one channel's own category/order fields on
+        // `ScopedChannelSummary` -- the latter is exactly
+        // `Self::grant_channel_access`'s own "a channel-specific attribute
+        // changed" reasoning for also publishing `SpaceChannel`.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        )?;
+
+        Ok(operation_id)
     }
 
     /// Issues `TARGET_INVITE_CREATED` for `target_account_id` and returns an

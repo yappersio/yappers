@@ -6,6 +6,16 @@
 //! before authorizing a new operation. Nothing here authors, signs or
 //! commits anything.
 //!
+//! # Category grouping and order (ADR 0055 plan slice S20)
+//!
+//! [`ScopedRoomUseCases::categories`] lists a Space's active categories;
+//! [`ScopedRoomUseCases::channels`] groups and sorts its channel list by
+//! them. Both apply the same `(order_key, id)` total order
+//! `hub_core::fractional_index`'s module doc defines, and both resolve a
+//! dangling or archived category reference to uncategorised on the read
+//! side rather than dropping the channel or the reference -- see each
+//! method's own doc for the full reasoning.
+//!
 //! # Message ordering and paging (G9)
 //!
 //! [`ScopedRoomUseCases::messages`] orders a channel's admitted `MESSAGE`
@@ -72,7 +82,10 @@ use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    fractional_index::OrderKey,
+    ids::{
+        AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+    },
     room::RoomName,
     room_channel::RoomChannelName,
     room_operation::RoomOperationKind,
@@ -142,6 +155,27 @@ pub struct ScopedSpaceMember {
     pub membership_operation_id: RoomOperationId,
 }
 
+/// One of a Space's channel categories, summarised for a category list (ADR
+/// 0055 plan slice S20): its id, name, and its place among its Space
+/// siblings. Never archived -- see [`ScopedRoomUseCases::categories`]'s own
+/// doc for why an archived category is left out entirely rather than
+/// carrying an `archived: bool` flag here (a flag that would never actually
+/// vary across a returned list is not information worth exposing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedCategorySummary {
+    pub category_id: RoomCategoryId,
+    pub name: RoomChannelName,
+    /// This category's own fractional-index position among its Space
+    /// siblings (`hub_core::fractional_index`). Exposed for the same reason
+    /// [`ScopedChannelSummary::order_key`] is: nothing in this slice reorders
+    /// a category itself (no `move_category` use case exists yet -- only a
+    /// channel's own placement is expressed through neighbours, per
+    /// [`ScopedRoomUseCases::move_channel`]), but hiding a value
+    /// [`ScopedChannelSummary`] shows for the exact same kind of position
+    /// would be an inconsistency, not a simplification.
+    pub order_key: OrderKey,
+}
+
 /// A locally known channel within one Space, summarised for a channel list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedChannelSummary {
@@ -163,6 +197,44 @@ pub struct ScopedChannelSummary {
     /// `has_access` is `false` for: this slice never resolves unread state
     /// for a channel the local account cannot itself read.
     pub unread_count: u32,
+    /// This channel's current category (ADR 0055 plan slice S20), already
+    /// resolved to `None` (uncategorised) whenever the raw
+    /// `CHANNEL_PLACEMENT_SET` names no category, names one this device has
+    /// not admitted `CATEGORY_CREATED` for, or names one that has since been
+    /// archived -- see [`ScopedRoomUseCases::channels`]'s own doc for why
+    /// the read side, not the reducer, resolves that rule. A channel with no
+    /// admitted placement at all (never moved since `create_channel`) is
+    /// `None` here too.
+    pub category_id: Option<RoomCategoryId>,
+    /// This channel's own fractional-index position within `category_id`
+    /// (or within the uncategorised bucket, when `category_id` is `None`).
+    /// A channel with no admitted placement at all seeds at
+    /// [`OrderKey::first`], the same default
+    /// `hub_room::ScopedSpaceState::channel_placement`'s own doc comment
+    /// describes for "never placed". Two channels can legitimately carry
+    /// the identical key (concurrent moves to the same spot, or two
+    /// never-placed channels both defaulting here); [`ScopedRoomUseCases::channels`]'s
+    /// own returned order always tie-breaks an equal key by `channel_id`,
+    /// exactly the `(order_key, id)` total order
+    /// `hub_core::fractional_index`'s module doc requires.
+    pub order_key: OrderKey,
+}
+
+/// The total order [`ScopedRoomUseCases::channels`] sorts its returned list
+/// by (ADR 0055 plan slice S20): grouped by category bucket, then within a
+/// bucket by `(order_key, channel_id)` -- see that method's own doc for the
+/// full reasoning. `category` is `None` for the uncategorised bucket, which
+/// this type's derived [`Ord`] places *before* every named category
+/// (`Option`'s own derived order: `None < Some(_)`); when it is `Some`, the
+/// pair is `(that category's own order key, its id)`, the same
+/// `(order_key, id)` tie-break rule applied one level up. Never constructed
+/// as a value a caller keeps -- it exists only to decorate a
+/// [`ScopedChannelSummary`] for one sort call, then is discarded.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ChannelSortKey {
+    category: Option<(OrderKey, RoomCategoryId)>,
+    order_key: OrderKey,
+    channel_id: RoomChannelId,
 }
 
 /// Opaque resume position for [`ScopedRoomUseCases::messages`] paging: the
@@ -342,11 +414,75 @@ impl ScopedRoomUseCases {
         Ok(summaries)
     }
 
+    /// `room_id`'s current, active categories (ADR 0055 plan slice S20), in
+    /// the same `(order_key, category_id)` total order
+    /// `hub_core::fractional_index`'s module doc defines and [`Self::channels`]'s
+    /// own grouped list uses to place each category's bucket. Archived
+    /// categories are left out entirely, not merely flagged: archiving is
+    /// terminal (nothing ever resurrects one), so an archived category can
+    /// never again be any channel's active bucket -- [`Self::channels`]
+    /// itself resolves a placement naming one as uncategorised -- and
+    /// showing a category nothing can be grouped under, or acted on further,
+    /// in a live list would be a dead entry. This mirrors the legacy
+    /// (pre-scoped) category projection's own `!category.archived` filter
+    /// (`crate::rooms::query`'s `detail`), the closest comparable projection
+    /// already in this codebase.
+    pub fn categories(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedCategorySummary>, ScopedProjectionError> {
+        let store = self.app.store();
+        let space_scope = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let mut categories: Vec<ScopedCategorySummary> = state
+            .categories()
+            .filter(|(_, category)| !category.archived)
+            .map(|(category_id, category)| ScopedCategorySummary {
+                category_id,
+                name: category.name.clone(),
+                order_key: category.order_key.clone(),
+            })
+            .collect();
+        categories.sort_by(|a, b| {
+            a.order_key
+                .cmp(&b.order_key)
+                .then_with(|| a.category_id.cmp(&b.category_id))
+        });
+        Ok(categories)
+    }
+
     /// Every channel of `room_id` this store has locally admitted a
     /// `CHANNEL_AUTHORITY` scope for
     /// ([`hub_store::Store::room_scoped_known_scopes`]) that the reducer's
     /// own fold confirms actually exists, with whether the local account
     /// currently holds access to each.
+    ///
+    /// **Order (ADR 0055 plan slice S20).** The returned list is grouped and
+    /// sorted, never merely filtered: first by category bucket, then within
+    /// a bucket by `(order_key, channel_id)` -- exactly the total order
+    /// [`hub_core::fractional_index`]'s module doc requires, applied here at
+    /// both the category and the channel level via [`ChannelSortKey`]. The
+    /// uncategorised bucket -- every channel whose [`ScopedChannelSummary::category_id`]
+    /// resolves to `None` -- sorts **before** every named category, matching
+    /// the convention comparable chat products use (an "uncategorised"
+    /// section pinned above named groups, never interleaved with or below
+    /// them) rather than inventing a bespoke placement ADR 0055 does not
+    /// pin down. A category's own bucket position is its current
+    /// `hub_room::ScopedSpaceCategory::order_key`, read fresh from this
+    /// call's own folded state -- never cached, so a concurrent
+    /// [`Self::categories`] and `channels` call can never disagree about
+    /// where a category sits.
+    ///
+    /// **Uncategorised resolution.** A channel reads as uncategorised
+    /// (`category_id: None`) when it has never been placed at all, or its
+    /// placement names a category this reduction does not resolve to a
+    /// current, *active* one -- unknown locally, or archived. `hub_room`'s
+    /// S20a reducer deliberately admits such a placement rather than
+    /// stalling it (a channel's visibility must never depend on unrelated
+    /// Space-governance timing); this is that rule's read half, applied
+    /// identically here via [`authoring::resolved_channel_bucket`], the same
+    /// helper [`Self::move_channel`]'s own neighbour resolution uses so the
+    /// two can never disagree about which bucket a channel is showing in.
     pub fn channels(
         &self,
         room_id: RoomId,
@@ -361,7 +497,7 @@ impl ScopedRoomUseCases {
                 .map(|channel_id| authoring::channel_scope(room_id, *channel_id)),
         );
         let state = authoring::fetch_state(store, room_id, &scopes)?;
-        let mut summaries = Vec::new();
+        let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
         for channel_id in channel_ids {
             let Some(channel) = state.channel(channel_id) else {
                 continue;
@@ -378,14 +514,40 @@ impl ScopedRoomUseCases {
             } else {
                 0
             };
-            summaries.push(ScopedChannelSummary {
-                channel_id,
-                name: channel.name.clone(),
-                has_access,
-                unread_count,
+            let (category_id, order_key) = authoring::resolved_channel_bucket(&state, channel_id);
+            let category_bucket = category_id.map(|category_id| {
+                let category_order_key = state
+                    .category(category_id)
+                    .map(|category| category.order_key.clone())
+                    // `category_id` was just resolved to one `state.category`
+                    // itself confirms exists and is not archived (see
+                    // `authoring::resolved_channel_bucket`), so this is
+                    // always `Some` in practice; falls back to the same seed
+                    // an unplaced channel uses rather than panicking, in
+                    // case that invariant is ever violated by a future
+                    // change.
+                    .unwrap_or_else(OrderKey::first);
+                (category_order_key, category_id)
             });
+            let sort_key = ChannelSortKey {
+                category: category_bucket,
+                order_key: order_key.clone(),
+                channel_id,
+            };
+            entries.push((
+                sort_key,
+                ScopedChannelSummary {
+                    channel_id,
+                    name: channel.name.clone(),
+                    has_access,
+                    unread_count,
+                    category_id,
+                    order_key,
+                },
+            ));
         }
-        Ok(summaries)
+        entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(entries.into_iter().map(|(_, summary)| summary).collect())
     }
 
     /// `room_id`'s current Space members (ADR 0055 plan slice S7a): the

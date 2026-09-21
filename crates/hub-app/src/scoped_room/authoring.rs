@@ -8,7 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    fractional_index::OrderKey,
+    ids::{
+        AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
     room_permissions::RoomPermissions,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_generation_id,
@@ -25,7 +28,7 @@ use hub_core::{
 use hub_room::ScopedSpaceState;
 use hub_store::Store;
 
-use super::ScopedRoomError;
+use super::{ScopedChannelNeighbors, ScopedRoomError};
 
 /// Every read this module performs against the durable admission store uses
 /// this bound, matching `hub_room::MAX_SCOPED_LOG_ACTIONS`: the S3 reducer's
@@ -208,6 +211,142 @@ pub(super) fn fetch_state(
     }
     let operations: Vec<_> = by_id.into_values().collect();
     Ok(hub_room::reduce_scoped_space(room_id, &operations)?)
+}
+
+/// Resolves `channel_id`'s current placement to the exact `(bucket,
+/// order_key)` pair both the read side
+/// ([`super::ScopedRoomUseCases::channels`]) and the authoring side
+/// ([`resolve_move_order_key`]'s own neighbour resolution) must agree on
+/// (ADR 0055 plan slice S20) -- centralised here so the two can never
+/// disagree about which bucket a channel is currently showing in. `bucket`
+/// is `None` (uncategorised) for a channel with no admitted
+/// `CHANNEL_PLACEMENT_SET` at all, or whose latest one names a category
+/// this reduction does not resolve to a current, active category -- exactly
+/// the "reads as uncategorised" rule `hub_room::ScopedChannelPlacement`'s
+/// own doc comment states (S20a deliberately admits a dangling or archived
+/// category reference rather than stalling the placement; this is that
+/// rule's read half), applied here once rather than re-implemented at each
+/// call site. A channel with no admitted placement at all seeds its own
+/// order at [`OrderKey::first`], the same default
+/// `hub_room::ScopedSpaceState::channel_placement`'s own doc comment hands
+/// the read side for "never placed".
+pub(super) fn resolved_channel_bucket(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> (Option<RoomCategoryId>, OrderKey) {
+    match state.channel_placement(channel_id) {
+        Some(placement) => {
+            let category_id = placement.category_id.filter(|category_id| {
+                state
+                    .category(*category_id)
+                    .is_some_and(|category| !category.archived)
+            });
+            (category_id, placement.order_key.clone())
+        }
+        None => (None, OrderKey::first()),
+    }
+}
+
+/// The order key a freshly created category should carry to land at the end
+/// of the Space's current, active category list (ADR 0055 plan slice S20;
+/// see [`super::ScopedRoomUseCases::create_category`]'s own doc for why
+/// "append at the end" needs no caller-supplied neighbours the way a
+/// channel move does). Archived categories are excluded from "current"
+/// here for the same reason [`super::ScopedRoomUseCases::categories`]
+/// excludes them from what it returns: archiving is terminal, so an
+/// archived category's own order key is dead weight that should never
+/// influence where a *new*, live category lands. An empty active list seeds
+/// with [`OrderKey::first`]; otherwise this is [`OrderKey::after`] of the
+/// active list's current maximum key alone -- the key value by itself, not
+/// the `(key, id)` pair [`super::ScopedRoomUseCases::channels`]'s own sort
+/// uses, is enough to guarantee the fresh key sorts strictly after every
+/// currently active category, including two that happen to already share
+/// that same maximum key from a past concurrent creation. Fails with
+/// [`ScopedRoomError::OrderKeyBoundReached`] in the vanishingly rare case
+/// where that maximum key already has no room left after it.
+pub(super) fn next_category_order_key(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+) -> Result<OrderKey, ScopedRoomError> {
+    let max_active_key = state
+        .categories()
+        .filter(|(_, category)| !category.archived)
+        .map(|(_, category)| category.order_key.clone())
+        .max();
+    let generated = match max_active_key {
+        Some(max_key) => max_key.after(),
+        None => Ok(OrderKey::first()),
+    };
+    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
+}
+
+/// Resolves one [`super::ScopedChannelNeighbors`] side to the exact
+/// [`OrderKey`] [`resolve_move_order_key`] should generate against, or the
+/// typed refusal [`super::ScopedRoomUseCases::move_channel`] surfaces when
+/// the named channel cannot anchor this move (ADR 0055 plan slice S20; see
+/// that method's own doc for the two distinct refusals this can produce).
+/// `None` in, `None` out: an absent neighbour needs no resolution at all.
+fn resolve_channel_neighbor(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    target_category_id: Option<RoomCategoryId>,
+    neighbor_channel_id: Option<RoomChannelId>,
+) -> Result<Option<OrderKey>, ScopedRoomError> {
+    let Some(neighbor_channel_id) = neighbor_channel_id else {
+        return Ok(None);
+    };
+    if state.channel(neighbor_channel_id).is_none() {
+        return Err(ScopedRoomError::UnknownChannelNeighbor {
+            room_id,
+            neighbor_channel_id,
+        });
+    }
+    let (bucket, order_key) = resolved_channel_bucket(state, neighbor_channel_id);
+    if bucket != target_category_id {
+        return Err(ScopedRoomError::ChannelNeighborWrongBucket {
+            room_id,
+            neighbor_channel_id,
+        });
+    }
+    Ok(Some(order_key))
+}
+
+/// Generates the fresh order key [`super::ScopedRoomUseCases::move_channel`]
+/// writes into its `CHANNEL_PLACEMENT_SET`, from the caller's own neighbour
+/// references rather than a caller-computed key (ADR 0055 plan slice S20;
+/// see [`super::ScopedChannelNeighbors`]'s own doc for the four shapes this
+/// resolves and which `OrderKey` generator each maps to). Both neighbour
+/// sides are resolved against `target_category_id` -- the bucket this move
+/// itself is placing `channel_id` into -- via
+/// [`resolve_channel_neighbor`], which is also where an unknown or
+/// wrong-bucket neighbour is refused.
+///
+/// Maps every failure from the generator itself --
+/// `hub_core::fractional_index::OrderKeyError::BoundReached` (no room left
+/// at this position) and `hub_core::fractional_index::OrderKeyError::NotOrdered`
+/// (`between` only: the resolved `after`/`before` keys are no longer in
+/// that relative order, almost always because a concurrent move already
+/// changed one of them since the caller last read the channel list) -- to
+/// the single [`ScopedRoomError::OrderKeyBoundReached`] refusal: both name
+/// the same caller-visible remedy ("this exact position cannot be computed;
+/// re-read the current order and choose different neighbours"), so this
+/// module does not invent a second name for a distinction the caller would
+/// act on identically either way.
+pub(super) fn resolve_move_order_key(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    target_category_id: Option<RoomCategoryId>,
+    neighbors: ScopedChannelNeighbors,
+) -> Result<OrderKey, ScopedRoomError> {
+    let after = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.after)?;
+    let before = resolve_channel_neighbor(state, room_id, target_category_id, neighbors.before)?;
+    let generated = match (after, before) {
+        (None, None) => Ok(OrderKey::first()),
+        (Some(after), None) => after.after(),
+        (None, Some(before)) => before.before(),
+        (Some(after), Some(before)) => OrderKey::between(&after, &before),
+    };
+    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
 }
 
 /// This device's next `author_seq`/`previous_operation_id` pair for `scope`:

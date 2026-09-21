@@ -566,14 +566,14 @@ pub use scoped_room::{
     SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
     SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
     SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
-    ScopedChannelSummary, ScopedImportRejection, ScopedImportReport, ScopedInviteEndpointHint,
-    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageSent,
-    ScopedMessageView, ScopedProjectionError, ScopedReadMarkerError, ScopedRoomError,
-    ScopedRoomUseCases, ScopedSessionError, ScopedSessionVisibility, ScopedSpaceCreated,
-    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle,
-    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
-    spawn_scoped_sync,
+    ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary, ScopedImportRejection,
+    ScopedImportReport, ScopedInviteEndpointHint, ScopedInviteRedemptionError, ScopedInviteTicket,
+    ScopedJoinError, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedProjectionError,
+    ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceSummary,
+    ScopedSyncError, ScopedSyncHandle, establish_and_join_scoped_session, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{
