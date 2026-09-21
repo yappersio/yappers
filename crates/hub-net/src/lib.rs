@@ -15,6 +15,7 @@ pub mod protocols;
 pub mod resources;
 mod room_branding;
 pub mod router;
+mod scoped_attachment_permit;
 pub mod scoped_link;
 mod space_blob_permit;
 mod space_blob_request;
@@ -145,6 +146,10 @@ pub use resources::{
 };
 pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
+pub use scoped_attachment_permit::{
+    SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT, SCOPED_ATTACHMENT_PERMIT_TTL_MS,
+    ScopedAttachmentPermitAuthority, ScopedAttachmentPermitBook, ScopedAttachmentPermitError,
+};
 pub use scoped_link::{
     IrohScopedAcceptHandler, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
     MemoryScopedDialer, MemoryScopedListener, ScopedDialer, ScopedLink, ScopedLinkClosed,

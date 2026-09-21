@@ -125,6 +125,9 @@ pub enum PhysicalBlobLeaseScope {
     Content(ContentId),
     Branding(RoomBrandingId),
     SpaceAttachment(RoomAttachmentId),
+    /// ADR 0055 plan slice S23c1, owner decision 21: mirrors
+    /// [`PhysicalBlobOwnerKind::ScopedAttachment`]/[`PhysicalBlobTag::ScopedAttachment`].
+    ScopedAttachment(ContentId),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobLeaseKind {

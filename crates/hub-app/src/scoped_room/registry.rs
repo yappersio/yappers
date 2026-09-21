@@ -165,6 +165,21 @@ pub(crate) struct ScopedRoomRuntime {
     /// reference, rebuild only where required" shape `authorities` above
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
+    /// ADR 0055 plan slice S23c1, owner decision 21: one-use permits this
+    /// device has granted for a scoped `ATTACHMENT` Blob GET, mirroring
+    /// `hub_net::SpaceBlobPermitBook`'s own memory-only, TTL-bound shape.
+    /// Kept here -- reached through `HubApp` (via `super::sync`'s grant
+    /// path) exactly the way `recovery_budgets`/`channel_epoch_keys` above
+    /// already are -- rather than threaded as a parameter through every
+    /// `super::sync` session call, since `crate::content_serve`'s own
+    /// serve-time interception (a separate task, spawned once per account
+    /// rather than once per scoped session) needs to reach the exact same
+    /// book a session's own grant reserved into, and it already holds
+    /// `Arc<HubApp>` for everything else it needs. `ScopedAttachmentPermitBook`
+    /// is `Clone` (an `Arc<Mutex<..>>` handle), so this field's own value
+    /// never needs replacing, only cloning out to a caller that wants its
+    /// own handle.
+    attachment_permits: hub_net::ScopedAttachmentPermitBook,
 }
 
 impl ScopedRoomRuntime {
@@ -320,5 +335,15 @@ impl ScopedRoomRuntime {
             .entry(epoch_id)
             .or_insert_with(|| Arc::new(key))
             .clone()
+    }
+
+    /// ADR 0055 plan slice S23c1: this device's own scoped attachment
+    /// permit book (see this field's own doc comment for why it lives
+    /// here). `pub(crate)`, unlike every other accessor on this type --
+    /// `crate::content_serve` (outside `scoped_room`) needs to reach it
+    /// too, to consume at serve time exactly the permit a scoped session's
+    /// grant reserved.
+    pub(crate) const fn attachment_permits(&self) -> &hub_net::ScopedAttachmentPermitBook {
+        &self.attachment_permits
     }
 }

@@ -412,6 +412,17 @@ fixed_wire_bytes!(
     RoomScopedSessionExporterBinding,
     32
 );
+fixed_wire_bytes!(
+    /// ADR 0055 plan slice S23c1, owner decision 21: fresh nonce a scoped
+    /// attachment permit requester contributes to its own
+    /// `RoomScopedFrameKind::AttachmentPermitRequest`, echoed back on the
+    /// matching `AttachmentPermitResponse`. Several requests for the same
+    /// `origin_operation_id` can be outstanding on one session at once (for
+    /// example a user retrying a slow download), so the origin id alone
+    /// cannot tell two such responses apart; this nonce is what does.
+    RoomScopedAttachmentPermitNonce,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {

@@ -25,8 +25,11 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
         private,
     },
+    content::{CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_CIPHERTEXT_BYTES},
     governance::RootGovernanceEnvelope,
-    ids::{AccountId, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId,
+    },
     limits::{
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
         ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
@@ -45,8 +48,9 @@ use crate::{
     },
     room_target_join::SignedRoomTargetJoinRequest,
     wire::{
-        Ed25519PublicKey, Ed25519Signature, RoomScopedSessionExporterBinding,
-        RoomScopedSessionNonce, RoomScopedSessionTranscriptDigest, WireVersion,
+        Ed25519PublicKey, Ed25519Signature, RoomScopedAttachmentPermitNonce,
+        RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
+        RoomScopedSessionTranscriptDigest, WireVersion,
     },
 };
 
@@ -370,6 +374,164 @@ fn validate_operation_id_selector(
     Ok(())
 }
 
+/// ADR 0055 plan slice S23c1, owner decision 21: closed refusal registry for
+/// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
+/// one failed grant condition -- see `hub_app::scoped_room`'s own provider
+/// grant path for exactly how each is decided; this carrier only shapes and
+/// bounds the wire value, never the decision itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedAttachmentPermitRefusal(u16);
+
+impl RoomScopedAttachmentPermitRefusal {
+    /// The named origin does not resolve, on this device's own locally
+    /// admitted state, to an admitted `ATTACHMENT` publication at all --
+    /// unknown, not yet synced, or admitted as some other kind of channel
+    /// object or control action.
+    pub const NOT_AN_ATTACHMENT: Self = Self(1);
+    /// The origin resolves to an admitted `ATTACHMENT` publication, but its
+    /// writer scope is not among the requesting peer's currently visible
+    /// scopes (owner decision 21: "the same visibility the sync session
+    /// already computes for the attachment's writer scope").
+    pub const SCOPE_NOT_VISIBLE: Self = Self(2);
+    /// The origin is valid and visible, but this device holds no local
+    /// ciphertext custody (`PhysicalBlobOwnerKind::ScopedAttachment`) for
+    /// its content id.
+    pub const NOT_CUSTODIED: Self = Self(3);
+    /// This device found no currently admitted, non-deleted message in the
+    /// origin's own channel that still references it -- either every such
+    /// reference has actually been deleted, or this device cannot currently
+    /// decrypt enough of the channel to confirm one either way; both read
+    /// the same refusal here, since a grantor that cannot prove liveness
+    /// must refuse exactly as if it had proven absence.
+    pub const NOT_LIVE: Self = Self(4);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
+        match code {
+            1 | 2 | 3 | 4 => Ok(Self(code)),
+            _ => Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal),
+        }
+    }
+}
+
+impl Serialize for RoomScopedAttachmentPermitRefusal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitRefusal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// ADR 0055 plan slice S23c1: what a grant hands the requester -- exactly
+/// enough to issue the Blob GET itself (owner decision 21: "carrying what
+/// the requester needs to issue the Blob GET: at least the blob hash and
+/// size"). `content_id` rides along too, redundant with what the
+/// requester's own already-decrypted message reference claims, so it can
+/// cross-check the grant against that claim before trusting either (the
+/// same "re-state and cross-check" shape `hub_net::SpaceBlobPermitAuthority`
+/// already uses for its own legacy fields).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedAttachmentPermitGrant {
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+}
+
+impl RoomScopedAttachmentPermitGrant {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if all_zero(self.content_id.as_bytes())
+            || all_zero(self.ciphertext_blob_hash.as_bytes())
+            || !(CONTENT_CONTAINER_PREFIX_BYTES as u64..=CONTENT_MAX_CIPHERTEXT_BYTES)
+                .contains(&self.ciphertext_bytes)
+        {
+            return Err(RoomScopedSessionShapeError::InvalidAttachmentPermitGrant);
+        }
+        Ok(())
+    }
+}
+
+/// A permit response's closed answer: granted (with what the requester
+/// needs to fetch), or refused with a typed reason. Manually tagged, the
+/// same shape `RoomScopedSupportFetchResponseKind` already uses for its own
+/// "value or typed refusal" carrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomScopedAttachmentPermitResult {
+    Granted(RoomScopedAttachmentPermitGrant),
+    Refused(RoomScopedAttachmentPermitRefusal),
+}
+
+impl RoomScopedAttachmentPermitResult {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        match self {
+            Self::Granted(grant) => grant.validate_shape(),
+            Self::Refused(_) => Ok(()),
+        }
+    }
+}
+
+impl Serialize for RoomScopedAttachmentPermitResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::Granted(grant) => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(grant)?;
+            }
+            Self::Refused(refusal) => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(refusal)?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ResultVisitor;
+        impl<'de> Visitor<'de> for ResultVisitor {
+            type Value = RoomScopedAttachmentPermitResult;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged scoped attachment permit result")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                match tag {
+                    1 => {
+                        let grant = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedAttachmentPermitResult::Granted(grant))
+                    }
+                    2 => {
+                        let refusal = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedAttachmentPermitResult::Refused(refusal))
+                    }
+                    _ => Err(de::Error::custom(
+                        "unknown scoped attachment permit result tag",
+                    )),
+                }
+            }
+        }
+        deserializer.deserialize_tuple(2, ResultVisitor)
+    }
+}
+
 /// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
@@ -425,6 +587,28 @@ pub enum RoomScopedFrameKind {
         envelopes: RoomScopedAuthorityEnvelopes,
         page_index: u32,
         last: bool,
+    },
+    /// ADR 0055 plan slice S23c1, owner decision 21: requests a one-use
+    /// permit to GET one scoped `ATTACHMENT` origin's ciphertext blob over
+    /// the Blob protocol, granted (or refused) entirely inside this
+    /// authenticated session rather than through a separate preflight
+    /// protocol the way the legacy Space attachment path needs one. `nonce`
+    /// correlates this request with its `AttachmentPermitResponse`: the
+    /// origin id alone cannot, since several requests for the same origin
+    /// can be outstanding on one session at once (see
+    /// `RoomScopedAttachmentPermitNonce`'s own doc).
+    AttachmentPermitRequest {
+        origin_operation_id: RoomOperationId,
+        nonce: RoomScopedAttachmentPermitNonce,
+    },
+    /// The answer to one `AttachmentPermitRequest`, echoing back its own
+    /// `origin_operation_id`/`nonce` alongside the grant or refusal. A
+    /// required, must-deliver frame on the granting side -- never a
+    /// droppable live push -- exactly like a `WantOps` response.
+    AttachmentPermitResponse {
+        origin_operation_id: RoomOperationId,
+        nonce: RoomScopedAttachmentPermitNonce,
+        result: RoomScopedAttachmentPermitResult,
     },
 }
 
@@ -555,6 +739,27 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::AttachmentPermitRequest {
+                origin_operation_id,
+                nonce,
+            } => {
+                if all_zero(origin_operation_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest);
+                }
+                Ok(())
+            }
+            Self::AttachmentPermitResponse {
+                origin_operation_id,
+                nonce,
+                result,
+            } => {
+                if all_zero(origin_operation_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidAttachmentPermitResponse);
+                }
+                result
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
+            }
         }
     }
 }
@@ -660,6 +865,27 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(envelopes)?;
                 tuple.serialize_element(page_index)?;
                 tuple.serialize_element(last)?;
+            }
+            Self::AttachmentPermitRequest {
+                origin_operation_id,
+                nonce,
+            } => {
+                tuple.serialize_element(&12_u16)?;
+                tuple.serialize_element(origin_operation_id)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::AttachmentPermitResponse {
+                origin_operation_id,
+                nonce,
+                result,
+            } => {
+                tuple.serialize_element(&13_u16)?;
+                tuple.serialize_element(origin_operation_id)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(result)?;
+                tuple.serialize_element(&())?;
             }
         }
         tuple.end()
@@ -866,6 +1092,43 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             last,
                         }
                     }
+                    12 => {
+                        let origin_operation_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AttachmentPermitRequest {
+                            origin_operation_id,
+                            nonce,
+                        }
+                    }
+                    13 => {
+                        let origin_operation_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let result = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AttachmentPermitResponse {
+                            origin_operation_id,
+                            nonce,
+                            result,
+                        }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -1036,6 +1299,14 @@ pub enum RoomScopedSessionShapeError {
     InvalidAuthorityCommitment,
     #[error("room scoped authority-page envelopes are invalid, empty, or not strictly sorted")]
     InvalidAuthorityEnvelopes,
+    #[error("room scoped attachment permit refusal code is unknown")]
+    UnknownAttachmentPermitRefusal,
+    #[error("room scoped attachment permit grant content id, hash or byte count is invalid")]
+    InvalidAttachmentPermitGrant,
+    #[error("room scoped attachment permit request origin id or nonce must not be zero")]
+    InvalidAttachmentPermitRequest,
+    #[error("room scoped attachment permit response is invalid or does not match its request")]
+    InvalidAttachmentPermitResponse,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

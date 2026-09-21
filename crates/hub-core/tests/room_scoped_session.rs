@@ -33,8 +33,8 @@ use hub_core::{
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{
         ContentKeyCiphertext, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
-        HpkeEncapsulation, KeyWrapSuite, RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
-        WireVersion, X25519PublicKey,
+        HpkeEncapsulation, KeyWrapSuite, RoomScopedAttachmentPermitNonce,
+        RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion, X25519PublicKey,
     },
 };
 
@@ -388,6 +388,41 @@ fn authority_page_kind() -> RoomScopedFrameKind {
     }
 }
 
+// ---- ADR 0055 plan slice S23c1 attachment permit fixtures. ----
+
+fn attachment_permit_request_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::AttachmentPermitRequest {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+    }
+}
+
+fn attachment_permit_grant() -> RoomScopedAttachmentPermitGrant {
+    RoomScopedAttachmentPermitGrant {
+        content_id: ContentId::from_bytes([42; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([43; 32]),
+        ciphertext_bytes: 2_000,
+    }
+}
+
+fn attachment_permit_response_granted_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        result: RoomScopedAttachmentPermitResult::Granted(attachment_permit_grant()),
+    }
+}
+
+fn attachment_permit_response_refused_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        result: RoomScopedAttachmentPermitResult::Refused(
+            RoomScopedAttachmentPermitRefusal::NOT_LIVE,
+        ),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Round trips.
 // ---------------------------------------------------------------------------
@@ -468,6 +503,9 @@ fn frame_round_trips_every_tag() {
             code: RoomScopedCloseCode::BUSY,
             retry_after_ms: Some(1_000),
         },
+        attachment_permit_request_kind(),
+        attachment_permit_response_granted_kind(),
+        attachment_permit_response_refused_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -790,4 +828,122 @@ fn authority_page_round_trips_and_rejects_malformed_pages() {
         bad_commitment.validate_shape(),
         Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S23c1: attachment permit request/response.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn attachment_permit_request_rejects_zero_origin_or_nonce() {
+    attachment_permit_request_kind().validate_shape().unwrap();
+
+    let zero_origin = RoomScopedFrameKind::AttachmentPermitRequest {
+        origin_operation_id: RoomOperationId::from_bytes([0; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+    };
+    assert!(matches!(
+        zero_origin.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest)
+    ));
+
+    let zero_nonce = RoomScopedFrameKind::AttachmentPermitRequest {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([0; 32]),
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest)
+    ));
+}
+
+#[test]
+fn attachment_permit_response_rejects_zero_selectors_and_malformed_grant() {
+    attachment_permit_response_granted_kind()
+        .validate_shape()
+        .unwrap();
+    attachment_permit_response_refused_kind()
+        .validate_shape()
+        .unwrap();
+
+    let zero_origin = RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id: RoomOperationId::from_bytes([0; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        result: RoomScopedAttachmentPermitResult::Granted(attachment_permit_grant()),
+    };
+    assert!(matches!(
+        zero_origin.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
+    ));
+
+    let zero_nonce = RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([0; 32]),
+        result: RoomScopedAttachmentPermitResult::Refused(
+            RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
+        ),
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
+    ));
+
+    // A zero content id, a zero hash, and an out-of-bounds ciphertext byte
+    // count each independently invalidate a grant.
+    let mut zero_content = attachment_permit_grant();
+    zero_content.content_id = ContentId::from_bytes([0; 32]);
+    assert!(matches!(
+        zero_content.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitGrant)
+    ));
+
+    let mut zero_hash = attachment_permit_grant();
+    zero_hash.ciphertext_blob_hash = CiphertextBlobHash::from_bytes([0; 32]);
+    assert!(matches!(
+        zero_hash.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitGrant)
+    ));
+
+    let mut zero_bytes = attachment_permit_grant();
+    zero_bytes.ciphertext_bytes = 0;
+    assert!(matches!(
+        zero_bytes.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAttachmentPermitGrant)
+    ));
+}
+
+#[test]
+fn attachment_permit_refusal_code_is_closed() {
+    for code in [1_u16, 2, 3, 4] {
+        RoomScopedAttachmentPermitRefusal::from_code(code).unwrap();
+    }
+    for code in [0_u16, 5, u16::MAX] {
+        assert!(matches!(
+            RoomScopedAttachmentPermitRefusal::from_code(code),
+            Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal)
+        ));
+    }
+}
+
+#[test]
+fn attachment_permit_response_correlates_by_nonce_not_origin_alone() {
+    // Two responses for the *same* origin (a retried or duplicate request)
+    // are only distinguishable by their own nonce -- exactly the scenario
+    // `RoomScopedAttachmentPermitNonce`'s own doc comment names.
+    let first = attachment_permit_response_granted_kind();
+    let RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id,
+        result,
+        ..
+    } = first.clone()
+    else {
+        unreachable!("attachment_permit_response_granted_kind always builds this variant")
+    };
+    let second = RoomScopedFrameKind::AttachmentPermitResponse {
+        origin_operation_id,
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([99; 32]),
+        result,
+    };
+    assert_ne!(first, second);
+    second.validate_shape().unwrap();
 }

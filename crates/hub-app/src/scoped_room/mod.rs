@@ -29,6 +29,13 @@ mod admission;
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod attachment_authoring;
 mod attachment_export;
+// ADR 0055 plan slice S23c1: the provider-side scoped attachment permit
+// decision (grant conditions, reservation, serve-time revalidation) -- kept
+// as its own sibling for the same reason `attachment_authoring`/
+// `attachment_export` are: a distinct concern from both authoring and the
+// read-only projection, even though it leans on the latter for its own
+// liveness check.
+mod attachment_permit;
 #[cfg(test)]
 mod attachment_tests;
 mod authoring;
@@ -498,6 +505,15 @@ pub enum ScopedRoomError {
     /// (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`).
     #[error(transparent)]
     PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
+    /// ADR 0055 plan slice S23c1: a fault reserving a scoped attachment
+    /// permit (`hub_net::ScopedAttachmentPermitBook::reserve`) -- a
+    /// duplicate reservation or an exhausted quota, never an ordinary
+    /// per-request outcome (see
+    /// [`attachment_permit::ScopedRoomUseCases::grant_scoped_attachment_permit`]'s
+    /// own doc for why this stays a hard error rather than a typed wire
+    /// refusal).
+    #[error(transparent)]
+    AttachmentPermit(#[from] hub_net::ScopedAttachmentPermitError),
     /// ADR 0055 plan slice S23b2: a fault opening a local source file for
     /// authoring, or staging a local export destination.
     #[error(transparent)]

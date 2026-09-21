@@ -709,6 +709,7 @@ fn physical_lease_exclusivity_is_exactly_scoped() {
         PhysicalBlobLeaseScope::Content(ContentId::from_bytes([0; 32])),
         PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([0; 32])),
         PhysicalBlobLeaseScope::SpaceAttachment(RoomAttachmentId::from_bytes([0; 32])),
+        PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([0; 32])),
     ] {
         assert!(matches!(
             transaction::acquire_lease_in_write(

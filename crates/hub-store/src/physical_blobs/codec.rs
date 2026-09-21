@@ -18,7 +18,11 @@ const VERSION: u16 = 2;
 // stale-shape row from before this change fails its checksum/version check
 // cleanly instead of ever being misread.
 const OWNER_VERSION: u16 = 3;
-const LEASE_VERSION: u16 = 2;
+// ADR 0055 plan slice S23c1: bumped from 2 to add
+// `PhysicalBlobLeaseScope::ScopedAttachment` (scope kind 4, reusing the
+// existing `content_id` field exactly as scope kind 1 does), for the same
+// reason `OWNER_VERSION`/`CLAIM_VERSION` above were bumped by S23b2.
+const LEASE_VERSION: u16 = 3;
 // ADR 0055 plan slice S23b2: bumped from 3 to add `PhysicalBlobTag::ScopedAttachment`
 // (tag kind 4, reusing the existing `content_id` field exactly as tag kind 1
 // does), for the same reason `OWNER_VERSION` above was bumped.
@@ -529,20 +533,25 @@ pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, Physica
                 PhysicalBlobLeaseScope::Content(_) => 1,
                 PhysicalBlobLeaseScope::Branding(_) => 2,
                 PhysicalBlobLeaseScope::SpaceAttachment(_) => 3,
+                PhysicalBlobLeaseScope::ScopedAttachment(_) => 4,
             },
             content_id: match value.scope {
-                PhysicalBlobLeaseScope::Content(content_id) => Some(content_id),
+                PhysicalBlobLeaseScope::Content(content_id)
+                | PhysicalBlobLeaseScope::ScopedAttachment(content_id) => Some(content_id),
                 PhysicalBlobLeaseScope::Branding(_) => None,
                 PhysicalBlobLeaseScope::SpaceAttachment(_) => None,
             },
             branding_id: match value.scope {
-                PhysicalBlobLeaseScope::Content(_) => None,
+                PhysicalBlobLeaseScope::Content(_)
+                | PhysicalBlobLeaseScope::ScopedAttachment(_) => None,
                 PhysicalBlobLeaseScope::Branding(branding_id) => Some(branding_id),
                 PhysicalBlobLeaseScope::SpaceAttachment(_) => None,
             },
             attachment_id: match value.scope {
                 PhysicalBlobLeaseScope::SpaceAttachment(attachment_id) => Some(attachment_id),
-                PhysicalBlobLeaseScope::Content(_) | PhysicalBlobLeaseScope::Branding(_) => None,
+                PhysicalBlobLeaseScope::Content(_)
+                | PhysicalBlobLeaseScope::Branding(_)
+                | PhysicalBlobLeaseScope::ScopedAttachment(_) => None,
             },
             kind: match value.kind {
                 PhysicalBlobLeaseKind::Import => 1,
@@ -552,7 +561,7 @@ pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, Physica
             acquired_at_ms: value.acquired_at_ms,
             expires_at_ms: value.expires_at_ms,
         },
-        "hub.physical-blob-lease.v2",
+        "hub.physical-blob-lease.v3",
         MAX_LEASE_BYTES,
     )
 }
@@ -560,7 +569,7 @@ pub(super) fn decode_lease(
     token: PhysicalBlobLeaseToken,
     bytes: &[u8],
 ) -> Result<PhysicalBlobLease, PhysicalBlobStoreError> {
-    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v2", MAX_LEASE_BYTES)?;
+    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v3", MAX_LEASE_BYTES)?;
     let scope = match (
         value.scope_kind,
         value.content_id,
@@ -575,6 +584,9 @@ pub(super) fn decode_lease(
         }
         (3, None, None, Some(attachment_id)) if attachment_id.as_bytes() != &[0; 32] => {
             PhysicalBlobLeaseScope::SpaceAttachment(attachment_id)
+        }
+        (4, Some(content_id), None, None) if content_id.as_bytes() != &[0; 32] => {
+            PhysicalBlobLeaseScope::ScopedAttachment(content_id)
         }
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
@@ -764,6 +776,7 @@ mod tests {
             PhysicalBlobLeaseScope::Content(ContentId::from_bytes([2; 32])),
             PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([3; 32])),
             PhysicalBlobLeaseScope::SpaceAttachment(RoomAttachmentId::from_bytes([4; 32])),
+            PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([5; 32])),
         ] {
             let lease = PhysicalBlobLease {
                 token,
@@ -820,8 +833,24 @@ mod tests {
                 acquired_at_ms: 1,
                 expires_at_ms: 2,
             },
+            // ADR 0055 plan slice S23c1: scope kind 4 (`ScopedAttachment`)
+            // reuses the same `content_id` field kind 1 does, so a zero id
+            // must be rejected here exactly as it already is for kind 1.
+            StoredLease {
+                version: LEASE_VERSION,
+                token,
+                hash: *key.as_bytes(),
+                exact_bytes: 10,
+                scope_kind: 4,
+                content_id: Some(ContentId::from_bytes([0; 32])),
+                branding_id: None,
+                attachment_id: None,
+                kind: 3,
+                acquired_at_ms: 1,
+                expires_at_ms: 2,
+            },
         ] {
-            let bytes = encode(&stored, "hub.physical-blob-lease.v2", MAX_LEASE_BYTES).unwrap();
+            let bytes = encode(&stored, "hub.physical-blob-lease.v3", MAX_LEASE_BYTES).unwrap();
             assert!(matches!(
                 decode_lease(token, &bytes),
                 Err(PhysicalBlobStoreError::InvalidRecord)

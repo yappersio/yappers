@@ -1373,6 +1373,144 @@ impl ScopedRoomUseCases {
         let key = hub_store::PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
         Ok(self.app.store().physical_blobs().get(key)?.is_some())
     }
+
+    /// ADR 0055 plan slice S23c1, owner decision 21: whether at least one
+    /// currently admitted, non-deleted message in `channel_id` references
+    /// `origin_operation_id` from inside its own encrypted payload -- the
+    /// exact fact a permit grant's "the attachment is still live" condition
+    /// needs (`super::attachment_permit::ScopedRoomUseCases::resolve_scoped_attachment_permit`,
+    /// this method's only caller). A tombstoned message's reference no
+    /// longer counts, matching this ADR's own text: "A tombstone disables
+    /// the message's references" -- exactly what a user means by deleting a
+    /// message with a file in it.
+    ///
+    /// **Cost.** One pass over every admitted `MESSAGE_CREATED` in this
+    /// channel, decrypting each non-deleted one's *current* (edit-aware)
+    /// object to read its plaintext attachment references -- essentially
+    /// [`Self::open_scoped_message_view`]'s own create/edit resolution,
+    /// without building the full view list [`Self::messages`] renders. This
+    /// runs once per inbound permit request, not once per served byte; a
+    /// channel with heavy attachment traffic pays it on every request. An
+    /// index keyed by origin operation id would make this O(1), but staying
+    /// correct would need it to react to *any* later edit (references can
+    /// change) or delete (a reference disappears) landing on *any* message
+    /// in the channel, not only the one a request happens to name -- the
+    /// durable, admission-time bookkeeping this slice's own reducer
+    /// deliberately does not do (`hub_room::scoped_space::authorize_attachment`'s
+    /// own doc: an attachment origin is "not itself a message... shown only
+    /// through whichever message's own payload later references it"). A
+    /// linear scan needs none of that extra machinery to stay correct: it
+    /// is always exactly as correct as `Self::messages` itself already is,
+    /// for free.
+    ///
+    /// **Key material.** Decrypts only from this process's own
+    /// already-warmed channel epoch key cache
+    /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`), never
+    /// opening a fresh durable grant the way
+    /// [`Self::open_scoped_message_content`] can -- that needs this
+    /// device's own `DeviceKeyBundle`, which the sync loop calling this has
+    /// no way to supply (see `super::sync`'s own module doc; threading a
+    /// device key through every session for this one read did not carry
+    /// its own weight against the alternative below). This is exactly
+    /// correct for every origin this slice can ever grant a permit for:
+    /// custody (`PhysicalBlobOwnerKind::ScopedAttachment`) exists today
+    /// only because this same device authored the attachment itself
+    /// (`attachment_authoring::ScopedRoomUseCases::send_with_attachments`),
+    /// in this same process run, which always resolves and caches the
+    /// channel's epoch key *before* committing anything -- so the cache is
+    /// never actually cold for a channel this device could pass the
+    /// custody check for. A cold cache (this process restarted since
+    /// authoring, with nothing else in this channel having warmed it
+    /// again) simply finds no live reference here -- refused by this
+    /// method's caller exactly as a genuinely deleted reference is, never
+    /// served on an unverified guess: the direction this can be wrong in
+    /// is "refuses a still-live attachment", never "serves a deleted one".
+    /// ADR 0055 plan slice S23c2's own fetch path will need this device's
+    /// key material for other reasons regardless; re-plumbing it into this
+    /// method is left to it.
+    pub(super) fn channel_has_live_attachment_reference(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let store = self.app.store();
+        let space_scope = authoring::space_scope(room_id);
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let mut scopes = vec![space_scope, channel_scope];
+        scopes.extend(authoring::channel_writer_scopes(
+            store, room_id, channel_id,
+        )?);
+        let state = authoring::fetch_state(store, room_id, &scopes)?;
+
+        for create_operation in self.channel_message_operations(room_id, channel_id)? {
+            let create_operation_id = create_operation.unsigned.operation_id;
+            if state.is_message_deleted(create_operation_id) {
+                continue;
+            }
+            let scope = create_operation.unsigned.id_body.scope;
+            let current_operation = match state.message_edit(create_operation_id) {
+                Some(edit_operation_id) => {
+                    match authoring::find_scope_operation(store, scope, edit_operation_id)? {
+                        Some(edit_operation) => edit_operation,
+                        // Unreachable in practice -- see
+                        // `Self::open_scoped_message_view`'s own identical
+                        // case; kept total rather than panicking.
+                        None => continue,
+                    }
+                }
+                None => create_operation,
+            };
+            let publication = hub_core::channel_publication::decode_scoped_channel_publication(
+                &current_operation,
+            )?;
+            if !matches!(
+                publication.kind,
+                ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED
+            ) {
+                continue;
+            }
+            let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+                .map_err(ScopedRoomError::from)?;
+            let Some(object) = store
+                .room_scoped_object(object_id)
+                .map_err(ScopedRoomError::from)?
+            else {
+                continue;
+            };
+            let Some(epoch) = state.channel_key_epoch(channel_id) else {
+                continue;
+            };
+            let epoch_id =
+                derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
+            let Some(epoch_key) = self
+                .app
+                .scoped_room_runtime
+                .cached_channel_epoch_key(epoch_id)
+            else {
+                continue;
+            };
+            let Ok(plaintext) = hub_crypto::open_channel_object_with_epoch(
+                &epoch_key,
+                &publication.commitment,
+                &object.ciphertext,
+            ) else {
+                continue;
+            };
+            let Ok(payload) = decode_canonical_body::<ChannelMessagePayload>(&plaintext) else {
+                continue;
+            };
+            if payload
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|reference| reference.origin_operation_id == origin_operation_id)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The channel IDs of every `CHANNEL_AUTHORITY`-kind scope

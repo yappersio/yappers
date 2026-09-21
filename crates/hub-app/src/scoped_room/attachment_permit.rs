@@ -1,0 +1,327 @@
+//! Provider side of ADR 0055 plan slice S23c1, owner decision 21: decides
+//! whether this device grants a scoped `ATTACHMENT` blob permit to a
+//! connected peer, and reserves the one-use permit
+//! (`hub_net::ScopedAttachmentPermitBook`) a grant promises. The requesting
+//! side -- sending the request, awaiting the response, fetching, pinning --
+//! is S23c2 and does not live here.
+//!
+//! [`ScopedRoomUseCases::resolve_scoped_attachment_permit`] is the single
+//! source of truth for "would this device grant a permit for this origin to
+//! this peer right now": [`super::sync`]'s inbound frame handler calls it
+//! once (through [`ScopedRoomUseCases::grant_scoped_attachment_permit`],
+//! which additionally reserves the permit on a grant) to answer a live
+//! `AttachmentPermitRequest`, and `crate::content_serve`'s serve-time
+//! interception calls it again, unchanged, through
+//! [`ScopedRoomUseCases::revalidate_scoped_attachment_permit`] to check
+//! nothing has changed in the up-to-15s window between reservation and the
+//! Blob GET actually arriving -- the same "decide once, re-decide identically
+//! at serve time" shape `hub_app::sync::revalidate_space_blob_permit_authority`
+//! already uses for the legacy path. Neither caller re-implements any of the
+//! four grant conditions itself.
+//!
+//! # The four grant conditions, in the order they are checked
+//!
+//! 1. `origin_operation_id` resolves, on this device's own locally admitted
+//!    state, to an admitted `ATTACHMENT` publication
+//!    (`hub_room::ScopedSpaceState::attachment_origin`) -- otherwise
+//!    [`RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT`].
+//! 2. That publication's own writer scope is among
+//!    [`super::sync::visible_scopes_for_peer`] for `peer_account_id` -- the
+//!    exact predicate the sync loop already uses for every other frame this
+//!    session serves, reused here rather than restated -- otherwise
+//!    [`RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE`].
+//! 3. This device custodies the blob: a
+//!    `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner exists for
+//!    the origin's own content id -- otherwise
+//!    [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`].
+//! 4. The attachment is still live:
+//!    [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]
+//!    finds at least one currently admitted, non-deleted message in the
+//!    origin's own channel that still references it -- otherwise
+//!    [`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]. See that method's own
+//!    doc for exactly how it decrypts and what it costs.
+//!
+//! Resolving the origin (step 1) needs a fold broad enough to find an
+//! `ATTACHMENT` publication in *any* channel of this room, not only the
+//! channels `peer_account_id` can see -- otherwise "unknown anywhere" and
+//! "known, but in a channel this peer cannot see" would be indistinguishable,
+//! collapsing steps 1 and 2 into one refusal reason. This is a genuinely
+//! room-wide fold (every known channel's own channel-authority and writer
+//! scopes), more than the peer-visibility-filtered fold `super::sync`'s own
+//! `serve_want_ops`/`send_all_heads` use, paid on every permit request; a
+//! Space with many channels pays proportionally more. Bounded the same way
+//! every other fold in this module is (`authoring::SCOPED_ROOM_WORK_LIMIT`
+//! per scope), never unbounded.
+
+use hub_core::{
+    channel_publication::ChannelPublicationKind,
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
+    room_scoped_session::{
+        RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
+        RoomScopedAttachmentPermitResult,
+    },
+    space_blob_get::{SpaceBlobChunkRange, SpaceBlobGetIntentV1},
+};
+use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
+use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, sync};
+
+/// One resolved permit decision (see this module's own doc for the four
+/// conditions behind it). Never itself a wire type: both callers translate
+/// it into whatever their own protocol needs -- a
+/// [`RoomScopedAttachmentPermitResult`] for a fresh grant, a plain `bool`
+/// match against an already-reserved permit's own recorded facts for a
+/// serve-time revalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScopedAttachmentPermitOutcome {
+    Granted {
+        channel_id: RoomChannelId,
+        content_id: ContentId,
+        ciphertext_blob_hash: CiphertextBlobHash,
+        ciphertext_bytes: u64,
+    },
+    Refused(RoomScopedAttachmentPermitRefusal),
+}
+
+impl ScopedRoomUseCases {
+    /// Decides whether this device would grant a scoped attachment permit
+    /// for `origin_operation_id` to `peer_account_id` right now -- see this
+    /// module's own doc for the four conditions and their order. Read-only:
+    /// never reserves anything, never touches the permit book. `Err` is
+    /// reserved for a genuine local fault (a store error, a malformed
+    /// locally-admitted publication); every ordinary "no" is a typed
+    /// [`ScopedAttachmentPermitOutcome::Refused`], not an error.
+    pub(crate) fn resolve_scoped_attachment_permit(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ScopedAttachmentPermitOutcome, ScopedRoomError> {
+        let store = self.app.store();
+
+        // Step 1: resolve the origin, room-wide (see the module doc for why
+        // this cannot be narrowed to the peer's own visible channels yet).
+        let space_scope = authoring::space_scope(room_id);
+        let mut scopes = vec![space_scope];
+        for channel_id in super::projection::known_channel_ids(store, room_id)? {
+            scopes.push(authoring::channel_scope(room_id, channel_id));
+            scopes.extend(authoring::channel_writer_scopes(
+                store, room_id, channel_id,
+            )?);
+        }
+        let state = authoring::fetch_state(store, room_id, &scopes)?;
+
+        let Some(origin) = state.attachment_origin(origin_operation_id) else {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
+            ));
+        };
+        let writer_scope = authoring::writer_scope(
+            room_id,
+            origin.channel_id,
+            origin.account_id,
+            origin.writer_grant_operation_id,
+        );
+        let Some(operation) =
+            authoring::find_scope_operation(store, writer_scope, origin_operation_id)?
+        else {
+            // Unreachable in practice: `state.attachment_origin` only ever
+            // records an id the same fold's own scopes already admitted an
+            // `ATTACHMENT` publication for, at exactly this writer scope --
+            // kept total, matching this whole crate's convention, rather
+            // than panicking on an invariant this call cannot itself prove.
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
+            ));
+        };
+        let publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
+        if publication.kind != ChannelPublicationKind::ATTACHMENT {
+            // Also unreachable in practice, for the same reason as above;
+            // `attachment_origin` is recorded only for this exact kind.
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
+            ));
+        }
+        let binding = &publication.commitment.binding;
+
+        // Step 2: visibility, the sync loop's own predicate, reused.
+        let visible = sync::visible_scopes_for_peer(store, room_id, peer_account_id)?;
+        if !visible.contains(&writer_scope) {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
+            ));
+        }
+
+        // Step 3: custody, by exact content id -- never merely "some owner
+        // of any kind shares this physical hash" (the looser proxy
+        // `super::projection::ScopedRoomUseCases::scoped_attachment_blob_is_local`
+        // uses for its own read-side availability display, where that
+        // looseness is harmless; granting network access is not).
+        let key = PhysicalBlobKey::from_bytes(*binding.ciphertext_blob_hash.as_bytes());
+        let owners = self
+            .app
+            .store()
+            .physical_blobs()
+            .owners(key, MAX_PHYSICAL_BLOB_OWNERS)?;
+        let custodied = owners.into_iter().any(|owner| {
+            matches!(
+                owner.kind,
+                PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+                    if content_id == binding.content_id
+            )
+        });
+        if !custodied {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED,
+            ));
+        }
+
+        // Step 4: liveness -- see that method's own doc for cost and key
+        // material.
+        if !self.channel_has_live_attachment_reference(
+            room_id,
+            origin.channel_id,
+            origin_operation_id,
+        )? {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_LIVE,
+            ));
+        }
+
+        Ok(ScopedAttachmentPermitOutcome::Granted {
+            channel_id: origin.channel_id,
+            content_id: binding.content_id,
+            ciphertext_blob_hash: binding.ciphertext_blob_hash,
+            ciphertext_bytes: binding.ciphertext_bytes,
+        })
+    }
+
+    /// [`Self::resolve_scoped_attachment_permit`], plus -- on a grant --
+    /// reserving the one-use permit `peer_endpoint_id` must present to
+    /// actually GET the blob (`crate::content_serve`'s scoped branch).
+    /// `pub(super)`: [`super::sync`]'s inbound `AttachmentPermitRequest`
+    /// handler is this method's only caller.
+    ///
+    /// The reserved intent always names the *whole* blob (one chunk range
+    /// covering byte 0 through the end): this slice never negotiates a
+    /// partial range, so there is nothing for a requester to choose and
+    /// nothing this device needs the request itself to carry beyond the
+    /// origin id.
+    ///
+    /// A permit-book failure (a duplicate reservation, an exhausted quota)
+    /// propagates as a hard [`ScopedRoomError`], the same treatment
+    /// `hub_app::sync`'s own legacy preflight service gives an equivalent
+    /// `SpaceBlobPermitBook::reserve` failure (`SpaceBlobPreflightServiceError::Unavailable`):
+    /// both are rare, protective conditions, never a normal per-request
+    /// outcome a typed wire refusal should have to model.
+    pub(super) fn grant_scoped_attachment_permit(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        peer_endpoint_id: IrohEndpointId,
+        origin_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
+        let outcome =
+            self.resolve_scoped_attachment_permit(room_id, peer_account_id, origin_operation_id)?;
+        let (channel_id, content_id, ciphertext_blob_hash, ciphertext_bytes) = match outcome {
+            ScopedAttachmentPermitOutcome::Refused(reason) => {
+                return Ok(RoomScopedAttachmentPermitResult::Refused(reason));
+            }
+            ScopedAttachmentPermitOutcome::Granted {
+                channel_id,
+                content_id,
+                ciphertext_blob_hash,
+                ciphertext_bytes,
+            } => (
+                channel_id,
+                content_id,
+                ciphertext_blob_hash,
+                ciphertext_bytes,
+            ),
+        };
+
+        // The whole-blob range `SpaceBlobChunkRange::new(0, None)` never
+        // fails its own shape check (an unbounded final interval is always
+        // valid), and `ciphertext_blob_hash` is nonzero by construction
+        // (`resolve_scoped_attachment_permit` only ever returns a `Granted`
+        // whose binding came from an admitted, successfully decoded
+        // publication) -- both `.expect` calls below document a provable
+        // invariant, not a real error path.
+        let intent = SpaceBlobGetIntentV1::new(
+            ciphertext_blob_hash,
+            vec![
+                SpaceBlobChunkRange::new(0, None)
+                    .expect("an unbounded final chunk range is always well-shaped"),
+            ],
+        )
+        .expect("a granted origin's own ciphertext hash is always nonzero");
+
+        let authority = ScopedAttachmentPermitAuthority {
+            requester_account_id: peer_account_id,
+            requester_endpoint_id: peer_endpoint_id,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            content_id,
+            ciphertext_blob_hash,
+            ciphertext_bytes,
+        };
+        self.app.scoped_room_runtime.attachment_permits().reserve(
+            peer_endpoint_id,
+            intent,
+            authority,
+            now_ms,
+            SCOPED_ATTACHMENT_PERMIT_TTL_MS,
+        )?;
+
+        Ok(RoomScopedAttachmentPermitResult::Granted(
+            RoomScopedAttachmentPermitGrant {
+                content_id,
+                ciphertext_blob_hash,
+                ciphertext_bytes,
+            },
+        ))
+    }
+
+    /// Re-decides [`Self::resolve_scoped_attachment_permit`] fresh against
+    /// `authority` -- an already-consumed permit
+    /// (`hub_net::ScopedAttachmentPermitBook::consume`) -- and requires the
+    /// freshly resolved facts to match exactly what the permit recorded.
+    /// `pub(crate)`: `crate::content_serve` (outside `scoped_room`) is this
+    /// method's only caller, at serve time, the same "revalidate what a
+    /// permit's own TTL window could have let change" role
+    /// `hub_app::sync::revalidate_space_blob_permit_authority` already
+    /// plays for the legacy path -- deletion and lost channel access are
+    /// exactly the two facts a fresh call to
+    /// [`Self::resolve_scoped_attachment_permit`] re-checks from scratch.
+    pub(crate) fn revalidate_scoped_attachment_permit(
+        &self,
+        authority: &ScopedAttachmentPermitAuthority,
+    ) -> Result<bool, ScopedRoomError> {
+        let outcome = self.resolve_scoped_attachment_permit(
+            authority.room_id,
+            authority.requester_account_id,
+            authority.origin_operation_id,
+        )?;
+        Ok(match outcome {
+            ScopedAttachmentPermitOutcome::Granted {
+                channel_id,
+                content_id,
+                ciphertext_blob_hash,
+                ciphertext_bytes,
+            } => {
+                channel_id == authority.channel_id
+                    && content_id == authority.content_id
+                    && ciphertext_blob_hash == authority.ciphertext_blob_hash
+                    && ciphertext_bytes == authority.ciphertext_bytes
+            }
+            ScopedAttachmentPermitOutcome::Refused(_) => false,
+        })
+    }
+}

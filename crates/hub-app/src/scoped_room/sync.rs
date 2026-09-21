@@ -272,7 +272,7 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
         ROOM_SCOPED_SESSION_OPS_PUSH_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
@@ -287,7 +287,7 @@ use hub_core::{
         RoomScopedHeadsList, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
         RoomScopedSessionRole, RoomScopedWantOpsList,
     },
-    wire::WireVersion,
+    wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
 use hub_net::{
     GenericFrameIoError, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedRecvStream,
@@ -918,6 +918,15 @@ async fn run_scoped_sync_loop_body(
     cancel: &CancellationToken,
     mut failure_rx: mpsc::UnboundedReceiver<ScopedSyncError>,
 ) -> Result<(), ScopedSyncError> {
+    // ADR 0055 plan slice S23c1: this session's own authenticated peer
+    // endpoint, resolved once (the link's own identity never changes for
+    // this session's lifetime) and threaded into `handle_inbound_frame` for
+    // its `AttachmentPermitRequest` arm -- the endpoint a granted permit is
+    // bound to (`hub_net::ScopedAttachmentPermitAuthority::requester_endpoint_id`),
+    // the natural choice since it is exactly what this session's handshake
+    // already authenticated the peer as (`session.rs`'s own module doc).
+    let peer_endpoint_id = link.remote().endpoint_id();
+
     // ADR 0055 plan slice S16: this session's own most-recently-revealed
     // scope set, advanced every time `send_all_heads` runs (including the
     // unconditional call immediately below) and consulted by
@@ -1046,6 +1055,7 @@ async fn run_scoped_sync_loop_body(
                     app,
                     room_id,
                     peer_account_id,
+                    peer_endpoint_id,
                     queue,
                     frame,
                     &mut chase_budget,
@@ -1064,6 +1074,7 @@ async fn handle_inbound_frame(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    peer_endpoint_id: IrohEndpointId,
     queue: &WriterQueue,
     frame: RoomScopedFrame,
     chase_budget: &mut ChaseBudget,
@@ -1115,16 +1126,99 @@ async fn handle_inbound_frame(
                 })
             }
         }
+        RoomScopedFrameKind::AttachmentPermitRequest {
+            origin_operation_id,
+            nonce,
+        } => {
+            serve_attachment_permit_request(
+                app,
+                room_id,
+                peer_account_id,
+                peer_endpoint_id,
+                queue,
+                origin_operation_id,
+                nonce,
+            )
+            .await?;
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }
         | RoomScopedFrameKind::Objects { .. }
         | RoomScopedFrameKind::JoinRequest(..)
         | RoomScopedFrameKind::JoinAccepted(_)
-        | RoomScopedFrameKind::AuthorityPage { .. } => Err(ScopedSyncError::Protocol(
+        | RoomScopedFrameKind::AuthorityPage { .. }
+        // ADR 0055 plan slice S23c1: this device only ever *serves*
+        // `AttachmentPermitRequest` (the arm above); it never issues one
+        // itself yet (S23c2), so an inbound response is never expected
+        // here -- the same "not this slice's job" treatment every other
+        // not-yet-served frame kind above already gets.
+        | RoomScopedFrameKind::AttachmentPermitResponse { .. } => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
     }
+}
+
+/// ADR 0055 plan slice S23c1, owner decision 21: answers one inbound
+/// `AttachmentPermitRequest` -- this device's own provider duty for this
+/// slice; the requesting side (sending a request, awaiting this response,
+/// fetching, pinning) is S23c2 and does not exist yet. The whole decision
+/// (four grant conditions) and, on a grant, the permit book reservation
+/// live in [`super::ScopedRoomUseCases::grant_scoped_attachment_permit`] --
+/// this function only resolves the session's own real wall-clock time,
+/// calls it, and answers with the exact `origin_operation_id`/`nonce` the
+/// request carried, so the peer can correlate the response.
+///
+/// [`WriterQueue::enqueue_required`], never [`WriterQueue::enqueue_live`]:
+/// a permit response is direct evidence this session is making progress on
+/// the peer's own request, the same must-deliver treatment a `WantOps`
+/// response already gets (module doc "Writer task") -- silently dropping
+/// one would strand the peer waiting for a response that already happened.
+async fn serve_attachment_permit_request(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    peer_endpoint_id: IrohEndpointId,
+    queue: &WriterQueue,
+    origin_operation_id: RoomOperationId,
+    nonce: RoomScopedAttachmentPermitNonce,
+) -> Result<(), ScopedSyncError> {
+    let now_ms = system_now_ms()?;
+    let result = app.scoped_rooms().grant_scoped_attachment_permit(
+        room_id,
+        peer_account_id,
+        peer_endpoint_id,
+        origin_operation_id,
+        now_ms,
+    )?;
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::AttachmentPermitResponse {
+            origin_operation_id,
+            nonce,
+            result,
+        },
+    };
+    queue.enqueue_required(frame)
+}
+
+/// Real wall-clock milliseconds since the Unix epoch -- the one place this
+/// module touches wall-clock time at all (every other admission here works
+/// from the operations' own signed `created_at_ms`, never an observer's
+/// clock), needed only for [`serve_attachment_permit_request`]'s own permit
+/// reservation TTL. Every module in this crate that needs this same small
+/// formula keeps its own copy rather than sharing one (see
+/// `super::authoring::genesis_scope_proof`'s own doc for why); this one
+/// does too, rather than reaching into `super::session_runtime`'s private
+/// copy of the identical formula.
+fn system_now_ms() -> Result<u64, ScopedSyncError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .filter(|now_ms| *now_ms != 0)
+        .ok_or(ScopedSyncError::Protocol("system clock is unavailable"))
 }
 
 /// G12 visibility filter: every scope `peer_account_id` may currently see,

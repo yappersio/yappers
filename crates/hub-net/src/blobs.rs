@@ -220,6 +220,65 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
+    /// counterpart of [`Self::acquire_verified_space_attachment_lease`],
+    /// keyed by [`ContentId`] through [`ScopedAttachmentPin`] rather than a
+    /// legacy [`RoomAttachmentId`] -- otherwise identical: reject a zero pin
+    /// or empty size, require the durable named pin
+    /// ([`Self::import_pinned_scoped_attachment_ciphertext`] already wrote
+    /// it) to still bind the exact expected hash, require the underlying
+    /// blob to be complete at exactly `exact_bytes`, and only then take a
+    /// process-local temp-tag lease protecting it from GC for the
+    /// duration this lease is held.
+    pub async fn acquire_verified_scoped_attachment_lease(
+        &self,
+        pin: ScopedAttachmentPin,
+        exact_bytes: u64,
+    ) -> Result<CiphertextBlobLease, BlobStoreError> {
+        if pin.content_id.as_bytes() == &[0; 32] || exact_bytes == 0 {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        let operation = Arc::clone(&self.operations).read_owned().await;
+        let expected = Hash::from_bytes(pin.hash.into_bytes());
+        let named = self
+            .inner
+            .tags()
+            .get(&scoped_attachment_pin_name(pin.content_id))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?
+            .ok_or(BlobStoreError::IncompleteScopedAttachment)?;
+        if named.format != BlobFormat::Raw || named.hash != expected {
+            return Err(BlobStoreError::ScopedAttachmentPinChanged(pin.content_id));
+        }
+        match self
+            .inner
+            .blobs()
+            .status(expected)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify scoped attachment lease", error))?
+        {
+            BlobStatus::Complete { size } if size == exact_bytes => {}
+            BlobStatus::Complete { .. } => {
+                return Err(BlobStoreError::ScopedAttachmentSizeMismatch(pin.content_id));
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteScopedAttachment);
+            }
+        }
+        let inner = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(expected))
+            .await
+            .map_err(|error| {
+                BlobStoreError::upstream("lease scoped attachment ciphertext", error)
+            })?;
+        Ok(CiphertextBlobLease {
+            inner,
+            _operation: operation,
+        })
+    }
+
     /// Reports whether the durable named pin for this attachment currently binds the exact
     /// raw ciphertext hash.
     ///

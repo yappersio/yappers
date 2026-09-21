@@ -14,8 +14,8 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    CiphertextBlobLease, FilesystemBlobStore, RoomBrandingBlobLease, SpaceBlobPermitBook,
-    translate_space_blob_get,
+    CiphertextBlobLease, FilesystemBlobStore, RoomBrandingBlobLease, ScopedAttachmentPin,
+    SpaceBlobPermitBook, translate_space_blob_get,
 };
 use hub_store::{
     ContentLeaseKind, ContentLeaseToken, ContentPinReason, ContentPinRecord,
@@ -311,6 +311,14 @@ enum DurableServeLease {
     },
     Space(PhysicalBlobLeaseToken),
     Branding(PhysicalBlobLeaseToken),
+    /// ADR 0055 plan slice S23c1, owner decision 21: mirrors `Space` above
+    /// exactly (same lease kind, same renewal/release shape) but scoped by
+    /// `PhysicalBlobLeaseScope::ScopedAttachment` rather than
+    /// `PhysicalBlobLeaseScope::SpaceAttachment` -- kept as its own variant
+    /// rather than folded into `Space` so a durable lease's own scope tag
+    /// always matches the permit book (`hub_net::ScopedAttachmentPermitBook`
+    /// vs `hub_net::SpaceBlobPermitBook`) that actually admitted it.
+    ScopedAttachment(PhysicalBlobLeaseToken),
 }
 
 impl ServeAdmission {
@@ -352,6 +360,12 @@ impl ServeAdmission {
                 .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
                 .map(|_| ())
                 .map_err(|_| ()),
+            DurableServeLease::ScopedAttachment(token) => app
+                .store()
+                .physical_blobs()
+                .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
+                .map(|_| ())
+                .map_err(|_| ()),
         }
     }
 
@@ -366,7 +380,9 @@ impl ServeAdmission {
                     .content_pins()
                     .release_lease(content_id, token, now_ms);
             }
-            DurableServeLease::Space(token) | DurableServeLease::Branding(token) => {
+            DurableServeLease::Space(token)
+            | DurableServeLease::Branding(token)
+            | DurableServeLease::ScopedAttachment(token) => {
                 let _ = app.store().physical_blobs().release_lease(token, now_ms);
             }
         }
@@ -376,8 +392,19 @@ impl ServeAdmission {
     }
 }
 
+// ADR 0055 plan slice S23c1: `app` widened from `&HubApp` to `&Arc<HubApp>`
+// (every existing call site already holds an `Arc<HubApp>` and passed `&app`,
+// which deref-coerced down to `&HubApp` before this change -- the exact same
+// expression now matches directly) so this function's own new
+// `admit_scoped_attachment_get` branch can call `HubApp::scoped_rooms`,
+// whose `self: &Arc<Self>` receiver a plain `&HubApp` can never satisfy
+// (`Arc`'s own `Deref` only ever strips a layer, it cannot add one back).
+// Every other callee here (`admit_generic_get`/`admit_space_get`/
+// `is_scoped_attachment_owned`/`app.store()`) still only needs `&HubApp` and
+// keeps working unchanged through the same deref coercion at its own call
+// site.
 async fn admit_get(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
     permits: &SpaceBlobPermitBook,
     signals: &watch::Receiver<ContentResourceSignals>,
@@ -401,19 +428,61 @@ async fn admit_get(
             admit_generic_get(app, blobs, signals, active_policy_serves, hash, now_ms).await
         }
         Some(PhysicalBlobServeClass::Space) => {
-            admit_space_get(
-                app,
-                blobs,
-                permits,
-                signals,
-                active_policy_serves,
-                endpoint_id,
-                intent,
-            )
-            .await
+            // ADR 0055 plan slice S23c1, owner decision 21: a scoped
+            // `ATTACHMENT` blob shares `PhysicalBlobServeClass::Space` with a
+            // legacy Space attachment
+            // (`hub_store::physical_blobs::transaction::owner_serve_class`'s
+            // own S23b2 doc explains why), so this class alone cannot tell
+            // them apart; the owner ledger can. This branch alone decides
+            // between the two -- `admit_space_get` below is never reached
+            // for, and never itself checks for, a `ScopedAttachment` owner,
+            // so the legacy path stays exactly as it was.
+            if is_scoped_attachment_owned(app, hash).map_err(|_| AbortReason::Permission)? {
+                admit_scoped_attachment_get(
+                    app,
+                    blobs,
+                    signals,
+                    active_policy_serves,
+                    endpoint_id,
+                    intent,
+                )
+                .await
+            } else {
+                admit_space_get(
+                    app,
+                    blobs,
+                    permits,
+                    signals,
+                    active_policy_serves,
+                    endpoint_id,
+                    intent,
+                )
+                .await
+            }
         }
         None => Err(AbortReason::Permission),
     }
+}
+
+/// Whether `hash`'s physical blob has a `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`
+/// owner -- the one query [`admit_get`]'s `Space`-class branch needs to
+/// route between the scoped and legacy attachment paths, which otherwise
+/// share one serve class. A blob can only ever hold one kind of `Space`-class
+/// owner in practice (a scoped attachment's `ContentId` and a legacy
+/// attachment's `RoomAttachmentId` are drawn from unrelated identity
+/// domains), but this only ever needs "is at least one owner this kind",
+/// never uniqueness.
+fn is_scoped_attachment_owned(
+    app: &HubApp,
+    hash: CiphertextBlobHash,
+) -> Result<bool, hub_store::PhysicalBlobStoreError> {
+    let owners = app.store().physical_blobs().owners(
+        PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+        MAX_PHYSICAL_BLOB_OWNERS,
+    )?;
+    Ok(owners
+        .into_iter()
+        .any(|owner| matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachment(_))))
 }
 
 async fn admit_generic_get(
@@ -765,6 +834,131 @@ async fn admit_space_get(
         class: ServeClass::Policy,
         authorized_peer_account_id: Some(permit.requester_account_id),
         durable: DurableServeLease::Space(token),
+        _blob: ServeBlobLease::Ciphertext { _lease: blob },
+        active_policy_serves,
+    })
+}
+
+/// ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
+/// counterpart of [`admit_space_get`] above, which this closely mirrors --
+/// same lease token/operation-barrier/double-revalidation shape, same
+/// `ServeClass::Policy` classification
+/// (`hub_store::physical_blobs::transaction::owner_serve_class`'s own S23b2
+/// doc explains why a scoped attachment is policy-classed exactly like a
+/// legacy one) -- differing only in which permit book and which
+/// revalidation this device consults: `HubApp::scoped_room_runtime`'s own
+/// [`hub_net::ScopedAttachmentPermitBook`], reserved by a scoped room
+/// session's own grant (`hub_app::scoped_room::attachment_permit`) rather
+/// than the legacy preflight protocol, and
+/// [`crate::scoped_room::ScopedRoomUseCases::revalidate_scoped_attachment_permit`]
+/// (via `HubApp::scoped_rooms`) rather than
+/// `hub_app::sync::revalidate_space_blob_permit_authority` -- re-running the
+/// exact same four grant conditions fresh (see that method's own doc), so a
+/// delete or a lost channel access grant landing inside the permit's 15s
+/// window is caught here exactly as a legacy permit's own revalidation
+/// catches a stale room revision or a departed member.
+async fn admit_scoped_attachment_get(
+    app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    endpoint_id: Option<IrohEndpointId>,
+    intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
+) -> Result<ServeAdmission, AbortReason> {
+    let endpoint_id = endpoint_id.ok_or(AbortReason::Permission)?;
+    let digest = intent.digest().map_err(|_| AbortReason::Permission)?;
+    let mut bytes = [0_u8; 16];
+    OsEntropy
+        .fill(&mut bytes)
+        .map_err(|_| AbortReason::Permission)?;
+    let token = PhysicalBlobLeaseToken::from_bytes(bytes);
+    let _operation = app.acquire_physical_blob_operation().await;
+    let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+    let permit = app
+        .scoped_room_runtime
+        .attachment_permits()
+        .consume(endpoint_id, digest, &intent, locked_now_ms)
+        .map_err(|_| AbortReason::Permission)?;
+    require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    )?;
+    if !app
+        .scoped_rooms()
+        .revalidate_scoped_attachment_permit(&permit)
+        .map_err(|_| AbortReason::Permission)?
+    {
+        return Err(AbortReason::Permission);
+    }
+    app.store()
+        .physical_blobs()
+        .acquire_lease(PhysicalBlobLeaseInput {
+            key: PhysicalBlobKey::from_bytes(*permit.ciphertext_blob_hash.as_bytes()),
+            exact_bytes: permit.ciphertext_bytes,
+            token,
+            scope: PhysicalBlobLeaseScope::ScopedAttachment(permit.content_id),
+            kind: PhysicalBlobLeaseKind::Serve,
+            now_ms: locked_now_ms,
+            ttl_ms: MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+        })
+        .map_err(|_| AbortReason::RateLimited)?;
+    let pin = ScopedAttachmentPin {
+        content_id: permit.content_id,
+        hash: permit.ciphertext_blob_hash,
+    };
+    let blob = match blobs
+        .acquire_verified_scoped_attachment_lease(pin, permit.ciphertext_bytes)
+        .await
+    {
+        Ok(blob) => blob,
+        Err(_) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    let final_now_ms = match system_now_ms() {
+        Ok(now_ms) => now_ms,
+        Err(()) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    if !app
+        .scoped_rooms()
+        .revalidate_scoped_attachment_permit(&permit)
+        .unwrap_or(false)
+    {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(AbortReason::Permission);
+    }
+    if let Err(reason) = require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    ) {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(reason);
+    }
+    active_policy_serves.fetch_add(1, Ordering::AcqRel);
+    Ok(ServeAdmission {
+        content_id: Some(permit.content_id),
+        hash: permit.ciphertext_blob_hash,
+        class: ServeClass::Policy,
+        authorized_peer_account_id: Some(permit.requester_account_id),
+        durable: DurableServeLease::ScopedAttachment(token),
         _blob: ServeBlobLease::Ciphertext { _lease: blob },
         active_policy_serves,
     })
@@ -1227,6 +1421,354 @@ mod tests {
         assert_eq!(
             effective_content_serve_class(&app, hash, &record, 2),
             Ok(Some(ServeClass::Policy))
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
+    // serve branch. `admit_get`/`admit_scoped_attachment_get` are private
+    // functions in this same module, and `iroh_blobs::protocol::GetRequest::blob`
+    // builds a well-formed whole-blob GET from a bare hash -- so every test
+    // below calls the real admission decision directly, exactly as a real
+    // `ProviderMessage::GetRequestReceived` would drive it, without opening
+    // any real Iroh connection or running a full Blob transfer (the seam
+    // the S23c1 task's own instructions point at).
+    // -----------------------------------------------------------------
+
+    /// One `HubApp` with a Space, a channel and one scoped attachment
+    /// message already authored by its own local account -- the same
+    /// device therefore always custodies the blob and is always a fully
+    /// authorized member of its own channel, which is exactly what lets
+    /// every test below use this one account as both the permit's
+    /// `requester_account_id` and the device the serve branch itself runs
+    /// as: these tests exercise `content_serve.rs`'s own serve-time
+    /// mechanics (permit consumption, endpoint binding, revalidation), not
+    /// the grant decision itself, which `scoped_room::sync_tests` already
+    /// covers end-to-end over a real session.
+    struct ScopedAttachmentFixture {
+        _app_dir: tempfile::TempDir,
+        _blobs_dir: tempfile::TempDir,
+        _staging_dir: tempfile::TempDir,
+        app: Arc<HubApp>,
+        unlocked: crate::UnlockedLocalDevice,
+        blobs: FilesystemBlobStore,
+        account_id: AccountId,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        sent: crate::scoped_room::ScopedMessageSent,
+        reference: crate::scoped_room::ScopedMessageAttachmentReference,
+    }
+
+    impl ScopedAttachmentFixture {
+        fn device(&self) -> &hub_crypto::DeviceKeyBundle {
+            self.unlocked.signing_device()
+        }
+    }
+
+    async fn setup_scoped_attachment_fixture() -> ScopedAttachmentFixture {
+        let app_dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(app_dir.path())).unwrap());
+        let vault_password = hub_crypto::VaultPassword::new("s23c1-content-serve");
+        let outcome = app
+            .create_account(crate::InitialVaultProtector::Password(&vault_password))
+            .unwrap();
+        let account_id = outcome.account().identity().account_id();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .unwrap();
+        let device = unlocked.signing_device();
+
+        let blobs_dir = tempfile::tempdir().unwrap();
+        let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+        let staging_dir = tempfile::tempdir().unwrap();
+
+        let space = app
+            .scoped_rooms()
+            .create_space(device, "Space", 1_000)
+            .unwrap();
+        let room_id = space.room_id;
+        let channel_id = app
+            .scoped_rooms()
+            .create_channel(device, room_id, "general", 1_010)
+            .unwrap();
+        app.scoped_rooms()
+            .ensure_writer_lane(device, room_id, channel_id, 1_020)
+            .unwrap();
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let source_path = source_dir.path().join("attachment.bin");
+        std::fs::write(
+            &source_path,
+            b"scoped attachment bytes for content_serve tests",
+        )
+        .unwrap();
+        let attachment = crate::scoped_room::ScopedOutgoingAttachment {
+            source_path,
+            file_name: hub_core::content::ContentFileName::new("attachment.bin".to_owned())
+                .unwrap(),
+            media_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
+                .unwrap(),
+        };
+        let sent = app
+            .scoped_rooms()
+            .send_with_attachments(
+                device,
+                &blobs,
+                room_id,
+                channel_id,
+                "a file",
+                vec![attachment],
+                staging_dir.path(),
+                1_100,
+            )
+            .await
+            .unwrap();
+
+        let page = app
+            .scoped_rooms()
+            .messages(
+                device,
+                room_id,
+                channel_id,
+                crate::scoped_room::ScopedMessagePageRequest {
+                    before: None,
+                    limit: 10,
+                },
+            )
+            .unwrap();
+        let view = page
+            .messages
+            .iter()
+            .find(|view| view.create_operation_id == sent.operation_id)
+            .unwrap();
+        let crate::scoped_room::ScopedMessageContent::Available { attachments, .. } = &view.content
+        else {
+            panic!("expected available content, got {:?}", view.content);
+        };
+        let reference = attachments.first().unwrap().clone();
+
+        // A `ServeClass::Policy` blob (which a scoped attachment always is,
+        // mirroring a legacy Space attachment -- see `admit_scoped_attachment_get`'s
+        // own doc) admits nothing until content resource policy is
+        // explicitly enabled, exactly as `crates/hub-app/tests/content_serve.rs`'s
+        // own `blob_provider_enforces_reseed_policy_and_releases_serve_leases`
+        // test already establishes for the legacy Policy class.
+        crate::replace_content_resource_policy(
+            &app,
+            0,
+            hub_store::ContentResourcePolicy {
+                enabled: true,
+                ..hub_store::ContentResourcePolicy::default()
+            },
+        )
+        .unwrap();
+
+        ScopedAttachmentFixture {
+            _app_dir: app_dir,
+            _blobs_dir: blobs_dir,
+            _staging_dir: staging_dir,
+            app,
+            unlocked,
+            blobs,
+            account_id,
+            room_id,
+            channel_id,
+            sent,
+            reference,
+        }
+    }
+
+    fn allowed_signals() -> watch::Receiver<ContentResourceSignals> {
+        let (_tx, rx) = watch::channel(ContentResourceSignals {
+            network: crate::ContentResourceCondition::Allowed,
+            battery: crate::ContentResourceCondition::Allowed,
+        });
+        rx
+    }
+
+    fn whole_blob_get_request(hash: CiphertextBlobHash) -> iroh_blobs::protocol::GetRequest {
+        iroh_blobs::protocol::GetRequest::blob(iroh_blobs::Hash::from_bytes(hash.into_bytes()))
+    }
+
+    /// Reserves a permit exactly as a scoped session's own grant path would
+    /// (`scoped_room::attachment_permit::ScopedRoomUseCases::grant_scoped_attachment_permit`),
+    /// using *real* wall-clock time -- `admit_get`/`admit_scoped_attachment_get`
+    /// always read `SystemTime::now()` through this module's own
+    /// `system_now_ms`, never a caller-supplied clock, so a permit reserved
+    /// against any other time base (for example a small fixed test
+    /// constant) would already read as expired the moment `consume` runs.
+    fn reserve_fixture_permit(fixture: &ScopedAttachmentFixture, endpoint_id: IrohEndpointId) {
+        let intent = hub_core::space_blob_get::SpaceBlobGetIntentV1::new(
+            fixture.reference.ciphertext_blob_hash,
+            vec![hub_core::space_blob_get::SpaceBlobChunkRange::new(0, None).unwrap()],
+        )
+        .unwrap();
+        let authority = hub_net::ScopedAttachmentPermitAuthority {
+            requester_account_id: fixture.account_id,
+            requester_endpoint_id: endpoint_id,
+            room_id: fixture.room_id,
+            channel_id: fixture.channel_id,
+            origin_operation_id: fixture.reference.origin_operation_id,
+            content_id: fixture.reference.content_id,
+            ciphertext_blob_hash: fixture.reference.ciphertext_blob_hash,
+            ciphertext_bytes: fixture.reference.ciphertext_bytes,
+        };
+        let now_ms = system_now_ms().expect("real wall clock is available");
+        fixture
+            .app
+            .scoped_room_runtime
+            .attachment_permits()
+            .reserve(endpoint_id, intent, authority, now_ms, 15_000)
+            .expect("reserve scoped attachment permit");
+    }
+
+    #[tokio::test]
+    async fn scoped_attachment_permit_is_spent_exactly_once() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let endpoint_id = IrohEndpointId::from_bytes([0xa1; 32]);
+        reserve_fixture_permit(&fixture, endpoint_id);
+
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let permits = SpaceBlobPermitBook::default();
+
+        let first = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+        .await
+        .expect("first GET against a freshly reserved permit is admitted");
+        assert_eq!(first.content_id(), Some(fixture.reference.content_id));
+        first.release(&fixture.app).await;
+
+        let second = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+        .await;
+        assert!(
+            second.is_err(),
+            "the same permit must not admit a second GET"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_attachment_get_without_a_permit_is_refused() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let endpoint_id = IrohEndpointId::from_bytes([0xa3; 32]);
+        // Deliberately never reserved.
+
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let permits = SpaceBlobPermitBook::default();
+
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+        .await;
+        assert!(
+            admission.is_err(),
+            "a GET with no reserved permit must be refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_attachment_get_from_a_different_endpoint_is_refused() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let granted_endpoint_id = IrohEndpointId::from_bytes([0xa4; 32]);
+        let other_endpoint_id = IrohEndpointId::from_bytes([0xa5; 32]);
+        reserve_fixture_permit(&fixture, granted_endpoint_id);
+
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let permits = SpaceBlobPermitBook::default();
+
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(other_endpoint_id),
+            &request,
+        )
+        .await;
+        assert!(
+            admission.is_err(),
+            "a GET from an endpoint other than the one the permit was bound to must be refused"
+        );
+
+        // The permit is still outstanding under its own endpoint: the
+        // rejected attempt above must not have consumed it.
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(granted_endpoint_id),
+            &request,
+        )
+        .await
+        .expect("the permit's own bound endpoint can still spend it");
+        admission.release(&fixture.app).await;
+    }
+
+    #[tokio::test]
+    async fn scoped_attachment_permit_for_a_deleted_attachment_is_refused_at_serve_time() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let endpoint_id = IrohEndpointId::from_bytes([0xa6; 32]);
+        reserve_fixture_permit(&fixture, endpoint_id);
+
+        // The message the permit's own origin depends on is deleted *after*
+        // the permit was reserved, inside its 15s TTL window -- exactly the
+        // race `admit_scoped_attachment_get`'s own revalidation exists to
+        // catch.
+        fixture
+            .app
+            .scoped_rooms()
+            .delete_message(
+                fixture.device(),
+                fixture.room_id,
+                fixture.channel_id,
+                fixture.sent.operation_id,
+                1_200,
+            )
+            .expect("delete the attachment's own referencing message");
+
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let permits = SpaceBlobPermitBook::default();
+
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &permits,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+        .await;
+        assert!(
+            admission.is_err(),
+            "a permit whose attachment was deleted inside its own TTL must be refused at serve time"
         );
     }
 }

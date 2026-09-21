@@ -1136,6 +1136,9 @@ pub(super) fn validate_lease(lease: &PhysicalBlobLease) -> Result<(), PhysicalBl
         PhysicalBlobLeaseScope::Branding(branding_id) if branding_id.as_bytes() != &[0; 32] => {}
         PhysicalBlobLeaseScope::SpaceAttachment(attachment_id)
             if attachment_id.as_bytes() != &[0; 32] => {}
+        // ADR 0055 plan slice S23c1, owner decision 21.
+        PhysicalBlobLeaseScope::ScopedAttachment(content_id)
+            if content_id.as_bytes() != &[0; 32] => {}
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     }
     if lease.expires_at_ms <= lease.acquired_at_ms
