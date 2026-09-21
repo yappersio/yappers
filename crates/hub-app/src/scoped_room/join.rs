@@ -326,7 +326,16 @@ async fn run_issuer_join(
     }
 
     let use_cases = app.scoped_rooms();
-    let report = use_cases.admit_batch(room_id, vec![operation.clone()], Vec::new(), Vec::new())?;
+    // ADR 0055 plan slice S26: this session's own authenticated peer is
+    // exactly who this acceptance arrived from, so it goes through the
+    // peer-attributed entry point -- see `registry::ScopedLiveAdmission::origin`.
+    let report = use_cases.admit_batch_from_peer(
+        room_id,
+        vec![operation.clone()],
+        Vec::new(),
+        Vec::new(),
+        peer_account_id,
+    )?;
     if !report.admitted.contains(&operation_id) {
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }

@@ -54,21 +54,94 @@
 //!    `subscribe_live`). On receipt, this side filters the batch down to
 //!    operations in a currently visible scope and answers with `OpsPush`
 //!    exactly as step 3 does -- so a live message reaches a connected peer
-//!    without waiting for step 5. A lagging subscriber
-//!    ([`tokio::sync::broadcast::error::RecvError::Lagged`]) is not an
-//!    error here: it simply redoes step 1, the same as an anti-entropy
-//!    tick, since a full heads exchange recovers from any amount of missed
-//!    live traffic. ADR 0055 plan slice S16: this step also re-derives this
-//!    side's own local judgment of the peer's visible scope set
-//!    ([`visible_scopes_for_peer`]) on every batch and compares it with
-//!    what the last such round already covered ([`note_visible_scopes_grew`]).
-//!    A batch that grows it -- most commonly a `CHANNEL_ACCESS_GRANTED`
-//!    newly admitted for the peer, or for a fellow member of a channel the
-//!    peer can already see -- also redoes step 1 immediately, the same as a
-//!    lagging subscriber, and resets the anti-entropy interval, so a peer
-//!    just given access to a channel reads its existing history at once
-//!    instead of waiting up to one interval. See [`send_live_admission`]'s
-//!    own doc for exactly how that comparison stays cheap and bounded.
+//!    without waiting for step 5 -- **except for one session: the batch's
+//!    own [`registry::ScopedLiveAdmission::origin`], if any.** ADR 0055
+//!    plan slice S26: a batch admitted from a peer's own inbound push
+//!    (step 4) or the join exchange's acceptance admission is published
+//!    with that peer's account as its origin, and the session talking to
+//!    that exact peer skips it -- it is the peer's own data coming straight
+//!    back to it, which it already has and gains nothing from seeing
+//!    again. Every *other* connected session for this room still relays it
+//!    normally: forwarding a peer's operations on to third peers is the
+//!    whole point of live push, and only echoing them back to their own
+//!    source is waste. See [`send_live_admission`]'s own doc for where
+//!    this check sits and [`registry::ScopedLiveAdmission::origin`]'s own
+//!    doc for why a peer account identifies the right session to skip. A
+//!    lagging subscriber ([`tokio::sync::broadcast::error::RecvError::Lagged`])
+//!    is not an error here: it simply redoes step 1, the same as an
+//!    anti-entropy tick, since a full heads exchange recovers from any
+//!    amount of missed live traffic. ADR 0055 plan slice S16: this step
+//!    also re-derives this side's own local judgment of the peer's visible
+//!    scope set ([`visible_scopes_for_peer`]) on every batch and compares
+//!    it with what the last such round already covered
+//!    ([`note_visible_scopes_grew`]). A batch that grows it -- most
+//!    commonly a `CHANNEL_ACCESS_GRANTED` newly admitted for the peer, or
+//!    for a fellow member of a channel the peer can already see -- also
+//!    redoes step 1 immediately, the same as a lagging subscriber, and
+//!    resets the anti-entropy interval, so a peer just given access to a
+//!    channel reads its existing history at once instead of waiting up to
+//!    one interval. See [`send_live_admission`]'s own doc for exactly how
+//!    that comparison stays cheap and bounded.
+//!
+//! ## Writer task: the loop never stops reading while it writes
+//!
+//! ADR 0055 plan slice S26 fixed a bidirectional flow-control deadlock (see
+//! that slice's own paragraph in
+//! `docs/mvp-implementation-plans/10-scoped-vertical-slice.md`) whose other
+//! half was structural, not just the echo above: every step's own write used
+//! to run inline, right inside this loop's `select!` arm, so a peer slow to
+//! read could make one of *this* side's writes block for the whole of
+//! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`] -- and for exactly that long, this
+//! side's own [`spawn_frame_reader`] (whose one-slot channel only ever
+//! buffers a single frame ahead) had nobody draining it, so it stopped
+//! reading too. Once *both* sides hit that at once -- which the echo above
+//! made far more likely, since it doubles traffic in the opposite direction
+//! at the moment a burst arrives -- neither side could ever get back to
+//! reading, and both writes stayed stuck until their own timeouts fired.
+//!
+//! The fix establishes one invariant: **this loop never stops draining
+//! `frame_rx`, no matter how long any one write is taking.** [`spawn_frame_writer`]
+//! owns the send stream for the rest of the session, as a dedicated task fed
+//! by [`WriterQueue`]; every place this module used to call `write_frame`
+//! directly now calls one of `WriterQueue`'s enqueue methods instead, which
+//! only ever encodes a frame and hands it to an unbounded channel -- neither
+//! ever awaits the network, so the loop's own `select!` is always free to
+//! come straight back around to `frame_rx.recv()`. The two enqueue methods
+//! differ in what happens when the writer task is genuinely behind:
+//!
+//! - A live push (step 6) is an optimisation, not the correctness path --
+//!   heads plus `WantOps` (steps 1-3) already is. `WriterQueue::enqueue_live`
+//!   therefore *drops* a live push outright, without ever blocking or
+//!   growing `WriterQueue`'s own outstanding-byte total past
+//!   [`SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES`], and [`send_live_admission`]
+//!   answers a drop by sending an immediate heads round instead -- the same
+//!   round the peer's own next anti-entropy tick would eventually trigger
+//!   anyway, just not deferred. The peer then pulls whatever it turns out to
+//!   be missing through the ordinary `WantOps` chase.
+//! - A `WantOps` *response* (step 3) is not droppable the same way: it is
+//!   direct evidence of this side's own progress against the peer's
+//!   `ChaseBudget` (see "Unknown-reference rounds" below), so silently
+//!   dropping one would look to the peer exactly like a round that made no
+//!   progress at all, eating into a budget that exists to catch a genuinely
+//!   stuck peer, not a slow one. `WriterQueue::enqueue_required` -- used for
+//!   every `WantOps` response, every `Heads` round, and every `WantOps`
+//!   *request* this side issues -- therefore never drops anything, but is
+//!   still bounded: past the much larger [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`],
+//!   it refuses instead of enqueueing, and every caller maps that refusal to
+//!   [`ScopedSyncError::QueueLimitExceeded`] (closed `LIMIT`) rather than
+//!   growing this session's memory without bound or blocking to wait for
+//!   room. A close frame ([`WriterQueue::enqueue_close`]) bypasses both
+//!   budgets outright: it is this session's own last frame, fixed and small,
+//!   and every shutdown path below needs it to actually reach the peer.
+//!
+//! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`] keeps exactly its old meaning: the
+//! writer task itself still bounds every single write by it, so a peer that
+//! cannot make progress on a write *at all* for that long is still a dead
+//! peer, and [`spawn_frame_writer`] still ends the session over it (reported
+//! back to this loop's own `select!`, which races the writer task's failure
+//! precisely so a truly dead peer is still caught promptly, never left to
+//! rot). What changed is only that a *slow* write no longer stalls this
+//! side's own reading; writes still cannot hang forever.
 //!
 //! ## Unknown-reference rounds (bounded, G14-adjacent hardening)
 //!
@@ -111,23 +184,30 @@
 //! ## Session shutdown
 //!
 //! [`ScopedSyncHandle::stop`] cancels a [`tokio_util::sync::CancellationToken`]
-//! the loop selects on; the loop answers with a clean
-//! `Close { DONE, .. }` and returns `Ok(())`. The loop also independently
-//! races [`hub_net::ScopedLink::closed`] and ends the session with
-//! [`ScopedSyncError::LinkClosed`] the moment the link itself reports
-//! closed (covering a transport that tears the whole connection down on
-//! close/partition without necessarily failing this session's own stream
-//! read/write first -- exactly `hub_net::MemoryNetwork::partition`'s own
-//! documented behavior). Any other termination --a
-//! protocol violation, the unknown-reference bound, or the peer's own
-//! `Close`-- maps through `close_code_for` to the closest typed close code
-//! (best-effort; a failure to write it is not itself reported) before the
-//! loop's error propagates to the spawned task's own result, which `stop`
-//! (or simply awaiting the task) surfaces. Every network await in this
-//! module carries an explicit timeout, and the loop's own per-iteration
-//! `select!` (whose `live_rx.recv()`/`frame_rx.recv()` branches are
-//! otherwise unbounded on their own, since they wait on real work rather
-//! than a timer) is additionally wrapped end-to-end in
+//! the loop selects on; the loop answers by enqueueing a clean
+//! `Close { DONE, .. }` (see "Writer task" above) and returns `Ok(())`. The
+//! loop also independently races [`hub_net::ScopedLink::closed`] and ends
+//! the session with [`ScopedSyncError::LinkClosed`] the moment the link
+//! itself reports closed (covering a transport that tears the whole
+//! connection down on close/partition without necessarily failing this
+//! session's own stream read/write first -- exactly
+//! `hub_net::MemoryNetwork::partition`'s own documented behavior), and races
+//! the writer task's own failure the same way (see "Writer task" above).
+//! Any other termination --a protocol violation, the unknown-reference
+//! bound, the writer queue's own hard ceiling, or the peer's own
+//! `Close`-- maps through `close_code_for` to the closest typed close code,
+//! enqueued the same best-effort way (a failure to actually get it onto the
+//! wire is not itself reported) before the loop's error propagates to the
+//! spawned task's own result, which `stop` (or simply awaiting the task)
+//! surfaces. [`run_scoped_sync_loop`] does not return until the writer task
+//! itself has drained and finished (bounded by
+//! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]), so by the time a caller observes
+//! this session as stopped, any close frame it enqueued has already had its
+//! chance to actually reach the peer. Every network await in this module
+//! carries an explicit timeout, and the loop's own per-iteration `select!`
+//! (whose `live_rx.recv()`/`frame_rx.recv()` branches are otherwise
+//! unbounded on their own, since they wait on real work rather than a
+//! timer) is additionally wrapped end-to-end in
 //! [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`], so a step that fails to resolve for
 //! any reason ends the session with a typed error at that exact step
 //! rather than hanging.
@@ -166,8 +246,9 @@
 //! names -- so a peer is never served a grant for a channel, or a
 //! superseded epoch, it may not see. On the receiving side,
 //! [`process_inbound_ops_push`] hands the frame's own `epoch_key_grants`
-//! straight to [`super::ScopedRoomUseCases::admit_batch`], which verifies
-//! and durably stores each one exactly as it already does for one supplied
+//! straight to [`super::ScopedRoomUseCases::admit_batch_from_peer`], which
+//! verifies and durably stores each one exactly as
+//! [`super::ScopedRoomUseCases::admit_batch`] already does for one supplied
 //! directly (`import_operations`). Nothing in this loop opens a grant with a
 //! live device key: that stays a read-time concern
 //! (`super::ScopedRoomUseCases::resolve_channel_epoch_key`, via
@@ -176,7 +257,14 @@
 //! it is durably admitted here, "later messages decrypt" already holds
 //! without this loop itself ever touching key material.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_core::{
     bounded::{BoundedBytes, LimitError},
@@ -187,7 +275,8 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_OPS_PUSH_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     message::MessageType,
     room_operation::RoomOperationKind,
@@ -205,7 +294,7 @@ use hub_net::{
     ScopedSendStream,
 };
 use hub_store::{RoomScopedAdmissionObject, Store};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
@@ -249,7 +338,7 @@ const SCOPED_SYNC_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// stream over an already-established link.
 const SCOPED_SYNC_STREAM_ESTABLISH_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bound on [`ScopedSyncHandle::stop`] waiting for the loop to notice
-/// cancellation, write its clean close and return.
+/// cancellation, enqueue its clean close and return.
 const SCOPED_SYNC_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Defensive backstop on one `run_scoped_sync_loop` iteration (see that
 /// function's own doc). Comfortably above [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]
@@ -266,6 +355,31 @@ const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
 /// later filter down to a peer's currently visible channels' *current*
 /// epochs is very unlikely to have anything relevant scanned away.
 const SCOPED_SYNC_EPOCH_GRANT_SCAN_LIMIT: usize = 256;
+/// ADR 0055 plan slice S26: soft ceiling on live-push bytes
+/// ([`WriterQueue::enqueue_live`]) buffered for [`spawn_frame_writer`]'s
+/// task at once -- see the module doc's "Writer task" for the policy this
+/// enforces. Sized to one [`ROOM_SCOPED_SESSION_OPS_PUSH_BYTES`] (the
+/// dominant frame kind's own worst-case ceiling, comfortably larger than
+/// any live push this slice's own scenarios produce): once this much is
+/// already queued, the peer is behind enough that one more live push
+/// buys nothing an immediate heads round would not already recover in one
+/// pass, so live push simply steps aside rather than queuing further.
+const SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES;
+/// ADR 0055 plan slice S26: hard ceiling on *every* byte
+/// [`spawn_frame_writer`]'s task has been handed but not yet written,
+/// live push and must-deliver traffic combined
+/// ([`WriterQueue::enqueue_required`]) -- see the module doc's "Writer
+/// task". Nothing here is ever silently dropped the way a live push is:
+/// exceeding this ends the session with
+/// [`ScopedSyncError::QueueLimitExceeded`] instead. Four times
+/// [`SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES`] -- generous enough that
+/// ordinary must-deliver traffic (a handful of `Heads`/`WantOps` rounds)
+/// never approaches it even while a live-push backlog already sits at
+/// that soft budget, while still bounded: a peer that keeps driving this
+/// session's own must-deliver traffic past it is asking this session to
+/// buffer more than four maximal pushes' worth of bytes it cannot get rid
+/// of, which is this session's problem to refuse, not to keep absorbing.
+const SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES: usize = SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES * 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedSyncError {
@@ -296,6 +410,14 @@ pub enum ScopedSyncError {
     /// The unknown-reference chase bound was exceeded; see the module doc.
     #[error("scoped sync session exceeded its bound on unknown-reference chase rounds")]
     UnknownReferenceRoundsExceeded,
+    /// ADR 0055 plan slice S26: [`WriterQueue::enqueue_required`] refused a
+    /// must-deliver frame because
+    /// [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`] was already reached -- see
+    /// the module doc's "Writer task". Closed `LIMIT`.
+    #[error(
+        "scoped sync session's writer queue exceeded its hard byte ceiling on must-deliver traffic"
+    )]
+    QueueLimitExceeded,
     /// The underlying [`hub_net::ScopedLink`] itself reported closed (a real
     /// transport drop, or -- in `MemoryNetwork` tests --
     /// [`hub_net::MemoryNetwork::partition`]). Watched independently of any
@@ -448,36 +570,25 @@ pub(super) fn spawn_from_established_stream(
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
-/// stream and writes a best-effort close frame for any error the loop
-/// itself does not already report as a clean `DONE`. Holds `_permit` alive
-/// for exactly this call's duration, releasing it (if any) on return --
-/// matching the lifetime the inbound budget permit was held for before this
-/// helper existed (the whole session, established stream through loop
-/// exit).
+/// stream ([`run_scoped_sync_loop`], which owns the whole writer-task
+/// lifecycle -- spawn through a best-effort close frame for any error the
+/// loop itself does not already report as a clean `DONE`, through the
+/// writer's own final drain -- see that function's own doc). Holds
+/// `_permit` alive for exactly this call's duration, releasing it (if any)
+/// on return -- matching the lifetime the inbound budget permit was held
+/// for before this helper existed (the whole session, established stream
+/// through loop exit).
 async fn drive_established_stream(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    mut send: ScopedSendStream,
+    send: ScopedSendStream,
     recv: ScopedRecvStream,
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
     _permit: Option<crate::sync::RoomRecoveryPermit>,
 ) -> Result<(), ScopedSyncError> {
-    let result =
-        run_scoped_sync_loop(app, room_id, peer_account_id, &mut send, recv, link, cancel).await;
-    if let Err(ref error) = result {
-        if let Some((code, retry_after_ms)) = close_code_for(error) {
-            let _ = write_close(
-                &mut send,
-                code,
-                retry_after_ms,
-                SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
-            )
-            .await;
-        }
-    }
-    result
+    run_scoped_sync_loop(app, room_id, peer_account_id, send, recv, link, cancel).await
 }
 
 /// Accepts this module's own second bidirectional stream and clears this
@@ -565,10 +676,10 @@ impl Drop for AbortOnDrop {
 fn spawn_frame_reader(
     recv: ScopedRecvStream,
 ) -> (
-    tokio::sync::mpsc::Receiver<Result<RoomScopedFrame, ScopedSyncError>>,
+    mpsc::Receiver<Result<RoomScopedFrame, ScopedSyncError>>,
     AbortOnDrop,
 ) {
-    let (frame_tx, frame_rx) = tokio::sync::mpsc::channel(1);
+    let (frame_tx, frame_rx) = mpsc::channel(1);
     let task = tokio::spawn(async move {
         let mut recv = recv;
         loop {
@@ -582,26 +693,230 @@ fn spawn_frame_reader(
     (frame_rx, AbortOnDrop(task))
 }
 
-/// One `run_scoped_sync_loop` iteration's outcome, produced *inside* the
-/// [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`]-bounded `select!` and matched on
+/// One frame queued for [`spawn_frame_writer`]'s dedicated task, paired
+/// with the exact encoded length [`WriterQueue`]'s enqueue methods already
+/// charged against its shared `outstanding_bytes` counter -- charged back
+/// off by that same exact number once the writer task has written it (or
+/// given up trying), so the counter never drifts. A close frame's own
+/// `encoded_len` is always `0`: [`WriterQueue::enqueue_close`] bypasses
+/// both budgets outright, so it never charges anything in the first place.
+struct QueuedFrame {
+    frame: RoomScopedFrame,
+    encoded_len: usize,
+}
+
+/// Feeds [`spawn_frame_writer`]'s dedicated task and tracks exactly how
+/// many bytes are enqueued but not yet written (ADR 0055 plan slice S26) --
+/// see the module doc's "Writer task: the loop never stops reading while it
+/// writes" for why this exists and how its two enqueue methods differ.
+/// [`run_scoped_sync_loop`] owns the one instance for a session's whole
+/// lifetime, lending it out by reference to
+/// [`run_scoped_sync_loop_body`] and everything that call tree enqueues
+/// through, so its own post-loop close-frame step can still reach it
+/// after that call returns.
+struct WriterQueue {
+    frames: mpsc::UnboundedSender<QueuedFrame>,
+    outstanding_bytes: Arc<AtomicUsize>,
+}
+
+impl WriterQueue {
+    fn encode(frame: RoomScopedFrame) -> Result<QueuedFrame, ScopedSyncError> {
+        let encoded_len = encode_canonical_body(&frame)?.len();
+        Ok(QueuedFrame { frame, encoded_len })
+    }
+
+    /// Reserves `len` more outstanding bytes against `budget`, atomically
+    /// -- a compare-and-swap loop over the shared counter, not merely a
+    /// load-then-add: [`spawn_frame_writer`]'s own concurrent `fetch_sub`
+    /// as it drains the queue must never race this into an incorrect
+    /// admission. `true` and the reservation is made; `false` and nothing
+    /// changed. `.then(...)`, not `.then_some(...)`: the latter evaluates
+    /// its argument unconditionally, and `current + len` (unlike the
+    /// `saturating_add` used for the comparison itself) must never run when
+    /// the budget check already failed.
+    fn reserve(&self, len: usize, budget: usize) -> bool {
+        self.outstanding_bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current.saturating_add(len) <= budget).then(|| current + len)
+            })
+            .is_ok()
+    }
+
+    /// Enqueues a droppable live push (module doc "Writer task"): silently
+    /// dropped, never blocking and never growing past
+    /// [`SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES`], if the peer is already
+    /// behind enough that adding it would cross that budget. Returns
+    /// whether it was actually enqueued, so [`send_live_admission`] knows
+    /// to fall back to an immediate heads round for whatever a drop leaves
+    /// the peer missing.
+    fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+        let queued = Self::encode(frame)?;
+        if !self.reserve(queued.encoded_len, SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES) {
+            return Ok(false);
+        }
+        // The writer task is the only other holder of this channel's
+        // receiver; a `send` failure here means it has already ended (its
+        // own failure, if any, already on its way to `run_scoped_sync_loop`
+        // over `failure_tx`), so there is nothing new for this call to
+        // report -- the loop's own `select!` finds out independently.
+        let _ = self.frames.send(queued);
+        Ok(true)
+    }
+
+    /// Enqueues must-deliver traffic (module doc "Writer task"): a `Heads`
+    /// round, a `WantOps` request this side is issuing, or -- most
+    /// importantly -- a `WantOps` *response*, never simply dropped the way
+    /// [`Self::enqueue_live`] drops a live push (the peer's own
+    /// `ChaseBudget` would count a dropped response as a no-progress
+    /// round). Bounded instead by [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`]:
+    /// [`ScopedSyncError::QueueLimitExceeded`] past it, never unbounded
+    /// growth and never a block.
+    fn enqueue_required(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
+        let queued = Self::encode(frame)?;
+        if !self.reserve(queued.encoded_len, SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES) {
+            return Err(ScopedSyncError::QueueLimitExceeded);
+        }
+        let _ = self.frames.send(queued);
+        Ok(())
+    }
+
+    /// Enqueues a close frame, this session's own last, bypassing every
+    /// budget above (module doc "Writer task"): fixed, small, and every
+    /// shutdown path needs it to actually reach the writer task regardless
+    /// of how full the queue already is. Best-effort, like every close
+    /// write this module has ever made: a failure here only means the
+    /// writer task has already ended on its own, nothing new to report.
+    fn enqueue_close(&self, code: RoomScopedCloseCode, retry_after_ms: Option<u32>) {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms,
+            },
+        };
+        let _ = self.frames.send(QueuedFrame {
+            frame,
+            encoded_len: 0,
+        });
+    }
+}
+
+/// Spawns the dedicated task that owns `send` for the rest of this session
+/// (ADR 0055 plan slice S26) -- see the module doc's "Writer task: the loop
+/// never stops reading while it writes". Every frame [`run_scoped_sync_loop_body`]
+/// wants to send goes through a [`WriterQueue`] instead of a direct
+/// `write_frame` call: enqueueing never awaits the network, so the loop's
+/// own `select!` always gets straight back to `frame_rx.recv()`, whatever
+/// this task is doing. This task itself writes each queued frame in order,
+/// still bounded by [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`] per write -- a write
+/// that cannot make progress at all for that long is still a dead peer and
+/// still ends the session; the fix is that a *slow* write no longer blocks
+/// the reader, never that a write may now hang forever. On its own first
+/// write failure, this task reports it on `failure_tx` (read back by
+/// [`run_scoped_sync_loop_body`]'s own `select!`, which races it exactly
+/// like [`hub_net::ScopedLink::closed`]) and stops; on a clean shutdown --
+/// the session's one [`WriterQueue`] dropped and the channel drained -- it
+/// simply returns, reporting nothing, since that only ever happens *after*
+/// [`run_scoped_sync_loop`] has already decided to stop on its own.
+fn spawn_frame_writer(
+    mut send: ScopedSendStream,
+    mut queue_rx: mpsc::UnboundedReceiver<QueuedFrame>,
+    outstanding_bytes: Arc<AtomicUsize>,
+    failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(queued) = queue_rx.recv().await {
+            let result =
+                write_frame(&mut send, &queued.frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await;
+            outstanding_bytes.fetch_sub(queued.encoded_len, Ordering::AcqRel);
+            if let Err(error) = result {
+                let _ = failure_tx.send(error);
+                return;
+            }
+        }
+    })
+}
+
+/// One `run_scoped_sync_loop_body` iteration's outcome, produced *inside*
+/// the [`SCOPED_SYNC_LOOP_STEP_TIMEOUT`]-bounded `select!` and matched on
 /// *outside* it, so every `return`/error path below runs unconditionally
 /// rather than racing the timeout a second time.
 enum LoopStep {
     Cancelled,
     LinkClosed(ScopedLinkClosed),
+    WriterFailed(ScopedSyncError),
     Tick,
     Live(Result<registry::ScopedLiveAdmission, broadcast::error::RecvError>),
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
 }
 
+/// Runs the ordinary sync loop to completion over an already-established
+/// stream (ADR 0055 plan slice S26): spawns the dedicated writer task
+/// ([`spawn_frame_writer`]), which owns `send` for the rest of this call,
+/// drives [`run_scoped_sync_loop_body`] over a [`WriterQueue`] instead of
+/// `send` directly, then -- whatever that returns -- enqueues a
+/// best-effort close frame for any error it does not already report as a
+/// clean `DONE` (`close_code_for`), drops that [`WriterQueue`] so the
+/// writer task notices there is no more work coming, and waits
+/// (bounded by [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]) for it to actually
+/// drain and finish before returning -- so by the time this call returns,
+/// any close frame it enqueued has already had its chance to reach the
+/// peer.
 async fn run_scoped_sync_loop(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    send: &mut ScopedSendStream,
+    send: ScopedSendStream,
     recv: ScopedRecvStream,
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
+) -> Result<(), ScopedSyncError> {
+    let (frame_tx, frame_rx) = mpsc::unbounded_channel();
+    let (failure_tx, failure_rx) = mpsc::unbounded_channel();
+    let outstanding_bytes = Arc::new(AtomicUsize::new(0));
+    let writer_task =
+        spawn_frame_writer(send, frame_rx, Arc::clone(&outstanding_bytes), failure_tx);
+    let queue = WriterQueue {
+        frames: frame_tx,
+        outstanding_bytes,
+    };
+
+    let result = run_scoped_sync_loop_body(
+        app,
+        room_id,
+        peer_account_id,
+        &queue,
+        recv,
+        link,
+        cancel,
+        failure_rx,
+    )
+    .await;
+
+    if let Err(ref error) = result {
+        if let Some((code, retry_after_ms)) = close_code_for(error) {
+            queue.enqueue_close(code, retry_after_ms);
+        }
+    }
+    // `run_scoped_sync_loop_body` and everything it called only ever
+    // borrowed `queue`, never cloned it (there is nothing to clone: this
+    // is its one and only owner), so dropping it here is what lets
+    // `spawn_frame_writer`'s own `queue_rx.recv()` finally return `None`
+    // once it has drained the close frame just enqueued, if any.
+    drop(queue);
+    let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, writer_task).await;
+    result
+}
+
+async fn run_scoped_sync_loop_body(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    recv: ScopedRecvStream,
+    link: &Arc<dyn ScopedLink>,
+    cancel: &CancellationToken,
+    mut failure_rx: mpsc::UnboundedReceiver<ScopedSyncError>,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S16: this session's own most-recently-revealed
     // scope set, advanced every time `send_all_heads` runs (including the
@@ -630,7 +945,7 @@ async fn run_scoped_sync_loop(
         app,
         room_id,
         peer_account_id,
-        send,
+        queue,
         &mut known_visible_scopes,
     )
     .await?;
@@ -661,6 +976,18 @@ async fn run_scoped_sync_loop(
                 biased;
                 _ = cancel.cancelled() => LoopStep::Cancelled,
                 closed = link.closed() => LoopStep::LinkClosed(closed),
+                // ADR 0055 plan slice S26: a truly dead peer (one this
+                // session's own writer task cannot make progress writing to
+                // at all, for `SCOPED_SYNC_FRAME_WRITE_TIMEOUT`) must still
+                // end this session -- see the module doc's "Writer task".
+                // `recv()` on an already-closed channel (the writer ended
+                // cleanly, which only happens after this loop has already
+                // returned) never actually races this arm in practice; the
+                // fallback error only guards a writer task that panicked
+                // instead of reporting through `failure_tx`.
+                failure = failure_rx.recv() => LoopStep::WriterFailed(failure.unwrap_or(
+                    ScopedSyncError::Protocol("writer task ended without reporting an error"),
+                )),
                 _ = interval.tick() => LoopStep::Tick,
                 live = live_rx.recv() => LoopStep::Live(live),
                 next = frame_rx.recv() => LoopStep::Frame(next),
@@ -671,22 +998,17 @@ async fn run_scoped_sync_loop(
 
         match step {
             LoopStep::Cancelled => {
-                let _ = write_close(
-                    send,
-                    RoomScopedCloseCode::DONE,
-                    None,
-                    SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
-                )
-                .await;
+                queue.enqueue_close(RoomScopedCloseCode::DONE, None);
                 return Ok(());
             }
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
+            LoopStep::WriterFailed(error) => return Err(error),
             LoopStep::Tick => {
                 send_all_heads(
                     app,
                     room_id,
                     peer_account_id,
-                    send,
+                    queue,
                     &mut known_visible_scopes,
                 )
                 .await?;
@@ -697,7 +1019,7 @@ async fn run_scoped_sync_loop(
                         app,
                         room_id,
                         peer_account_id,
-                        send,
+                        queue,
                         admission,
                         &mut known_visible_scopes,
                         &mut interval,
@@ -709,7 +1031,7 @@ async fn run_scoped_sync_loop(
                         app,
                         room_id,
                         peer_account_id,
-                        send,
+                        queue,
                         &mut known_visible_scopes,
                     )
                     .await?;
@@ -724,7 +1046,7 @@ async fn run_scoped_sync_loop(
                     app,
                     room_id,
                     peer_account_id,
-                    send,
+                    queue,
                     frame,
                     &mut chase_budget,
                 )
@@ -742,13 +1064,13 @@ async fn handle_inbound_frame(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     frame: RoomScopedFrame,
     chase_budget: &mut ChaseBudget,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
-            handle_heads(app.store(), send, scope, heads.as_slice()).await?;
+            handle_heads(app.store(), queue, scope, heads.as_slice()).await?;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::WantOps { operation_ids } => {
@@ -756,7 +1078,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
-                send,
+                queue,
                 operation_ids.as_slice(),
             )
             .await?;
@@ -770,7 +1092,8 @@ async fn handle_inbound_frame(
             handle_ops_push(
                 app,
                 room_id,
-                send,
+                peer_account_id,
+                queue,
                 ops.into_inner(),
                 objects.into_inner(),
                 epoch_key_grants.into_inner(),
@@ -913,13 +1236,13 @@ async fn send_all_heads(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     known_visible_scopes: &mut BTreeSet<RoomScopeId>,
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
     let scopes = visible_scopes_for_peer(store, room_id, peer_account_id)?;
     *known_visible_scopes = scope_id_set(&scopes)?;
-    send_heads_for_scopes(store, &scopes, send).await
+    send_heads_for_scopes(store, &scopes, queue).await
 }
 
 /// Sends one [`RoomScopedFrameKind::Heads`] round for exactly `scopes`,
@@ -931,10 +1254,10 @@ async fn send_all_heads(
 async fn send_heads_for_scopes(
     store: &Store,
     scopes: &[RoomScopeIdBody],
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
 ) -> Result<(), ScopedSyncError> {
     for scope in scopes {
-        send_heads_for_scope(store, *scope, send).await?;
+        send_heads_for_scope(store, *scope, queue).await?;
     }
     Ok(())
 }
@@ -989,7 +1312,7 @@ pub(super) fn note_visible_scopes_grew(
 async fn send_heads_for_scope(
     store: &Store,
     scope: RoomScopeIdBody,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
 ) -> Result<(), ScopedSyncError> {
     let scope_id = derive_room_scope_id(&scope)?;
     let generation = authoring::genesis_scope_proof(scope)?.generation;
@@ -1008,7 +1331,7 @@ async fn send_heads_for_scope(
                 page: 0,
             },
         };
-        return write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await;
+        return queue.enqueue_required(frame);
     }
 
     for (index, chunk) in heads.chunks(ROOM_SCOPED_SESSION_HEADS_PER_PAGE).enumerate() {
@@ -1023,14 +1346,14 @@ async fn send_heads_for_scope(
                 page,
             },
         };
-        write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await?;
+        queue.enqueue_required(frame)?;
     }
     Ok(())
 }
 
 async fn handle_heads(
     store: &Store,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     scope: RoomScopeIdBody,
     heads: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
@@ -1054,13 +1377,13 @@ async fn handle_heads(
     unknown.sort_unstable();
     unknown.dedup();
     for chunk in unknown.chunks(ROOM_SCOPED_SESSION_WANT_OPERATIONS) {
-        send_want_ops(send, chunk).await?;
+        send_want_ops(queue, chunk).await?;
     }
     Ok(())
 }
 
 async fn send_want_ops(
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
     let frame = RoomScopedFrame {
@@ -1069,7 +1392,10 @@ async fn send_want_ops(
             operation_ids: RoomScopedWantOpsList::new(ids.to_vec())?,
         },
     };
-    write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await
+    // ADR 0055 plan slice S26: a `WantOps` request this side is issuing is
+    // must-deliver, not droppable -- see `WriterQueue::enqueue_required`'s
+    // own doc.
+    queue.enqueue_required(frame)
 }
 
 /// Resolves every requested id, then (unlike a plain exact-id lookup)
@@ -1091,7 +1417,7 @@ async fn serve_want_ops(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
@@ -1150,22 +1476,38 @@ async fn serve_want_ops(
     }
     let ops: Vec<SignedRoomScopedOperation> = resolved.into_iter().map(|(_, op)| op).collect();
     let epoch_key_grants = epoch_key_grants_for_peer(app, room_id, peer_account_id, &visible)?;
-    send_ops_push_batches(store, send, ops, epoch_key_grants).await
+    // ADR 0055 plan slice S26: a `WantOps` *response* is must-deliver, not
+    // droppable -- see `WriterQueue::enqueue_required`'s own doc and the
+    // module doc's "Writer task". The returned "was everything enqueued"
+    // bool is meaningless for `PushKind::Required` (always `true` when
+    // `Ok`), so it is discarded here same as `send_all_heads`/`handle_heads`
+    // already discard `enqueue_required`'s own `Ok(())`.
+    send_ops_push_batches(store, queue, PushKind::Required, ops, epoch_key_grants)
+        .await
+        .map(|_everything_sent| ())
 }
 
 async fn handle_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
-    send: &mut ScopedSendStream,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     chase_budget: &mut ChaseBudget,
 ) -> Result<(), ScopedSyncError> {
-    let missing =
-        process_inbound_ops_push(app, room_id, ops, objects, epoch_key_grants, chase_budget)?;
+    let missing = process_inbound_ops_push(
+        app,
+        room_id,
+        peer_account_id,
+        ops,
+        objects,
+        epoch_key_grants,
+        chase_budget,
+    )?;
     if !missing.is_empty() {
-        send_want_ops(send, &missing).await?;
+        send_want_ops(queue, &missing).await?;
     }
     Ok(())
 }
@@ -1228,6 +1570,7 @@ impl ChaseBudget {
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
+    peer_account_id: AccountId,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
@@ -1242,12 +1585,24 @@ pub(super) fn process_inbound_ops_push(
         .collect();
 
     // ADR 0055 owner decision 20: the frame's own `epoch_key_grants` go
-    // straight to `admit_batch`, exactly as one supplied directly through
-    // `import_operations` would -- see the module doc's "Channel epoch key
-    // grants".
+    // straight to `admit_batch_from_peer`, exactly as one supplied directly
+    // through `import_operations` would -- see the module doc's "Channel
+    // epoch key grants". ADR 0055 plan slice S26: this batch's own origin
+    // is exactly `peer_account_id` -- this session's own authenticated
+    // peer is who pushed it -- so it goes through the peer-attributed
+    // entry point, never the plain `admit_batch` every other caller here
+    // uses. See `registry::ScopedLiveAdmission::origin`'s own doc for why
+    // that distinction is what stops `send_live_admission` from echoing it
+    // straight back to this same peer.
     let use_cases = app.scoped_rooms();
     let report = use_cases
-        .admit_batch(room_id, ops, store_objects, epoch_key_grants)
+        .admit_batch_from_peer(
+            room_id,
+            ops,
+            store_objects,
+            epoch_key_grants,
+            peer_account_id,
+        )
         .map_err(ScopedSyncError::App)?;
 
     let mut missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
@@ -1314,17 +1669,31 @@ async fn send_live_admission(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
     admission: registry::ScopedLiveAdmission,
     known_visible_scopes: &mut BTreeSet<RoomScopeId>,
     anti_entropy: &mut tokio::time::Interval,
 ) -> Result<(), ScopedSyncError> {
+    // ADR 0055 plan slice S26 (no echo): this batch's own origin, if any,
+    // is the peer whose session it arrived on. When that is exactly this
+    // session's own peer, it is that peer's data coming straight back to
+    // it -- already has it, gains nothing from seeing it again -- so this
+    // whole round is skipped outright, before any of the work below.
+    // Every *other* session for this room still reaches this same
+    // function unaffected: relaying a peer's operations on to third peers
+    // is the point of live push, only echoing them back to their own
+    // source is waste. See `registry::ScopedLiveAdmission::origin`'s own
+    // doc and the module doc's step 6.
+    if admission.origin == Some(peer_account_id) {
+        return Ok(());
+    }
+
     let store = app.store();
     let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
     let visible_ids = scope_id_set(&visible)?;
 
     if note_visible_scopes_grew(known_visible_scopes, &visible_ids) {
-        send_heads_for_scopes(store, &visible, send).await?;
+        send_heads_for_scopes(store, &visible, queue).await?;
         anti_entropy.reset();
     }
 
@@ -1339,7 +1708,20 @@ async fn send_live_admission(
         return Ok(());
     }
     let epoch_key_grants = epoch_key_grants_for_peer(app, room_id, peer_account_id, &visible)?;
-    send_ops_push_batches(store, send, visible_ops, epoch_key_grants).await
+    // ADR 0055 plan slice S26: a live push is an optimisation, not the
+    // correctness path -- heads plus `WantOps` already is (see the module
+    // doc's "Writer task"). If the writer queue is already too full to
+    // take all of it, `send_ops_push_batches` drops what does not fit
+    // rather than blocking, and an immediate heads round substitutes for
+    // exactly what got dropped -- the same round `note_visible_scopes_grew`
+    // above already triggers for a visibility change -- so the peer's own
+    // `handle_heads` chases whatever it finds missing from there.
+    let everything_sent =
+        send_ops_push_batches(store, queue, PushKind::Live, visible_ops, epoch_key_grants).await?;
+    if !everything_sent {
+        send_heads_for_scopes(store, &visible, queue).await?;
+    }
+    Ok(())
 }
 
 /// One operation's companion channel object, if it is a `MESSAGE` whose
@@ -1370,6 +1752,19 @@ fn resolve_object_for_operation(
         .transpose()
 }
 
+/// Which [`WriterQueue`] policy applies to [`send_ops_push_batches`]'s own
+/// resulting `OpsPush` frame(s) (ADR 0055 plan slice S26) -- see the module
+/// doc's "Writer task" for what the distinction is for.
+#[derive(Clone, Copy)]
+enum PushKind {
+    /// A live push ([`send_live_admission`]): droppable
+    /// ([`WriterQueue::enqueue_live`]).
+    Live,
+    /// A `WantOps` response ([`serve_want_ops`]): must-deliver
+    /// ([`WriterQueue::enqueue_required`]).
+    Required,
+}
+
 /// Packs `ops` into as few [`RoomScopedFrameKind::OpsPush`] frames as
 /// possible while respecting every per-kind bound
 /// (`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`,
@@ -1380,15 +1775,25 @@ fn resolve_object_for_operation(
 /// [`epoch_key_grants_for_peer`]) already resolved the complete set the
 /// peer needs for this round, so repeating it on every frame of the same
 /// round would only spend bytes, never add information.
+///
+/// Returns whether every resulting frame was actually enqueued (ADR 0055
+/// plan slice S26): always `true` when `kind` is [`PushKind::Required`]
+/// (a drop there is `Err(ScopedSyncError::QueueLimitExceeded)` instead, per
+/// [`WriterQueue::enqueue_required`]'s own doc), and possibly `false` for
+/// [`PushKind::Live`], whose own [`WriterQueue::enqueue_live`] can drop a
+/// frame outright -- see that method's own doc and
+/// [`send_live_admission`]'s own use of this return value.
 async fn send_ops_push_batches(
     store: &Store,
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
+    kind: PushKind,
     ops: Vec<SignedRoomScopedOperation>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
-) -> Result<(), ScopedSyncError> {
+) -> Result<bool, ScopedSyncError> {
     let mut current_ops: Vec<SignedRoomScopedOperation> = Vec::new();
     let mut current_objects: Vec<RoomScopedObjectPush> = Vec::new();
     let mut pending_epoch_key_grants = Some(epoch_key_grants);
+    let mut everything_sent = true;
 
     for operation in ops {
         let object = resolve_object_for_operation(store, &operation)?;
@@ -1398,7 +1803,8 @@ async fn send_ops_push_batches(
                 || current_objects.len() + added_objects > ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH)
         {
             let grants = pending_epoch_key_grants.take().unwrap_or_default();
-            flush_ops_push(send, &mut current_ops, &mut current_objects, grants).await?;
+            everything_sent &=
+                flush_ops_push(queue, kind, &mut current_ops, &mut current_objects, grants).await?;
         }
         current_ops.push(operation);
         if let Some(object) = object {
@@ -1407,17 +1813,19 @@ async fn send_ops_push_batches(
     }
     if !current_ops.is_empty() {
         let grants = pending_epoch_key_grants.take().unwrap_or_default();
-        flush_ops_push(send, &mut current_ops, &mut current_objects, grants).await?;
+        everything_sent &=
+            flush_ops_push(queue, kind, &mut current_ops, &mut current_objects, grants).await?;
     }
-    Ok(())
+    Ok(everything_sent)
 }
 
 async fn flush_ops_push(
-    send: &mut ScopedSendStream,
+    queue: &WriterQueue,
+    kind: PushKind,
     ops: &mut Vec<SignedRoomScopedOperation>,
     objects: &mut Vec<RoomScopedObjectPush>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
-) -> Result<(), ScopedSyncError> {
+) -> Result<bool, ScopedSyncError> {
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::OpsPush {
@@ -1426,7 +1834,13 @@ async fn flush_ops_push(
             epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(epoch_key_grants)?,
         },
     };
-    write_frame(send, &frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await
+    match kind {
+        PushKind::Live => queue.enqueue_live(frame),
+        PushKind::Required => {
+            queue.enqueue_required(frame)?;
+            Ok(true)
+        }
+    }
 }
 
 async fn read_next_frame(
@@ -1472,6 +1886,10 @@ fn close_code_for(error: &ScopedSyncError) -> Option<(RoomScopedCloseCode, Optio
             Some((RoomScopedCloseCode::PROTOCOL, None))
         }
         ScopedSyncError::Canonical(_) => Some((RoomScopedCloseCode::PROTOCOL, None)),
+        // ADR 0055 plan slice S26: a misbehaving peer's own problem (see
+        // `WriterQueue::enqueue_required`'s own doc), not a transient one
+        // -- `LIMIT`, never `BUSY`, and so never a `retry_after_ms`.
+        ScopedSyncError::QueueLimitExceeded => Some((RoomScopedCloseCode::LIMIT, None)),
         ScopedSyncError::App(_)
         | ScopedSyncError::Link(_)
         | ScopedSyncError::Frame(_)

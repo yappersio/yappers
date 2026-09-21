@@ -2650,6 +2650,10 @@ impl ScopedRoomUseCases {
             room_id,
             registry::ScopedLiveAdmission {
                 operations: batch.operations.as_slice().to_vec(),
+                // ADR 0055 plan slice S26: this is always this device's own
+                // local authoring, never a peer's session -- see
+                // `registry::ScopedLiveAdmission::origin`'s own doc.
+                origin: None,
             },
         );
         // ADR 0055 plan slice S18: wake this device's own query layer, the

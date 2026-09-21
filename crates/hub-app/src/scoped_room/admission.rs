@@ -245,16 +245,54 @@ fn known_channel_epoch_ids(
 }
 
 impl ScopedRoomUseCases {
-    /// The full S10 inbound admission pipeline: see the module documentation
-    /// for the exact per-operation order and the one atomic commit this
-    /// performs. [`Self::import_operations`] is the public, source-stable
-    /// entry point that delegates here.
+    /// The full S10 inbound admission pipeline, with no known origin
+    /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
+    /// matters): every operation this call admits is published as locally
+    /// originated (ADR 0055 plan slice S26), so `send_live_admission` never
+    /// withholds it from any connected session. [`Self::import_operations`],
+    /// the public, source-stable entry point every existing test already
+    /// uses, delegates here -- none of those callers has a real peer
+    /// session to attribute a batch to in the first place.
     pub(super) fn admit_batch(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         epoch_key_grants: Vec<ChannelEpochKeyGrant>,
+    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        self.admit_batch_with_origin(room_id, operations, objects, epoch_key_grants, None)
+    }
+
+    /// [`Self::admit_batch`], attributed to the peer account whose session
+    /// this batch arrived on (ADR 0055 plan slice S26): `super::sync`'s own
+    /// inbound `OpsPush` handling and `super::join`'s issuer-side
+    /// acceptance admission are the two production callers that know this,
+    /// and both call here instead of the plain, origin-less
+    /// [`Self::admit_batch`] for exactly that reason -- see
+    /// `registry::ScopedLiveAdmission::origin`'s own doc for what the
+    /// distinction is for.
+    pub(super) fn admit_batch_from_peer(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
+        origin: AccountId,
+    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        self.admit_batch_with_origin(room_id, operations, objects, epoch_key_grants, Some(origin))
+    }
+
+    /// The full S10 inbound admission pipeline: see the module documentation
+    /// for the exact per-operation order and the one atomic commit this
+    /// performs. Shared body behind [`Self::admit_batch`] and
+    /// [`Self::admit_batch_from_peer`], which differ only in `origin`.
+    fn admit_batch_with_origin(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
+        origin: Option<AccountId>,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -590,6 +628,7 @@ impl ScopedRoomUseCases {
                 room_id,
                 registry::ScopedLiveAdmission {
                     operations: batch.operations.as_slice().to_vec(),
+                    origin,
                 },
             );
             // ADR 0055 plan slice S18: this is the *only* path that can

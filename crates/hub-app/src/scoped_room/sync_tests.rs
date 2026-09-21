@@ -26,6 +26,7 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    limits::{ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH},
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::RoomScopeKind,
@@ -43,8 +44,8 @@ use tokio::io::AsyncWriteExt;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, authoring, scoped_session_accept,
-    scoped_session_initiate, sync,
+    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedMessageContent, ScopedMessagePageRequest, authoring,
+    scoped_session_accept, scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -734,9 +735,14 @@ fn unknown_reference_rounds_are_bounded() {
     // with `total_rounds` and the no-progress bound (the smaller of the
     // two) is what actually ends the session.
     let mut chase_budget = sync::ChaseBudget::default();
+    // ADR 0055 plan slice S26: `process_inbound_ops_push` now needs the
+    // peer this batch is attributed to arriving from -- `owner_account` is
+    // exactly right, since this whole test simulates operations importer
+    // receives from owner's own session.
     let missing = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
+        owner_account,
         vec![second_op],
         Vec::new(),
         Vec::new(),
@@ -754,6 +760,7 @@ fn unknown_reference_rounds_are_bounded() {
         let missing = sync::process_inbound_ops_push(
             &importer.app,
             room_id,
+            owner_account,
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -770,6 +777,7 @@ fn unknown_reference_rounds_are_bounded() {
     let result = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
+        owner_account,
         Vec::new(),
         Vec::new(),
         Vec::new(),
@@ -851,9 +859,12 @@ fn duplicate_push_is_idempotent() {
         .expect("owner sealed member's epoch grant");
 
     let mut chase_rounds = sync::ChaseBudget::default();
+    // ADR 0055 plan slice S26: `owner_account` is this batch's own real
+    // origin -- member is importing exactly what owner authored.
     let first = sync::process_inbound_ops_push(
         &member.app,
         room_id,
+        owner_account,
         ops.clone(),
         objects.clone(),
         vec![epoch_grant.clone()],
@@ -864,6 +875,7 @@ fn duplicate_push_is_idempotent() {
     let second = sync::process_inbound_ops_push(
         &member.app,
         room_id,
+        owner_account,
         ops,
         objects,
         vec![epoch_grant],
@@ -1104,4 +1116,501 @@ async fn maximum_plaintext_message_reaches_connected_peer() {
 
     let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;
+}
+
+// ---------------------------------------------------------------------
+// ADR 0055 plan slice S26: bidirectional flow-control deadlock
+// reproduction. See that plan slice's own paragraph in
+// `docs/mvp-implementation-plans/10-scoped-vertical-slice.md` for the full
+// three-ingredient account of the bug these two tests reproduce; each
+// test's own doc names exactly which ingredients it exercises. Neither
+// test changes `sync.rs`/`registry.rs`/`admission.rs` behaviour -- both are
+// expected to fail on today's code, deterministically, by hitting
+// `SCOPED_SYNC_FRAME_WRITE_TIMEOUT` rather than by hanging.
+// ---------------------------------------------------------------------
+
+/// The reproduction's own bounded window (ADR 0055 plan slice S26), small
+/// enough that not even one burst message's `OpsPush` frame can cross the
+/// wire in a single write, let alone the whole burst below -- so blocking
+/// begins on the very first byte-bounded write rather than depending on
+/// exactly how much of one message happens to fit first. A quarter of
+/// [`ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`], the largest one
+/// message's encrypted channel object can ever be on the wire -- the same
+/// per-object ceiling `real_iroh_tests.rs`'s own `LARGE_MESSAGE_TEXT_BYTES`
+/// is sized against. Real QUIC's own default per-stream receive window is
+/// far larger (`noq::TransportConfig::default`, about 1.19 MiB -- see that
+/// file's `FLOW_CONTROL_MESSAGE_COUNT` for the derivation), which is why
+/// S14 needed a real multi-megabyte burst to exhaust it even once;
+/// `MemoryNetwork::with_stream_window` (ADR 0055 plan slice S26) lets this
+/// file pick a window instead of needing one.
+const S26_STREAM_WINDOW_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES / 4;
+
+/// One full legitimate `OpsPush` batch's worth of burst messages (ADR 0055
+/// plan slice S26): sized from [`ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`] so
+/// the reproduction's own burst is, by construction, never something the
+/// protocol itself would refuse to send in one go -- it is only
+/// [`S26_STREAM_WINDOW_BYTES`] that makes it overwhelming.
+const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
+
+/// Builds the `index`th message of an ADR 0055 plan slice S26 burst: a
+/// short, unique, orderable marker padded with filler up to
+/// [`MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`], so every one of
+/// [`S26_BURST_MESSAGES`] produces a maximum-size channel object -- the
+/// worst case for [`S26_STREAM_WINDOW_BYTES`] to hold. Mirrors
+/// `real_iroh_tests.rs`'s own `flow_control_message_text`.
+fn s26_burst_message_text(prefix: &str, index: usize) -> String {
+    let mut text = format!("{prefix}{index:04}-");
+    let filler_len = MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES.saturating_sub(text.len());
+    text.extend(std::iter::repeat('x').take(filler_len));
+    text
+}
+
+/// Every message `account` currently sees in `channel_id`, oldest first --
+/// paginated via `next_cursor` since an ADR 0055 plan slice S26 burst can
+/// exceed one page. Mirrors `real_iroh_tests.rs`'s own
+/// `collect_all_message_texts`; panics on anything not yet a fully resolved
+/// `Text`, since every call site here only reads after already waiting for
+/// the specific message it cares about.
+fn collect_all_message_texts(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<String> {
+    let mut newest_first = Vec::new();
+    let mut before = None;
+    loop {
+        let page = account
+            .app
+            .scoped_rooms()
+            .messages(
+                account.device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest {
+                    before,
+                    limit: MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
+                },
+            )
+            .expect("read a page of messages");
+        for message in &page.messages {
+            let ScopedMessageContent::Text(text) = &message.content else {
+                panic!(
+                    "expected fully resolved text content, found {:?}",
+                    message.content
+                );
+            };
+            newest_first.push(text.clone());
+        }
+        match page.next_cursor {
+            Some(cursor) => before = Some(cursor),
+            None => break,
+        }
+    }
+    newest_first.reverse();
+    newest_first
+}
+
+/// Cadence [`race_convergence`] checks each handle's cheap, non-blocking
+/// `is_finished` at -- independent of, and far finer than, that function's
+/// own `condition_poll_interval` argument (which gates a caller's much
+/// more expensive `condition`; see that function's own doc). A session
+/// that has already ended is therefore always caught within this much
+/// smaller bound, never held up behind the next expensive-condition tick.
+const DEATH_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// [`race_convergence`]'s own `condition_poll_interval` for a
+/// `has_message_text` condition specifically: deliberately coarse, since
+/// every such check decrypts the whole channel (see that helper's own
+/// doc). Both ADR 0055 plan slice S26 reproductions below use this same
+/// cadence for their own convergence checks.
+const S26_MESSAGE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// What ended [`race_convergence`]'s wait first.
+enum ConvergenceRace {
+    /// `condition` became true.
+    Converged,
+    /// The owner's session finished (for any reason) before `condition`
+    /// ever did.
+    OwnerEnded,
+    /// The member's session finished (for any reason) before `condition`
+    /// ever did.
+    MemberEnded,
+}
+
+/// ADR 0055 plan slice S26: races `condition` against both sessions' own
+/// termination, instead of polling `condition` alone against an outer
+/// bound the way `wait_for` does. That distinction matters specifically
+/// for these two reproductions: on today's buggy code the deadlock ends
+/// both sessions deterministically, around ten virtual seconds in
+/// (`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`), after which `condition` -- here,
+/// always `has_message_text`, which decrypts the *whole* channel -- can
+/// never become true again, since nothing will ever deliver another frame.
+/// `wait_for` alone cannot tell that apart from "still genuinely
+/// converging": both look identical to a bare condition poll, so it just
+/// keeps polling every 10ms of virtual time until its own much larger
+/// outer bound elapses, paying `condition`'s real (non-virtual, debug-build)
+/// decryption cost on every one of the thousands of polls in between --
+/// minutes of real CPU for an outcome that was already decided. Racing the
+/// handles turns that into a bounded, fast failure that also names its own
+/// cause: `condition` is checked only every `condition_poll_interval`
+/// (coarser than `wait_for`'s fixed 10ms on purpose, since it alone is
+/// what makes each poll expensive here), while each handle's own cheap
+/// `is_finished` is checked every [`DEATH_POLL_INTERVAL`] -- much finer,
+/// since it costs nothing -- so a session that ends is caught within
+/// roughly that bound, not the next `condition_poll_interval` boundary.
+/// Callers still wrap this in their own outer `tokio::time::timeout` (this
+/// function has no bound of its own), the same backstop role `wait_for`'s
+/// own hard bound plays, for the case where neither outcome ever happens.
+async fn race_convergence(
+    mut condition: impl FnMut() -> bool,
+    condition_poll_interval: Duration,
+    owner_handle: &sync::ScopedSyncHandle,
+    member_handle: &sync::ScopedSyncHandle,
+) -> ConvergenceRace {
+    let mut next_condition_check = tokio::time::Instant::now();
+    loop {
+        if owner_handle.is_finished() {
+            return ConvergenceRace::OwnerEnded;
+        }
+        if member_handle.is_finished() {
+            return ConvergenceRace::MemberEnded;
+        }
+        if tokio::time::Instant::now() >= next_condition_check {
+            if condition() {
+                return ConvergenceRace::Converged;
+            }
+            next_condition_check = tokio::time::Instant::now() + condition_poll_interval;
+        }
+        tokio::time::sleep(DEATH_POLL_INTERVAL).await;
+    }
+}
+
+/// ADR 0055 plan slice S26: [`race_convergence`], wrapped in a reasonable
+/// outer bound and turned into either "converged" (`condition` held, both
+/// handles handed back so the caller can keep driving the session) or an
+/// immediate, descriptive panic naming whichever session ended first and
+/// its own error -- exactly the bug's own signature, and, per the
+/// coordinator's own diagnosis, the only way a red run on today's code
+/// (which always ends both sessions and never converges) stays fast
+/// instead of spinning `condition` until the outer bound elapses regardless.
+/// Takes the handles by value, not by reference, because reporting the
+/// dead session's own error needs [`sync::ScopedSyncHandle::stop`], which
+/// consumes it -- `race_convergence` itself only ever borrows them, so
+/// ownership stays here, one level up, where it can be handed back on the
+/// converged path and consumed on the dead-session path. `context` names
+/// what `condition` was waiting for, for the panic message alone.
+async fn expect_convergence_or_report_session_death(
+    condition: impl FnMut() -> bool,
+    context: &str,
+    owner_handle: sync::ScopedSyncHandle,
+    member_handle: sync::ScopedSyncHandle,
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let race = tokio::time::timeout(
+        Duration::from_secs(30),
+        race_convergence(
+            condition,
+            S26_MESSAGE_POLL_INTERVAL,
+            &owner_handle,
+            &member_handle,
+        ),
+    )
+    .await
+    .expect(
+        "convergence race must not hang past its own outer bound (today's code is expected to \
+         fail fast, above, once a session ends -- never by reaching this bound)",
+    );
+    match race {
+        ConvergenceRace::Converged => (owner_handle, member_handle),
+        ConvergenceRace::OwnerEnded => {
+            let result = owner_handle.stop().await;
+            panic!("owner session ended before convergence ({context}): {result:?}");
+        }
+        ConvergenceRace::MemberEnded => {
+            let result = member_handle.stop().await;
+            panic!("member session ended before convergence ({context}): {result:?}");
+        }
+    }
+}
+
+/// ADR 0055 plan slice S26, ingredients 1 (echo) and 2 (a reader that
+/// stops), under 3 (real flow control): the owner alone authors
+/// [`S26_BURST_MESSAGES`] messages back to back, with no `.await` anywhere
+/// in the loop -- exactly `real_iroh_tests.rs`'s own tight-loop authoring
+/// style -- so the whole burst is already queued on the owner's live
+/// broadcast (`commit_one`'s own `publish_live`, once per message) before
+/// either side's sync-loop task gets to touch the network at all.
+///
+/// Today's code deadlocks here even though only one side ever authors
+/// anything: the member admits the owner's first pushed operation, and
+/// `admit_batch`'s own `publish_live` -- never recording which session a
+/// batch arrived on -- immediately re-queues that same operation on the
+/// member's own live broadcast for the exact session it just arrived on.
+/// The member's sync loop, now with its own batch to push back to the
+/// owner, spends its turn writing that echo instead of looping back to
+/// `spawn_frame_reader`'s one-slot channel to drain more of the owner's
+/// still-arriving burst -- and the owner, still working through its own
+/// queued burst, never returns to read the member's echo either. Both
+/// writes block on the other side's silence over [`S26_STREAM_WINDOW_BYTES`]
+/// until `SCOPED_SYNC_FRAME_WRITE_TIMEOUT` fires and both sessions end.
+///
+/// What must actually happen instead: every message arrives, and neither
+/// session dies to a write timeout it was never supposed to hit.
+#[tokio::test(start_paused = true)]
+async fn owner_burst_converges_under_flow_control_pressure() {
+    let owner = TestAccount::create("s26-owner-1");
+    let member = TestAccount::create("s26-member-1");
+
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::with_stream_window(S26_STREAM_WINDOW_BYTES);
+    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+    );
+
+    // Let the initial (empty) catch-up round settle before the burst, so
+    // what follows is unambiguously about live-push flow control, never
+    // the on-connect exchange.
+    settle().await;
+
+    let texts: Vec<String> = (0..S26_BURST_MESSAGES)
+        .map(|index| s26_burst_message_text("s26-owner-burst-", index))
+        .collect();
+    // Tight loop, no `.await` anywhere in it (see this test's own doc): the
+    // whole burst is queued on the owner's live broadcast before its own
+    // sync-loop task gets to write even the first of them.
+    for (index, text) in texts.iter().enumerate() {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                text,
+                2_100 + index as u64,
+            )
+            .unwrap_or_else(|error| panic!("owner sends burst message {index}: {error:?}"));
+    }
+
+    let last_text = texts.last().expect("burst is non-empty");
+    let (owner_handle, member_handle) = expect_convergence_or_report_session_death(
+        || has_message_text(&member, room_id, channel_id, last_text),
+        "member never received the owner's whole burst",
+        owner_handle,
+        member_handle,
+    )
+    .await;
+
+    assert!(
+        !owner_handle.is_finished(),
+        "the owner's session must survive the burst, not die to a flow-control write timeout"
+    );
+    assert!(
+        !member_handle.is_finished(),
+        "the member's session must survive the burst, not die to a flow-control write timeout"
+    );
+
+    let received = collect_all_message_texts(&member, room_id, channel_id);
+    assert_eq!(
+        received, texts,
+        "every burst message must arrive, in authorship order, with no duplicates"
+    );
+
+    let _ = owner_handle.stop().await;
+    let _ = member_handle.stop().await;
+}
+
+/// ADR 0055 plan slice S26, all three ingredients at once, independent of
+/// the echo: both the owner and the member author their own burst of
+/// [`S26_BURST_MESSAGES`] messages "at the same moment" -- one tight,
+/// non-`.await`ing loop per side, back to back with no `.await` between the
+/// two loops either, so both bursts are fully queued on their own author's
+/// live broadcast before either sync-loop task runs even once.
+///
+/// Unlike [`owner_burst_converges_under_flow_control_pressure`], removing
+/// the echo alone cannot fix this one: even with no echo at all, each side
+/// genuinely has its own large batch of brand-new live pushes to write to
+/// the other at the same time, so each side's sync loop spends its turn
+/// writing its own burst instead of looping back to drain
+/// `spawn_frame_reader`'s one-slot channel for the other's incoming burst
+/// (ingredient 2) -- and over [`S26_STREAM_WINDOW_BYTES`] (ingredient 3)
+/// both writes block on the other's silence until
+/// `SCOPED_SYNC_FRAME_WRITE_TIMEOUT` fires and both sessions end. This is
+/// the scenario the coordinator needs proven separately from the one above.
+///
+/// What must actually happen instead: every message from both authors
+/// reaches both peers, and neither session dies to a write timeout.
+#[tokio::test(start_paused = true)]
+async fn simultaneous_bursts_converge_under_flow_control_pressure() {
+    let owner = TestAccount::create("s26-owner-2");
+    let member = TestAccount::create("s26-member-2");
+
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::with_stream_window(S26_STREAM_WINDOW_BYTES);
+    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+    );
+
+    // `setup_pending_channel` deliberately never hands the member anything
+    // about the channel directly (see this file's own module doc), so the
+    // member's local state only learns of its own channel access grant --
+    // which opening its writer lane below needs -- through this same sync
+    // loop's initial catch-up round. Waited for robustly (never a bare
+    // `settle`) since this is a correctness precondition for the burst
+    // below, not itself part of what either reproduction is exercising.
+    let member_account_id = member.account_id();
+    let caught_up_on_own_access = tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| {
+            let Ok(state) = authoring::fetch_state(
+                member.app.store(),
+                room_id,
+                &[
+                    authoring::space_scope(room_id),
+                    authoring::channel_scope(room_id, channel_id),
+                ],
+            ) else {
+                return false;
+            };
+            state
+                .channel_access_grant(channel_id, member_account_id)
+                .is_some()
+        }),
+    )
+    .await;
+    caught_up_on_own_access
+        .expect("member must catch up on its own channel access grant before opening its lane");
+
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 2_050)
+        .expect("open member's writer lane now that it has caught up on channel access");
+    // Let this settle too, so admitting burst messages never has to chase
+    // a missing writer-lane dependency mid-burst.
+    settle().await;
+
+    let owner_texts: Vec<String> = (0..S26_BURST_MESSAGES)
+        .map(|index| s26_burst_message_text("s26-owner-burst-", index))
+        .collect();
+    let member_texts: Vec<String> = (0..S26_BURST_MESSAGES)
+        .map(|index| s26_burst_message_text("s26-member-burst-", index))
+        .collect();
+    // Both loops, back to back, with no `.await` anywhere in or between
+    // them (see this test's own doc): both bursts are queued on their own
+    // author's live broadcast before either sync-loop task touches the
+    // network.
+    for (index, text) in owner_texts.iter().enumerate() {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                text,
+                2_100 + index as u64,
+            )
+            .unwrap_or_else(|error| panic!("owner sends burst message {index}: {error:?}"));
+    }
+    for (index, text) in member_texts.iter().enumerate() {
+        member
+            .app
+            .scoped_rooms()
+            .send_text(
+                member.device(),
+                room_id,
+                channel_id,
+                text,
+                2_100 + index as u64,
+            )
+            .unwrap_or_else(|error| panic!("member sends burst message {index}: {error:?}"));
+    }
+
+    let owner_last = owner_texts.last().expect("owner burst is non-empty");
+    let member_last = member_texts.last().expect("member burst is non-empty");
+    let (owner_handle, member_handle) = expect_convergence_or_report_session_death(
+        || has_message_text(&member, room_id, channel_id, owner_last),
+        "member never received the owner's whole burst",
+        owner_handle,
+        member_handle,
+    )
+    .await;
+    let (owner_handle, member_handle) = expect_convergence_or_report_session_death(
+        || has_message_text(&owner, room_id, channel_id, member_last),
+        "owner never received the member's whole burst",
+        owner_handle,
+        member_handle,
+    )
+    .await;
+
+    assert!(
+        !owner_handle.is_finished(),
+        "the owner's session must survive simultaneous bursts, not die to a write timeout"
+    );
+    assert!(
+        !member_handle.is_finished(),
+        "the member's session must survive simultaneous bursts, not die to a write timeout"
+    );
+
+    let mut expected: Vec<String> = owner_texts
+        .iter()
+        .chain(member_texts.iter())
+        .cloned()
+        .collect();
+    expected.sort();
+
+    let mut member_view = collect_all_message_texts(&member, room_id, channel_id);
+    member_view.sort();
+    assert_eq!(
+        member_view, expected,
+        "the member must see every message from both authors, with no duplicates"
+    );
+
+    let mut owner_view = collect_all_message_texts(&owner, room_id, channel_id);
+    owner_view.sort();
+    assert_eq!(
+        owner_view, expected,
+        "the owner must see every message from both authors, with no duplicates"
+    );
+
+    let _ = owner_handle.stop().await;
+    let _ = member_handle.stop().await;
 }

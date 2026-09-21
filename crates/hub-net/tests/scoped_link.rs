@@ -280,6 +280,111 @@ async fn memory_stream_is_invisible_until_first_write() {
     assert_eq!(frame.body(), b"now-visible");
 }
 
+/// ADR 0055 plan slice S26: with an explicit window
+/// (`MemoryNetwork::with_stream_window`), a writer that gets more than the
+/// window ahead of its reader must genuinely block, and must resume making
+/// progress the moment the reader starts draining -- never stay stuck once
+/// bytes are actually available to unblock it. This is the primitive
+/// `scoped_room::sync_tests`'s own S26 reproduction tests rely on to turn
+/// the sync loop's echo-and-a-stalled-reader deadlock into a deterministic
+/// failure instead of one that only shows up against a real socket half
+/// the time.
+#[tokio::test(start_paused = true)]
+async fn memory_stream_window_blocks_writer_until_reader_drains() {
+    const WINDOW_BYTES: usize = 4096;
+    const PAYLOAD_BYTES: usize = WINDOW_BYTES * 3;
+
+    let network = MemoryNetwork::with_stream_window(WINDOW_BYTES);
+    let (server_public, server_id) = endpoint_id_from_seed(15);
+    let (_client_public, client_id) = endpoint_id_from_seed(16);
+    let listener = network.listen(server_id, TEST_ALPN);
+    let dialer = network.dialer(client_id);
+
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(iroh::EndpointAddr::new(server_public), TEST_ALPN),
+        listener.accept()
+    );
+    let client_link = dial_result.expect("dial succeeds");
+    let server_link = accept_result.expect("accept succeeds");
+
+    let (mut send, _client_recv) = client_link.open_bi().await.expect("open_bi");
+    let mut write_task = tokio::spawn(async move { send.write_all(&[7_u8; PAYLOAD_BYTES]).await });
+
+    let (_server_send, mut recv) = server_link.accept_bi().await.expect("accept_bi");
+
+    // Nothing has read anything yet, so the writer can get at most
+    // `WINDOW_BYTES` ahead: the remaining `2 * WINDOW_BYTES` must stay
+    // genuinely pending. A generous virtual deadline against real wall
+    // time proves this is a real notification-based wait, never a
+    // sleep-poll -- see `paused_clock_deadline_fires_without_wall_time`'s
+    // own use of exactly this proof.
+    let wall_clock_start = std::time::Instant::now();
+    let still_blocked = tokio::time::timeout(Duration::from_secs(3600), &mut write_task).await;
+    assert!(
+        still_blocked.is_err(),
+        "the writer must still be blocked on the window with nothing read yet"
+    );
+    assert!(
+        wall_clock_start.elapsed() < Duration::from_secs(5),
+        "a paused clock must advance the deadline without sleeping in wall time"
+    );
+
+    // Draining the whole payload lets the writer make incremental progress
+    // exactly as fast as it is read -- this proves resumption, not merely
+    // that blocking occurred in the first place.
+    let mut received = vec![0_u8; PAYLOAD_BYTES];
+    tokio::time::timeout(Duration::from_secs(30), recv.read_exact(&mut received))
+        .await
+        .expect("the read must not hang once it starts draining the writer's backlog")
+        .expect("read the full payload");
+    assert_eq!(received, vec![7_u8; PAYLOAD_BYTES]);
+
+    tokio::time::timeout(TEST_DEADLINE, write_task)
+        .await
+        .expect("the writer must finish promptly once the reader has drained everything")
+        .expect("the writer task did not panic")
+        .expect("the write itself must not error");
+}
+
+/// ADR 0055 plan slice S26: [`MemoryNetwork::new`] (no configured window)
+/// must keep behaving exactly as it did before this slice -- a write of
+/// any realistic size completes without the sender ever blocking on its
+/// peer reading, even when nothing ever does. Every test written before
+/// this slice depends on that; only [`MemoryNetwork::with_stream_window`]
+/// opts in to a bound.
+#[tokio::test(start_paused = true)]
+async fn memory_stream_default_window_is_effectively_unbounded() {
+    // Far bigger than this seam's own old fixed 64 KiB duplex buffer, and
+    // far bigger than any real scoped-protocol frame
+    // (`hub_core::limits::ROOM_SCOPED_SESSION_FRAME_BYTES`).
+    const PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+    let network = MemoryNetwork::new();
+    let (server_public, server_id) = endpoint_id_from_seed(17);
+    let (_client_public, client_id) = endpoint_id_from_seed(18);
+    // Registered so the dial below has somewhere to resolve to, but never
+    // accepted: this test's whole point is that the writer needs no reader
+    // at all, on the default window.
+    let _listener = network.listen(server_id, TEST_ALPN);
+    let dialer = network.dialer(client_id);
+
+    let client_link = dialer
+        .dial(iroh::EndpointAddr::new(server_public), TEST_ALPN)
+        .await
+        .expect("dial succeeds");
+    let (mut send, _client_recv) = client_link.open_bi().await.expect("open_bi");
+
+    let wall_clock_start = std::time::Instant::now();
+    tokio::time::timeout(TEST_DEADLINE, send.write_all(&vec![9_u8; PAYLOAD_BYTES]))
+        .await
+        .expect("an unbounded write must complete even though nothing ever reads it")
+        .expect("write succeeds");
+    assert!(
+        wall_clock_start.elapsed() < Duration::from_secs(5),
+        "the default window must never make a write wait at all"
+    );
+}
+
 /// Bounds one `.await` so a regression in the transport seam fails the test
 /// promptly instead of hanging until the outer test-runner kill bound.
 async fn with_timeout<F>(future: F) -> F::Output

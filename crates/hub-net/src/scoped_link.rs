@@ -333,7 +333,13 @@ fn scoped_link_closed_from_connection_error(error: ConnectionError) -> ScopedLin
 // ---------------------------------------------------------------------
 
 const MEMORY_EXPORTER_DOMAIN: &[u8] = b"hub-net/scoped-link/memory-network/v1";
-const MEMORY_STREAM_BUFFER_BYTES: usize = 64 * 1024;
+/// Per-direction duplex buffer size used when a [`MemoryNetwork`] was built
+/// with [`MemoryNetwork::new`] rather than [`MemoryNetwork::with_stream_window`]
+/// (ADR 0055 plan slice S26): large enough that no write any test has ever
+/// made against this seam could fill it, so the default stays exactly what
+/// every test written before this slice already depends on -- a write of
+/// any realistic size completes without blocking.
+const MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES: usize = usize::MAX;
 const MEMORY_PARTITION_CLOSE_CODE: u32 = 1;
 const MEMORY_PARTITION_CLOSE_REASON: &[u8] = b"partitioned";
 
@@ -347,11 +353,24 @@ const MEMORY_PARTITION_CLOSE_REASON: &[u8] = b"partitioned";
 /// and force-closes links already open between them; [`Self::heal`] only
 /// re-enables new dials, it does not resurrect links a partition closed.
 ///
-/// This hides real QUIC flow control and stream limits; the equivalent
-/// tests over real Iroh cover that gap.
+/// [`Self::new`] models no flow control at all: a write of any size
+/// completes without blocking. That gap is exactly why ADR 0055 plan slice
+/// S26's bidirectional sync-loop deadlock (both peers writing without ever
+/// reading, until real QUIC's own bounded per-stream receive window backs
+/// both writes up) went unseen by every in-memory test and was only found
+/// against a real socket, intermittently. [`Self::with_stream_window`] opts
+/// a whole network into a bounded per-stream byte budget instead, modeled
+/// closely enough on real QUIC flow control to reproduce that same deadlock
+/// deterministically; see that constructor's own doc.
 #[derive(Clone, Default)]
 pub struct MemoryNetwork {
     state: Arc<StdMutex<MemoryNetworkState>>,
+    /// `None` (the [`Self::new`] default) means
+    /// [`MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES`]; `Some` (set only by
+    /// [`Self::with_stream_window`]) is the exact per-direction byte budget
+    /// every stream this network's links open will enforce. ADR 0055 plan
+    /// slice S26.
+    window_bytes: Option<usize>,
 }
 
 #[derive(Default)]
@@ -366,6 +385,31 @@ impl MemoryNetwork {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ADR 0055 plan slice S26: builds a network whose every dialed link
+    /// bounds each stream direction to `window_bytes` of unread data, the
+    /// way a real QUIC stream's own receive window does (`hub_net`'s own
+    /// transport config leaves `noq`'s default in place, about 1.19 MiB --
+    /// see `hub-app`'s `real_iroh_tests.rs`, whose `FLOW_CONTROL_MESSAGE_COUNT`
+    /// derives that figure). A writer that gets more than `window_bytes`
+    /// ahead of its reader waits: a genuine `Poll::Pending` on
+    /// `tokio::io::duplex`'s own internal buffer, woken the instant the
+    /// reader drains any of it, never a sleep-poll, so it holds exactly
+    /// under a paused clock too -- see [`memory_duplex_pair`]'s own doc for
+    /// exactly where this is applied.
+    ///
+    /// [`Self::new`] leaves every stream at
+    /// [`MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES`] instead, so no test written
+    /// before this slice is affected; a test reaches for this constructor
+    /// specifically to make a real flow-control stall reproduce every time,
+    /// deterministically, rather than only against a real socket.
+    #[must_use]
+    pub fn with_stream_window(window_bytes: usize) -> Self {
+        Self {
+            window_bytes: Some(window_bytes),
+            ..Self::default()
+        }
     }
 
     /// Registers a listener for `local` accepting `alpn`. Registering again
@@ -421,6 +465,15 @@ impl MemoryNetwork {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// This network's configured per-direction stream byte budget (ADR 0055
+    /// plan slice S26): [`Self::with_stream_window`]'s value, or
+    /// [`MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES`] when this network was built
+    /// with [`Self::new`] instead.
+    fn stream_buffer_bytes(&self) -> usize {
+        self.window_bytes
+            .unwrap_or(MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES)
+    }
+
     fn connect(
         &self,
         local: CoreEndpointId,
@@ -439,11 +492,10 @@ impl MemoryNetwork {
                 .cloned()
                 .ok_or(ScopedLinkError::Unreachable)?;
             state.sequence += 1;
-            let shared = Arc::new(MemoryLinkShared::new(derive_link_secret(
-                local,
-                remote,
-                state.sequence,
-            )));
+            let shared = Arc::new(MemoryLinkShared::new(
+                derive_link_secret(local, remote, state.sequence),
+                self.stream_buffer_bytes(),
+            ));
             state.links.entry(pair).or_default().push(shared.clone());
             (listener, shared)
         };
@@ -646,7 +698,8 @@ impl ScopedLink for MemoryScopedLink {
             if let Some(closed) = self.shared.closed_snapshot() {
                 return Err(ScopedLinkError::Closed { code: closed.code });
             }
-            let (local_read, local_write, remote_read, remote_write) = memory_duplex_pair();
+            let (local_read, local_write, remote_read, remote_write) =
+                memory_duplex_pair(self.shared.stream_buffer_bytes);
             let remote_send: ScopedSendStream = Box::pin(remote_write);
             let remote_recv: ScopedRecvStream = Box::pin(remote_read);
             // The peer must not see this stream yet: it becomes visible on
@@ -699,16 +752,24 @@ struct MemoryLinkShared {
     closed_tx: watch::Sender<Option<ScopedLinkClosed>>,
     dialer_opened: MemoryStreamChannel,
     acceptor_opened: MemoryStreamChannel,
+    /// ADR 0055 plan slice S26: the per-direction duplex buffer size every
+    /// stream [`MemoryScopedLink::open_bi`] creates on this link uses --
+    /// see `MemoryNetwork::with_stream_window`'s own doc. Resolved once
+    /// here, from the dialing network's own `stream_buffer_bytes()`, and
+    /// then fixed for this link's whole lifetime, the same way
+    /// `link_secret` is resolved once and then shared by both ends.
+    stream_buffer_bytes: usize,
 }
 
 impl MemoryLinkShared {
-    fn new(link_secret: [u8; 32]) -> Self {
+    fn new(link_secret: [u8; 32], stream_buffer_bytes: usize) -> Self {
         let (closed_tx, _closed_rx) = watch::channel::<Option<ScopedLinkClosed>>(None);
         Self {
             link_secret,
             closed_tx,
             dialer_opened: MemoryStreamChannel::new(),
             acceptor_opened: MemoryStreamChannel::new(),
+            stream_buffer_bytes,
         }
     }
 
@@ -793,13 +854,20 @@ fn normalize_pair(a: CoreEndpointId, b: CoreEndpointId) -> (CoreEndpointId, Core
     if a <= b { (a, b) } else { (b, a) }
 }
 
-fn memory_duplex_pair() -> (
+/// Builds one bidirectional in-memory stream pair, each direction bounded
+/// to `buffer_bytes` of unread data before a write to it returns
+/// `Poll::Pending` (ADR 0055 plan slice S26) -- see
+/// `MemoryNetwork::with_stream_window`'s own doc for what that models and
+/// why the wait it produces is safe under a paused clock.
+fn memory_duplex_pair(
+    buffer_bytes: usize,
+) -> (
     tokio::io::ReadHalf<tokio::io::DuplexStream>,
     tokio::io::WriteHalf<tokio::io::DuplexStream>,
     tokio::io::ReadHalf<tokio::io::DuplexStream>,
     tokio::io::WriteHalf<tokio::io::DuplexStream>,
 ) {
-    let (local, remote) = tokio::io::duplex(MEMORY_STREAM_BUFFER_BYTES);
+    let (local, remote) = tokio::io::duplex(buffer_bytes);
     let (local_read, local_write) = tokio::io::split(local);
     let (remote_read, remote_write) = tokio::io::split(remote);
     (local_read, local_write, remote_read, remote_write)

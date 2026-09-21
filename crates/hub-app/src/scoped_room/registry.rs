@@ -101,16 +101,34 @@ const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
 
 /// One live-admitted batch, published by every authoring and inbound
 /// admission commit path (`super::mod::ScopedRoomUseCases::commit_one`,
-/// `super::admission::ScopedRoomUseCases::admit_batch`) so every connected
-/// [`super::sync`] session can push it to peers that may see it without
-/// waiting for the next anti-entropy tick. Carries only the newly admitted
-/// operations: a subscriber re-resolves each operation's companion channel
-/// object fresh from the durable store (the same lookup `super::sync`
-/// already performs when serving a `WantOps` request), so this event never
-/// goes stale relative to what is actually committed.
+/// `super::admission::ScopedRoomUseCases::admit_batch`/`admit_batch_from_peer`)
+/// so every connected [`super::sync`] session can push it to peers that may
+/// see it without waiting for the next anti-entropy tick. Carries only the
+/// newly admitted operations: a subscriber re-resolves each operation's
+/// companion channel object fresh from the durable store (the same lookup
+/// `super::sync` already performs when serving a `WantOps` request), so
+/// this event never goes stale relative to what is actually committed.
+///
+/// ADR 0055 plan slice S26: `origin` is the peer account whose session this
+/// batch arrived on -- `Some` for anything admitted through
+/// `admit_batch_from_peer` (the ordinary sync loop's own inbound `OpsPush`
+/// handling, and the join exchange's issuer-side acceptance admission),
+/// `None` for anything committed locally (`commit_one`, i.e. this device's
+/// own authoring) or admitted through the plain, peer-unaware `admit_batch`
+/// (every existing test's own direct import). `super::sync::send_live_admission`
+/// uses this to skip exactly the one session this batch came from -- an
+/// echo back to its own source, which that peer already has and gains
+/// nothing from seeing again -- while still relaying it to every other
+/// connected session, which is the whole point of live push. A peer
+/// account is enough to identify "the session this arrived on": the
+/// session runtime's own `install_session` already keeps at most one
+/// session per `(RoomId, AccountId)` pair alive at a time, so there is
+/// never a second, different session to this same peer that this batch
+/// could otherwise have arrived on instead.
 #[derive(Clone, Debug)]
 pub(super) struct ScopedLiveAdmission {
     pub(super) operations: Vec<SignedRoomScopedOperation>,
+    pub(super) origin: Option<AccountId>,
 }
 
 /// `AcceptedRoomAccountAuthority` is deliberately not `Clone` (it revalidates
