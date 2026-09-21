@@ -18,6 +18,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -1441,4 +1442,433 @@ fn channels_with_equal_order_keys_tie_break_by_channel_id() {
     let mut expected = vec![channel_one, channel_two];
     expected.sort();
     assert_eq!(order, expected);
+}
+
+/// ADR 0055 plan slice S21: an author's own edit replaces the projected
+/// text, flags the message `edited`, and -- the easiest part of this slice
+/// to get wrong -- still lists the message exactly once, at its original
+/// `(created_at_ms, operation_id)` position (G9: editing never moves a
+/// message). A second edit, naming the same original create again, then
+/// supersedes the first the same way.
+#[test]
+fn author_edits_own_message_and_second_edit_supersedes_first() {
+    let owner = TestAccount::create("s21-owner-1");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "v1", 1_100)
+        .unwrap();
+
+    let request = ScopedMessagePageRequest {
+        before: None,
+        limit: 10,
+    };
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(owner.device(), room_id, channel_id, request)
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(
+        page.messages[0].content,
+        ScopedMessageContent::Text("v1".to_string())
+    );
+    assert!(!page.messages[0].edited);
+
+    let first_edit = owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "v2",
+            1_200,
+        )
+        .unwrap();
+    // An edit reuses its original create's own message identity verbatim
+    // (see `ScopedRoomUseCases::edit_text`'s own doc) -- it is the same
+    // logical message, not a new one.
+    assert_eq!(first_edit.message_id, sent.message_id);
+    assert_ne!(first_edit.operation_id, sent.operation_id);
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(owner.device(), room_id, channel_id, request)
+        .unwrap();
+    assert_eq!(
+        page.messages.len(),
+        1,
+        "an edit must not appear as a second, separate message: {page:?}"
+    );
+    assert_eq!(page.messages[0].create_operation_id, sent.operation_id);
+    assert_eq!(
+        page.messages[0].created_at_ms, 1_100,
+        "editing never moves a message (G9)"
+    );
+    assert_eq!(
+        page.messages[0].content,
+        ScopedMessageContent::Text("v2".to_string())
+    );
+    assert!(page.messages[0].edited);
+
+    owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "v3",
+            1_300,
+        )
+        .unwrap();
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(owner.device(), room_id, channel_id, request)
+        .unwrap();
+    assert_eq!(
+        page.messages.len(),
+        1,
+        "a second edit still lists the message exactly once: {page:?}"
+    );
+    assert_eq!(page.messages[0].create_operation_id, sent.operation_id);
+    assert_eq!(page.messages[0].created_at_ms, 1_100);
+    assert_eq!(
+        page.messages[0].content,
+        ScopedMessageContent::Text("v3".to_string()),
+        "the second edit must supersede the first"
+    );
+    assert!(page.messages[0].edited);
+}
+
+/// ADR 0055 plan slice S21: a non-author's attempt to edit someone else's
+/// message is refused -- and by exactly the reducer's own verdict
+/// (`hub_room::scoped_space::authorize_message_edited`'s own
+/// identity-binding check), not a locally invented refusal. The member
+/// must already hold the owner's create locally (moved in below) for this
+/// to prove what it claims: without it, the reducer could not tell the
+/// difference between "wrong author" and "haven't seen that create yet"
+/// (`Pending`), and this test would prove nothing about permission at all.
+#[test]
+fn non_author_edit_is_refused_with_invalid_message_edit_context() {
+    let owner = TestAccount::create("s21-owner-2");
+    let member = TestAccount::create("s21-member-2");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    let owner_account = owner.account_id();
+
+    // `edit_text` resolves an epoch key before it ever reaches the identity
+    // check below, so member needs its own delivered first, or this would
+    // fail earlier with `ChannelEpochKeyUnavailable` and prove nothing
+    // about authorship either.
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
+
+    let owner_sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "owner's message",
+            5_000,
+        )
+        .unwrap();
+
+    let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    move_writer_lane(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .edit_text(
+            member.device(),
+            room_id,
+            channel_id,
+            owner_sent.operation_id,
+            "hijacked",
+            5_100,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::InvalidMessageEditContext)
+        ),
+        "expected InvalidMessageEditContext, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S21: a deleted message stays in the projected list
+/// -- so the conversation keeps its shape -- but carries no text and reads
+/// as deleted.
+#[test]
+fn author_deletes_own_message_and_projection_shows_deleted() {
+    let owner = TestAccount::create("s21-owner-3");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "gone soon", 1_100)
+        .unwrap();
+
+    let request = ScopedMessagePageRequest {
+        before: None,
+        limit: 10,
+    };
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(owner.device(), room_id, channel_id, request)
+        .unwrap();
+    assert_eq!(
+        page.messages[0].content,
+        ScopedMessageContent::Text("gone soon".to_string())
+    );
+
+    let tombstone_operation_id = owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_200,
+        )
+        .unwrap();
+    assert_ne!(tombstone_operation_id, sent.operation_id);
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(owner.device(), room_id, channel_id, request)
+        .unwrap();
+    assert_eq!(
+        page.messages.len(),
+        1,
+        "a deleted message stays in the list: {page:?}"
+    );
+    assert_eq!(page.messages[0].create_operation_id, sent.operation_id);
+    assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
+    assert!(!page.messages[0].edited);
+}
+
+/// ADR 0055 plan slice S21: the owner holds `DELETE_OTHERS_MESSAGES`
+/// (every assignable bit, per `hub_room::ScopedSpaceState::permission_of`)
+/// and can delete a member's message, written through the owner's own
+/// writer lane (never the member's) -- and the deletion shows up in the
+/// owner's own projection exactly like a self-delete does.
+#[test]
+fn owner_deletes_members_message() {
+    let owner = TestAccount::create("s21-owner-4");
+    let member = TestAccount::create("s21-member-4");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    let member_account = member.account_id();
+
+    deliver_channel_epoch_grant(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        member.device().device_id(),
+    );
+
+    let member_sent = member
+        .app
+        .scoped_rooms()
+        .send_text(
+            member.device(),
+            room_id,
+            channel_id,
+            "member's message",
+            5_000,
+        )
+        .unwrap();
+
+    let member_grant_id = channel_grant_id(&owner, room_id, channel_id, member_account);
+    move_writer_lane(
+        &member.app,
+        &owner.app,
+        room_id,
+        channel_id,
+        member_account,
+        member_grant_id,
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            member_sent.operation_id,
+            5_100,
+        )
+        .unwrap();
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let deleted = page
+        .messages
+        .iter()
+        .find(|message| message.create_operation_id == member_sent.operation_id)
+        .expect("member's message is still present");
+    assert_eq!(deleted.content, ScopedMessageContent::Deleted);
+}
+
+/// ADR 0055 plan slice S21: a plain member -- default permissions only,
+/// per `super::authoring::DEFAULT_MEMBER_PERMISSIONS` -- holds neither
+/// authorship of the owner's message nor `DELETE_OTHERS_MESSAGES`, so a
+/// delete attempt against it is refused.
+#[test]
+fn member_cannot_delete_owners_message() {
+    let owner = TestAccount::create("s21-owner-5");
+    let member = TestAccount::create("s21-member-5");
+    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    let owner_account = owner.account_id();
+
+    let owner_sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "owner's message",
+            5_000,
+        )
+        .unwrap();
+
+    let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    move_writer_lane(
+        &owner.app,
+        &member.app,
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+    );
+
+    let error = member
+        .app
+        .scoped_rooms()
+        .delete_message(
+            member.device(),
+            room_id,
+            channel_id,
+            owner_sent.operation_id,
+            5_100,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::MessageDeletePermissionDenied)
+        ),
+        "expected MessageDeletePermissionDenied, got {error:?}"
+    );
+}
+
+/// ADR 0055 plan slice S21: delete beats edit unconditionally. An edit
+/// authored after the message is already tombstoned is refused, and the
+/// message keeps reading as deleted -- the failed edit attempt leaves no
+/// trace in the projection.
+#[test]
+fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
+    let owner = TestAccount::create("s21-owner-6");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            "will be deleted",
+            1_100,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_200,
+        )
+        .unwrap();
+
+    let error = owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "too late",
+            1_300,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Rejected(ScopedRejectReason::MessageAlreadyDeleted)
+        ),
+        "expected MessageAlreadyDeleted, got {error:?}"
+    );
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
+    assert!(!page.messages[0].edited);
 }

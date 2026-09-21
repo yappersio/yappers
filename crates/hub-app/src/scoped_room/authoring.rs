@@ -191,6 +191,25 @@ pub(super) fn fetch_scope_operations(
     Ok(store.room_scoped_admission_operations(scope_id, generation_id, SCOPED_ROOM_WORK_LIMIT)?)
 }
 
+/// One exact operation from `scope`'s own durable history, by id, or `None`
+/// if `scope` holds no such operation. A targeted point lookup for a caller
+/// that already knows precisely which lane an operation must live in (ADR
+/// 0055 plan slice S21: [`super::projection::ScopedRoomUseCases`]'s own
+/// message projection, resolving a create's current edit --
+/// `hub_room::ScopedSpaceState::message_edit` -- back to the actual
+/// operation carrying its text), cheaper than [`fetch_state`]'s "fold every
+/// candidate scope" shape for a caller that does not need a fold at all,
+/// only one already-identified operation.
+pub(super) fn find_scope_operation(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    operation_id: RoomOperationId,
+) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+    Ok(fetch_scope_operations(store, scope)?
+        .into_iter()
+        .find(|operation| operation.unsigned.operation_id == operation_id))
+}
+
 /// Folds every admitted operation across `scopes` into one
 /// [`ScopedSpaceState`], the exact input `hub_room::authorize_scoped_operation`
 /// needs to decide a candidate operation touching any of them. Callers name
@@ -433,6 +452,47 @@ pub(super) fn channel_member_accounts(
         }
     }
     Ok(members)
+}
+
+/// Every current member's own `WRITER_LANE` scope for `channel_id` (ADR
+/// 0055 plan slice S21): resolves each account [`channel_member_accounts`]
+/// names to its current channel-access grant
+/// (`ScopedSpaceState::channel_access_grant`) and builds that account's own
+/// [`writer_scope`] from it. Skips an account this cannot resolve a grant
+/// for (unreachable in practice -- `channel_member_accounts` itself only
+/// ever names an account by decoding its own `CHANNEL_ACCESS_GRANTED`, so
+/// the grant this looks up always exists -- kept total rather than
+/// panicking).
+///
+/// A writer lane is not a Space-wide singleton the way `space_scope`/
+/// `channel_scope` are: there is one per (channel, account), so a caller
+/// that needs to see *every* member's own message history for this
+/// channel -- not only one particular account's -- must fold state or read
+/// raw operations over this whole set, never over one `writer_scope`
+/// alone. `super::projection::ScopedRoomUseCases`'s own
+/// `channel_message_operations` (every admitted message in a channel) and
+/// [`super::ScopedRoomUseCases::edit_text`]/
+/// [`super::ScopedRoomUseCases::delete_message`] (whose own candidate
+/// operation can reference *any* member's create, not only the acting
+/// account's -- see each method's own doc) all need exactly this set.
+pub(super) fn channel_writer_scopes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    let context_state = fetch_state(
+        store,
+        room_id,
+        &[space_scope(room_id), channel_scope(room_id, channel_id)],
+    )?;
+    let member_accounts = channel_member_accounts(store, room_id, channel_id)?;
+    let mut scopes = Vec::with_capacity(member_accounts.len());
+    for account_id in member_accounts {
+        if let Some(grant_id) = context_state.channel_access_grant(channel_id, account_id) {
+            scopes.push(writer_scope(room_id, channel_id, account_id, grant_id));
+        }
+    }
+    Ok(scopes)
 }
 
 /// Every account currently a member of `room_id`'s Space: the owner (named

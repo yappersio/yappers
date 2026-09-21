@@ -316,6 +316,59 @@ fn has_message_text(
     )
 }
 
+/// ADR 0055 plan slice S21: like [`has_message_text`], but also requires
+/// [`super::ScopedMessageView::edited`] -- so a convergence check waiting
+/// on an edit's *new* text cannot be satisfied by a coincidence (a second,
+/// unrelated message that happens to carry the same text and was never
+/// edited at all).
+fn has_edited_message_text(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+) -> bool {
+    let Ok(page) = account.app.scoped_rooms().messages(
+        account.device(),
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return false;
+    };
+    page.messages.iter().any(|message| {
+        message.edited
+            && matches!(&message.content, ScopedMessageContent::Text(value) if value == text)
+    })
+}
+
+/// ADR 0055 plan slice S21: whether `create_operation_id`'s own message
+/// currently projects as deleted for `account`.
+fn has_deleted_message(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> bool {
+    let Ok(page) = account.app.scoped_rooms().messages(
+        account.device(),
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return false;
+    };
+    page.messages.iter().any(|message| {
+        message.create_operation_id == create_operation_id
+            && matches!(message.content, ScopedMessageContent::Deleted)
+    })
+}
+
 /// Hard ceiling embedded in [`wait_for`] itself (virtual time), so it can
 /// never hang unboundedly regardless of caller. A caller that wants a
 /// tighter, more specific bound (to fail fast while debugging a particular
@@ -1613,4 +1666,135 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
 
     let _ = owner_handle.stop().await;
     let _ = member_handle.stop().await;
+}
+
+/// ADR 0055 plan slice S21: an edit and a delete, both authored on the
+/// owner's side after the member has already converged on the two
+/// original messages, reach the member purely through the live sync loop.
+///
+/// Both are the owner editing/deleting its *own* messages -- deliberately,
+/// not a moderator deleting someone else's: an edit's own writer-lane
+/// scope is always its create's own (only the original author ever
+/// edits), and a self-delete's tombstone is written through that same
+/// author's lane too, so both admit in a single round the moment the
+/// owner's push arrives, exactly like an ordinary new message already
+/// does. A moderator's delete of *another* member's message is a genuine
+/// cross-writer-lane reference (see
+/// `hub_room::scoped_space::authorize_moderation`'s own doc comment) that
+/// this device's admission fold does not always resolve on the very first
+/// attempt -- it still converges, through the same unknown-reference chase
+/// this session already runs for every other cross-scope reference, but
+/// over more than one round. That permission shape (who *may* delete whose
+/// message) is already proven without a network session at all
+/// (`projection_tests::owner_deletes_members_message`/
+/// `member_cannot_delete_owners_message`), so this test stays on the
+/// single-round path deliberately, per the S26 poll-cost trap: a
+/// `has_message_text`-style condition decrypts the whole channel on every
+/// check, and there is nothing this test would learn from a slower path
+/// that the in-process tests have not already proven.
+#[tokio::test(start_paused = true)]
+async fn live_edit_and_delete_reach_connected_peer() {
+    let owner = TestAccount::create("s21-owner-sync-1");
+    let member = TestAccount::create("s21-member-sync-1");
+
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 60, 61).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+    );
+
+    // Let the initial (empty) catch-up round settle before authoring
+    // anything, so what follows is unambiguously about live push, never
+    // the on-connect exchange.
+    settle().await;
+
+    let keep = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "keep me", 2_500)
+        .expect("owner sends the message it will edit");
+    let doomed = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "doomed", 2_510)
+        .expect("owner sends the message it will delete");
+
+    // Both original messages must actually reach the member first, so the
+    // edit/delete below are provably updates to something already synced,
+    // not just an artifact of the member never having seen the create at
+    // all.
+    wait_for(|| has_message_text(&member, room_id, channel_id, "keep me")).await;
+    wait_for(|| has_message_text(&member, room_id, channel_id, "doomed")).await;
+
+    owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            keep.operation_id,
+            "kept",
+            2_600,
+        )
+        .expect("owner edits its own message");
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            doomed.operation_id,
+            2_610,
+        )
+        .expect("owner deletes its own message");
+
+    // No `tokio::time::advance` anywhere in this test: convergence here can
+    // only come from real (non-timer) work, i.e. the live broadcast, since
+    // the 30s anti-entropy interval never fires under a paused clock that
+    // nothing here advances.
+    wait_for(|| has_edited_message_text(&member, room_id, channel_id, "kept")).await;
+    wait_for(|| has_deleted_message(&member, room_id, channel_id, doomed.operation_id)).await;
+
+    let page = member
+        .app
+        .scoped_rooms()
+        .messages(
+            member.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("member reads messages");
+    assert_eq!(
+        page.messages.len(),
+        2,
+        "the edit must not appear as a third, separate message: {page:?}"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
 }

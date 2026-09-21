@@ -3364,3 +3364,94 @@ fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
         other => panic!("expected OrderKeyBoundReached, got {other:?}"),
     }
 }
+
+/// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each
+/// publish exactly `[Space, SpaceChannel]` -- the same two scopes
+/// `send_text` already publishes for the identical reason (an edit or a
+/// delete changes this channel's own message list, and this Space's own
+/// "last activity"). Each subscription starts right before the one action
+/// under test, matching `cancel_invite_publishes_expected_scope`'s own
+/// convention, so the plumbing around it cannot leave a leftover event for
+/// the assertion below to accidentally pick up.
+#[test]
+fn edit_and_delete_publish_expected_scopes() {
+    let owner = TestAccount::create("s21-owner-7");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
+        .unwrap();
+    let owner_account = owner.account_id();
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            "hi",
+            1_040,
+        )
+        .unwrap();
+    let edited = invalidations.try_recv().expect("edit_text invalidation");
+    assert_eq!(edited.account_id, owner_account);
+    assert_eq!(
+        edited.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_050,
+        )
+        .unwrap();
+    let deleted = invalidations
+        .try_recv()
+        .expect("delete_message invalidation");
+    assert_eq!(deleted.account_id, owner_account);
+    assert_eq!(
+        deleted.scopes.as_ref(),
+        &[
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ]
+    );
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}

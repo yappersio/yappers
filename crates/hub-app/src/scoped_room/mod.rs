@@ -113,6 +113,7 @@ use hub_core::{
         derive_room_scoped_message_id,
     },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, RoomCategoryId, RoomChannelId,
@@ -184,7 +185,13 @@ pub struct ScopedInviteEndpointHint {
     pub iroh_endpoint_id: IrohEndpointId,
 }
 
-/// Result of [`ScopedRoomUseCases::send_text`].
+/// Result of [`ScopedRoomUseCases::send_text`] or
+/// [`ScopedRoomUseCases::edit_text`] (ADR 0055 plan slice S21): the
+/// resulting `MESSAGE` operation's own id, and the logical message's id --
+/// unchanged by an edit, since [`ScopedRoomUseCases::edit_text`] always
+/// reuses its original create's own message identity (see that method's
+/// own doc for exactly why that is what makes an edit an edit rather than a
+/// second, unrelated message).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedMessageSent {
     pub message_id: RoomMessageId,
@@ -387,6 +394,28 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         neighbor_channel_id: RoomChannelId,
     },
+    /// ADR 0055 plan slice S21: [`ScopedRoomUseCases::edit_text`]/
+    /// [`ScopedRoomUseCases::delete_message`]'s own typed refusal for a
+    /// `create_operation_id` this device's local state resolves no
+    /// admitted `MESSAGE_CREATED` for, anywhere in this channel -- caught
+    /// from local state before anything is authored or signed, the same "a
+    /// caller can only ever have this id by already having observed it
+    /// locally" shape [`Self::InviteNotFound`] already documents for the
+    /// analogous Space-level case. A stale, foreign or mistyped id, or one
+    /// this device has simply not synced yet; deliberately not the
+    /// reducer's own `Pending`, which would wait forever against an id
+    /// that may never actually arrive as the create either of those
+    /// methods needs.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} has no locally admitted message {operation_id:?}"
+    )]
+    MessageNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
+    #[error(transparent)]
+    Publication(#[from] hub_core::channel_publication::ChannelPublicationError),
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
@@ -2165,6 +2194,356 @@ impl ScopedRoomUseCases {
             message_id,
             operation_id,
         })
+    }
+
+    /// Replaces a message's text (ADR 0055 plan slice S21): encrypts `text`
+    /// as a fresh channel object under the channel's *current* epoch key,
+    /// exactly [`Self::send_text`] does for a brand-new message, and
+    /// authors a `MESSAGE` operation carrying a `MESSAGE_EDITED`
+    /// publication -- bound to `create_operation_id`, the message's
+    /// original `MESSAGE_CREATED` -- in the caller's own writer lane. The
+    /// new object's identity carries a fresh `object_nonce` (drawn here,
+    /// same as `send_text`'s own), so its derived content key
+    /// ([`hub_crypto::derive_channel_message_key`]) is independent of the
+    /// original's: no crypto changes for an edit, only admission does.
+    ///
+    /// **Why a non-author's edit is refused, and by what.** This method
+    /// does not itself check whether the caller is `create_operation_id`'s
+    /// original author -- it authors the best-effort candidate a caller
+    /// with local access could construct, and lets
+    /// [`hub_room::authorize_scoped_operation`] (via [`require_admit`])
+    /// decide, exactly as every other authoring method in this file
+    /// already does for its own permission question. Concretely: the new
+    /// object's message identity below is rebuilt from `original_message`'s
+    /// own `room_id`/`channel_id`/`nonce`, but always states *this call's
+    /// own* account as its `author_account_id` --
+    /// `hub_core::channel_object::ChannelObjectIdentity::validate_shape`'s
+    /// own `message.author_account_id == self.author_account_id` rule
+    /// allows nothing else to even encode, since this object is genuinely
+    /// authored and encrypted under the caller's own writer lane. When the
+    /// caller genuinely is the original author, this reconstructs the
+    /// identical identity the create itself carries, and the edit is
+    /// admitted; when it is not, the rebuilt identity is shape-valid for
+    /// the caller but does not match the create's own -- and
+    /// `hub_core::channel_publication::validate_channel_message_edit_context`'s
+    /// exact-identity check, run by the S3 reducer's own
+    /// `authorize_message_edited`, rejects it with
+    /// [`hub_room::ScopedRejectReason::InvalidMessageEditContext`] before
+    /// that function's own explicit author check is ever reached (see its
+    /// doc comment, and the S21a report, for why that later check is not
+    /// reachable on honest wire data at all). This method surfaces
+    /// whatever [`require_admit`] reports rather than re-implementing an
+    /// authorship pre-check of its own that could only ever disagree with
+    /// the reducer's.
+    ///
+    /// Fails with [`ScopedRoomError::MessageNotFound`] if this device's own
+    /// local state resolves no admitted `MESSAGE_CREATED` for
+    /// `create_operation_id` anywhere in this channel at all -- see that
+    /// variant's own doc for why this is a permanent local refusal, never
+    /// the reducer's `Pending`.
+    pub fn edit_text(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let grant_id = context_state
+            .channel_access_grant(channel_id, account_id)
+            .ok_or(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            })?;
+        let epoch = context_state.channel_key_epoch(channel_id).ok_or(
+            ScopedRoomError::NoChannelKeyEpoch {
+                room_id,
+                channel_id,
+            },
+        )?;
+        let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
+        let epoch_key = self
+            .resolve_channel_epoch_key(room_id, device, epoch_id)?
+            .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
+                room_id,
+                channel_id,
+                epoch_id,
+            })?;
+
+        let original_message = self
+            .channel_message_identity(room_id, channel_id, create_operation_id)?
+            .ok_or(ScopedRoomError::MessageNotFound {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            })?;
+
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        // ADR 0055 plan slice S21: this candidate's own
+        // `original_create_operation_id` reference can resolve to *any*
+        // channel member's create, not only this account's own writer lane
+        // -- exactly `Self::delete_message`'s own fold, and for the
+        // identical reason (see that method's doc). Folding only
+        // `[space, channel, writer]` here (as `send_text` does for its
+        // own, always-same-lane candidate) would leave a genuine
+        // non-author edit's referenced create invisible to
+        // `require_admit`, turning a definite `InvalidMessageEditContext`
+        // into an indefinite `Pending` instead.
+        let mut scopes = vec![space, channel];
+        scopes.extend(authoring::channel_writer_scopes(
+            store, room_id, channel_id,
+        )?);
+        let full_state = authoring::fetch_state(store, room_id, &scopes)?;
+
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            writer,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
+
+        let mut entropy = OsEntropy;
+        let mut object_nonce = [0_u8; 32];
+        entropy.fill(&mut object_nonce)?;
+        let message_id_body = RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: original_message.room_id,
+            channel_id: original_message.channel_id,
+            author_account_id: account_id,
+            nonce: original_message.nonce,
+        };
+        let object_identity = ChannelObjectIdentity {
+            version: WireVersion::new(),
+            scope: writer,
+            kind: ChannelObjectKind::MESSAGE_REVISION,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            object_nonce,
+            message: Some(message_id_body),
+        };
+        let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+            &epoch_key,
+            &object_identity,
+            text.as_bytes(),
+            &mut entropy,
+        )?;
+
+        let publication = ChannelObjectPublication {
+            version: WireVersion::new(),
+            kind: ChannelPublicationKind::MESSAGE_EDITED,
+            commitment: encrypted.commitment.clone(),
+            original_create_operation_id: Some(create_operation_id),
+        };
+        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: writer,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::MESSAGE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&publication)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&full_state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        let object = RoomScopedAdmissionObject {
+            commitment: encrypted.commitment.clone(),
+            ciphertext: encrypted.ciphertext.clone(),
+        };
+        let message_id = derive_room_scoped_message_id(&message_id_body)?;
+        // ADR 0055 plan slice S18: an edit changes this channel's own
+        // message list exactly like a new message does -- same two scopes
+        // `send_text` already publishes for the same reason.
+        self.commit_one(
+            room_id,
+            signed,
+            vec![object],
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        )?;
+
+        Ok(ScopedMessageSent {
+            message_id,
+            operation_id,
+        })
+    }
+
+    /// Deletes a message (ADR 0055 plan slice S21): authors a `MODERATION`
+    /// operation carrying a [`ChannelMessageTombstone`] for
+    /// `create_operation_id`, in the *acting* device's own writer lane --
+    /// never the message author's, when they differ (see
+    /// `hub_room::scoped_space::authorize_moderation`'s own doc comment for
+    /// why a moderator's delete is written through their own chain, not
+    /// the victim's). Opens that lane first if it is not already open
+    /// ([`Self::ensure_writer_lane`], idempotent): unlike [`Self::send_text`]/
+    /// [`Self::edit_text`], whose every caller already has a message of
+    /// their own in this channel (so their lane is necessarily open
+    /// already), a deleting actor need never have sent anything here at
+    /// all -- the owner exercising `DELETE_OTHERS_MESSAGES` on a member's
+    /// message, say -- so this method is self-sufficient about it rather
+    /// than requiring a caller to remember the extra step. Called before
+    /// this method's own room lock is taken (see the room lock's own
+    /// non-reentrant `std::sync::Mutex`), exactly as calling it as a
+    /// separate, preceding step would look from the outside.
+    ///
+    /// This method does not itself check whether the caller may delete
+    /// this particular message -- it authors the best-effort tombstone and
+    /// reports whatever [`require_admit`] returns, exactly
+    /// [`Self::edit_text`]'s own doc comment explains for the analogous
+    /// authorship question: the S3 reducer's own `authorize_moderation`
+    /// (its own author-or-`DELETE_OTHERS_MESSAGES` check) is the one and
+    /// only place that decision is made. Returns the tombstone's own
+    /// operation id.
+    ///
+    /// Fails with [`ScopedRoomError::MessageNotFound`] under the same
+    /// condition, and for the same reason, [`Self::edit_text`]'s own doc
+    /// explains.
+    pub fn delete_message(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
+
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let grant_id = context_state
+            .channel_access_grant(channel_id, account_id)
+            .ok_or(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            })?;
+
+        let original_message = self
+            .channel_message_identity(room_id, channel_id, create_operation_id)?
+            .ok_or(ScopedRoomError::MessageNotFound {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            })?;
+
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        // ADR 0055 plan slice S21: see `Self::edit_text`'s identical fold
+        // and its doc comment -- a tombstone's own create reference is
+        // routinely a *different* member's message entirely (this is the
+        // ordinary shape of a moderator's delete), never only the acting
+        // account's own lane.
+        let mut scopes = vec![space, channel];
+        scopes.extend(authoring::channel_writer_scopes(
+            store, room_id, channel_id,
+        )?);
+        let full_state = authoring::fetch_state(store, room_id, &scopes)?;
+
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            writer,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
+
+        let tombstone = ChannelMessageTombstone {
+            version: WireVersion::new(),
+            message: original_message,
+            original_create_operation_id: create_operation_id,
+        };
+        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: writer,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::MODERATION,
+            operation_body: BoundedBytes::new(encode_canonical_body(&tombstone)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&full_state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18: a delete changes this channel's own
+        // message list exactly like a new message or edit does -- same two
+        // scopes `send_text`/`edit_text` already publish for the same
+        // reason.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        )?;
+
+        Ok(operation_id)
     }
 
     /// Registers an accepted account authority (governance closure plus

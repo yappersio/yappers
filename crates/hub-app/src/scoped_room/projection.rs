@@ -80,7 +80,10 @@
 
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
-    channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
+    channel_object::{
+        RoomScopedMessageIdBody, derive_channel_object_commitment_digest,
+        derive_room_scoped_message_id,
+    },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     fractional_index::OrderKey,
     ids::{
@@ -93,6 +96,7 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
+use hub_room::ScopedSpaceState;
 use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
@@ -295,13 +299,18 @@ pub struct ScopedMessagePageRequest {
     pub limit: usize,
 }
 
-/// A message's resolved content, or exactly why it is not resolved yet.
-/// Neither pending state is an error: the message's own operation (and so
-/// its identity, author and timestamp) is already known either way.
+/// A message's resolved content, or exactly why it is not resolved yet, or
+/// that there is deliberately no content to resolve at all (ADR 0055 plan
+/// slice S21's [`Self::Deleted`]). None of the three is an error: the
+/// message's own operation (and so its identity, author and timestamp) is
+/// already known either way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopedMessageContent {
     /// The encrypted channel object and this device's own detached key
-    /// grant were both present locally, and decrypted successfully.
+    /// grant were both present locally, and decrypted successfully. For a
+    /// message with a current edit (ADR 0055 plan slice S21,
+    /// [`ScopedMessageView::edited`]), this is the *edit's* text, resolved
+    /// from the edit's own object -- never the original create's.
     Text(String),
     /// The channel object is durable locally, but this device has no
     /// detached key grant for it yet (or the author's current device
@@ -311,14 +320,36 @@ pub enum ScopedMessageContent {
     KeyPending,
     /// The encrypted channel object itself has not arrived locally yet.
     ContentPending,
+    /// This message has an admitted tombstone
+    /// (`hub_room::ScopedSpaceState::is_message_deleted`, ADR 0055 plan
+    /// slice S21). Deliberately not "content that happens to be empty":
+    /// this device never fetches the channel object, resolves the
+    /// channel's epoch key, or attempts decryption for a deleted message at
+    /// all -- deletion short-circuits content resolution entirely, the
+    /// same "moderation acts on a message's identity, not its bytes"
+    /// boundary `hub_core::channel_tombstone`'s own module doc already
+    /// draws (a tombstone carries a message identity, never ciphertext).
+    /// Wins unconditionally over any edit -- see
+    /// [`ScopedMessageView::edited`]'s own doc for what that means for a
+    /// deleted message's `edited` flag.
+    Deleted,
 }
 
 /// One projected scoped message. Mirrors the fields of
 /// [`hub_room::RoomMessageView`] that this slice's data model actually has:
-/// edits, deletes, reactions, pins, mentions, attachments and thread parents
-/// are all deferred (M04/M05/M07/M10 per the plan) and simply do not exist
-/// as scoped operations yet, so unlike `RoomMessageView` this view carries no
-/// placeholder fields for them.
+/// reactions, pins, mentions, attachments and thread parents are all
+/// deferred (M05/M07/M10 per the plan) and simply do not exist as scoped
+/// operations yet, so unlike `RoomMessageView` this view carries no
+/// placeholder fields for them. Edit and delete (ADR 0055 plan slice S21)
+/// *are* modelled, in `content` and `edited` below.
+///
+/// `message_id`, `create_operation_id`, `author_account_id`,
+/// `author_device_id` and `created_at_ms` are always this message's
+/// original `MESSAGE_CREATED`'s own values, whatever `content`/`edited`
+/// say: G9 ordering and a message's authorship never change underneath an
+/// edit (see [`ScopedRoomUseCases::messages`]'s own "Message ordering and
+/// paging" doc), and a tombstone carries no authorship of its own to begin
+/// with (`hub_core::channel_tombstone`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedMessageView {
     pub message_id: RoomMessageId,
@@ -327,6 +358,16 @@ pub struct ScopedMessageView {
     pub author_device_id: DeviceId,
     pub created_at_ms: u64,
     pub content: ScopedMessageContent,
+    /// Whether `content` reflects an admitted `MESSAGE_EDITED` revision
+    /// rather than this message's original create text (ADR 0055 plan
+    /// slice S21) -- the flag a desktop rendering this view needs to show
+    /// "(edited)" next to a message. Always `false` once `content` is
+    /// [`ScopedMessageContent::Deleted`]: delete beats edit
+    /// unconditionally (`hub_room::ScopedSpaceState::is_message_deleted`
+    /// wins over `message_edit` regardless of which order the two were
+    /// admitted in), so a deleted message never also reports its last
+    /// edit.
+    pub edited: bool,
 }
 
 /// One [`ScopedRoomUseCases::messages`] page: newest-first, bounded by
@@ -599,7 +640,10 @@ impl ScopedRoomUseCases {
 
     /// One newest-first page of `channel_id`'s admitted text messages, from
     /// every author's writer lane, ordered by `(created_at_ms, operation_id)`
-    /// (G9). Fails with [`ScopedRoomError::NoChannelAccess`] (wrapped in
+    /// (G9) of each message's *create*: an edit never moves it, and a
+    /// delete never removes it (ADR 0055 plan slice S21; see
+    /// [`ScopedMessageView::edited`]/[`ScopedMessageContent::Deleted`]).
+    /// Fails with [`ScopedRoomError::NoChannelAccess`] (wrapped in
     /// [`ScopedProjectionError::Room`]) if the local account holds no
     /// current `CHANNEL_ACCESS_GRANTED` for this channel -- the same typed
     /// refusal [`super::ScopedRoomUseCases::send_text`] and
@@ -617,7 +661,20 @@ impl ScopedRoomUseCases {
 
         let space_scope = authoring::space_scope(room_id);
         let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        // ADR 0055 plan slice S21: folded over every current member's own
+        // writer lane too, not just Space and channel -- `is_message_deleted`/
+        // `message_edit` below are folded from `MODERATION`/`MESSAGE_EDITED`
+        // operations that live in a writer lane, so the narrower fold
+        // every other read in this module uses would never see them (a
+        // tombstone's own lane routinely belongs to a *different* member
+        // than the message's author -- see
+        // `hub_room::scoped_space::authorize_moderation`'s own doc
+        // comment).
+        let mut scopes = vec![space_scope, channel_scope];
+        scopes.extend(authoring::channel_writer_scopes(
+            store, room_id, channel_id,
+        )?);
+        let state = authoring::fetch_state(store, room_id, &scopes)?;
         if state
             .channel_access_grant(channel_id, local_account_id)
             .is_none()
@@ -654,7 +711,7 @@ impl ScopedRoomUseCases {
 
         let mut messages = Vec::with_capacity(window.len() - start);
         for operation in window[start..].iter().rev() {
-            messages.push(self.open_scoped_message_view(device, room_id, operation)?);
+            messages.push(self.open_scoped_message_view(device, room_id, &state, operation)?);
         }
 
         Ok(ScopedMessagePage {
@@ -681,40 +738,99 @@ impl ScopedRoomUseCases {
             .account_id())
     }
 
-    /// Every admitted `MESSAGE` operation in `channel_id`, across every
-    /// current member's writer lane, in no particular order -- callers that
-    /// need G9 order sort or compare explicitly. The one "walk every
-    /// member's writer lane for `MESSAGE` operations" scan behind
-    /// [`Self::messages`] (which sorts and pages it), [`Self::channel_message_cursor`]
-    /// (which searches it for one exact id) and [`Self::channel_unread_count`]
+    /// Every admitted `MESSAGE_CREATED` operation in `channel_id`, across
+    /// every current member's writer lane, in no particular order --
+    /// callers that need G9 order sort or compare explicitly. The one
+    /// "walk every member's writer lane" scan behind [`Self::messages`]
+    /// (which sorts and pages it), [`Self::channel_message_cursor`] (which
+    /// searches it for one exact id) and [`Self::channel_unread_count`]
     /// (which compares each entry's position against the local read
     /// marker), kept in this one place rather than copied three times.
     /// Does not itself check channel access -- every caller here already
     /// has, or deliberately skips, that check on its own terms (see each
     /// caller's own doc).
+    ///
+    /// **Creates only (ADR 0055 plan slice S21).** A `MESSAGE_EDITED`
+    /// operation is, structurally, also a `MESSAGE`-kind operation in the
+    /// exact same writer lane its own create lives in -- so without this
+    /// filter, every edit would surface here as a *second*, separate
+    /// "message" alongside the create it actually revises, and
+    /// [`Self::messages`] would list it as such. Every one of this
+    /// function's own callers wants exactly "the channel's messages", each
+    /// counted once at its create's own G9 position:
+    /// [`Self::open_scoped_message_view`] folds a create's current edit
+    /// onto it (via `hub_room::ScopedSpaceState::message_edit`) rather than
+    /// this function ever surfacing the edit as its own entry, and
+    /// [`Self::channel_message_cursor`]/[`Self::channel_unread_count`] both
+    /// need a message's *position*, which an edit never changes (G9). A
+    /// publication that fails to decode here is let through rather than
+    /// silently dropped -- unreachable in practice, since admission itself
+    /// already decoded it once (`hub_room::scoped_space::authorize_message`),
+    /// but if that invariant is ever violated, the exact same error still
+    /// surfaces downstream from [`Self::open_scoped_message_view`]'s own
+    /// re-decode, exactly as it did before this function started
+    /// filtering by kind.
     fn channel_message_operations(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
-        let member_accounts = authoring::channel_member_accounts(store, room_id, channel_id)?;
         let mut operations = Vec::new();
-        for account_id in member_accounts {
-            let Some(grant_id) = state.channel_access_grant(channel_id, account_id) else {
-                continue;
-            };
-            let writer_scope = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        for writer_scope in authoring::channel_writer_scopes(store, room_id, channel_id)? {
             for operation in authoring::fetch_scope_operations(store, writer_scope)? {
-                if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE {
+                if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+                    continue;
+                }
+                let is_edit = matches!(
+                    hub_core::channel_publication::decode_scoped_channel_publication(&operation),
+                    Ok(publication) if publication.kind == ChannelPublicationKind::MESSAGE_EDITED
+                );
+                if !is_edit {
                     operations.push(operation);
                 }
             }
         }
         Ok(operations)
+    }
+
+    /// Resolves `create_operation_id`'s exact message identity (ADR 0055
+    /// plan slice S21) by searching every current channel member's writer
+    /// lane for it -- the same discovery [`Self::channel_message_operations`]
+    /// already performs. `None` means this device's local state holds no
+    /// admitted `MESSAGE_CREATED` with this id in this channel at all: a
+    /// stale, foreign or mistyped id, or one this device has simply not
+    /// synced yet -- the same "a caller can only ever have this id by
+    /// already having observed it" reasoning
+    /// [`super::ScopedRoomError::InviteNotFound`] already documents for the
+    /// analogous Space-level case.
+    ///
+    /// [`super::ScopedRoomUseCases::edit_text`]/
+    /// [`super::ScopedRoomUseCases::delete_message`] are this function's
+    /// only callers outside this module, and both need only this identity
+    /// -- never this create's full content, current author standing, or
+    /// current edit/delete state. *Authoring* a candidate edit or
+    /// tombstone needs nothing more than the exact identity to bind
+    /// against; *authorizing* it is entirely the S3 reducer's own job once
+    /// the candidate reaches admission (see each of those methods' own doc
+    /// comments for why neither re-implements an authorship or permission
+    /// pre-check here).
+    pub(super) fn channel_message_identity(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<RoomScopedMessageIdBody>, ScopedRoomError> {
+        let operations = self.channel_message_operations(room_id, channel_id)?;
+        let Some(operation) = operations
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == create_operation_id)
+        else {
+            return Ok(None);
+        };
+        let publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
+        Ok(publication.commitment.identity.message)
     }
 
     /// `channel_id`'s exact `(created_at_ms, operation_id)` position (G9)
@@ -780,13 +896,33 @@ impl ScopedRoomUseCases {
         Ok(count)
     }
 
+    /// Builds one message's view from its `MESSAGE_CREATED` operation
+    /// (`operation`) and `state` -- already folded over this channel's
+    /// every writer lane by [`Self::messages`]'s own caller, so
+    /// `hub_room::ScopedSpaceState::is_message_deleted`/`message_edit`
+    /// answer for real rather than reporting "never" regardless of what
+    /// actually happened (ADR 0055 plan slice S21).
+    ///
+    /// Deletion is checked first and wins unconditionally: a deleted
+    /// message's `content` is [`ScopedMessageContent::Deleted`] and
+    /// `edited` is `false`, whatever `message_edit` separately reports for
+    /// the same create (see that state accessor's own doc, and
+    /// [`ScopedMessageView::edited`]'s, for why -- a delete admitted
+    /// before or after an edit reads identically either way). Otherwise, a
+    /// current edit's own object -- looked up by its exact operation id,
+    /// in this create's own writer lane (`authoring::find_scope_operation`;
+    /// an edit always lives in its create's own lane, since only the
+    /// original author ever edits) -- supplies `content` instead of the
+    /// create's own object, and `edited` is `true`.
     fn open_scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
+        state: &ScopedSpaceState,
         operation: &SignedRoomScopedOperation,
     ) -> Result<ScopedMessageView, ScopedProjectionError> {
         let body = &operation.unsigned.id_body;
+        let create_operation_id = operation.unsigned.operation_id;
         let publication =
             hub_core::channel_publication::decode_scoped_channel_publication(operation)?;
         let message_id_body = publication
@@ -796,14 +932,63 @@ impl ScopedRoomUseCases {
             .ok_or(ScopedProjectionError::MissingMessageIdentity)?;
         let message_id =
             derive_room_scoped_message_id(&message_id_body).map_err(ScopedRoomError::from)?;
-        let content = self.open_scoped_message_content(device, room_id, body, &publication)?;
+
+        if state.is_message_deleted(create_operation_id) {
+            return Ok(ScopedMessageView {
+                message_id,
+                create_operation_id,
+                author_account_id: body.author_account_id,
+                author_device_id: body.author_device_id,
+                created_at_ms: body.created_at_ms,
+                content: ScopedMessageContent::Deleted,
+                edited: false,
+            });
+        }
+
+        let (content, edited) = match state.message_edit(create_operation_id) {
+            Some(edit_operation_id) => {
+                let store = self.app.store();
+                match authoring::find_scope_operation(store, body.scope, edit_operation_id)? {
+                    Some(edit_operation) => {
+                        let edit_body = &edit_operation.unsigned.id_body;
+                        let edit_publication =
+                            hub_core::channel_publication::decode_scoped_channel_publication(
+                                &edit_operation,
+                            )?;
+                        let content = self.open_scoped_message_content(
+                            device,
+                            room_id,
+                            edit_body,
+                            &edit_publication,
+                        )?;
+                        (content, true)
+                    }
+                    // Unreachable in practice: `state` folded this exact
+                    // edit operation into `message_edit` from this same
+                    // scope's own durable history (see this function's own
+                    // doc), so a fresh read of that scope always finds it
+                    // too. Kept total rather than panicking, matching this
+                    // whole module's convention of reporting evidence that
+                    // is merely not-yet-resolved as pending content rather
+                    // than a hard error.
+                    None => (ScopedMessageContent::ContentPending, true),
+                }
+            }
+            None => {
+                let content =
+                    self.open_scoped_message_content(device, room_id, body, &publication)?;
+                (content, false)
+            }
+        };
+
         Ok(ScopedMessageView {
             message_id,
-            create_operation_id: operation.unsigned.operation_id,
+            create_operation_id,
             author_account_id: body.author_account_id,
             author_device_id: body.author_device_id,
             created_at_ms: body.created_at_ms,
             content,
+            edited,
         })
     }
 
@@ -825,6 +1010,17 @@ impl ScopedRoomUseCases {
     /// that adds rotation must bind the epoch id into the message's own
     /// identity or publication first, or an older message would resolve
     /// against the wrong (newer) epoch key here.
+    ///
+    /// ADR 0055 plan slice S21: `body`/`publication` name whichever
+    /// operation's own object this call should resolve -- the message's
+    /// original create, or (for a message with a current edit) the edit
+    /// itself -- decided by [`Self::open_scoped_message_view`], the only
+    /// caller. Both kinds decrypt identically (an edit's object is a
+    /// `ChannelObjectKind::MESSAGE_REVISION` exactly like a create's own,
+    /// with an independent content key from its own fresh object nonce --
+    /// see [`hub_crypto::derive_channel_message_key`]), so this function's
+    /// own logic never needs to distinguish them beyond the kind guard
+    /// below.
     fn open_scoped_message_content(
         &self,
         device: &DeviceKeyBundle,
@@ -832,10 +1028,17 @@ impl ScopedRoomUseCases {
         body: &RoomScopedOperationIdBody,
         publication: &ChannelObjectPublication,
     ) -> Result<ScopedMessageContent, ScopedProjectionError> {
-        if publication.kind != ChannelPublicationKind::MESSAGE_CREATED {
-            // Edits are M07/M10; no admitted operation is any other kind
-            // today (see `hub_room::scoped_space::authorize_message`), but a
-            // future edit publication should not be misread as fresh text.
+        if !matches!(
+            publication.kind,
+            ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED
+        ) {
+            // Attachments ride this same `MESSAGE` operation kind as a
+            // distinct publication kind; their content path (ADR 0055 plan
+            // slice S23) is still deferred, and no admitted operation is
+            // any other kind today for a text message (see
+            // `hub_room::scoped_space::authorize_message`) -- but a future
+            // attachment publication should not be misread as fresh text
+            // either.
             return Ok(ScopedMessageContent::ContentPending);
         }
 
