@@ -11,6 +11,7 @@ use hub_core::{
         derive_channel_object_id,
     },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
@@ -221,6 +222,19 @@ fn genesis_operation(
         RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
     )
     .unwrap();
+    genesis_operation_with_member_permissions(owner_key, nonce, default_permissions)
+}
+
+/// Like [`genesis_operation`], but with a caller-chosen
+/// `default_member_permissions` mask instead of the fixed view+send default.
+/// ADR 0055 plan slice S21's "a member holding `delete_others_messages` still
+/// cannot edit someone else's message" test needs a member permission mask
+/// this slice's other fixtures never otherwise produce.
+fn genesis_operation_with_member_permissions(
+    owner_key: &DeviceKeyBundle,
+    nonce: [u8; 32],
+    default_member_permissions: RoomPermissions,
+) -> (SignedRoomScopedOperation, RoomId) {
     let action = RoomSpaceCreatedAction {
         version: WireVersion::new(),
         kind: RoomSpaceCreatedKind::GENESIS,
@@ -232,7 +246,7 @@ fn genesis_operation(
             nonce,
         },
         name: RoomName::new("Test Space".to_string()).unwrap(),
-        default_member_permissions: default_permissions,
+        default_member_permissions,
     };
     let room = derive_room_scoped_room_id(&action.genesis).unwrap();
     let control = RoomScopedControlAction::space_created(&action).unwrap();
@@ -744,6 +758,121 @@ fn message_operation(
     )
 }
 
+/// Builds a `MESSAGE_EDITED` publication naming `original_create_operation_id`
+/// as the exact create it revises. `message` must be the *original* create's
+/// own message identity (room, channel, author, nonce) -- reusing exactly
+/// that value is what `validate_channel_message_edit_context` calls "the
+/// same message identity" -- while `object_nonce` must differ from every
+/// other revision's, so the derived content id differs the way the "genuinely
+/// different content id" check requires. `key`/`account`/`manifest` are the
+/// editor's; for a same-account, different-device edit (sibling devices may
+/// author revisions in the same message identity) pass a key other than the
+/// one that authored the create.
+#[allow(clippy::too_many_arguments)]
+fn message_edit_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    message: RoomScopedMessageIdBody,
+    original_create_operation_id: RoomOperationId,
+    object_nonce: [u8; 32],
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer_scope(room, channel, account, grant_operation_id),
+        kind: ChannelObjectKind::MESSAGE_REVISION,
+        author_account_id: account,
+        author_device_id: key.device_id(),
+        author_device_generation: key.generation(),
+        object_nonce,
+        message: Some(message),
+    };
+    let identity_bytes = encode_canonical_body(&identity).unwrap().len() as u64;
+    let commitment = ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id: derive_channel_object_id(&identity).unwrap(),
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([87; 32]),
+            ciphertext_bytes: CONTENT_CONTAINER_PREFIX_BYTES as u64
+                + CONTENT_AEAD_TAG_BYTES as u64
+                + identity_bytes,
+            expires_at_ms: None,
+        },
+    };
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::MESSAGE_EDITED,
+        commitment,
+        original_create_operation_id: Some(original_create_operation_id),
+    };
+    build_operation(
+        writer_scope(room, channel, account, grant_operation_id),
+        key,
+        account,
+        manifest,
+        author_seq,
+        previous,
+        vec![],
+        writer_authority(room, channel, grant_operation_id),
+        created_at_ms,
+        RoomOperationKind::MESSAGE,
+        encode_canonical_body(&publication).unwrap(),
+    )
+}
+
+/// Builds a `MODERATION` operation carrying a channel message tombstone, in
+/// the *actor's* own writer lane (`account`/`grant_operation_id` are the
+/// actor's, not necessarily the message author's -- `decode_scoped_channel_tombstone`'s
+/// own doc comment: "the actor can differ from the message author").
+/// `message`/`original_create_operation_id` must be the target create's own
+/// message identity and operation id.
+#[allow(clippy::too_many_arguments)]
+fn tombstone_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    message: RoomScopedMessageIdBody,
+    original_create_operation_id: RoomOperationId,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let tombstone = ChannelMessageTombstone {
+        version: WireVersion::new(),
+        message,
+        original_create_operation_id,
+    };
+    build_operation(
+        writer_scope(room, channel, account, grant_operation_id),
+        key,
+        account,
+        manifest,
+        author_seq,
+        previous,
+        vec![],
+        writer_authority(room, channel, grant_operation_id),
+        created_at_ms,
+        RoomOperationKind::MODERATION,
+        encode_canonical_body(&tombstone).unwrap(),
+    )
+}
+
 /// One full, self-consistent world: genesis, a channel, an invite accepted
 /// by a second account, channel access grants for both accounts, one opened
 /// writer lane per account and one message from each.
@@ -1046,6 +1175,107 @@ fn reduce_is_permutation_invariant() {
     assert_eq!(
         reduce_scoped_space(world.room, &scrambled_b).unwrap(),
         expected
+    );
+
+    // ADR 0055 plan slice S21: an edit and a delete for `world.owner_message`,
+    // chained in OWNER's own writer lane (edit then delete, the only order a
+    // single lane's own `author_seq` can express), folded alongside the same
+    // four array arrangements already proven above. `reduce_scoped_space`
+    // computes its canonical order from the operation *set*, never from the
+    // caller's array order, so this proves -- rather than merely asserts --
+    // that "delete beats edit" comes out identical on every replica no
+    // matter what order the two happen to arrive in over the network.
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let owner_edit_op = message_edit_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        [71; 32],
+        1_090,
+    );
+    let owner_delete_op = tombstone_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        4,
+        Some(owner_edit_op.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_095,
+    );
+
+    let with_race = {
+        let mut ops = natural.clone();
+        ops.push(owner_edit_op.clone());
+        ops.push(owner_delete_op.clone());
+        ops
+    };
+    let expected_with_race = reduce_scoped_space(world.room, &with_race).unwrap();
+    assert!(expected_with_race.is_message_deleted(world.owner_message.unsigned.operation_id));
+    assert_eq!(
+        expected_with_race.message_edit(world.owner_message.unsigned.operation_id),
+        Some(owner_edit_op.unsigned.operation_id)
+    );
+
+    let mut race_reversed = with_race.clone();
+    race_reversed.reverse();
+    assert_eq!(
+        reduce_scoped_space(world.room, &race_reversed).unwrap(),
+        expected_with_race
+    );
+
+    let mut race_scrambled_a = scrambled_a.clone();
+    race_scrambled_a.push(owner_delete_op.clone());
+    race_scrambled_a.push(owner_edit_op.clone());
+    assert_eq!(
+        reduce_scoped_space(world.room, &race_scrambled_a).unwrap(),
+        expected_with_race
+    );
+
+    let mut race_scrambled_b = scrambled_b.clone();
+    race_scrambled_b.insert(0, owner_delete_op.clone());
+    race_scrambled_b.insert(0, owner_edit_op.clone());
+    assert_eq!(
+        reduce_scoped_space(world.room, &race_scrambled_b).unwrap(),
+        expected_with_race
+    );
+
+    // The other half of "delete beats edit": once the tombstone has already
+    // folded, a later edit in the same lane is rejected outright, never
+    // silently admitted-but-ignored.
+    let late_edit_op = message_edit_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        5,
+        Some(owner_delete_op.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        [72; 32],
+        1_100,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&expected_with_race, &late_edit_op),
+        ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
     );
 }
 
@@ -2179,4 +2409,406 @@ fn placement_naming_archived_category_is_admitted_and_still_resolves_to_the_arch
     // archived -- the read side treats that as uncategorised, this reducer
     // does not rewrite or drop the placement because of it.
     assert!(state.category(category_id).unwrap().archived);
+}
+
+// ADR 0055 plan slice S21: message edit and delete.
+
+#[test]
+fn author_edits_own_message_and_second_edit_supersedes_first() {
+    let world = build_world();
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let first_edit = message_edit_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        [71; 32],
+        1_090,
+    );
+    let mut ops_after_first = world.operations();
+    ops_after_first.push(first_edit.clone());
+    let state_after_first = reduce_scoped_space(world.room, &ops_after_first).unwrap();
+    assert!(state_after_first.is_admitted(first_edit.unsigned.operation_id));
+    assert_eq!(
+        state_after_first.message_edit(world.owner_message.unsigned.operation_id),
+        Some(first_edit.unsigned.operation_id)
+    );
+    assert!(!state_after_first.is_message_deleted(world.owner_message.unsigned.operation_id));
+
+    // A second edit, chained after the first in OWNER's own writer lane,
+    // supersedes it: both stay admitted, but the current edit moves on.
+    let second_edit = message_edit_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        4,
+        Some(first_edit.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        [72; 32],
+        1_095,
+    );
+    let mut ops_after_second = ops_after_first;
+    ops_after_second.push(second_edit.clone());
+    let state_after_second = reduce_scoped_space(world.room, &ops_after_second).unwrap();
+    assert!(state_after_second.is_admitted(first_edit.unsigned.operation_id));
+    assert!(state_after_second.is_admitted(second_edit.unsigned.operation_id));
+    assert_eq!(
+        state_after_second.message_edit(world.owner_message.unsigned.operation_id),
+        Some(second_edit.unsigned.operation_id)
+    );
+}
+
+#[test]
+fn member_cannot_edit_others_message_even_with_delete_permission() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let permissions_with_delete = RoomPermissions::from_bits(
+        RoomPermissions::VIEW_CHANNEL.bits()
+            | RoomPermissions::SEND_MESSAGE.bits()
+            | RoomPermissions::DELETE_OTHERS_MESSAGES.bits(),
+    )
+    .unwrap();
+    let (genesis_op, room) =
+        genesis_operation_with_member_permissions(&owner_key, [9; 32], permissions_with_delete);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let owner_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        OWNER,
+        genesis_op.unsigned.operation_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let request = join_request(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        [31; 32],
+        1_035,
+    );
+    let accept_op = acceptance_operation(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        request,
+        1_040,
+    );
+    let member_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        MEMBER,
+        accept_op.unsigned.operation_id,
+        3,
+        Some(owner_grant_op.unsigned.operation_id),
+        1_050,
+    );
+    let owner_message = message_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        owner_grant_op.unsigned.operation_id,
+        1,
+        None,
+        [61; 32],
+        1_060,
+    );
+    let state = reduce_scoped_space(
+        room,
+        &[
+            genesis_op,
+            channel_op,
+            owner_grant_op,
+            invite_op,
+            accept_op,
+            member_grant_op.clone(),
+            owner_message.clone(),
+        ],
+    )
+    .unwrap();
+    assert!(state.is_member(MEMBER));
+    assert!(
+        state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    );
+    assert!(state.is_admitted(owner_message.unsigned.operation_id));
+
+    // MEMBER holds delete_others_messages, but that bit governs deletion,
+    // never editing: `hub-core`'s own identity shape rules force any
+    // publication MEMBER authors to carry a message identity whose
+    // `author_account_id` is MEMBER, which can never equal OWNER's real
+    // message identity -- so this is refused as a create-reference mismatch,
+    // the same outcome an editor with no permissions at all would get.
+    let member_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: channel,
+        author_account_id: MEMBER,
+        nonce: [98; 32],
+    };
+    let member_edit_attempt = message_edit_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        channel,
+        member_grant_op.unsigned.operation_id,
+        1,
+        None,
+        member_message_identity,
+        owner_message.unsigned.operation_id,
+        [97; 32],
+        1_070,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_edit_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidMessageEditContext)
+    );
+}
+
+#[test]
+fn edit_of_unarrived_create_is_pending_then_admitted() {
+    let world = build_world();
+    // A sibling device of OWNER's: "sibling devices may author revisions"
+    // (`RoomScopedMessageIdBody`'s own doc comment), and a fresh device's
+    // own writer-lane chain starts at author_seq 1 with no predecessor,
+    // which keeps `validate_direct_dependencies` trivially satisfied so the
+    // only source of a `Pending` verdict below is the missing create itself.
+    let owner_second_device = device(9);
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let edit = message_edit_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        1,
+        None,
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        [71; 32],
+        1_090,
+    );
+
+    let mut ops_without_create = world.operations();
+    ops_without_create
+        .retain(|op| op.unsigned.operation_id != world.owner_message.unsigned.operation_id);
+    let state_without_create = reduce_scoped_space(world.room, &ops_without_create).unwrap();
+    let expected_scope = channel_scope(world.room, world.channel);
+    assert_eq!(
+        authorize_scoped_operation(&state_without_create, &edit),
+        ScopedAuthorization::Pending {
+            missing: vec![(expected_scope, world.owner_message.unsigned.operation_id)],
+        }
+    );
+
+    let mut ops_with_create = world.operations();
+    ops_with_create.push(edit.clone());
+    let state = reduce_scoped_space(world.room, &ops_with_create).unwrap();
+    assert!(state.is_admitted(edit.unsigned.operation_id));
+    assert_eq!(
+        state.message_edit(world.owner_message.unsigned.operation_id),
+        Some(edit.unsigned.operation_id)
+    );
+}
+
+#[test]
+fn author_deletes_own_message() {
+    let world = build_world();
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let delete_op = tombstone_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_090,
+    );
+    let mut ops = world.operations();
+    ops.push(delete_op.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_admitted(delete_op.unsigned.operation_id));
+    assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
+    assert!(
+        state
+            .rejection_reason(delete_op.unsigned.operation_id)
+            .is_none()
+    );
+}
+
+#[test]
+fn delete_permission_gates_deleting_others_messages() {
+    let world = build_world();
+    let base_state = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    assert!(
+        !base_state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    );
+    assert!(
+        base_state
+            .permission_of(OWNER)
+            .unwrap()
+            .contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    );
+
+    // MEMBER holds only the default view+send permissions: deleting OWNER's
+    // message is refused, even though the tombstone itself is otherwise
+    // well-formed (same channel, real create reference).
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let member_attempt = tombstone_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        world.member_grant_op.unsigned.operation_id,
+        3,
+        Some(world.member_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_090,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&base_state, &member_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied)
+    );
+
+    // OWNER holds every assignable bit, delete_others_messages included:
+    // deleting MEMBER's message -- a genuinely different author -- is
+    // admitted through that bit, not through authorship.
+    let member_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: MEMBER,
+        nonce: [62; 32],
+    };
+    let owner_delete = tombstone_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        member_message_identity,
+        world.member_message.unsigned.operation_id,
+        1_090,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&base_state, &owner_delete),
+        ScopedAuthorization::Admit
+    );
+}
+
+#[test]
+fn second_tombstone_for_same_message_is_rejected() {
+    let world = build_world();
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let first_tombstone = tombstone_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_090,
+    );
+    let mut ops = world.operations();
+    ops.push(first_tombstone.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
+    assert!(
+        state
+            .rejection_reason(first_tombstone.unsigned.operation_id)
+            .is_none()
+    );
+
+    // A second tombstone for the same create, chained after the first in
+    // OWNER's own writer lane, is redundant: the message is already deleted.
+    let second_tombstone = tombstone_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        4,
+        Some(first_tombstone.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_095,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &second_tombstone),
+        ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
+    );
 }

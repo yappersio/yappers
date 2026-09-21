@@ -22,15 +22,21 @@
 //!
 //! Non-claims: this module does not implement RBAC roles, invite expiry
 //! beyond the strict `[issued_at, expires_at)` window already checked by
-//! `hub-core`, bans/revokes, writer-lane rollover/repair, message edits or
-//! deletes, or any generation beyond genesis. Every one of those is a typed
-//! [`ScopedRejectReason::Unsupported`] rejection, never a panic.
+//! `hub-core`, bans/revokes, writer-lane rollover/repair, channel object
+//! attachments, or any generation beyond genesis. Every one of those is a
+//! typed [`ScopedRejectReason::Unsupported`] rejection, never a panic.
+//! Message edit and delete (ADR 0055 plan slice S21) *are* implemented: see
+//! [`authorize_message_edited`] and [`authorize_moderation`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+        validate_channel_message_edit_context,
+    },
+    channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
     fractional_index::OrderKey,
     ids::{AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
@@ -182,6 +188,21 @@ pub struct ScopedSpaceState {
     /// Every channel's current placement, once at least one
     /// `CHANNEL_PLACEMENT_SET` has been admitted for it.
     channel_placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
+    /// Every message create with an admitted tombstone (ADR 0055 plan slice
+    /// S21), keyed by the create's own operation id. Deletion is terminal --
+    /// nothing in this reducer ever removes an entry once added -- and
+    /// unconditionally wins over any edit of the same message; see
+    /// [`authorize_message_edited`] and [`authorize_moderation`] for why
+    /// that holds regardless of the two operations' arrival order.
+    deleted_messages: BTreeSet<RoomOperationId>,
+    /// Each message create's current edit (ADR 0055 plan slice S21): the
+    /// `MESSAGE_EDITED` operation id last applied for that create, keyed by
+    /// the create's own operation id. [`apply_admitted_message`] overwrites
+    /// this on every admitted edit rather than comparing anything, because
+    /// [`reduce_scoped_space`]'s canonical operation order already decides,
+    /// deterministically, which edit is applied last -- see that function's
+    /// doc comment for why that alone is a total order with no ties.
+    message_edits: BTreeMap<RoomOperationId, RoomOperationId>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
     /// reference against the exact evidence that admitted it.
@@ -202,6 +223,8 @@ impl ScopedSpaceState {
             channel_key_epochs: BTreeMap::new(),
             categories: BTreeMap::new(),
             channel_placements: BTreeMap::new(),
+            deleted_messages: BTreeSet::new(),
+            message_edits: BTreeMap::new(),
             admitted: BTreeMap::new(),
             rejected: BTreeMap::new(),
         }
@@ -333,6 +356,32 @@ impl ScopedSpaceState {
         self.channel_placements.get(&channel_id)
     }
 
+    /// Whether the message this create founded has an admitted tombstone
+    /// (ADR 0055 plan slice S21). `create_operation_id` is the
+    /// `MESSAGE_CREATED` operation's own id, the same key
+    /// [`ScopedSpaceState::message_edit`] uses -- a read side that already
+    /// holds a message's create id can check both with no extra lookup.
+    /// Delete beats edit unconditionally: once this is `true`, the message
+    /// reads as deleted regardless of what `message_edit` returns for the
+    /// same id.
+    #[must_use]
+    pub fn is_message_deleted(&self, create_operation_id: RoomOperationId) -> bool {
+        self.deleted_messages.contains(&create_operation_id)
+    }
+
+    /// The latest admitted `MESSAGE_EDITED` operation id for the message
+    /// this create founded, if any (ADR 0055 plan slice S21). `None` covers
+    /// both "never edited" and "not yet folded", the same contract every
+    /// other point accessor on this type already has (see
+    /// [`ScopedSpaceState::channel`]'s doc comment). Meaningless once
+    /// [`ScopedSpaceState::is_message_deleted`] is `true` for the same id --
+    /// the caller checks deletion first, exactly as the module documentation
+    /// says.
+    #[must_use]
+    pub fn message_edit(&self, create_operation_id: RoomOperationId) -> Option<RoomOperationId> {
+        self.message_edits.get(&create_operation_id).copied()
+    }
+
     #[must_use]
     pub fn is_admitted(&self, operation_id: RoomOperationId) -> bool {
         self.admitted.contains_key(&operation_id)
@@ -430,6 +479,18 @@ pub enum ScopedRejectReason {
     CategoryArchivePermissionDenied,
     #[error("issuer lacks manage_channels permission for channel placement")]
     ChannelPlacementPermissionDenied,
+    #[error("message edit does not bind its exact original create, or the create is not a message")]
+    InvalidMessageEditContext,
+    #[error("message edit's author does not match the original message's author")]
+    MessageEditAuthorMismatch,
+    #[error(
+        "message tombstone does not bind its exact original create, or the create is not a message"
+    )]
+    InvalidMessageTombstoneContext,
+    #[error("issuer is neither the message's author nor a delete_others_messages holder")]
+    MessageDeletePermissionDenied,
+    #[error("this message has already been deleted")]
+    MessageAlreadyDeleted,
 }
 
 /// Error from [`reduce_scoped_space`] itself, before any per-operation
@@ -593,6 +654,7 @@ pub fn authorize_scoped_operation(
         RoomOperationKind::GOVERNANCE => authorize_governance(state, operation),
         RoomOperationKind::WRITER_LANE_CONTROL => authorize_writer_lane_control(state, operation),
         RoomOperationKind::MESSAGE => authorize_message(state, operation),
+        RoomOperationKind::MODERATION => authorize_moderation(state, operation),
         _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
     }
 }
@@ -1209,15 +1271,235 @@ fn authorize_message(
         Ok(publication) => publication,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
-    if publication.kind != ChannelPublicationKind::MESSAGE_CREATED {
-        // Edits, attachments and deletes/tombstones are deferred (M07/M10).
-        return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
+    match publication.kind {
+        ChannelPublicationKind::MESSAGE_CREATED => authorize_message_created(state, operation),
+        ChannelPublicationKind::MESSAGE_EDITED => {
+            authorize_message_edited(state, operation, &publication)
+        }
+        // Attachments ride this same MESSAGE operation kind as a distinct
+        // publication kind; their content path (ADR 0055 plan slice S23) is
+        // still deferred.
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
     }
+}
+
+fn authorize_message_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
     if let Err(verdict) = writer_lane_context(state, operation) {
         return verdict;
     }
     if let Err(verdict) = validate_direct_dependencies(state, operation) {
         return verdict;
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Admits a `MESSAGE_EDITED` publication (ADR 0055 plan slice S21): a
+/// revision of an already-admitted `MESSAGE_CREATED` in the same message
+/// identity. The fresh object nonce a revision carries already gives it an
+/// independent content key (see `derive_channel_message_key` in
+/// `hub-crypto`), so this function's whole job is admission, not crypto.
+///
+/// Checks run in this order, each for its own reason:
+///
+/// 1. **The editor's own writer lane and direct dependencies**, exactly as
+///    [`authorize_message_created`] checks them for a create: structurally
+///    an edit is just another operation in its author's own `WRITER_LANE`
+///    chain, and needs the same evidence a create does before anything
+///    about *which* message it edits is even considered.
+/// 2. **The referenced create is admitted.** `original_create_operation_id`
+///    is a [`RoomOperationId`] reference, the same shape of evidence
+///    `authorize_target_invite_accepted`'s `invite_operation_id` and
+///    `authorize_channel_access_granted`'s `subject_membership_operation_id`
+///    already resolve against [`ScopedSpaceState::admitted`]: absent means
+///    "not in this reduction yet", not "wrong", so this is `Pending` naming
+///    the exact id, never a hard `Reject`. Owner decision 17 (ADR 0055,
+///    "scoped dependencies") only *forces* `Pending` for a same-scope
+///    structural reference (`previous_operation_id`/same-scope
+///    `causal_parents`); it does not reach a cross-carrier semantic
+///    reference like this one, the same distinction
+///    `authorize_channel_placement_set`'s doc comment draws for a
+///    placement's `category_id`. But unlike that `category_id`, this
+///    reference names an operation, and step 4 below cannot be decided
+///    without it (the create is what tells us who the message's author is).
+///    So this reducer extends decision 17's non-punitive-on-reordering
+///    treatment to this reference too, on the same reasoning the two
+///    governance examples above already establish: missing evidence that
+///    may simply not have arrived yet must not turn a valid edit into a
+///    permanent rejection. It cannot stall forever, because the create is
+///    admitted or rejected entirely on its own terms the moment it arrives,
+///    and `reduce_scoped_space`'s fixed-point loop then retries this edit
+///    automatically.
+///
+///    This particular reference happens to be same-scope in practice (an
+///    edit and its create both end up in the editor's own `WRITER_LANE`,
+///    since step 4 forces editor == author) -- but that is a consequence of
+///    this action's own rule, not of decision 17 reaching further than the
+///    governance cases above. Contrast [`authorize_moderation`], whose
+///    equivalent reference is routinely cross-scope.
+/// 3. **[`validate_channel_message_edit_context`] accepts the pair**: kind
+///    checks, the exact create-operation-id binding, matching message
+///    identity, a genuinely different content id. A pair that fails this is
+///    definite, known-bad evidence, not something a later arrival could
+///    fix, so `Reject`, never `Pending`.
+/// 4. **The editor is the original author.** `hub-core`'s own identity shape
+///    rules (`ChannelObjectIdentity::validate_shape`'s
+///    `message.author_account_id == self.author_account_id` rule, combined
+///    with `decode_scoped_channel_publication`'s envelope/identity
+///    cross-check) already make it impossible to construct a *shape-valid*
+///    edit whose message identity resolves to someone else's create and
+///    still pass step 3 -- so on honest wire data this can never actually
+///    fire. It stays an explicit, direct comparison of the two operations'
+///    own `author_account_id` anyway, the same belt-and-suspenders choice
+///    [`writer_lane_context`] already makes for the grant it resolves:
+///    "nobody edits someone else's message, whatever their permissions" is a
+///    rule this reducer states plainly, not one a reader has to re-derive
+///    from a chain of shape invariants in a different crate.
+/// 5. **The message is not already deleted.** See
+///    [`ScopedSpaceState`]'s `deleted_messages` field doc comment: delete
+///    beats edit unconditionally, and this is the edit-side half of that
+///    rule (see [`authorize_moderation`] for the other half).
+fn authorize_message_edited(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    if let Err(verdict) = writer_lane_context(state, operation) {
+        return verdict;
+    }
+    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+        return verdict;
+    }
+    let body = &operation.unsigned.id_body;
+    // `ChannelObjectPublication::validate_shape`, already run by the
+    // caller's `decode_scoped_channel_publication`, forces this to `Some`
+    // whenever `publication.kind` is `MESSAGE_EDITED`.
+    let Some(create_operation_id) = publication.original_create_operation_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    let Some(original) = state.admitted.get(&create_operation_id) else {
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return ScopedAuthorization::Pending {
+            missing: vec![(scope, create_operation_id)],
+        };
+    };
+    if validate_channel_message_edit_context(operation, original).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidMessageEditContext);
+    }
+    if original.unsigned.id_body.author_account_id != body.author_account_id {
+        return ScopedAuthorization::Reject(ScopedRejectReason::MessageEditAuthorMismatch);
+    }
+    if state.deleted_messages.contains(&create_operation_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Admits a `MODERATION` operation carrying a channel message tombstone
+/// (ADR 0055 plan slice S21): deletes an already-admitted message, possibly
+/// on behalf of an actor other than its author.
+///
+/// Checks mirror [`authorize_message_edited`], with the differences that
+/// function's own doc comment predicts:
+///
+/// 1. **The actor's own writer lane and direct dependencies.**
+///    `decode_scoped_channel_tombstone` already requires this operation's
+///    own scope to be a `WRITER_LANE` (and, via
+///    `RoomScopedOperationIdBody::validate_shape`, that lane's subject is
+///    the actor) and same-channel with the message it targets -- see that
+///    function's own doc comment for exactly what it enforces, which this
+///    function does not repeat. It is the *actor's* lane, not the message
+///    author's, whenever they differ, so a moderator deletes through their
+///    own chain, never the victim's.
+/// 2. **The target create is admitted**, else `Pending` naming it -- same
+///    reasoning as [`authorize_message_edited`] step 2: a
+///    [`RoomOperationId`] reference this reducer cannot decide the
+///    operation without (here, to learn the message's author for step 4),
+///    so absence is missing evidence, not contradicted evidence. Unlike an
+///    edit's reference to its own create, this one is routinely
+///    **cross-scope**: the tombstone lives in the actor's own
+///    `WRITER_LANE`, but the create it names lives in the *original
+///    author's* `WRITER_LANE` -- a different scope whenever the actor is
+///    not the author. Decision 17 does not distinguish same- from
+///    cross-scope operation-id references -- it simply does not reach a
+///    semantic reference like this one either way (see
+///    [`authorize_message_edited`] step 2) -- so this reducer applies the
+///    identical "missing evidence, not contradicted evidence" reasoning
+///    regardless of which side of that split a given tombstone lands on.
+///    The scope named in the `Pending` tuple is the best this reducer can
+///    state without the very evidence it is waiting for: the channel
+///    authority scope every `WRITER_LANE` operation's own authority already
+///    proves (`body.authority.channel_proof`, guaranteed `Some` for a
+///    `WRITER_LANE` operation by `RoomScopedOperationAuthority::validate_shape`),
+///    not the exact writer lane the create turns out to live in -- this
+///    reducer cannot name that lane yet because it does not yet know the
+///    author, which is exactly the fact it is waiting on the create to
+///    supply. This cannot stall forever: the create is admitted or rejected
+///    entirely on its own terms the moment it arrives, independent of this
+///    tombstone, and `reduce_scoped_space`'s fixed-point loop retries this
+///    operation automatically once it has.
+/// 3. **[`validate_channel_tombstone_context`] accepts the pair**: the
+///    create really is a `MESSAGE_CREATED`, the tombstone's claimed
+///    operation id really is the create's, and the create's message
+///    identity really is the one the tombstone names. Known-bad evidence,
+///    so `Reject`, never `Pending`.
+/// 4. **The actor holds deletion authority**: either they are the message's
+///    own author (deleting your own message needs no extra bit, the same
+///    way every self-service action in this reducer works), or they hold
+///    [`RoomPermissions::DELETE_OTHERS_MESSAGES`] under the state folded so
+///    far -- checked the same way every other permission bit in this module
+///    is, through [`ScopedSpaceState::permission_of`].
+/// 5. **The message is not already deleted.** A second tombstone for the
+///    same create is redundant, not a second valid deletion -- the same
+///    terminal-state shape `authorize_category_archived` gives a second
+///    `CATEGORY_ARCHIVED`: whichever tombstone lands first in
+///    `reduce_scoped_space`'s canonical operation order is admitted, and any
+///    other is rejected, deterministically and independent of arrival
+///    order.
+fn authorize_moderation(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let tombstone = match decode_scoped_channel_tombstone(operation) {
+        Ok(tombstone) => tombstone,
+        Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
+    };
+    if let Err(verdict) = writer_lane_context(state, operation) {
+        return verdict;
+    }
+    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+        return verdict;
+    }
+    let body = &operation.unsigned.id_body;
+    let create_operation_id = tombstone.original_create_operation_id;
+    let Some(original) = state.admitted.get(&create_operation_id) else {
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return ScopedAuthorization::Pending {
+            missing: vec![(scope, create_operation_id)],
+        };
+    };
+    if validate_channel_tombstone_context(operation, original).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidMessageTombstoneContext);
+    }
+    let original_author = original.unsigned.id_body.author_account_id;
+    let actor = body.author_account_id;
+    let may_delete = actor == original_author
+        || state.permission_of(actor).is_some_and(|permissions| {
+            permissions.contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
+        });
+    if !may_delete {
+        return ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied);
+    }
+    if state.deleted_messages.contains(&create_operation_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted);
     }
     ScopedAuthorization::Admit
 }
@@ -1246,9 +1528,52 @@ fn apply_admitted_operation(state: &mut ScopedSpaceState, operation: &SignedRoom
                     .insert((body.author_device_id, body.author_device_generation));
             }
         }
+        RoomOperationKind::MESSAGE => apply_admitted_message(state, operation, operation_id),
+        RoomOperationKind::MODERATION => apply_admitted_moderation(state, operation),
         _ => {}
     }
     state.admitted.insert(operation_id, operation.clone());
+}
+
+/// `MESSAGE_CREATED` needs no bookkeeping beyond `admitted` itself (its own
+/// `apply_admitted_operation` insert, right after this call returns).
+/// `MESSAGE_EDITED` records its create's current edit: a plain overwrite,
+/// applied in `reduce_scoped_space`'s canonical operation order, the same
+/// mechanism `CategoryUpdated` uses for its own field overwrites (see that
+/// action's handling in [`apply_admitted_governance`]). That order is a
+/// total, tie-broken order over the whole admitted operation *set*
+/// (module documentation), so whichever edit is applied last for a given
+/// create is unambiguous -- no separate sequence number or comparison is
+/// needed here to decide "latest".
+fn apply_admitted_message(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    operation_id: RoomOperationId,
+) {
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return;
+    };
+    if publication.kind == ChannelPublicationKind::MESSAGE_EDITED {
+        if let Some(create_operation_id) = publication.original_create_operation_id {
+            state
+                .message_edits
+                .insert(create_operation_id, operation_id);
+        }
+    }
+}
+
+/// Records a tombstone's target as deleted. `authorize_moderation`'s own
+/// `MessageAlreadyDeleted` guard already keeps this a first-write in
+/// practice, the same terminal shape `CategoryArchived`'s `archived` flag
+/// has, but the insert itself is unconditional here regardless, exactly as
+/// that flag's own assignment is.
+fn apply_admitted_moderation(state: &mut ScopedSpaceState, operation: &SignedRoomScopedOperation) {
+    let Ok(tombstone) = decode_scoped_channel_tombstone(operation) else {
+        return;
+    };
+    state
+        .deleted_messages
+        .insert(tombstone.original_create_operation_id);
 }
 
 fn apply_admitted_governance(
