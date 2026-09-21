@@ -37,7 +37,13 @@
 //! device's own detached key grant has not -- and [`ScopedMessageContent`]
 //! reports exactly that ([`ScopedMessageContent::ContentPending`] /
 //! [`ScopedMessageContent::KeyPending`]) rather than treating either as an
-//! error or silently dropping the message from the page.
+//! error or silently dropping the message from the page. A payload that
+//! *does* fully decrypt but does not decode as a well-formed
+//! `hub_core::channel_message_payload::ChannelMessagePayload` (ADR 0055 plan
+//! slice S23 -- a peer can sign and admit any bytes it likes inside an
+//! otherwise-authorized channel object) gets the same non-error treatment,
+//! as [`ScopedMessageContent::Malformed`]: one bad message's bytes never
+//! fail the whole page.
 //!
 //! # Room/channel discovery
 //!
@@ -80,14 +86,17 @@
 
 use hub_core::{
     channel_key_epoch::derive_channel_key_epoch_id,
+    channel_message_payload::{ChannelMessageAttachmentReference, ChannelMessagePayload},
     channel_object::{
         RoomScopedMessageIdBody, derive_channel_object_commitment_digest,
         derive_room_scoped_message_id,
     },
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    codec::decode_canonical_body,
     fractional_index::OrderKey,
     ids::{
-        AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+        AccountId, CiphertextBlobHash, ContentId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomMessageId, RoomOperationId,
     },
     room::RoomName,
     room_channel::RoomChannelName,
@@ -301,17 +310,37 @@ pub struct ScopedMessagePageRequest {
 
 /// A message's resolved content, or exactly why it is not resolved yet, or
 /// that there is deliberately no content to resolve at all (ADR 0055 plan
-/// slice S21's [`Self::Deleted`]). None of the three is an error: the
-/// message's own operation (and so its identity, author and timestamp) is
-/// already known either way.
+/// slice S21's [`Self::Deleted`]), or that what did decrypt does not even
+/// parse (ADR 0055 plan slice S23's [`Self::Malformed`]). None of the four
+/// is an error: the message's own operation (and so its identity, author
+/// and timestamp) is already known either way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopedMessageContent {
     /// The encrypted channel object and this device's own detached key
-    /// grant were both present locally, and decrypted successfully. For a
-    /// message with a current edit (ADR 0055 plan slice S21,
-    /// [`ScopedMessageView::edited`]), this is the *edit's* text, resolved
-    /// from the edit's own object -- never the original create's.
-    Text(String),
+    /// grant were both present locally, decrypted successfully, and the
+    /// decrypted bytes decoded as a well-formed
+    /// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision
+    /// 21). For a message with a current edit (ADR 0055 plan slice S21,
+    /// [`ScopedMessageView::edited`]), this is the *edit's* payload,
+    /// resolved from the edit's own object -- never the original create's.
+    ///
+    /// `text` and `attachments` mirror the payload's own shape exactly
+    /// (optional text plus a list of references, never both empty -- the
+    /// payload's own `validate_shape` already guarantees that on the wire)
+    /// rather than a separate sibling variant for attachment-only content: a
+    /// real message can carry a caption alongside its attachments, and a
+    /// single variant covering every combination needs no reshape to add
+    /// attachment-only or text-plus-attachment messages later. `attachments`
+    /// here is exactly what the payload claims -- never checked against
+    /// `hub_room::ScopedSpaceState::attachment_origin`, or against whether
+    /// this device can actually fetch and decrypt the referenced blob; that
+    /// resolution is ADR 0055 plan slice S23b2's job (see the module's own
+    /// "Pending content, not errors" section and
+    /// [`ScopedMessageAttachmentReference`]'s own doc).
+    Available {
+        text: Option<String>,
+        attachments: Vec<ScopedMessageAttachmentReference>,
+    },
     /// The channel object is durable locally, but this device has no
     /// detached key grant for it yet (or the author's current device
     /// manifest -- needed to verify the grant's signature -- has not been
@@ -333,6 +362,75 @@ pub enum ScopedMessageContent {
     /// [`ScopedMessageView::edited`]'s own doc for what that means for a
     /// deleted message's `edited` flag.
     Deleted,
+    /// The encrypted channel object and this device's own epoch key were
+    /// both present, and decryption itself succeeded (the AEAD tag and the
+    /// canonical identity prefix both checked out -- see
+    /// `hub_crypto::channel_object::open_channel_object`), but the bytes
+    /// after that prefix do not decode as a well-formed
+    /// [`ChannelMessagePayload`]: wrong framing, trailing bytes, a
+    /// non-canonical encoding, or an attachment reference that fails its
+    /// own shape check (ADR 0055 plan slice S23).
+    ///
+    /// Unlike [`Self::KeyPending`]/[`Self::ContentPending`], more evidence
+    /// arriving can never turn this into [`Self::Available`]: the same
+    /// signed, admitted operation decrypts to the same bytes every time, so
+    /// this is a terminal read, not a transient one. This device's own
+    /// authoring ([`super::ScopedRoomUseCases::send_text`]/
+    /// [`super::ScopedRoomUseCases::edit_text`]) never produces one --
+    /// but a channel member is authorized to publish a `MESSAGE_CREATED`/
+    /// `MESSAGE_EDITED` object at all, and admission never decrypts one to
+    /// check what is inside (encryption is exactly what keeps its content
+    /// from the reducer in the first place), so nothing stops a peer from
+    /// signing and admitting arbitrary bytes there. Reporting a distinct
+    /// content state here -- rather than failing [`ScopedRoomUseCases::messages`]'s
+    /// whole page with a [`ScopedProjectionError`] -- keeps one bad message
+    /// from making every other message in the same page unreadable, the
+    /// same "pending content, not errors" boundary this module already
+    /// draws for [`Self::KeyPending`]/[`Self::ContentPending`].
+    Malformed,
+}
+
+/// One attachment's binding, read back out of a decoded
+/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21).
+/// A read-side mirror of [`ChannelMessageAttachmentReference`] -- not that
+/// type itself, so that ADR 0055 plan slice S23b2 (availability and
+/// resolution against `hub_room::ScopedSpaceState::attachment_origin`) can
+/// extend this shape without ever reaching back into `hub-core`'s own wire
+/// type, exactly how [`ScopedMessageContent::Available`]'s `text` is a
+/// plain `String` rather than the wire's own bounded
+/// `hub_core::channel_message_payload::ChannelMessageText`. Drops the wire
+/// type's own `version` field for the same reason every other view in this
+/// module drops one: a framing detail, never something a reader acts on.
+///
+/// Every field here is exactly what the message's own author's encrypted
+/// payload claims -- `origin_operation_id` names the attachment's `ATTACHMENT`
+/// publication but this type does not resolve it, confirm it is admitted,
+/// confirm it is still live, or fetch, decrypt or verify the referenced
+/// blob at all. That resolution is ADR 0055 plan slice S23b2's job; this
+/// slice only carries what the payload says, unconditionally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedMessageAttachmentReference {
+    pub origin_operation_id: RoomOperationId,
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub plaintext_bytes: u64,
+    pub file_name: String,
+    pub media_type: String,
+}
+
+impl From<ChannelMessageAttachmentReference> for ScopedMessageAttachmentReference {
+    fn from(reference: ChannelMessageAttachmentReference) -> Self {
+        Self {
+            origin_operation_id: reference.origin_operation_id,
+            content_id: reference.content_id,
+            ciphertext_blob_hash: reference.ciphertext_blob_hash,
+            ciphertext_bytes: reference.ciphertext_bytes,
+            plaintext_bytes: reference.plaintext_bytes,
+            file_name: reference.file_name.into_inner(),
+            media_type: reference.media_type.into_inner(),
+        }
+    }
 }
 
 /// One projected scoped message. Mirrors the fields of
@@ -400,12 +498,6 @@ pub enum ScopedProjectionError {
     /// in case that invariant is ever violated by a future change.
     #[error("admitted message operation carries no message identity")]
     MissingMessageIdentity,
-    /// The decrypted channel object did not decode as UTF-8 text. Cannot
-    /// happen for content this slice itself ever writes
-    /// (`ScopedRoomUseCases::send_text` always encrypts `str::as_bytes`),
-    /// only for a corrupt or foreign-written object.
-    #[error("message content is not valid UTF-8 text")]
-    InvalidMessageText,
 }
 
 impl ScopedRoomUseCases {
@@ -750,20 +842,46 @@ impl ScopedRoomUseCases {
     /// has, or deliberately skips, that check on its own terms (see each
     /// caller's own doc).
     ///
-    /// **Creates only (ADR 0055 plan slice S21).** A `MESSAGE_EDITED`
-    /// operation is, structurally, also a `MESSAGE`-kind operation in the
-    /// exact same writer lane its own create lives in -- so without this
-    /// filter, every edit would surface here as a *second*, separate
-    /// "message" alongside the create it actually revises, and
-    /// [`Self::messages`] would list it as such. Every one of this
-    /// function's own callers wants exactly "the channel's messages", each
-    /// counted once at its create's own G9 position:
-    /// [`Self::open_scoped_message_view`] folds a create's current edit
-    /// onto it (via `hub_room::ScopedSpaceState::message_edit`) rather than
-    /// this function ever surfacing the edit as its own entry, and
-    /// [`Self::channel_message_cursor`]/[`Self::channel_unread_count`] both
-    /// need a message's *position*, which an edit never changes (G9). A
-    /// publication that fails to decode here is let through rather than
+    /// **Creates only (ADR 0055 plan slice S21; ADR 0055 plan slice S23).**
+    /// A `MESSAGE`-kind operation can carry any of three publication kinds,
+    /// and this function keeps only `MESSAGE_CREATED`, for two different
+    /// reasons:
+    ///
+    /// - `MESSAGE_EDITED` is, structurally, also a `MESSAGE`-kind operation
+    ///   in the exact same writer lane its own create lives in -- so
+    ///   without this filter, every edit would surface here as a *second*,
+    ///   separate "message" alongside the create it actually revises, and
+    ///   [`Self::messages`] would list it as such. Every one of this
+    ///   function's own callers wants exactly "the channel's messages",
+    ///   each counted once at its create's own G9 position:
+    ///   [`Self::open_scoped_message_view`] folds a create's current edit
+    ///   onto it (via `hub_room::ScopedSpaceState::message_edit`) rather
+    ///   than this function ever surfacing the edit as its own entry, and
+    ///   [`Self::channel_message_cursor`]/[`Self::channel_unread_count`]
+    ///   both need a message's *position*, which an edit never changes
+    ///   (G9).
+    /// - `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21): an
+    ///   attachment origin is its own immutable publication, admitted on
+    ///   exactly the same terms as a message create
+    ///   (`hub_room::scoped_space::authorize_attachment`), but it is not
+    ///   itself a message -- `ChannelObjectIdentity::validate_shape`'s own
+    ///   `ATTACHMENT` branch requires `message: None`, always -- and it is
+    ///   shown only through whichever message's own payload later
+    ///   references it (ADR 0055 plan slice S23b2's job, not this
+    ///   function's). Before this arm excluded it, an admitted attachment
+    ///   origin reached [`Self::open_scoped_message_view`] exactly like a
+    ///   create would, which unconditionally reads `identity.message` for
+    ///   every operation it is handed and failed [`Self::messages`]'s
+    ///   *entire* page with [`ScopedProjectionError::MissingMessageIdentity`]
+    ///   the moment it found `None` there -- any channel member, being
+    ///   authorized to publish an attachment origin at all, could break
+    ///   every other member's view of that channel this way. Excluding it
+    ///   here also keeps it out of [`Self::channel_message_cursor`] (its
+    ///   own operation id is not a message position to mark read against)
+    ///   and [`Self::channel_unread_count`] (not a message to badge as
+    ///   unread).
+    ///
+    /// A publication that fails to decode here is let through rather than
     /// silently dropped -- unreachable in practice, since admission itself
     /// already decoded it once (`hub_room::scoped_space::authorize_message`),
     /// but if that invariant is ever violated, the exact same error still
@@ -782,11 +900,11 @@ impl ScopedRoomUseCases {
                 if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
                     continue;
                 }
-                let is_edit = matches!(
+                let is_excluded_kind = matches!(
                     hub_core::channel_publication::decode_scoped_channel_publication(&operation),
-                    Ok(publication) if publication.kind == ChannelPublicationKind::MESSAGE_EDITED
+                    Ok(publication) if publication.kind != ChannelPublicationKind::MESSAGE_CREATED
                 );
-                if !is_edit {
+                if !is_excluded_kind {
                     operations.push(operation);
                 }
             }
@@ -995,9 +1113,16 @@ impl ScopedRoomUseCases {
     /// Resolves one message's content, treating every kind of missing
     /// evidence (channel object, admitted epoch, or this device's own
     /// epoch key) as [`ScopedMessageContent::KeyPending`]/
-    /// [`ScopedMessageContent::ContentPending`] rather than a hard error --
-    /// only a genuine decode/crypto failure on evidence that *is* present
-    /// propagates as [`ScopedProjectionError`].
+    /// [`ScopedMessageContent::ContentPending`], and a decrypted payload
+    /// that does not decode as a well-formed
+    /// [`hub_core::channel_message_payload::ChannelMessagePayload`] as
+    /// [`ScopedMessageContent::Malformed`] (ADR 0055 plan slice S23),
+    /// rather than a hard error -- only a genuine decryption failure (a
+    /// tampered ciphertext, a wrong content key) on evidence that *is*
+    /// present propagates as [`ScopedProjectionError`]. See
+    /// [`ScopedMessageContent::Malformed`]'s own doc for why a decode
+    /// failure specifically stays a content state rather than joining that
+    /// short list of hard errors.
     ///
     /// ADR 0055 owner decision 20: a message's content key is derived from
     /// its channel's epoch key plus its own identity
@@ -1075,9 +1200,37 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )
         .map_err(ScopedRoomError::from)?;
-        let text =
-            String::from_utf8(plaintext).map_err(|_| ScopedProjectionError::InvalidMessageText)?;
-        Ok(ScopedMessageContent::Text(text))
+        Ok(decode_message_payload_content(&plaintext))
+    }
+}
+
+/// Decodes a message's decrypted plaintext (already identity-prefix-stripped
+/// by `hub_crypto::channel_object::open_channel_object`) as a framed
+/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21),
+/// and maps it to this module's own read-side [`ScopedMessageContent`].
+///
+/// This is the one place that draws the line [`ScopedMessageContent::Malformed`]'s
+/// own doc comment describes: a payload that fails to decode -- wrong
+/// framing, trailing bytes, a non-canonical encoding, or an attachment
+/// reference that fails its own shape check -- becomes
+/// [`ScopedMessageContent::Malformed`] here, rather than propagating a
+/// [`ScopedProjectionError`] out of [`ScopedRoomUseCases::open_scoped_message_content`],
+/// this function's only caller. Infallible by construction: every input
+/// byte string maps to some [`ScopedMessageContent`], never a `Result`, so a
+/// caller already treats this exactly like the module's other non-`Available`
+/// content states.
+fn decode_message_payload_content(plaintext: &[u8]) -> ScopedMessageContent {
+    match decode_canonical_body::<ChannelMessagePayload>(plaintext) {
+        Ok(payload) => ScopedMessageContent::Available {
+            text: payload.text.map(|text| text.into_inner()),
+            attachments: payload
+                .attachments
+                .into_inner()
+                .into_iter()
+                .map(ScopedMessageAttachmentReference::from)
+                .collect(),
+        },
+        Err(_) => ScopedMessageContent::Malformed,
     }
 }
 

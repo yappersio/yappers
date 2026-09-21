@@ -82,12 +82,9 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
-    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
+    channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     ids::{AccountId, RoomChannelId, RoomId},
-    limits::{
-        CHANNEL_OBJECT_IDENTITY_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-    },
+    limits::ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -118,40 +115,29 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// the slowest thing this test waits on.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(90);
 
-/// Slack subtracted below [`LARGE_MESSAGE_TEXT_BYTES`]'s own tight
-/// arithmetic bound, so that bound stays correct even if this test's own
-/// reasoning about the content-container framing below is off by a handful
-/// of bytes. Not a stand-in for the real derivation -- everything else
-/// subtracted alongside it *is* that derivation.
-const CIPHERTEXT_OVERHEAD_SAFETY_MARGIN_BYTES: usize = 256;
-
 /// The largest `text` this test can hand `ScopedRoomUseCases::send_text`
-/// while keeping its encrypted channel object's ciphertext under the wire's
-/// own per-object ceiling, `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` --
-/// the bound `sync.rs`'s `resolve_object_for_operation` enforces
-/// (`BoundedBytes::new(stored.ciphertext)?`) on every object it packs into
-/// an `OpsPush`, which is *tighter* than `send_text`'s own looser
-/// `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` (16 KiB) plaintext check: a message
-/// at that plaintext ceiling would encrypt to a ciphertext the wire itself
-/// then refuses to carry.
+/// (ADR 0055 plan slice S23, owner decision 21): now that a message's
+/// plaintext is a framed `ChannelMessagePayload` rather than bare UTF-8,
+/// `send_text` itself refuses any longer text -- through
+/// `channel_message_payload`'s own `ChannelMessageText::new` bound check --
+/// before ever reaching the wire at all. `CHANNEL_MESSAGE_TEXT_BYTES` is
+/// therefore simply the largest text this test, or any caller, can author
+/// today; it needs no reverse derivation from the wire's own per-object
+/// ciphertext ceiling the way this constant did before S23 framed the
+/// plaintext.
 ///
-/// This mirrors `hub_store::room_scoped_admission`'s own private
-/// `MAX_CHANNEL_OBJECT_CIPHERTEXT_BYTES` derivation (identity prefix, one
-/// content-container chunk's header/manifest/tag framing, plaintext) run in
-/// reverse, solving for the plaintext instead of the ciphertext:
-/// `CHANNEL_OBJECT_IDENTITY_BYTES` is that identity's own validated
-/// *maximum* encoded size (`ChannelObjectIdentity`'s own `CanonicalBody`
-/// bound), so this stays a safe upper bound on the resulting ciphertext
-/// regardless of this test's own identity's exact encoded length, and
-/// `CONTENT_CONTAINER_PREFIX_BYTES` already bundles the container header
-/// plus the encrypted manifest that same content-container format always
-/// writes ahead of the one AEAD-sealed chunk (small enough here to need
-/// only one) that carries the identity and the message text together.
-const LARGE_MESSAGE_TEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES
-    - CHANNEL_OBJECT_IDENTITY_BYTES
-    - CONTENT_CONTAINER_PREFIX_BYTES
-    - CONTENT_AEAD_TAG_BYTES
-    - CIPHERTEXT_OVERHEAD_SAFETY_MARGIN_BYTES;
+/// That reverse derivation is no longer the binding constraint, but it is
+/// still worth checking it stays slack: a text-only payload at this bound
+/// encodes to `CHANNEL_MESSAGE_PAYLOAD_BYTES` minus the space S23 reserves
+/// for up to eight attachment references (see that constant's own doc), and
+/// even at `ChannelObjectIdentity`'s own validated *maximum* encoded size
+/// (`CHANNEL_OBJECT_IDENTITY_BYTES`) plus one content-container chunk's own
+/// fixed header/manifest/tag framing on top, the resulting ciphertext still
+/// lands comfortably under `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` --
+/// with margin to spare roughly the size of the reserved attachment budget
+/// itself. `sync.rs`'s `resolve_object_for_operation` (`BoundedBytes::new(stored.ciphertext)?`)
+/// therefore never has anything left to refuse here.
+const LARGE_MESSAGE_TEXT_BYTES: usize = CHANNEL_MESSAGE_TEXT_BYTES;
 
 /// How many [`LARGE_MESSAGE_TEXT_BYTES`]-sized messages the flow-control
 /// batch authors, back to back with no `.await` between them (so every one
@@ -162,19 +148,22 @@ const LARGE_MESSAGE_TEXT_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BY
 /// (`sync.rs::send_ops_push_batches`) could ever carry this as one frame.
 ///
 /// Their combined ciphertext -- `FLOW_CONTROL_MESSAGE_COUNT` times each
-/// object's own worst-case size, `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`
-/// -- is exactly 2 MiB at that worst case (this test's own actual messages,
-/// sized down by `CIPHERTEXT_OVERHEAD_SAFETY_MARGIN_BYTES` per object, land
-/// a little under it). `hub_net::endpoint::hub_transport_config` builds its
-/// `QuicTransportConfig` from `noq::TransportConfig::default` and never
-/// overrides `stream_receive_window`, so every scoped-room QUIC stream this
-/// codebase ever opens -- in this test and in production alike -- runs
-/// under that default's own per-stream flow-control receive window:
-/// `(12_500_000 bytes/s / 1000) * 100 ms` = 1,250,000 bytes, about 1.19
-/// MiB (`noq-proto`'s own `TransportConfig::default`, vendored source read
-/// directly since this is not a `hub-core` constant). This batch's ~2 MiB
-/// is comfortably past that -- not a bare majority over it -- so the
-/// owner's own sync-loop write genuinely has to block on the invitee
+/// object's own worst case at today's (attachment-free) text-only ceiling,
+/// comfortably under `ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES` per
+/// [`LARGE_MESSAGE_TEXT_BYTES`]'s own doc -- still lands at roughly 1.6 MiB,
+/// well past `hub_net::endpoint::hub_transport_config`'s own per-stream
+/// flow-control receive window: `QuicTransportConfig` is built from
+/// `noq::TransportConfig::default`, never overriding `stream_receive_window`,
+/// so every scoped-room QUIC stream this codebase ever opens -- in this test
+/// and in production alike -- runs under that default's own window,
+/// `(12_500_000 bytes/s / 1000) * 100 ms` = 1,250,000 bytes, about 1.19 MiB
+/// (`noq-proto`'s own `TransportConfig::default`, vendored source read
+/// directly since this is not a `hub-core` constant). Before S23 framed the
+/// plaintext, this batch's worst case was closer to 2 MiB (this constant was
+/// sized straight from the object's own 16 KiB ceiling); the margin over the
+/// window is smaller now that `LARGE_MESSAGE_TEXT_BYTES` is `send_text`'s
+/// own tighter bound, but still large enough -- several hundred KiB -- that
+/// the owner's own sync-loop write genuinely has to block on the invitee
 /// actually draining and acknowledging bytes at least once, not just queue
 /// everything into slack the window already had.
 const FLOW_CONTROL_MESSAGE_COUNT: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH * 4;
@@ -324,9 +313,12 @@ fn has_message_text(
     ) else {
         return false;
     };
-    page.messages.iter().any(
-        |message| matches!(&message.content, ScopedMessageContent::Text(value) if value == text),
-    )
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
 }
 
 /// Polls `condition` every 20 real milliseconds until it becomes true,
@@ -379,7 +371,10 @@ fn collect_all_message_texts(
             )
             .expect("read a page of messages");
         for message in &page.messages {
-            let ScopedMessageContent::Text(text) = &message.content else {
+            let ScopedMessageContent::Available {
+                text: Some(text), ..
+            } = &message.content
+            else {
                 panic!(
                     "expected fully resolved text content, found {:?}",
                     message.content

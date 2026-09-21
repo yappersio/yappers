@@ -568,12 +568,12 @@ pub use scoped_room::{
     SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
     ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary, ScopedImportRejection,
     ScopedImportReport, ScopedInviteEndpointHint, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedJoinError, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedProjectionError,
-    ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceSummary,
-    ScopedSyncError, ScopedSyncHandle, establish_and_join_scoped_session, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedJoinError, ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView,
+    ScopedProjectionError, ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases,
+    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceCreated, ScopedSpaceMember,
+    ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle, establish_and_join_scoped_session,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{

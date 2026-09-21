@@ -133,9 +133,12 @@ fn has_message_text(
     ) else {
         return false;
     };
-    page.messages.iter().any(
-        |message| matches!(&message.content, ScopedMessageContent::Text(value) if value == text),
-    )
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
 }
 
 /// Hard ceiling embedded in [`wait_for`] itself (virtual time). Mirrors

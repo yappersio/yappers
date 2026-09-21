@@ -23,6 +23,7 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     bounded::BoundedBytes,
     channel_key_epoch::derive_channel_key_epoch_id,
+    channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
@@ -36,7 +37,7 @@ use hub_core::{
         RoomScopedObjectPush,
     },
 };
-use hub_crypto::{DeviceKeyBundle, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES, VaultPassword};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
 use hub_store::LocalIdentity;
 use tokio::io::AsyncWriteExt;
@@ -311,9 +312,12 @@ fn has_message_text(
     ) else {
         return false;
     };
-    page.messages.iter().any(
-        |message| matches!(&message.content, ScopedMessageContent::Text(value) if value == text),
-    )
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
 }
 
 /// ADR 0055 plan slice S21: like [`has_message_text`], but also requires
@@ -340,7 +344,10 @@ fn has_edited_message_text(
     };
     page.messages.iter().any(|message| {
         message.edited
-            && matches!(&message.content, ScopedMessageContent::Text(value) if value == text)
+            && matches!(
+                &message.content,
+                ScopedMessageContent::Available { text: Some(value), .. } if value == text
+            )
     })
 }
 
@@ -958,7 +965,10 @@ fn duplicate_push_is_idempotent() {
     assert_eq!(page.messages.len(), 1, "no duplicate message: {page:?}");
     assert_eq!(
         page.messages[0].content,
-        ScopedMessageContent::Text("hello twice".to_string())
+        ScopedMessageContent::Available {
+            text: Some("hello twice".to_string()),
+            attachments: Vec::new(),
+        }
     );
 }
 
@@ -1105,18 +1115,28 @@ fn ordinary_message_does_not_grow_visible_scopes() {
     );
 }
 
-/// A message whose plaintext sits exactly at `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`
-/// -- the largest `encrypt_channel_object` will ever accept, and so the
-/// largest channel object the store will ever durably hold -- must still
-/// reach a live peer and be readable there. Before the wire's own
-/// per-object ceiling (`ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`) was
-/// derived from that same plaintext ceiling (plus the identity prefix and
-/// content-container framing encryption always adds), this exact object
+/// A message whose text sits exactly at `CHANNEL_MESSAGE_TEXT_BYTES` -- the
+/// largest text `send_text` will ever accept now that a message's plaintext
+/// is a framed `ChannelMessagePayload` rather than bare UTF-8 (ADR 0055 plan
+/// slice S23, owner decision 21), so this is the largest message a user can
+/// actually author -- must still reach a live peer and be readable there.
+/// Before the wire's own per-object ceiling
+/// (`ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES`) was derived from the
+/// object's own plaintext ceiling (plus the identity prefix and
+/// content-container framing encryption always adds), an object this size
 /// encrypted and committed to the store just fine, but
 /// `resolve_object_for_operation`'s `BoundedBytes::new(stored.ciphertext)`
 /// then refused it on every push -- ending the session and wedging sync
 /// with that peer permanently, since the oversized object never left the
-/// store. Mirrors `live_message_reaches_connected_peer`'s own shape.
+/// store. Before S23's framing, this test sized its text straight from
+/// `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` (the object's own ceiling, 16 KiB) to
+/// reach that regression; `CHANNEL_MESSAGE_TEXT_BYTES` is smaller (space is
+/// reserved in the payload's own ceiling for up to eight attachment
+/// references this slice never authors), but it is still `send_text`'s own
+/// tightest bound today, and a text-only payload at that bound still
+/// encrypts to an object comfortably larger than most ordinary messages --
+/// large enough to keep exercising the same wire path this test was written
+/// to guard. Mirrors `live_message_reaches_connected_peer`'s own shape.
 #[tokio::test(start_paused = true)]
 async fn maximum_plaintext_message_reaches_connected_peer() {
     let owner = TestAccount::create("s11b1-owner-8");
@@ -1152,12 +1172,12 @@ async fn maximum_plaintext_message_reaches_connected_peer() {
     // push path, never the on-connect exchange.
     settle().await;
 
-    let text = "m".repeat(MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES);
+    let text = "m".repeat(CHANNEL_MESSAGE_TEXT_BYTES);
     owner
         .app
         .scoped_rooms()
         .send_text(owner.device(), room_id, channel_id, &text, 2_500)
-        .expect("owner sends a maximum-plaintext text message");
+        .expect("owner sends a maximum-length text message");
 
     // No `tokio::time::advance` anywhere in this test: convergence here can
     // only come from real (non-timer) work, i.e. the live broadcast, since
@@ -1207,13 +1227,20 @@ const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
 
 /// Builds the `index`th message of an ADR 0055 plan slice S26 burst: a
 /// short, unique, orderable marker padded with filler up to
-/// [`MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`], so every one of
-/// [`S26_BURST_MESSAGES`] produces a maximum-size channel object -- the
-/// worst case for [`S26_STREAM_WINDOW_BYTES`] to hold. Mirrors
-/// `real_iroh_tests.rs`'s own `flow_control_message_text`.
+/// [`CHANNEL_MESSAGE_TEXT_BYTES`] -- `send_text`'s own text ceiling now that
+/// a message's plaintext is a framed `ChannelMessagePayload` rather than
+/// bare UTF-8 (ADR 0055 plan slice S23, owner decision 21), and so the
+/// largest channel object every one of [`S26_BURST_MESSAGES`] can produce
+/// through this slice's own (attachment-free) authoring today. Smaller than
+/// the object's own raw ceiling (`MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`, 16
+/// KiB) this function sized against before S23 framed the plaintext, but
+/// still comfortably larger than [`S26_STREAM_WINDOW_BYTES`] per message, so
+/// the burst as a whole still overwhelms that window exactly as this
+/// reproduction needs. Mirrors `real_iroh_tests.rs`'s own
+/// `flow_control_message_text`.
 fn s26_burst_message_text(prefix: &str, index: usize) -> String {
     let mut text = format!("{prefix}{index:04}-");
-    let filler_len = MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES.saturating_sub(text.len());
+    let filler_len = CHANNEL_MESSAGE_TEXT_BYTES.saturating_sub(text.len());
     text.extend(std::iter::repeat('x').take(filler_len));
     text
 }
@@ -1246,7 +1273,10 @@ fn collect_all_message_texts(
             )
             .expect("read a page of messages");
         for message in &page.messages {
-            let ScopedMessageContent::Text(text) = &message.content else {
+            let ScopedMessageContent::Available {
+                text: Some(text), ..
+            } = &message.content
+            else {
                 panic!(
                     "expected fully resolved text content, found {:?}",
                     message.content

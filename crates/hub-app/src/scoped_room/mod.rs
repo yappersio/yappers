@@ -70,9 +70,9 @@ pub use join::{
 };
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedCategorySummary,
-    ScopedChannelSummary, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedSpaceMember,
-    ScopedSpaceSummary,
+    ScopedChannelSummary, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use session::{
@@ -108,6 +108,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{ChannelEpochKeyGrant, ChannelEpochKeyGrantAad},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
+    channel_message_payload::{ChannelMessagePayload, ChannelMessageText},
     channel_object::{
         ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
         derive_room_scoped_message_id,
@@ -2038,7 +2039,9 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// Encrypts `text` as one channel object (S2, at most 16 KiB), authors
+    /// Frames `text` as a [`ChannelMessagePayload`] (ADR 0055 plan slice
+    /// S23, owner decision 21; see [`channel_message_payload`]) and encrypts
+    /// that framed body as one channel object (S2, at most 16 KiB), authors
     /// the `MESSAGE` operation carrying its `MESSAGE_CREATED` publication in
     /// the author's writer lane, and commits it with no per-message key
     /// grant at all (ADR 0055 owner decision 20): the content key is
@@ -2052,6 +2055,18 @@ impl ScopedRoomUseCases {
     /// [`ScopedRoomError::ChannelEpochKeyUnavailable`] if this device cannot
     /// itself resolve that epoch's key yet (see
     /// [`Self::resolve_channel_epoch_key`]).
+    ///
+    /// This slice authors no attachments yet (ADR 0055 plan slice S23b2), so
+    /// the framed payload always carries an empty attachment list; `text`
+    /// alone is checked against the payload's own
+    /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`]
+    /// bound, by [`channel_message_payload`], before this method ever signs
+    /// anything -- surfacing as [`ScopedRoomError::Limit`] (a
+    /// `LimitError::StringBytes`), the framed successor to the old bare-UTF8
+    /// format's implicit
+    /// [`hub_crypto::channel_object::ChannelObjectCryptoError::PlaintextTooLarge`]
+    /// object-ceiling check: the binding bound is now the payload's own,
+    /// smaller text bound, not the object's.
     pub fn send_text(
         &self,
         device: &DeviceKeyBundle,
@@ -2128,10 +2143,11 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
+        let payload_bytes = encode_canonical_body(&channel_message_payload(text)?)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
-            text.as_bytes(),
+            &payload_bytes,
             &mut entropy,
         )?;
 
@@ -2196,14 +2212,17 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// Replaces a message's text (ADR 0055 plan slice S21): encrypts `text`
-    /// as a fresh channel object under the channel's *current* epoch key,
-    /// exactly [`Self::send_text`] does for a brand-new message, and
-    /// authors a `MESSAGE` operation carrying a `MESSAGE_EDITED`
-    /// publication -- bound to `create_operation_id`, the message's
-    /// original `MESSAGE_CREATED` -- in the caller's own writer lane. The
-    /// new object's identity carries a fresh `object_nonce` (drawn here,
-    /// same as `send_text`'s own), so its derived content key
+    /// Replaces a message's text (ADR 0055 plan slice S21): frames `text` as
+    /// a fresh [`ChannelMessagePayload`] and encrypts it as a fresh channel
+    /// object under the channel's *current* epoch key, exactly
+    /// [`Self::send_text`] does for a brand-new message -- including that
+    /// same method's own [`channel_message_payload`] text-bound check,
+    /// before anything here is signed -- and authors a `MESSAGE` operation
+    /// carrying a `MESSAGE_EDITED` publication -- bound to
+    /// `create_operation_id`, the message's original `MESSAGE_CREATED` -- in
+    /// the caller's own writer lane. The new object's identity carries a
+    /// fresh `object_nonce` (drawn here, same as `send_text`'s own), so its
+    /// derived content key
     /// ([`hub_crypto::derive_channel_message_key`]) is independent of the
     /// original's: no crypto changes for an edit, only admission does.
     ///
@@ -2337,10 +2356,11 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
+        let payload_bytes = encode_canonical_body(&channel_message_payload(text)?)?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
-            text.as_bytes(),
+            &payload_bytes,
             &mut entropy,
         )?;
 
@@ -3045,6 +3065,37 @@ impl ScopedRoomUseCases {
         }
         Ok(())
     }
+}
+
+/// Builds this slice's own [`ChannelMessagePayload`] from a caller's plain
+/// `text` (ADR 0055 plan slice S23, owner decision 21). [`ScopedRoomUseCases::send_text`]
+/// and [`ScopedRoomUseCases::edit_text`] are this function's only two
+/// callers, and neither authors attachments yet (that is S23b2), so
+/// `attachments` is always empty here -- never because a message cannot
+/// carry any, only because this slice's own authoring does not build them
+/// yet.
+///
+/// `text.is_empty()` becomes the payload's own `None`: the payload's own
+/// doc comment requires `None` as the single canonical encoding of "no
+/// text" and rejects a present-but-empty string as a distinct, redundant
+/// encoding of the same fact, so this function must not hand it one. Any
+/// other `text` is bound-checked against
+/// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`]
+/// through [`ChannelMessageText::new`], surfacing as
+/// [`ScopedRoomError::Limit`] before either caller signs anything -- the
+/// framed successor to the old bare-UTF8 format's implicit object-ceiling
+/// check (see each caller's own doc comment).
+fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRoomError> {
+    let text = if text.is_empty() {
+        None
+    } else {
+        Some(ChannelMessageText::new(text.to_owned())?)
+    };
+    Ok(ChannelMessagePayload {
+        version: WireVersion::new(),
+        text,
+        attachments: BoundedVec::new(Vec::new())?,
+    })
 }
 
 fn require_admit(

@@ -9,17 +9,28 @@
 use std::sync::Arc;
 
 use hub_core::{
+    bounded::BoundedBytes,
     channel_key_epoch::derive_channel_key_epoch_id,
-    channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
+    channel_object::{
+        ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
+        derive_channel_object_commitment_digest,
+    },
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+    },
+    codec::encode_canonical_body,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_operation::RoomOperationKind,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
@@ -570,7 +581,10 @@ fn recipient_reads_text_of_both_authors() {
             .expect("owner message present");
         assert_eq!(
             owner_message.content,
-            ScopedMessageContent::Text("hi from owner".to_string())
+            ScopedMessageContent::Available {
+                text: Some("hi from owner".to_string()),
+                attachments: Vec::new(),
+            }
         );
         let member_message = page
             .messages
@@ -579,7 +593,10 @@ fn recipient_reads_text_of_both_authors() {
             .expect("member message present");
         assert_eq!(
             member_message.content,
-            ScopedMessageContent::Text("hi from member".to_string())
+            ScopedMessageContent::Available {
+                text: Some("hi from member".to_string()),
+                attachments: Vec::new(),
+            }
         );
     }
 }
@@ -1473,7 +1490,10 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
     assert_eq!(page.messages.len(), 1);
     assert_eq!(
         page.messages[0].content,
-        ScopedMessageContent::Text("v1".to_string())
+        ScopedMessageContent::Available {
+            text: Some("v1".to_string()),
+            attachments: Vec::new(),
+        }
     );
     assert!(!page.messages[0].edited);
 
@@ -1512,7 +1532,10 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
     );
     assert_eq!(
         page.messages[0].content,
-        ScopedMessageContent::Text("v2".to_string())
+        ScopedMessageContent::Available {
+            text: Some("v2".to_string()),
+            attachments: Vec::new(),
+        }
     );
     assert!(page.messages[0].edited);
 
@@ -1543,7 +1566,10 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
     assert_eq!(page.messages[0].created_at_ms, 1_100);
     assert_eq!(
         page.messages[0].content,
-        ScopedMessageContent::Text("v3".to_string()),
+        ScopedMessageContent::Available {
+            text: Some("v3".to_string()),
+            attachments: Vec::new(),
+        },
         "the second edit must supersede the first"
     );
     assert!(page.messages[0].edited);
@@ -1644,7 +1670,10 @@ fn author_deletes_own_message_and_projection_shows_deleted() {
         .unwrap();
     assert_eq!(
         page.messages[0].content,
-        ScopedMessageContent::Text("gone soon".to_string())
+        ScopedMessageContent::Available {
+            text: Some("gone soon".to_string()),
+            attachments: Vec::new(),
+        }
     );
 
     let tombstone_operation_id = owner
@@ -1871,4 +1900,389 @@ fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
     assert_eq!(page.messages.len(), 1);
     assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
     assert!(!page.messages[0].edited);
+}
+
+/// Builds (but does not admit) one `MESSAGE_CREATED` operation in `owner`'s
+/// own writer lane for `channel_id`, whose channel object is
+/// `raw_plaintext` encrypted exactly as [`super::ScopedRoomUseCases::send_text`]
+/// would -- same real channel-access grant, same current channel epoch key
+/// -- except `send_text` itself always frames its plaintext as a
+/// `hub_core::channel_message_payload::ChannelMessagePayload` first and this
+/// helper never does, so a caller can hand it bytes a reader will fail to
+/// decode as that payload (ADR 0055 plan slice S23) -- otherwise
+/// unreachable through this crate's own honest authoring surface, since
+/// `channel_message_payload` (`mod.rs`) is the only place `send_text`/
+/// `edit_text` build one, and it always builds a well-formed payload.
+///
+/// Similar in spirit to `super::tests::build_bogus_message` (build a
+/// candidate operation directly, bypassing `send_text`, for a scenario that
+/// method's own honest authoring cannot produce), but this operation's
+/// grant is genuinely `owner`'s own -- so admission accepts it, unlike that
+/// helper's deliberately mismatched grant -- and its author step is
+/// computed fresh (`authoring::next_author_step`/`causal_parents_excluding`)
+/// rather than hardcoded, since unlike that helper's own untouched forged
+/// lane, `owner`'s writer lane here may already hold a
+/// `WRITER_LANE_OPENED` control operation. The point of this helper is a
+/// malformed *payload* inside an otherwise entirely legitimate, authorized
+/// message, never a rejected operation.
+fn build_message_with_raw_plaintext(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    raw_plaintext: &[u8],
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    let local_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let grant_id = channel_grant_id(owner, room_id, channel_id, account_id);
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
+    let epoch_key = owner
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, owner.device(), epoch_id)
+        .unwrap()
+        .expect("owner resolves its own freshly granted epoch key");
+
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    // Computed fresh, never hardcoded to `author_seq: 1` the way
+    // `super::tests::build_bogus_message` can: that helper's own writer-lane
+    // scope is never touched before it runs, but `owner`'s writer lane here
+    // may already hold its own `WRITER_LANE_OPENED` control operation (from
+    // `setup_owned_channel`/`ensure_writer_lane`), which would already
+    // occupy `author_seq: 1` -- this must be whatever step genuinely comes
+    // next in this exact scope, the same derivation `send_text` itself
+    // uses.
+    let (author_seq, previous) = authoring::next_author_step(
+        owner.app.store(),
+        writer,
+        account_id,
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    let causal_parents =
+        authoring::causal_parents_excluding(owner.app.store(), writer, previous).unwrap();
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: ChannelObjectKind::MESSAGE_REVISION,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        object_nonce: [21; 32],
+        message: Some(RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            author_account_id: account_id,
+            nonce: [22; 32],
+        }),
+    };
+    let mut entropy = OsEntropy;
+    let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+        &epoch_key,
+        &identity,
+        raw_plaintext,
+        &mut entropy,
+    )
+    .expect("encrypt deliberately malformed plaintext");
+
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::MESSAGE_CREATED,
+        commitment: encrypted.commitment.clone(),
+        original_create_operation_id: None,
+    };
+    let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority,
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let signed = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap();
+    let object = RoomScopedAdmissionObject {
+        commitment: encrypted.commitment,
+        ciphertext: encrypted.ciphertext,
+    };
+    (signed, object)
+}
+
+/// ADR 0055 plan slice S23, owner decision 21: a member is authorized to
+/// publish a `MESSAGE_CREATED` object at all -- admission never decrypts one
+/// to check what is inside -- so nothing about the framed-payload switch
+/// stops a signed, admitted message from decrypting to bytes that do not
+/// parse as a `ChannelMessagePayload`. That must not fail
+/// [`super::ScopedRoomUseCases::messages`]'s whole page; it must show as
+/// [`ScopedMessageContent::Malformed`] instead, exactly like every other
+/// non-`Available` content state this module already reports rather than
+/// erroring on.
+#[test]
+fn message_with_malformed_payload_is_shown_as_malformed() {
+    let owner = TestAccount::create("s23b1-owner-3");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let (signed, object) = build_message_with_raw_plaintext(
+        &owner,
+        room_id,
+        channel_id,
+        b"not a channel message payload",
+        1_100,
+    );
+    let operation_id = signed.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed], vec![object], Vec::new())
+        .unwrap();
+    assert!(
+        report.admitted.contains(&operation_id),
+        "a malformed payload lives inside an otherwise legitimate, authorized message, \
+         so admission itself must still accept it: {report:?}"
+    );
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(page.messages[0].create_operation_id, operation_id);
+    assert_eq!(page.messages[0].content, ScopedMessageContent::Malformed);
+}
+
+/// Builds (but does not admit) one `ATTACHMENT` publication in `owner`'s
+/// own writer lane for `channel_id`: an attachment's own immutable origin
+/// publication (ADR 0055 plan slice S23, owner decision 21), admitted on
+/// exactly the same terms as a `MESSAGE_CREATED`
+/// (`hub_room::scoped_space::authorize_attachment`). In the spirit of
+/// [`build_message_with_raw_plaintext`] (real grant, author step computed
+/// fresh via `authoring::next_author_step`/`causal_parents_excluding`
+/// rather than hardcoded), but this object's identity carries
+/// `ChannelObjectKind::ATTACHMENT` and `message: None` -- the only shape
+/// `ChannelObjectIdentity::validate_shape` accepts for that kind -- and its
+/// publication carries `ChannelPublicationKind::ATTACHMENT` rather than
+/// `MESSAGE_CREATED`. Encrypted with a plain, freshly drawn key
+/// (`hub_crypto::encrypt_channel_object`) rather than the channel's epoch
+/// key: nothing anywhere ever decrypts this object in this file's own
+/// tests -- an attachment origin is never itself a message to read (see
+/// [`super::projection::ScopedRoomUseCases::channel_message_operations`]'s
+/// own "Creates only" doc) -- so which key sealed it is irrelevant here.
+fn build_attachment_origin(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    let local_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let grant_id = channel_grant_id(owner, room_id, channel_id, account_id);
+
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    let (author_seq, previous) = authoring::next_author_step(
+        owner.app.store(),
+        writer,
+        account_id,
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    let causal_parents =
+        authoring::causal_parents_excluding(owner.app.store(), writer, previous).unwrap();
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: ChannelObjectKind::ATTACHMENT,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        object_nonce: [41; 32],
+        message: None,
+    };
+    let mut entropy = OsEntropy;
+    let encrypted =
+        hub_crypto::encrypt_channel_object(&identity, b"attachment bytes", &mut entropy)
+            .expect("encrypt attachment origin object");
+
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::ATTACHMENT,
+        commitment: encrypted.commitment.clone(),
+        original_create_operation_id: None,
+    };
+    let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority,
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let signed = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap();
+    let object = RoomScopedAdmissionObject {
+        commitment: encrypted.commitment,
+        ciphertext: encrypted.ciphertext,
+    };
+    (signed, object)
+}
+
+/// Regression test for a gap live on master since S23a (698d14ea), closed
+/// in this same S23b1 part: an admitted `ATTACHMENT` origin publication is
+/// also a `RoomOperationKind::MESSAGE` operation, but
+/// `ChannelObjectIdentity::validate_shape`'s own `ATTACHMENT` branch
+/// requires `message: None`, always. Before `channel_message_operations`
+/// excluded it, [`super::ScopedRoomUseCases::open_scoped_message_view`]
+/// still tried to read that (absent) identity for it and failed
+/// [`super::ScopedRoomUseCases::messages`]'s *entire* page with
+/// `MissingMessageIdentity` -- any channel member, being authorized to
+/// publish an attachment origin at all, could break every other member's
+/// view of that channel this way.
+///
+/// Confirms through `ScopedSpaceState::attachment_origin` -- not just the
+/// import report -- that the origin was genuinely folded as an admitted
+/// `ATTACHMENT` by the reducer, so this test cannot pass merely because
+/// [`build_attachment_origin`] happened to build something
+/// `import_operations` rejected (which would also, trivially, leave it out
+/// of every scan). Also checks [`super::ScopedRoomUseCases::channels`]'s
+/// own `unread_count` (backed by the same `channel_message_operations`
+/// scan via `channel_unread_count`), so both callers this scan shares stay
+/// correct, not only `messages` itself.
+#[test]
+fn attachment_origin_is_excluded_from_the_message_list() {
+    let owner = TestAccount::create("s23b1-owner-4");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_100)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "world", 1_110)
+        .unwrap();
+
+    let (signed, object) = build_attachment_origin(&owner, room_id, channel_id, 1_120);
+    let attachment_operation_id = signed.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed], vec![object], Vec::new())
+        .unwrap();
+    assert!(
+        report.admitted.contains(&attachment_operation_id),
+        "the attachment origin itself must be a legitimately admitted \
+         operation, not one this test accidentally built as rejected: {report:?}"
+    );
+
+    // Genuine admission, re-derived fresh from durable state through the
+    // reducer's own accessor -- never trusted from the transient import
+    // report alone.
+    let account_id = owner.account_id();
+    let grant_id = channel_grant_id(&owner, room_id, channel_id, account_id);
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    let state = authoring::fetch_state(
+        owner.app.store(),
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+            writer,
+        ],
+    )
+    .unwrap();
+    assert!(
+        state.attachment_origin(attachment_operation_id).is_some(),
+        "the reducer must have genuinely folded this as an admitted attachment origin"
+    );
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("an admitted attachment origin must not fail the whole page");
+    assert_eq!(page.messages.len(), 2, "{page:?}");
+    let listed_ids: Vec<_> = page
+        .messages
+        .iter()
+        .map(|message| message.create_operation_id)
+        .collect();
+    assert!(listed_ids.contains(&first.operation_id));
+    assert!(listed_ids.contains(&second.operation_id));
+    assert!(!listed_ids.contains(&attachment_operation_id));
+
+    let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
+    let summary = channels
+        .into_iter()
+        .find(|summary| summary.channel_id == channel_id)
+        .expect("channel is listed");
+    assert_eq!(
+        summary.unread_count, 2,
+        "channel_unread_count must not badge the attachment origin as an unread message"
+    );
 }

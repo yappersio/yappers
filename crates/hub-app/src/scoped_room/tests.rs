@@ -8,11 +8,12 @@
 use std::sync::Arc;
 
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedVec, LimitError},
     channel_key_epoch::derive_channel_key_epoch_id,
+    channel_message_payload::{CHANNEL_MESSAGE_TEXT_BYTES, ChannelMessagePayload},
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -222,8 +223,13 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
 /// (ADR 0055 owner decision 20: the content key is derived from the
 /// channel's epoch key, never sealed per message), opening
 /// `recipient_device`'s own detached epoch key grant (signed by
-/// `epoch_grantor_signing_public_key`) if it is not already cached, and
-/// decrypts the channel object.
+/// `epoch_grantor_signing_public_key`) if it is not already cached,
+/// decrypts the channel object, and decodes its framed
+/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21),
+/// returning its `text`. Panics if the stored payload does not decode:
+/// every call site here reads back exactly what `send_text`/`edit_text`
+/// itself just wrote through the same honest authoring path, so a decode
+/// failure here would itself be the bug under test.
 fn open_stored_message(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -233,7 +239,7 @@ fn open_stored_message(
     operation_id: RoomOperationId,
     recipient_device: &DeviceKeyBundle,
     epoch_grantor_signing_public_key: Ed25519PublicKey,
-) -> Vec<u8> {
+) -> Option<String> {
     let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_grant_id);
     let message_op = authoring::fetch_scope_operations(app.store(), writer)
         .expect("read writer lane operations")
@@ -259,12 +265,16 @@ fn open_stored_message(
         recipient_device,
         epoch_grantor_signing_public_key,
     );
-    hub_crypto::open_channel_object_with_epoch(
+    let plaintext = hub_crypto::open_channel_object_with_epoch(
         &epoch_key,
         &publication.commitment,
         &object.ciphertext,
     )
-    .expect("decrypt channel object")
+    .expect("decrypt channel object");
+    decode_canonical_body::<ChannelMessagePayload>(&plaintext)
+        .expect("decode framed channel message payload")
+        .text
+        .map(|text| text.into_inner())
 }
 
 /// Resolves `channel_id`'s current epoch key for `device`, opening
@@ -498,7 +508,168 @@ fn owner_creates_space_and_channel_and_sends_text() {
         owner.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(plaintext, b"hello space");
+    assert_eq!(plaintext, Some("hello space".to_string()));
+}
+
+/// ADR 0055 plan slice S23, owner decision 21: `send_text` frames its
+/// plaintext as a `ChannelMessagePayload` now, so the bound on a message's
+/// own text is that payload's `CHANNEL_MESSAGE_TEXT_BYTES` -- not the old
+/// bare-UTF8 format's implicit `MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES` object
+/// ceiling, which this slice's own (attachment-free) authoring never gets
+/// close to any more. Exactly at the bound must still succeed and round
+/// trip; one byte over must be refused with a precise
+/// [`LimitError::StringBytes`] before anything is signed -- proven here not
+/// just by the returned error but by the channel still holding only the one
+/// message actually sent, exactly as `channel_message_payload`'s own doc
+/// comment (in `mod.rs`) says: the bound is checked while building the
+/// payload, before `encrypt_channel_object_with_epoch`, before signing,
+/// before `require_admit`, before anything reaches the store at all.
+#[test]
+fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
+    let owner = TestAccount::create("s23b1-owner-1");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+
+    let exact_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, &exact_text, 1_030)
+        .expect("text at exactly CHANNEL_MESSAGE_TEXT_BYTES is accepted");
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let stored_text = open_stored_message(
+        &owner.app,
+        room_id,
+        channel_id,
+        owner.account_id(),
+        grant_id,
+        sent.operation_id,
+        owner.device(),
+        owner.device().signing_key().public_key(),
+    );
+    assert_eq!(stored_text, Some(exact_text));
+
+    let over_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES + 1);
+    let error = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, &over_text, 1_040)
+        .expect_err("text one byte over CHANNEL_MESSAGE_TEXT_BYTES is refused");
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Limit(LimitError::StringBytes { actual, limit })
+                if actual == CHANNEL_MESSAGE_TEXT_BYTES + 1 && limit == CHANNEL_MESSAGE_TEXT_BYTES
+        ),
+        "expected a text-bound LimitError, got {error:?}"
+    );
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            super::ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        page.messages.len(),
+        1,
+        "the refused oversized attempt must not admit anything: {page:?}"
+    );
+}
+
+/// The same [`LimitError::StringBytes`] refusal as
+/// [`send_text_accepts_exact_text_bound_and_rejects_one_byte_over`], for
+/// `edit_text`'s own copy of the same bound check (see that method's own
+/// doc comment in `mod.rs`). Proven the same way: the original message's
+/// stored text is exactly what it was before the refused edit, never
+/// partially overwritten.
+#[test]
+fn edit_text_rejects_text_one_byte_over_bound() {
+    let owner = TestAccount::create("s23b1-owner-2");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "original", 1_030)
+        .unwrap();
+
+    let over_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES + 1);
+    let error = owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            &over_text,
+            1_040,
+        )
+        .expect_err("an edit one byte over CHANNEL_MESSAGE_TEXT_BYTES is refused");
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Limit(LimitError::StringBytes { actual, limit })
+                if actual == CHANNEL_MESSAGE_TEXT_BYTES + 1 && limit == CHANNEL_MESSAGE_TEXT_BYTES
+        ),
+        "expected a text-bound LimitError, got {error:?}"
+    );
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let stored_text = open_stored_message(
+        &owner.app,
+        room_id,
+        channel_id,
+        owner.account_id(),
+        grant_id,
+        sent.operation_id,
+        owner.device(),
+        owner.device().signing_key().public_key(),
+    );
+    assert_eq!(
+        stored_text,
+        Some("original".to_string()),
+        "a refused edit must not change the stored message"
+    );
 }
 
 /// ADR 0055 plan slice S18: local authoring publishes exactly the
@@ -776,7 +947,7 @@ fn invitee_joins_and_both_exchange_text() {
         member.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(owner_text, b"hi from owner");
+    assert_eq!(owner_text, Some("hi from owner".to_string()));
 
     let member_text = open_stored_message(
         &owner.app,
@@ -788,7 +959,7 @@ fn invitee_joins_and_both_exchange_text() {
         owner.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(member_text, b"hi from member");
+    assert_eq!(member_text, Some("hi from member".to_string()));
 }
 
 /// ADR 0055 plan slice S18: `invite` and `accept_join` each publish their
@@ -1477,7 +1648,7 @@ fn restart_preserves_scoped_room_state() {
         owner.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(plaintext, b"before restart");
+    assert_eq!(plaintext, Some("before restart".to_string()));
 
     let sent_after = owner
         .app
@@ -2338,7 +2509,10 @@ fn pending_message_keeps_object_until_admitted() {
     assert_eq!(page.messages.len(), 1, "{page:?}");
     assert_eq!(
         page.messages[0].content,
-        super::ScopedMessageContent::Text("hello pending".to_string())
+        super::ScopedMessageContent::Available {
+            text: Some("hello pending".to_string()),
+            attachments: Vec::new(),
+        }
     );
 }
 
@@ -2522,7 +2696,7 @@ fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
         member.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(plaintext, b"welcome new member");
+    assert_eq!(plaintext, Some("welcome new member".to_string()));
 }
 
 #[test]
@@ -2663,7 +2837,7 @@ fn new_member_with_history_reads_earlier_messages() {
         member.device(),
         owner.device().signing_key().public_key(),
     );
-    assert_eq!(plaintext, b"before you joined");
+    assert_eq!(plaintext, Some("before you joined".to_string()));
 }
 
 /// Proves the scaling fix owner decision 20 exists for: five messages

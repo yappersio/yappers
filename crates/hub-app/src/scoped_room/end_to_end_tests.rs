@@ -238,9 +238,12 @@ fn has_message_text(
     ) else {
         return false;
     };
-    page.messages.iter().any(
-        |message| matches!(&message.content, ScopedMessageContent::Text(value) if value == text),
-    )
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
 }
 
 /// `account`'s complete, newest-first message list for `channel_id` as
@@ -273,7 +276,10 @@ fn message_summaries(
     page.messages
         .into_iter()
         .map(|message| {
-            let ScopedMessageContent::Text(text) = message.content else {
+            let ScopedMessageContent::Available {
+                text: Some(text), ..
+            } = message.content
+            else {
                 panic!(
                     "expected readable text for operation {:?}, got {:?}",
                     message.create_operation_id, message.content
