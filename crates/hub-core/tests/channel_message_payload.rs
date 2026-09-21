@@ -1,0 +1,230 @@
+use hub_core::{
+    channel_message_payload::*,
+    codec::{decode_canonical_body, encode_canonical_body},
+    content::{
+        CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MAX_PLAINTEXT_BYTES,
+        ContentFileName, content_chunk_count,
+    },
+    ids::{CiphertextBlobHash, ContentId, RoomOperationId},
+    wire::{ContentType, WireVersion},
+};
+
+fn vector(name: &str) -> Vec<u8> {
+    let hex = include_str!("../../../testdata/wire-v1/channel-message-payload-vectors.txt")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn reference_value() -> ChannelMessageAttachmentReference {
+    ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: RoomOperationId::from_bytes([1; 32]),
+        content_id: ContentId::from_bytes([2; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([3; 32]),
+        ciphertext_bytes: 1204,
+        plaintext_bytes: 1000,
+        file_name: ContentFileName::new("photo.png".to_owned()).unwrap(),
+        media_type: ContentType::new("image/png".to_owned()).unwrap(),
+    }
+}
+
+/// Every variable-width field at its own worst case: proves
+/// `CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES` for real rather than by
+/// arithmetic alone.
+fn reference_maximum() -> ChannelMessageAttachmentReference {
+    let plaintext_bytes = CONTENT_MAX_PLAINTEXT_BYTES;
+    let chunk_count = content_chunk_count(plaintext_bytes).unwrap();
+    let ciphertext_bytes = CONTENT_CONTAINER_PREFIX_BYTES as u64
+        + plaintext_bytes
+        + chunk_count * CONTENT_AEAD_TAG_BYTES as u64;
+    ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: RoomOperationId::from_bytes([9; 32]),
+        content_id: ContentId::from_bytes([10; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([11; 32]),
+        ciphertext_bytes,
+        plaintext_bytes,
+        file_name: ContentFileName::new("f".repeat(255)).unwrap(),
+        media_type: ContentType::new("m".repeat(127)).unwrap(),
+    }
+}
+
+fn payload(
+    text: Option<&str>,
+    attachments: Vec<ChannelMessageAttachmentReference>,
+) -> ChannelMessagePayload {
+    ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: text.map(|value| ChannelMessageText::new(value.to_owned()).unwrap()),
+        attachments: ChannelMessageAttachmentRefs::new(attachments).unwrap(),
+    }
+}
+
+#[test]
+fn reference_vectors_round_trip_and_hit_the_exact_maximum_bound() {
+    for (name, value) in [
+        ("value", reference_value()),
+        ("maximum", reference_maximum()),
+    ] {
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, vector(&format!("reference.{name}")));
+        assert_eq!(
+            decode_canonical_body::<ChannelMessageAttachmentReference>(&encoded).unwrap(),
+            value
+        );
+    }
+    assert_eq!(
+        encode_canonical_body(&reference_maximum()).unwrap().len(),
+        CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES
+    );
+}
+
+#[test]
+fn payload_vectors_round_trip_and_maximum_hits_the_exact_plaintext_ceiling() {
+    let maximum = payload(
+        Some(&"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
+    );
+    let cases = [
+        (
+            "text_only",
+            payload(Some("hello from ADR 0055 slice S23"), vec![]),
+        ),
+        ("attachment_only", payload(None, vec![reference_value()])),
+        (
+            "both",
+            payload(Some("see attached"), vec![reference_value()]),
+        ),
+        ("maximum", maximum.clone()),
+    ];
+    for (name, value) in cases {
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, vector(&format!("payload.{name}")));
+        assert_eq!(
+            decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+            value
+        );
+    }
+    assert_eq!(
+        encode_canonical_body(&maximum).unwrap().len(),
+        CHANNEL_MESSAGE_PAYLOAD_BYTES
+    );
+}
+
+#[test]
+fn payload_rejects_carrying_nothing_and_a_redundant_empty_text() {
+    // Neither text nor any attachment: nothing for the message to carry.
+    assert!(encode_canonical_body(&payload(None, vec![])).is_err());
+    // `Some("")` is a second, redundant encoding of "no text" -- rejected
+    // even though an attachment is present to satisfy the "carries
+    // something" rule on its own.
+    let mut empty_text = payload(None, vec![reference_value()]);
+    empty_text.text = Some(ChannelMessageText::new(String::new()).unwrap());
+    assert!(encode_canonical_body(&empty_text).is_err());
+}
+
+#[test]
+fn payload_text_over_its_bound_cannot_even_be_constructed() {
+    assert!(ChannelMessageText::new("m".repeat(CHANNEL_MESSAGE_TEXT_BYTES + 1)).is_err());
+    ChannelMessageText::new("m".repeat(CHANNEL_MESSAGE_TEXT_BYTES)).unwrap();
+}
+
+#[test]
+fn payload_rejects_more_than_the_attachment_reference_bound() {
+    let over = vec![reference_value(); CHANNEL_MESSAGE_ATTACHMENT_REFS + 1];
+    assert!(ChannelMessageAttachmentRefs::new(over).is_err());
+    let exact = vec![reference_value(); CHANNEL_MESSAGE_ATTACHMENT_REFS];
+    ChannelMessageAttachmentRefs::new(exact).unwrap();
+}
+
+#[test]
+fn reference_file_name_rejects_empty_over_long_and_control_characters() {
+    let mut bad = reference_value();
+    bad.file_name = ContentFileName::new(String::new()).unwrap();
+    assert!(encode_canonical_body(&bad).is_err());
+
+    assert!(ContentFileName::new("f".repeat(256)).is_err());
+
+    let mut bad = reference_value();
+    bad.file_name = ContentFileName::new("bad\u{7}name.png".to_owned()).unwrap();
+    assert!(encode_canonical_body(&bad).is_err());
+}
+
+#[test]
+fn reference_media_type_rejects_malformed_values() {
+    assert!(ContentType::new(String::new()).is_err());
+    assert!(ContentType::new("caf\u{e9}".to_owned()).is_err());
+    assert!(ContentType::new("x".repeat(128)).is_err());
+    ContentType::new("image/png".to_owned()).unwrap();
+}
+
+#[test]
+fn reference_rejects_zero_identity_selectors_and_inconsistent_sizes() {
+    for index in 0..3 {
+        let mut bad = reference_value();
+        match index {
+            0 => bad.origin_operation_id = RoomOperationId::from_bytes([0; 32]),
+            1 => bad.content_id = ContentId::from_bytes([0; 32]),
+            _ => bad.ciphertext_blob_hash = CiphertextBlobHash::from_bytes([0; 32]),
+        }
+        assert!(encode_canonical_body(&bad).is_err());
+    }
+    let mut zero_plaintext = reference_value();
+    zero_plaintext.plaintext_bytes = 0;
+    assert!(encode_canonical_body(&zero_plaintext).is_err());
+
+    let mut over_max_plaintext = reference_value();
+    over_max_plaintext.plaintext_bytes = CONTENT_MAX_PLAINTEXT_BYTES + 1;
+    assert!(encode_canonical_body(&over_max_plaintext).is_err());
+
+    let mut wrong_ciphertext = reference_value();
+    wrong_ciphertext.ciphertext_bytes += 1;
+    assert!(encode_canonical_body(&wrong_ciphertext).is_err());
+    let mut wrong_ciphertext = reference_value();
+    wrong_ciphertext.ciphertext_bytes -= 1;
+    assert!(encode_canonical_body(&wrong_ciphertext).is_err());
+}
+
+#[test]
+fn reference_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
+    let raw = vector("reference.value");
+    let mut bad = raw.clone();
+    bad[0] = 2;
+    assert!(decode_canonical_body::<ChannelMessageAttachmentReference>(&bad).is_err());
+
+    let mut bad = raw.clone();
+    bad.splice(0..1, [0x81, 0]);
+    assert!(decode_canonical_body::<ChannelMessageAttachmentReference>(&bad).is_err());
+
+    let mut bad = raw.clone();
+    bad.push(0);
+    assert!(decode_canonical_body::<ChannelMessageAttachmentReference>(&bad).is_err());
+
+    for end in 0..raw.len() {
+        assert!(decode_canonical_body::<ChannelMessageAttachmentReference>(&raw[..end]).is_err());
+    }
+}
+
+#[test]
+fn payload_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
+    let raw = vector("payload.both");
+    let mut bad = raw.clone();
+    bad[0] = 2;
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&bad).is_err());
+
+    let mut bad = raw.clone();
+    bad.push(0);
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&bad).is_err());
+
+    for end in 0..raw.len() {
+        assert!(decode_canonical_body::<ChannelMessagePayload>(&raw[..end]).is_err());
+    }
+}

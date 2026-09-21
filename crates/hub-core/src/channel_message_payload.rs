@@ -1,0 +1,242 @@
+//! Framed message plaintext: text plus attachment references (ADR 0055 plan
+//! slice S23, owner decision 21).
+//!
+//! Before this slice, a `MESSAGE_CREATED`/`MESSAGE_EDITED` channel object's
+//! encrypted plaintext was the canonical identity prefix
+//! (`channel_object::ChannelObjectIdentity`) followed by bare UTF-8 text.
+//! Decision 21 frames the part *after* that prefix instead:
+//! [`ChannelMessagePayload`] carries the text and a bounded list of
+//! [`ChannelMessageAttachmentReference`]s, each binding one attachment's own
+//! immutable `ATTACHMENT` channel-object publication without ever letting its
+//! file name, media type or size travel outside the message key.
+//!
+//! This module only defines the body's shape. It decodes nothing from a
+//! `SignedRoomScopedOperation` -- unlike `channel_publication`/
+//! `channel_tombstone`, this body never *is* a scoped operation's own
+//! `operation_body`; it lives inside the encrypted payload a channel object's
+//! commitment merely hashes, so only the layer that has decrypted that
+//! payload ever has bytes to hand `decode_canonical_body` here. It also
+//! establishes no authority, key possession or attachment-origin admission:
+//! see `hub_room::scoped_space::authorize_attachment` and
+//! `ScopedSpaceState::attachment_origin` for the admission half of this
+//! slice, and that function's doc comment for exactly which questions about
+//! a reference stay unanswered on purpose until decryption.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    bounded::{BoundedString, BoundedVec},
+    codec::{CanonicalBody, CanonicalShapeError, private},
+    content::{
+        CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
+        content_chunk_count,
+    },
+    ids::{CiphertextBlobHash, ContentId, RoomOperationId},
+    limits::CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    wire::{ContentType, WireVersion},
+};
+
+/// One encoded [`ChannelMessageAttachmentReference`]'s exact worst case:
+/// `version` (1, a fixed `WireVersion`) + `origin_operation_id` (32, fixed
+/// array) + `content_id` (32, fixed array) + `ciphertext_blob_hash` (32,
+/// fixed array) + `ciphertext_bytes` (a `u64` Postcard varint, 6 bytes at
+/// its ceiling -- see `ChannelMessageAttachmentReference::validate_shape`,
+/// whose exact-arithmetic check ties it to `plaintext_bytes` and so to the
+/// same `crate::content` container ceiling) + `plaintext_bytes` (a `u64`
+/// varint, 6 bytes at `crate::content::CONTENT_MAX_PLAINTEXT_BYTES`) +
+/// `file_name` (`ContentFileName`: a 2-byte Postcard string-length varint at
+/// its own 255-byte ceiling, plus the 255 bytes themselves) + `media_type`
+/// (`ContentType`: a 1-byte length varint at its own 127-byte ceiling, plus
+/// the 127 bytes themselves). 1+32+32+32+6+6+(2+255)+(1+127) = 494.
+pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize = 494;
+
+/// Per-message attachment-reference count ceiling. Matches the pre-ADR-0055
+/// `room_attachment::ROOM_ATTACHMENT_REFS` product choice -- a chat message
+/// rarely wants more attachments than a typical single album/gallery share
+/// -- re-derived independently here rather than importing that constant:
+/// this type belongs to the ADR 0055 scoped protocol this slice is building,
+/// not the plaintext `RoomMessageAction` world owner decision 21 supersedes,
+/// and the two bounds' lifecycles should not be coupled.
+pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
+
+/// [`ChannelMessagePayload`]'s own ceiling. Exactly
+/// [`CHANNEL_OBJECT_PLAINTEXT_BYTES`] (owner decision 10's "up to 16 KiB
+/// inline" budget) -- this body *is* "the plaintext
+/// `hub_crypto::channel_object::encrypt_channel_object` accepts" that
+/// constant's own doc comment describes, now structured instead of bare
+/// UTF-8 (owner decision 21). It is not a new ceiling stacked on top of the
+/// existing one; the identity prefix that precedes this body on the wire is
+/// accounted for separately, in `CHANNEL_OBJECT_IDENTITY_BYTES` and the
+/// object-ciphertext budgets built from it (see `hub_core::limits`).
+pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
+
+/// The largest a message's own text may be, so that a maximum-size text
+/// together with [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] maximum-size references
+/// exactly fills [`CHANNEL_MESSAGE_PAYLOAD_BYTES`] with nothing left over
+/// and nothing cut short. Deliberately not a round number --
+/// `CHANNEL_MESSAGE_PAYLOAD_BYTES` (16384) minus:
+/// - 1: this body's own `version` field.
+/// - 1: the `text` field's Postcard `Option` tag.
+/// - 2: the `text` string's own Postcard length varint at the bound this
+///   constant resolves to (12427 falls in Postcard's 2-byte varint range,
+///   `[128, 16383]` -- self-consistent, and checked directly by the
+///   `payload.maximum` wire vector, which would simply be the wrong length
+///   if that stopped holding).
+/// - 1: the `attachments` list's own Postcard length varint (a count of at
+///   most [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] (8) fits one byte).
+/// - `CHANNEL_MESSAGE_ATTACHMENT_REFS *
+///   CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES` (8 * 494 = 3952): the
+///   attachment list at its own worst case.
+///
+/// 16384 - 1 - 1 - 2 - 1 - 3952 = 12427.
+pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 12_427;
+
+/// A message's own text, framed instead of bare UTF-8 (owner decision 21).
+pub type ChannelMessageText = BoundedString<CHANNEL_MESSAGE_TEXT_BYTES>;
+
+/// A message's bounded attachment-reference list.
+pub type ChannelMessageAttachmentRefs =
+    BoundedVec<ChannelMessageAttachmentReference, CHANNEL_MESSAGE_ATTACHMENT_REFS>;
+
+/// A message's framed plaintext (owner decision 21): the canonical identity
+/// prefix still comes first on the wire and is authenticated entirely
+/// outside this type (see the module doc comment), so a value of this type
+/// is only ever the bytes *after* that prefix.
+///
+/// `text` and `attachments` are never both empty -- see `validate_shape` --
+/// so a message always carries something, exactly as the plaintext-UTF-8
+/// predecessor this body replaces required non-empty text. `text` present
+/// but an empty string is also rejected outright rather than treated as
+/// "no text": `None` is the only canonical way to say that, so there is
+/// never a second, redundant encoding of the same fact.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessagePayload {
+    pub version: WireVersion,
+    pub text: Option<ChannelMessageText>,
+    pub attachments: ChannelMessageAttachmentRefs,
+}
+
+/// One attachment's binding from inside a message's encrypted payload (owner
+/// decision 21).
+///
+/// `origin_operation_id` binds the attachment's own immutable `ATTACHMENT`
+/// channel-object publication -- resolving it against admitted state, and
+/// confirming it really is an admitted attachment origin in this message's
+/// own channel and still live, is
+/// `hub_room::scoped_space::ScopedSpaceState::attachment_origin`'s job, not
+/// this type's (see that function's doc comment for the exact boundary).
+/// `content_id`, `ciphertext_blob_hash` and `ciphertext_bytes` are what a
+/// reader needs to fetch and verify the blob -- `ciphertext_blob_hash` is
+/// plain BLAKE3 of the ciphertext, the same hash iroh-blobs uses, so it
+/// already names the blob without any separate commitment lookup.
+/// `plaintext_bytes` is the real, decrypted file size a reader wants before
+/// spending the work to decrypt it. `file_name` and `media_type` are the
+/// only display facts decision 21 allows outside the origin publication
+/// itself, and every field here stays inside this encrypted body -- none of
+/// it is ever mirrored onto a signed carrier in plaintext (see the module
+/// doc comment and `hub_room::scoped_space::authorize_attachment`'s doc
+/// comment for why that would leak file names and sizes outside the message
+/// key).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessageAttachmentReference {
+    pub version: WireVersion,
+    pub origin_operation_id: RoomOperationId,
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub plaintext_bytes: u64,
+    pub file_name: ContentFileName,
+    pub media_type: ContentType,
+}
+
+impl ChannelMessagePayload {
+    pub fn validate_shape(&self) -> Result<(), ChannelMessagePayloadError> {
+        match &self.text {
+            Some(text) if text.as_str().is_empty() => {
+                return Err(ChannelMessagePayloadError::InvalidText);
+            }
+            None if self.attachments.is_empty() => {
+                return Err(ChannelMessagePayloadError::EmptyPayload);
+            }
+            _ => {}
+        }
+        for reference in self.attachments.as_slice() {
+            reference.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+
+impl ChannelMessageAttachmentReference {
+    /// Checks everything this type alone can check: non-zero identity
+    /// selectors, a non-empty, control-character-free file name, and
+    /// `ciphertext_bytes` matching `plaintext_bytes` under the exact
+    /// arithmetic `crate::content`'s chunked container framing guarantees
+    /// (`CONTENT_CONTAINER_PREFIX_BYTES` plus the plaintext plus one AEAD
+    /// tag per chunk -- see `content_chunk_count`, which this reuses instead
+    /// of restating, and which also rejects a `plaintext_bytes` above the
+    /// container's own ceiling). `media_type` needs no separate check here:
+    /// `ContentType` cannot be constructed, on the wire or in memory,
+    /// holding anything other than a non-empty, bounded ASCII value -- see
+    /// its own `Deserialize` impl.
+    pub fn validate_shape(&self) -> Result<(), ChannelMessagePayloadError> {
+        if self.origin_operation_id.as_bytes() == &[0; 32]
+            || self.content_id.as_bytes() == &[0; 32]
+            || self.ciphertext_blob_hash.as_bytes() == &[0; 32]
+        {
+            return Err(ChannelMessagePayloadError::InvalidAttachmentIdentity);
+        }
+        let name = self.file_name.as_str();
+        if name.is_empty() || name.chars().any(|character| character.is_control()) {
+            return Err(ChannelMessagePayloadError::InvalidAttachmentFileName);
+        }
+        if self.plaintext_bytes == 0 {
+            return Err(ChannelMessagePayloadError::InvalidAttachmentSize);
+        }
+        let chunk_count = content_chunk_count(self.plaintext_bytes)
+            .map_err(|_| ChannelMessagePayloadError::InvalidAttachmentSize)?;
+        let expected_ciphertext_bytes = chunk_count
+            .checked_mul(CONTENT_AEAD_TAG_BYTES as u64)
+            .and_then(|tags| tags.checked_add(self.plaintext_bytes))
+            .and_then(|sum| sum.checked_add(CONTENT_CONTAINER_PREFIX_BYTES as u64))
+            .ok_or(ChannelMessagePayloadError::InvalidAttachmentSize)?;
+        if self.ciphertext_bytes != expected_ciphertext_bytes {
+            return Err(ChannelMessagePayloadError::InvalidAttachmentSize);
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for ChannelMessagePayload {}
+impl CanonicalBody for ChannelMessagePayload {
+    const BODY_NAME: &'static str = "channel-message-payload-v1";
+    const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_PAYLOAD_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel message payload"))
+    }
+}
+
+impl private::Sealed for ChannelMessageAttachmentReference {}
+impl CanonicalBody for ChannelMessageAttachmentReference {
+    const BODY_NAME: &'static str = "channel-message-attachment-reference-v1";
+    const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel message attachment reference"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ChannelMessagePayloadError {
+    #[error("channel message payload carries neither text nor any attachment reference")]
+    EmptyPayload,
+    #[error("channel message text is invalid")]
+    InvalidText,
+    #[error("channel message attachment reference identity is invalid")]
+    InvalidAttachmentIdentity,
+    #[error("channel message attachment file name is invalid")]
+    InvalidAttachmentFileName,
+    #[error("channel message attachment ciphertext/plaintext sizes are inconsistent")]
+    InvalidAttachmentSize,
+}

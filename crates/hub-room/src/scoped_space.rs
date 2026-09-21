@@ -22,11 +22,14 @@
 //!
 //! Non-claims: this module does not implement RBAC roles, invite expiry
 //! beyond the strict `[issued_at, expires_at)` window already checked by
-//! `hub-core`, bans/revokes, writer-lane rollover/repair, channel object
-//! attachments, or any generation beyond genesis. Every one of those is a
-//! typed [`ScopedRejectReason::Unsupported`] rejection, never a panic.
-//! Message edit and delete (ADR 0055 plan slice S21) *are* implemented: see
-//! [`authorize_message_edited`] and [`authorize_moderation`].
+//! `hub-core`, bans/revokes, writer-lane rollover/repair, or any generation
+//! beyond genesis. Every one of those is a typed
+//! [`ScopedRejectReason::Unsupported`] rejection, never a panic. Message
+//! edit and delete (ADR 0055 plan slice S21) *are* implemented: see
+//! [`authorize_message_edited`] and [`authorize_moderation`]. So is an
+//! attachment's own origin admission (ADR 0055 plan slice S23, owner
+//! decision 21): see [`authorize_attachment`] for what that is -- and, just
+//! as importantly, is not.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,6 +97,20 @@ pub struct ScopedSpaceInvite {
 pub struct ScopedSpaceChannel {
     pub operation_id: RoomOperationId,
     pub name: RoomChannelName,
+}
+
+/// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
+/// slice S23, owner decision 21): the exact (channel, account, access-grant)
+/// triple [`writer_lane_context`] resolved when this origin was admitted --
+/// the same shape [`ScopedSpaceState::writer_lane_devices`] already keys on.
+/// This is the entire admission fact this reducer keeps about an attachment;
+/// see [`authorize_attachment`]'s doc comment for what it deliberately does
+/// not keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentOrigin {
+    pub channel_id: RoomChannelId,
+    pub account_id: AccountId,
+    pub writer_grant_operation_id: RoomOperationId,
 }
 
 /// A channel's current epoch key metadata (ADR 0055 owner decision 20): no
@@ -203,6 +220,12 @@ pub struct ScopedSpaceState {
     /// deterministically, which edit is applied last -- see that function's
     /// doc comment for why that alone is a total order with no ties.
     message_edits: BTreeMap<RoomOperationId, RoomOperationId>,
+    /// Every admitted `ATTACHMENT` publication's origin (ADR 0055 plan slice
+    /// S23, owner decision 21), keyed by its own operation id. Admission
+    /// only -- see [`authorize_attachment`]'s doc comment for the exact
+    /// boundary between what this reducer decides about an attachment and
+    /// what it leaves entirely to the layer that decrypts message payloads.
+    attachment_origins: BTreeMap<RoomOperationId, ScopedAttachmentOrigin>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
     /// reference against the exact evidence that admitted it.
@@ -225,6 +248,7 @@ impl ScopedSpaceState {
             channel_placements: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
+            attachment_origins: BTreeMap::new(),
             admitted: BTreeMap::new(),
             rejected: BTreeMap::new(),
         }
@@ -380,6 +404,29 @@ impl ScopedSpaceState {
     #[must_use]
     pub fn message_edit(&self, create_operation_id: RoomOperationId) -> Option<RoomOperationId> {
         self.message_edits.get(&create_operation_id).copied()
+    }
+
+    /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
+    /// so, the exact channel and writer scope it was admitted in (ADR 0055
+    /// plan slice S23, owner decision 21). `None` covers both "never
+    /// admitted" and "not yet folded", the same contract every other point
+    /// accessor on this type already has (see
+    /// [`ScopedSpaceState::channel`]'s doc comment).
+    ///
+    /// This is the entire admission fact this reducer records for an
+    /// attachment. Whether some message's encrypted reference actually binds
+    /// this exact origin in its own channel, whether that message (or its
+    /// reference) is still live, and whether the attachment is still
+    /// referenced by any live message at all are questions this accessor
+    /// cannot answer and does not try to -- see [`authorize_attachment`]'s
+    /// doc comment for why, and for where those questions are answered
+    /// instead.
+    #[must_use]
+    pub fn attachment_origin(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<ScopedAttachmentOrigin> {
+        self.attachment_origins.get(&operation_id).copied()
     }
 
     #[must_use]
@@ -1277,13 +1324,70 @@ fn authorize_message(
             authorize_message_edited(state, operation, &publication)
         }
         // Attachments ride this same MESSAGE operation kind as a distinct
-        // publication kind; their content path (ADR 0055 plan slice S23) is
-        // still deferred.
+        // publication kind (ADR 0055 plan slice S23, owner decision 21): see
+        // `authorize_attachment`.
+        ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation),
+        // `decode_scoped_channel_publication` already rejects a METADATA
+        // publication carried by a MESSAGE-kind envelope -- the only way
+        // this function is ever reached -- so every publication kind this
+        // match can actually see on honest input is covered above. This arm
+        // exists only because `ChannelPublicationKind` is a bounded newtype
+        // over `u16`, not a real exhaustive enum the compiler can check
+        // without one.
         _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
     }
 }
 
 fn authorize_message_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if let Err(verdict) = writer_lane_context(state, operation) {
+        return verdict;
+    }
+    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+        return verdict;
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Admits an `ATTACHMENT` publication (ADR 0055 plan slice S23, owner
+/// decision 21): an attachment's own immutable channel-object publication in
+/// its creator's writer scope. Exactly [`authorize_message_created`]'s own
+/// checks -- the same [`writer_lane_context`] and
+/// [`validate_direct_dependencies`] a `MESSAGE_CREATED` passes -- and nothing
+/// more, because `decode_scoped_channel_publication` (already run by the
+/// caller, `authorize_message`) and `ChannelObjectPublication::validate_shape`
+/// (via `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT` branch) have
+/// already forced this operation into the author's own `WRITER_LANE` scope
+/// with no message identity before this function ever runs. There is no
+/// edit/create-pair context to resolve here the way
+/// [`authorize_message_edited`] resolves one: an attachment is immutable, one
+/// publication is its entire history.
+///
+/// **What this deliberately does not do, and why.** An attachment
+/// *reference* -- which message points at this origin, under what file name,
+/// media type and size -- lives inside that message's own encrypted payload
+/// (`hub_core::channel_message_payload::ChannelMessageAttachmentReference`),
+/// and this reducer decrypts nothing; it only ever sees signed operations and
+/// the plaintext canonical bodies carried directly on them. So this function,
+/// and [`ScopedSpaceState::attachment_origin`] which records its result, only
+/// ever decide "is this operation an admitted `ATTACHMENT` publication, and
+/// in which channel and writer scope". They do not and cannot decide whether
+/// some message's reference actually binds this origin in the same channel,
+/// whether a tombstone on that message disables the reference, or whether
+/// this attachment is still referenced by any live message at all -- those
+/// are all resolved later, by the layer that decrypts message payloads (a
+/// later ADR 0055 plan slice S23 part, in `hub-app`). Nothing here, or
+/// anywhere else in this reducer, adds a field to any signed carrier that
+/// would expose a reference (its file name, media type or size) in
+/// plaintext: that would leak those facts outside the message key, which
+/// owner decision 21 forbids. Deleting an attachment origin itself is
+/// likewise out of scope here -- a tombstone only ever targets a
+/// `MESSAGE_CREATED` (see [`authorize_moderation`] and
+/// `hub_core::channel_tombstone`) -- so a message's references, not the
+/// origin publication, are what the decrypting read side disables.
+fn authorize_attachment(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
@@ -1544,7 +1648,10 @@ fn apply_admitted_operation(state: &mut ScopedSpaceState, operation: &SignedRoom
 /// total, tie-broken order over the whole admitted operation *set*
 /// (module documentation), so whichever edit is applied last for a given
 /// create is unambiguous -- no separate sequence number or comparison is
-/// needed here to decide "latest".
+/// needed here to decide "latest". `ATTACHMENT` (ADR 0055 plan slice S23,
+/// owner decision 21) records its own origin: a plain first-write, since
+/// `authorize_attachment` already required a fresh `WRITER_LANE` operation
+/// id, which cannot collide with one already admitted.
 fn apply_admitted_message(
     state: &mut ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1553,12 +1660,32 @@ fn apply_admitted_message(
     let Ok(publication) = decode_scoped_channel_publication(operation) else {
         return;
     };
-    if publication.kind == ChannelPublicationKind::MESSAGE_EDITED {
-        if let Some(create_operation_id) = publication.original_create_operation_id {
-            state
-                .message_edits
-                .insert(create_operation_id, operation_id);
+    let body = &operation.unsigned.id_body;
+    match publication.kind {
+        ChannelPublicationKind::MESSAGE_EDITED => {
+            if let Some(create_operation_id) = publication.original_create_operation_id {
+                state
+                    .message_edits
+                    .insert(create_operation_id, operation_id);
+            }
         }
+        ChannelPublicationKind::ATTACHMENT => {
+            if let (Some(channel_id), Some(account_id), Some(grant_id)) = (
+                body.scope.channel_id,
+                body.scope.subject_account_id,
+                body.scope.authority_grant_id,
+            ) {
+                state.attachment_origins.insert(
+                    operation_id,
+                    ScopedAttachmentOrigin {
+                        channel_id,
+                        account_id,
+                        writer_grant_operation_id: grant_id,
+                    },
+                );
+            }
+        }
+        _ => {}
     }
 }
 

@@ -54,7 +54,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
-    ScopedAuthorization, ScopedRejectReason, authorize_scoped_operation, reduce_scoped_space,
+    ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, authorize_scoped_operation,
+    reduce_scoped_space,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -758,6 +759,75 @@ fn message_operation(
     )
 }
 
+/// Builds an `ATTACHMENT` publication (ADR 0055 plan slice S23, owner
+/// decision 21): the author's own immutable channel-object publication in
+/// their own writer lane, exactly like [`message_operation`]'s
+/// `MESSAGE_CREATED` except `kind: ChannelObjectKind::ATTACHMENT` and
+/// `message: None` -- an attachment carries no logical message identity of
+/// its own (see `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT`
+/// branch, which requires exactly that).
+fn attachment_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer_scope(room, channel, account, grant_operation_id),
+        kind: ChannelObjectKind::ATTACHMENT,
+        author_account_id: account,
+        author_device_id: key.device_id(),
+        author_device_generation: key.generation(),
+        object_nonce: nonce,
+        message: None,
+    };
+    let identity_bytes = encode_canonical_body(&identity).unwrap().len() as u64;
+    let commitment = ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id: derive_channel_object_id(&identity).unwrap(),
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([97; 32]),
+            ciphertext_bytes: CONTENT_CONTAINER_PREFIX_BYTES as u64
+                + CONTENT_AEAD_TAG_BYTES as u64
+                + identity_bytes,
+            expires_at_ms: None,
+        },
+    };
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::ATTACHMENT,
+        commitment,
+        original_create_operation_id: None,
+    };
+    build_operation(
+        writer_scope(room, channel, account, grant_operation_id),
+        key,
+        account,
+        manifest,
+        author_seq,
+        previous,
+        vec![],
+        writer_authority(room, channel, grant_operation_id),
+        created_at_ms,
+        RoomOperationKind::MESSAGE,
+        encode_canonical_body(&publication).unwrap(),
+    )
+}
+
 /// Builds a `MESSAGE_EDITED` publication naming `original_create_operation_id`
 /// as the exact create it revises. `message` must be the *original* create's
 /// own message identity (room, channel, author, nonce) -- reusing exactly
@@ -1277,6 +1347,64 @@ fn reduce_is_permutation_invariant() {
         authorize_scoped_operation(&expected_with_race, &late_edit_op),
         ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
     );
+
+    // ADR 0055 plan slice S23, owner decision 21: an attachment origin folds
+    // into the same permutation-invariant fixed point as everything else
+    // above, needing only the writer-lane context and direct dependencies a
+    // MESSAGE_CREATED needs (see `authorize_attachment`). Chained after
+    // `member_message` in MEMBER's own writer lane, independent of the
+    // edit/delete race chained above in OWNER's, so this proves the new
+    // admission rule folds order-independently without disturbing (or
+    // depending on) that race.
+    let member_attachment_op = attachment_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        world.member_grant_op.unsigned.operation_id,
+        3,
+        Some(world.member_message.unsigned.operation_id),
+        [66; 32],
+        1_078,
+    );
+    let expected_attachment_origin = ScopedAttachmentOrigin {
+        channel_id: world.channel,
+        account_id: MEMBER,
+        writer_grant_operation_id: world.member_grant_op.unsigned.operation_id,
+    };
+
+    let with_attachment = {
+        let mut ops = natural.clone();
+        ops.push(member_attachment_op.clone());
+        ops
+    };
+    let expected_with_attachment = reduce_scoped_space(world.room, &with_attachment).unwrap();
+    assert_eq!(
+        expected_with_attachment.attachment_origin(member_attachment_op.unsigned.operation_id),
+        Some(expected_attachment_origin)
+    );
+
+    let mut attachment_reversed = with_attachment.clone();
+    attachment_reversed.reverse();
+    assert_eq!(
+        reduce_scoped_space(world.room, &attachment_reversed).unwrap(),
+        expected_with_attachment
+    );
+
+    let mut attachment_scrambled_a = scrambled_a.clone();
+    attachment_scrambled_a.push(member_attachment_op.clone());
+    assert_eq!(
+        reduce_scoped_space(world.room, &attachment_scrambled_a).unwrap(),
+        expected_with_attachment
+    );
+
+    let mut attachment_scrambled_b = scrambled_b.clone();
+    attachment_scrambled_b.insert(0, member_attachment_op);
+    assert_eq!(
+        reduce_scoped_space(world.room, &attachment_scrambled_b).unwrap(),
+        expected_with_attachment
+    );
 }
 
 #[test]
@@ -1349,6 +1477,153 @@ fn non_member_message_rejected() {
     assert_eq!(
         authorize_scoped_operation(&state, &forged),
         ScopedAuthorization::Reject(ScopedRejectReason::WriterGrantMismatch)
+    );
+}
+
+/// ADR 0055 plan slice S23, owner decision 21: an `ATTACHMENT` publication
+/// in its author's own writer lane, with the same evidence a
+/// `MESSAGE_CREATED` needs, is admitted -- and
+/// [`ScopedSpaceState::attachment_origin`] then reports exactly which
+/// channel and writer scope it was admitted in.
+#[test]
+fn attachment_publication_is_admitted_and_recorded_as_an_origin() {
+    let world = build_world();
+    let attachment_op = attachment_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        [65; 32],
+        1_072,
+    );
+    let mut ops = world.operations();
+    ops.push(attachment_op.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+
+    assert!(state.is_admitted(attachment_op.unsigned.operation_id));
+    assert_eq!(
+        state.attachment_origin(attachment_op.unsigned.operation_id),
+        Some(ScopedAttachmentOrigin {
+            channel_id: world.channel,
+            account_id: OWNER,
+            writer_grant_operation_id: world.owner_grant_op.unsigned.operation_id,
+        })
+    );
+    // A `MESSAGE_CREATED` operation id is never mistaken for an admitted
+    // attachment origin, even though both ride `RoomOperationKind::MESSAGE`.
+    assert_eq!(
+        state.attachment_origin(world.owner_message.unsigned.operation_id),
+        None
+    );
+}
+
+/// The attachment counterpart of `non_member_message_rejected`: an outsider
+/// forges an `ATTACHMENT` publication that reuses the owner's real, admitted
+/// grant operation ID. `authorize_attachment` resolves the same
+/// `writer_lane_context` a `MESSAGE_CREATED` does, so it is refused the same
+/// way.
+#[test]
+fn attachment_in_anothers_writer_lane_is_refused() {
+    let owner_key = device(1);
+    let outsider_key = device(3);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let owner_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        OWNER,
+        genesis_op.unsigned.operation_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let state =
+        reduce_scoped_space(room, &[genesis_op, channel_op, owner_grant_op.clone()]).unwrap();
+
+    let forged = attachment_operation(
+        &outsider_key,
+        OUTSIDER,
+        OUTSIDER_MANIFEST,
+        room,
+        channel,
+        owner_grant_op.unsigned.operation_id,
+        1,
+        None,
+        [56; 32],
+        1_030,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &forged),
+        ScopedAuthorization::Reject(ScopedRejectReason::WriterGrantMismatch)
+    );
+    assert_eq!(state.attachment_origin(forged.unsigned.operation_id), None);
+}
+
+/// An attachment's own writer-lane predecessor that has not arrived yet is
+/// `Pending`, naming the exact missing operation id, never a rejection --
+/// `writer_lane_context` resolves cleanly (the grant is real and already
+/// admitted in this same reduction); it is `validate_direct_dependencies`
+/// that finds the gap. The same non-punitive-on-reordering treatment
+/// `authorize_message_created` already gets applies identically here (see
+/// `authorize_attachment`'s doc comment). Mirrors
+/// `edit_of_unarrived_create_is_pending_then_admitted`'s own
+/// remove-then-restore shape.
+#[test]
+fn attachment_with_unarrived_direct_dependency_is_pending() {
+    let world = build_world();
+    // `owner_message`, OWNER's own writer-lane predecessor this attachment
+    // chains after, has not arrived yet -- e.g. still in flight over the
+    // network.
+    let mut ops_without_predecessor = world.operations();
+    ops_without_predecessor
+        .retain(|op| op.unsigned.operation_id != world.owner_message.unsigned.operation_id);
+    let state_without_predecessor =
+        reduce_scoped_space(world.room, &ops_without_predecessor).unwrap();
+
+    let attachment_op = attachment_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        [65; 32],
+        1_072,
+    );
+    let expected_scope = writer_scope(
+        world.room,
+        world.channel,
+        OWNER,
+        world.owner_grant_op.unsigned.operation_id,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state_without_predecessor, &attachment_op),
+        ScopedAuthorization::Pending {
+            missing: vec![(expected_scope, world.owner_message.unsigned.operation_id)],
+        }
+    );
+
+    // Once the predecessor arrives (the normal, complete world), the very
+    // same operation admits and its origin is recorded.
+    let mut ops = world.operations();
+    ops.push(attachment_op.clone());
+    let healed = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(healed.is_admitted(attachment_op.unsigned.operation_id));
+    assert_eq!(
+        healed.attachment_origin(attachment_op.unsigned.operation_id),
+        Some(ScopedAttachmentOrigin {
+            channel_id: world.channel,
+            account_id: OWNER,
+            writer_grant_operation_id: world.owner_grant_op.unsigned.operation_id,
+        })
     );
 }
 

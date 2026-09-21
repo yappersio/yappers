@@ -253,9 +253,10 @@ pub use scoped_log_staging::{
     RoomScopedLogStagingSnapshot,
 };
 pub use scoped_space::{
-    MAX_SCOPED_SPACE_OPERATIONS, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason,
-    ScopedSpaceChannel, ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceState,
-    authorize_scoped_operation, reduce_scoped_space,
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedAuthorization,
+    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceChannel, ScopedSpaceError,
+    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceState, authorize_scoped_operation,
+    reduce_scoped_space,
 };
 pub use scoped_writer_index::{
     RoomScopedWriterFrontier, RoomScopedWriterFrontierTip, RoomScopedWriterIndexError,
