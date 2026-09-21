@@ -13,9 +13,16 @@ use super::model::{
 use crate::RoomBrandingPreparationId;
 
 const VERSION: u16 = 2;
-const OWNER_VERSION: u16 = 2;
+// ADR 0055 plan slice S23b2: bumped from 2 to add `PhysicalBlobOwnerKind::ScopedAttachment`
+// (kind 6, reusing the existing `content_id` field exactly as kind 1 does), so a
+// stale-shape row from before this change fails its checksum/version check
+// cleanly instead of ever being misread.
+const OWNER_VERSION: u16 = 3;
 const LEASE_VERSION: u16 = 2;
-const CLAIM_VERSION: u16 = 3;
+// ADR 0055 plan slice S23b2: bumped from 3 to add `PhysicalBlobTag::ScopedAttachment`
+// (tag kind 4, reusing the existing `content_id` field exactly as tag kind 1
+// does), for the same reason `OWNER_VERSION` above was bumped.
+const CLAIM_VERSION: u16 = 4;
 const CHECKSUM_BYTES: usize = 32;
 const MAX_RECORD_BYTES: usize = 256;
 const MAX_OWNER_BYTES: usize = 512;
@@ -164,6 +171,10 @@ pub(super) fn owner_key(
             out.push(5);
             out.extend_from_slice(attachment_id.as_bytes())
         }
+        PhysicalBlobOwnerKind::ScopedAttachment(content_id) => {
+            out.push(6);
+            out.extend_from_slice(content_id.as_bytes())
+        }
     }
     Ok(out)
 }
@@ -190,9 +201,12 @@ pub(super) fn decode_owner_key(
     let key = decode_record_key(&bytes[..32])?;
     let locator = bytes[32..].to_vec();
     match (locator.first().copied(), locator.len()) {
-        (Some(1), 33) | (Some(2), 17) | (Some(3), 33) | (Some(4), 17) | (Some(5), 33) => {
-            Ok((key, locator))
-        }
+        (Some(1), 33)
+        | (Some(2), 17)
+        | (Some(3), 33)
+        | (Some(4), 17)
+        | (Some(5), 33)
+        | (Some(6), 33) => Ok((key, locator)),
         _ => Err(PhysicalBlobStoreError::InvalidRecord),
     }
 }
@@ -340,14 +354,18 @@ pub(super) fn encode_owner(
             stored.ciphertext_bytes = Some(*ciphertext_bytes);
             stored.promoted_at_ms = Some(*promoted_at_ms);
         }
+        PhysicalBlobOwnerKind::ScopedAttachment(content_id) => {
+            stored.kind = 6;
+            stored.content_id = Some(*content_id);
+        }
     }
-    encode(&stored, "hub.physical-blob-owner.v2", MAX_OWNER_BYTES)
+    encode(&stored, "hub.physical-blob-owner.v3", MAX_OWNER_BYTES)
 }
 pub(super) fn decode_owner(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobOwner, PhysicalBlobStoreError> {
-    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v2", MAX_OWNER_BYTES)?;
+    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v3", MAX_OWNER_BYTES)?;
     if value.version != OWNER_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
@@ -483,6 +501,19 @@ pub(super) fn decode_owner(
                     .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
             }
         }
+        6 if value.content_id.is_some()
+            && no_branding
+            && no_attachment
+            && value.room_id.is_none()
+            && value.accepted_room_revision.is_none()
+            && value.promoted_at_ms.is_none() =>
+        {
+            PhysicalBlobOwnerKind::ScopedAttachment(
+                value
+                    .content_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+            )
+        }
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
     Ok(PhysicalBlobOwner { kind })
@@ -598,10 +629,16 @@ pub(super) fn encode_claim(value: &PhysicalBlobGcClaim) -> Result<Vec<u8>, Physi
                         branding_id: None,
                         attachment_id: Some(*attachment_id),
                     },
+                    PhysicalBlobTag::ScopedAttachment(content_id) => StoredTag {
+                        kind: 4,
+                        content_id: Some(*content_id),
+                        branding_id: None,
+                        attachment_id: None,
+                    },
                 })
                 .collect(),
         },
-        "hub.physical-blob-gc-claim.v3",
+        "hub.physical-blob-gc-claim.v4",
         MAX_CLAIM_BYTES,
     )
 }
@@ -609,7 +646,7 @@ pub(super) fn decode_claim(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
-    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v3", MAX_CLAIM_BYTES)?;
+    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v4", MAX_CLAIM_BYTES)?;
     if value.version != CLAIM_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
@@ -622,6 +659,9 @@ pub(super) fn decode_claim(
                 (2, None, Some(branding_id), None) => Ok(PhysicalBlobTag::Branding(branding_id)),
                 (3, None, None, Some(attachment_id)) => {
                     Ok(PhysicalBlobTag::SpaceAttachment(attachment_id))
+                }
+                (4, Some(content_id), None, None) => {
+                    Ok(PhysicalBlobTag::ScopedAttachment(content_id))
                 }
                 _ => Err(PhysicalBlobStoreError::InvalidRecord),
             },
@@ -647,6 +687,7 @@ pub(super) fn validate_expected_tags(
             PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
             PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
             PhysicalBlobTag::SpaceAttachment(attachment_id) => attachment_id.as_bytes() == &[0; 32],
+            PhysicalBlobTag::ScopedAttachment(content_id) => content_id.as_bytes() == &[0; 32],
         })
     {
         return Err(PhysicalBlobStoreError::InvalidRecord);

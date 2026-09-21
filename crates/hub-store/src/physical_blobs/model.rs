@@ -98,6 +98,21 @@ pub enum PhysicalBlobOwnerKind {
         ciphertext_bytes: u64,
         promoted_at_ms: u64,
     },
+    /// ADR 0055 plan slice S23b2, owner decision 21: custody for one scoped
+    /// ATTACHMENT channel object's imported ciphertext blob. Keyed by the
+    /// object's own [`ContentId`] rather than its `RoomOperationId` origin
+    /// publication or its raw ciphertext hash -- see
+    /// `hub_app::scoped_room::attachment_authoring`'s own doc comment for the
+    /// full justification, in short: `content_id` is deterministically
+    /// derivable from the attachment's `ChannelObjectIdentity` before the
+    /// origin publication is even signed (unlike the operation id, which
+    /// needs a writer-lane author sequence only the room lock can safely
+    /// assign), and it is a genuinely distinct logical identity from the
+    /// physical ciphertext hash the owning [`PhysicalBlobKey`] already keys
+    /// by -- exactly the same relationship [`Self::Content`] already has to
+    /// its own physical hash, unlike this scoped attachment's own hash,
+    /// which would be redundant with the key it is an owner of.
+    ScopedAttachment(ContentId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +176,8 @@ pub enum PhysicalBlobTag {
     Content(ContentId),
     Branding(RoomBrandingId),
     SpaceAttachment(RoomAttachmentId),
+    /// ADR 0055 plan slice S23b2: mirrors [`PhysicalBlobOwnerKind::ScopedAttachment`].
+    ScopedAttachment(ContentId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

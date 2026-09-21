@@ -391,23 +391,32 @@ pub enum ScopedMessageContent {
 }
 
 /// One attachment's binding, read back out of a decoded
-/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21).
-/// A read-side mirror of [`ChannelMessageAttachmentReference`] -- not that
-/// type itself, so that ADR 0055 plan slice S23b2 (availability and
-/// resolution against `hub_room::ScopedSpaceState::attachment_origin`) can
-/// extend this shape without ever reaching back into `hub-core`'s own wire
-/// type, exactly how [`ScopedMessageContent::Available`]'s `text` is a
+/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21),
+/// resolved against locally admitted state (ADR 0055 plan slice S23b2). A
+/// read-side mirror of [`ChannelMessageAttachmentReference`] -- not that
+/// type itself, so that this slice's own [`state`](Self::state) field, and
+/// any later slice's own extensions, never reach back into `hub-core`'s own
+/// wire type, exactly how [`ScopedMessageContent::Available`]'s `text` is a
 /// plain `String` rather than the wire's own bounded
 /// `hub_core::channel_message_payload::ChannelMessageText`. Drops the wire
 /// type's own `version` field for the same reason every other view in this
 /// module drops one: a framing detail, never something a reader acts on.
 ///
-/// Every field here is exactly what the message's own author's encrypted
-/// payload claims -- `origin_operation_id` names the attachment's `ATTACHMENT`
-/// publication but this type does not resolve it, confirm it is admitted,
-/// confirm it is still live, or fetch, decrypt or verify the referenced
-/// blob at all. That resolution is ADR 0055 plan slice S23b2's job; this
-/// slice only carries what the payload says, unconditionally.
+/// Every field except [`state`](Self::state) is exactly what the message's
+/// own author's encrypted payload claims, unconditionally -- a peer is
+/// authorized to publish a `MESSAGE_CREATED` object referencing *any*
+/// operation id at all, so `origin_operation_id`/`content_id`/
+/// `ciphertext_blob_hash`/`ciphertext_bytes`/`plaintext_bytes` are never
+/// independently checked against anything here. `plaintext_bytes` in
+/// particular is the content container's own full authenticated plaintext
+/// count -- it *includes* the canonical identity prefix every channel
+/// object's plaintext starts with (see
+/// [`hub_crypto::encrypt_channel_attachment_with_epoch`]'s own doc comment),
+/// not the plain file size; a UI wanting the file's own size must resolve
+/// the attachment (`hub_app::scoped_room::export_scoped_attachment`,
+/// [`hub_crypto::VerifiedChannelAttachment::file_bytes`]) rather than
+/// subtracting some fixed constant from this field, since the identity
+/// prefix this counts is not a fixed size (see that field's own encoding).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedMessageAttachmentReference {
     pub origin_operation_id: RoomOperationId,
@@ -417,20 +426,55 @@ pub struct ScopedMessageAttachmentReference {
     pub plaintext_bytes: u64,
     pub file_name: String,
     pub media_type: String,
+    /// Whether this reference actually resolves to something usable (ADR
+    /// 0055 plan slice S23b2). See [`ScopedAttachmentState`]'s own doc
+    /// comment for what each state means and how it is decided.
+    pub state: ScopedAttachmentState,
 }
 
-impl From<ChannelMessageAttachmentReference> for ScopedMessageAttachmentReference {
-    fn from(reference: ChannelMessageAttachmentReference) -> Self {
-        Self {
-            origin_operation_id: reference.origin_operation_id,
-            content_id: reference.content_id,
-            ciphertext_blob_hash: reference.ciphertext_blob_hash,
-            ciphertext_bytes: reference.ciphertext_bytes,
-            plaintext_bytes: reference.plaintext_bytes,
-            file_name: reference.file_name.into_inner(),
-            media_type: reference.media_type.into_inner(),
-        }
-    }
+/// One attachment reference's resolved availability (ADR 0055 plan slice
+/// S23b2), decided by
+/// [`ScopedRoomUseCases::resolve_scoped_message_attachment`] against this
+/// device's own locally admitted state -- never by trusting the payload
+/// alone, since a channel member is authorized to publish a
+/// `MESSAGE_CREATED` object whose references name anything at all
+/// (`hub_room::scoped_space::authorize_attachment`'s own doc comment makes
+/// this exact point for the admission side; this is its read-side
+/// counterpart). No state here is ever an error: an unresolvable or
+/// unusable reference is [`Self::Invalid`], reported like any other content
+/// fact, never a reason to fail the whole page -- the same "pending
+/// content, not errors" discipline this module's own top-level doc section
+/// already applies to [`ScopedMessageContent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedAttachmentState {
+    /// The reference names an admitted `ATTACHMENT` origin in this same
+    /// message's own channel, and this device currently holds its
+    /// ciphertext blob locally (a durable
+    /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` custody record
+    /// exists for it) -- ready to export
+    /// (`hub_app::scoped_room::export_scoped_attachment`).
+    Available,
+    /// The reference names an admitted `ATTACHMENT` origin in this same
+    /// channel, but this device does not currently hold its ciphertext
+    /// blob. Always the state today for an attachment authored by another
+    /// device: fetching one over a scoped session is ADR 0055 plan slice
+    /// S23c, not yet implemented.
+    NotDownloaded,
+    /// `origin_operation_id` does not resolve to *any* admitted operation
+    /// this device knows about yet -- it may simply not have synced. Unlike
+    /// [`Self::Invalid`], more evidence arriving later can turn this into
+    /// one of the other three states.
+    Pending,
+    /// `origin_operation_id` resolves to something this device has already
+    /// admitted, but not to a usable attachment origin in this message's
+    /// own channel: either it names an operation admitted in a *different*
+    /// channel entirely, or it names an admitted operation that is not an
+    /// `ATTACHMENT` origin at all (a message create, a governance action,
+    /// anything else). Terminal, unlike [`Self::Pending`]: the named
+    /// operation's own kind and scope never change once admitted, so no
+    /// amount of further sync ever turns this into one of the other three
+    /// states.
+    Invalid,
 }
 
 /// One projected scoped message. Mirrors the fields of
@@ -1076,6 +1120,7 @@ impl ScopedRoomUseCases {
                         let content = self.open_scoped_message_content(
                             device,
                             room_id,
+                            state,
                             edit_body,
                             &edit_publication,
                         )?;
@@ -1094,7 +1139,7 @@ impl ScopedRoomUseCases {
             }
             None => {
                 let content =
-                    self.open_scoped_message_content(device, room_id, body, &publication)?;
+                    self.open_scoped_message_content(device, room_id, state, body, &publication)?;
                 (content, false)
             }
         };
@@ -1150,6 +1195,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
+        state: &ScopedSpaceState,
         body: &RoomScopedOperationIdBody,
         publication: &ChannelObjectPublication,
     ) -> Result<ScopedMessageContent, ScopedProjectionError> {
@@ -1182,9 +1228,15 @@ impl ScopedRoomUseCases {
             // scope always carries one), kept total rather than panicking.
             return Ok(ScopedMessageContent::KeyPending);
         };
-        let space_scope = authoring::space_scope(room_id);
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        // `state` is the caller's own broader fold (`Self::messages` folds
+        // every current writer lane alongside Space/channel, ADR 0055 plan
+        // slice S21's own requirement so `is_message_deleted`/`message_edit`
+        // answer for real) -- reused here rather than re-fetched narrower,
+        // both because it already has everything `channel_key_epoch` below
+        // needs (folding more scopes cannot change a channel's own current
+        // epoch) and because ADR 0055 plan slice S23b2's own attachment
+        // resolution needs this exact fold's `attachment_origin`/`is_admitted`
+        // accessors, which a Space+channel-only fold would not carry.
         let Some(epoch) = state.channel_key_epoch(channel_id) else {
             return Ok(ScopedMessageContent::KeyPending);
         };
@@ -1200,37 +1252,126 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )
         .map_err(ScopedRoomError::from)?;
-        Ok(decode_message_payload_content(&plaintext))
+        self.decode_message_payload_content(state, channel_id, &plaintext)
     }
-}
 
-/// Decodes a message's decrypted plaintext (already identity-prefix-stripped
-/// by `hub_crypto::channel_object::open_channel_object`) as a framed
-/// [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner decision 21),
-/// and maps it to this module's own read-side [`ScopedMessageContent`].
-///
-/// This is the one place that draws the line [`ScopedMessageContent::Malformed`]'s
-/// own doc comment describes: a payload that fails to decode -- wrong
-/// framing, trailing bytes, a non-canonical encoding, or an attachment
-/// reference that fails its own shape check -- becomes
-/// [`ScopedMessageContent::Malformed`] here, rather than propagating a
-/// [`ScopedProjectionError`] out of [`ScopedRoomUseCases::open_scoped_message_content`],
-/// this function's only caller. Infallible by construction: every input
-/// byte string maps to some [`ScopedMessageContent`], never a `Result`, so a
-/// caller already treats this exactly like the module's other non-`Available`
-/// content states.
-fn decode_message_payload_content(plaintext: &[u8]) -> ScopedMessageContent {
-    match decode_canonical_body::<ChannelMessagePayload>(plaintext) {
-        Ok(payload) => ScopedMessageContent::Available {
+    /// Decodes a message's decrypted plaintext (already identity-prefix-
+    /// stripped by `hub_crypto::channel_object::open_channel_object`) as a
+    /// framed [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner
+    /// decision 21), resolving each attachment reference against `state`
+    /// (ADR 0055 plan slice S23b2, [`Self::resolve_scoped_message_attachment`]).
+    ///
+    /// This is the one place that draws the line
+    /// [`ScopedMessageContent::Malformed`]'s own doc comment describes: a
+    /// payload that fails to decode -- wrong framing, trailing bytes, a
+    /// non-canonical encoding, or an attachment reference that fails its
+    /// own shape check -- becomes [`ScopedMessageContent::Malformed`] here,
+    /// rather than propagating a [`ScopedProjectionError`]; a channel
+    /// member is authorized to publish a `MESSAGE_CREATED` object at all,
+    /// and admission never decrypts one to check what is inside, so one bad
+    /// message's bytes must never make every other message in the same
+    /// page unreadable. The only `Err` this can still return is a genuine
+    /// store fault resolving an attachment's local custody (never "evidence
+    /// not yet available", which resolves to
+    /// [`ScopedAttachmentState::Pending`]/[`ScopedAttachmentState::NotDownloaded`]
+    /// instead) -- the same "pending content, not errors" boundary this
+    /// module's own top-level doc section already draws.
+    fn decode_message_payload_content(
+        &self,
+        state: &ScopedSpaceState,
+        channel_id: RoomChannelId,
+        plaintext: &[u8],
+    ) -> Result<ScopedMessageContent, ScopedProjectionError> {
+        let Ok(payload) = decode_canonical_body::<ChannelMessagePayload>(plaintext) else {
+            return Ok(ScopedMessageContent::Malformed);
+        };
+        let mut attachments = Vec::with_capacity(payload.attachments.as_slice().len());
+        for reference in payload.attachments.into_inner() {
+            attachments.push(self.resolve_scoped_message_attachment(state, channel_id, reference)?);
+        }
+        Ok(ScopedMessageContent::Available {
             text: payload.text.map(|text| text.into_inner()),
-            attachments: payload
-                .attachments
-                .into_inner()
-                .into_iter()
-                .map(ScopedMessageAttachmentReference::from)
-                .collect(),
-        },
-        Err(_) => ScopedMessageContent::Malformed,
+            attachments,
+        })
+    }
+
+    /// Resolves one attachment reference's [`ScopedAttachmentState`] (ADR
+    /// 0055 plan slice S23b2) against `state` -- the same fold
+    /// [`Self::decode_message_payload_content`] already has in hand, which
+    /// must already include `channel_id`'s own writer lanes for
+    /// `attachment_origin`/`is_admitted` to see an admitted `ATTACHMENT`
+    /// origin at all (see [`Self::messages`]'s own fold).
+    ///
+    /// `state.attachment_origin` alone cannot distinguish "not yet seen"
+    /// from "will never be an attachment" -- both read `None`, since it only
+    /// ever records operations admission actually folded as `ATTACHMENT`
+    /// publications (`hub_room::scoped_space::apply_admitted_message`). This
+    /// checks `state.is_admitted` as the tie-breaker: an id admitted within
+    /// this fold as *something else* is [`ScopedAttachmentState::Invalid`]
+    /// forever (an operation's own kind and scope never change once
+    /// admitted); an id this fold has not admitted anything for at all is
+    /// still [`ScopedAttachmentState::Pending`], since it may simply not
+    /// have synced yet.
+    ///
+    /// The fold covers only `channel_id`'s own scopes, so an origin admitted
+    /// in *another* channel is not in it and reads `Pending` too, the same
+    /// as a reference to an id that exists nowhere. Telling those apart
+    /// would need a lookup across every channel's lanes, and it would not
+    /// change the outcome that matters: nothing outside this channel's fold
+    /// can ever resolve to `Available` or `NotDownloaded`. The `Some` arm
+    /// for another channel below is kept for a caller that folds more
+    /// broadly, not because this caller reaches it.
+    fn resolve_scoped_message_attachment(
+        &self,
+        state: &ScopedSpaceState,
+        channel_id: RoomChannelId,
+        reference: ChannelMessageAttachmentReference,
+    ) -> Result<ScopedMessageAttachmentReference, ScopedProjectionError> {
+        let attachment_state = match state.attachment_origin(reference.origin_operation_id) {
+            Some(origin) if origin.channel_id == channel_id => {
+                if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
+                    ScopedAttachmentState::Available
+                } else {
+                    ScopedAttachmentState::NotDownloaded
+                }
+            }
+            Some(_origin_in_another_channel) => ScopedAttachmentState::Invalid,
+            None if state.is_admitted(reference.origin_operation_id) => {
+                ScopedAttachmentState::Invalid
+            }
+            None => ScopedAttachmentState::Pending,
+        };
+        Ok(ScopedMessageAttachmentReference {
+            origin_operation_id: reference.origin_operation_id,
+            content_id: reference.content_id,
+            ciphertext_blob_hash: reference.ciphertext_blob_hash,
+            ciphertext_bytes: reference.ciphertext_bytes,
+            plaintext_bytes: reference.plaintext_bytes,
+            file_name: reference.file_name.into_inner(),
+            media_type: reference.media_type.into_inner(),
+            state: attachment_state,
+        })
+    }
+
+    /// Whether this device currently has a durable custody record
+    /// (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`, or any other
+    /// owner kind that happens to share the same physical ciphertext hash --
+    /// custody is keyed by content, not by which kind of owner claimed it
+    /// first) for `ciphertext_blob_hash`. A synchronous, `hub_store`-only
+    /// check -- deliberately never touches `hub_net::FilesystemBlobStore`'s
+    /// own async API, which every method in this module (a plain, non-async
+    /// read layer, like every other query in this file) cannot call in the
+    /// first place. Reusing the physical-blob ledger
+    /// `attachment_authoring::ScopedRoomUseCases::send_with_attachments`
+    /// already writes into on successful import means this needs no
+    /// separate "have I imported this" bookkeeping of its own: the ledger
+    /// row *is* the fact this asks about.
+    fn scoped_attachment_blob_is_local(
+        &self,
+        ciphertext_blob_hash: CiphertextBlobHash,
+    ) -> Result<bool, ScopedRoomError> {
+        let key = hub_store::PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
+        Ok(self.app.store().physical_blobs().get(key)?.is_some())
     }
 }
 

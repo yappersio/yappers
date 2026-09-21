@@ -337,6 +337,7 @@ fn canonicalize_expected_tags(
         PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
         PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
         PhysicalBlobTag::SpaceAttachment(attachment_id) => attachment_id.as_bytes() == &[0; 32],
+        PhysicalBlobTag::ScopedAttachment(content_id) => content_id.as_bytes() == &[0; 32],
     }) {
         return Err(PhysicalBlobStoreError::InvalidTag);
     }

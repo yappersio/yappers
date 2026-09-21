@@ -1,0 +1,632 @@
+//! In-process tests for ADR 0055 plan slice S23b2 (owner decision 21): the
+//! attachment local path -- author, project and export -- exercised purely
+//! through [`super::ScopedRoomUseCases`] and a real [`FilesystemBlobStore`]
+//! on a temp directory, the same way [`super::account_room_join_tests`]
+//! builds one. No network session anywhere in this file, matching
+//! `super::projection_tests`'s own scope; unlike that (entirely synchronous)
+//! file, every test here is `#[tokio::test]`, since
+//! [`super::ScopedRoomUseCases::send_with_attachments`]/
+//! [`super::ScopedRoomUseCases::export_scoped_attachment`] are themselves
+//! `async fn` (they call `FilesystemBlobStore`'s own async API).
+//!
+//! `TestAccount`/`setup_owned_channel` are a trimmed, independent copy of
+//! `projection_tests`'s own same-named helpers -- that file's own doc
+//! comment already explains why sibling test modules in this crate each
+//! keep their own copy rather than sharing one across a module boundary
+//! neither needs to cross for any other reason.
+
+use std::sync::Arc;
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_message_payload::{
+        CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessagePayload,
+    },
+    channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
+    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    codec::encode_canonical_body,
+    content::ContentFileName,
+    ids::{RoomChannelId, RoomId},
+    room_operation::RoomOperationKind,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
+    wire::{ContentType, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, VaultPassword};
+use hub_net::FilesystemBlobStore;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    ScopedOutgoingAttachment, ScopedRoomError, authoring,
+    projection::{
+        ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
+        ScopedMessagePageRequest,
+    },
+};
+
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    _staging_dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    /// Unused by this file's own tests today (every account id this file
+    /// needs comes back out of `ScopedRoomUseCases::local_account_authority`
+    /// instead), kept for parity with `super::projection_tests::TestAccount`'s
+    /// own shape.
+    _identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+    blobs: FilesystemBlobStore,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let blobs = FilesystemBlobStore::load(dir.path().join("blobs"))
+            .await
+            .expect("load blob store");
+        let staging_dir = tempfile::tempdir().expect("create staging directory");
+        Self {
+            _dir: dir,
+            _staging_dir: staging_dir,
+            app,
+            _identity: identity,
+            unlocked,
+            blobs,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn staging_dir(&self) -> &std::path::Path {
+        self._staging_dir.path()
+    }
+}
+
+/// Creates a Space and one channel as `owner` alone, with its writer lane
+/// already open -- the exact minimal setup `super::projection_tests`'s own
+/// same-named helper builds (see that file's own doc comment for why: the
+/// owner already holds its own self-sealed epoch key grant from
+/// `create_channel`, so it can send to itself with no cross-account epoch
+/// delivery required). Consumes `base_ms .. base_ms + 20`.
+fn setup_owned_channel(owner: &TestAccount, base_ms: u64) -> (RoomId, RoomChannelId) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 20)
+        .unwrap();
+    (room_id, channel_id)
+}
+
+fn write_source_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("write test source file");
+    path
+}
+
+fn outgoing_attachment(
+    dir: &std::path::Path,
+    name: &str,
+    media_type: &str,
+    bytes: &[u8],
+) -> ScopedOutgoingAttachment {
+    ScopedOutgoingAttachment {
+        source_path: write_source_file(dir, name, bytes),
+        file_name: ContentFileName::new(name.to_owned()).unwrap(),
+        media_type: ContentType::new(media_type.to_owned()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn message_with_text_and_two_attachments_round_trips() {
+    let owner = TestAccount::create("s23b2-owner-1").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+
+    // Deliberately different sizes and content, including one spanning
+    // several kilobytes, so a byte-for-byte export mismatch could not slip
+    // through by coincidence.
+    let first_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 250) as u8).collect();
+    let second_bytes = b"a short second attachment".to_vec();
+    let first = outgoing_attachment(
+        source_dir.path(),
+        "first.bin",
+        "application/octet-stream",
+        &first_bytes,
+    );
+    let second = outgoing_attachment(source_dir.path(), "second.txt", "text/plain", &second_bytes);
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "look at these files",
+            vec![first.clone(), second.clone()],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    let view = &page.messages[0];
+    assert_eq!(view.create_operation_id, sent.operation_id);
+    let ScopedMessageContent::Available { text, attachments } = &view.content else {
+        panic!("expected available content, got {:?}", view.content);
+    };
+    assert_eq!(text.as_deref(), Some("look at these files"));
+    assert_eq!(attachments.len(), 2, "{attachments:?}");
+    for reference in attachments {
+        assert_eq!(reference.state, ScopedAttachmentState::Available);
+    }
+    assert_eq!(attachments[0].file_name, "first.bin");
+    assert_eq!(attachments[0].media_type, "application/octet-stream");
+    assert_eq!(attachments[1].file_name, "second.txt");
+    assert_eq!(attachments[1].media_type, "text/plain");
+
+    let export_dir = tempfile::tempdir().unwrap();
+    for (reference, expected_bytes) in attachments.iter().zip([&first_bytes, &second_bytes]) {
+        let destination = export_dir.path().join(&reference.file_name);
+        let outcome = owner
+            .app
+            .scoped_rooms()
+            .export_scoped_attachment(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                channel_id,
+                reference.origin_operation_id,
+                &destination,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.file_bytes, expected_bytes.len() as u64);
+        let exported = std::fs::read(&destination).unwrap();
+        assert_eq!(&exported, expected_bytes);
+    }
+}
+
+#[tokio::test]
+async fn attachment_only_message_works() {
+    let owner = TestAccount::create("s23b2-owner-2").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "only.bin",
+        "application/octet-stream",
+        b"just a file",
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    let ScopedMessageContent::Available { text, attachments } = &page.messages[0].content else {
+        panic!(
+            "expected available content, got {:?}",
+            page.messages[0].content
+        );
+    };
+    assert_eq!(*text, None);
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].state, ScopedAttachmentState::Available);
+}
+
+#[tokio::test]
+async fn more_than_max_attachments_is_refused_before_any_work() {
+    let owner = TestAccount::create("s23b2-owner-3").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+
+    // Every source path is nonexistent: if the count check did not run
+    // before any file is touched, this would fail with an I/O error
+    // instead of the typed limit refusal this test asserts.
+    let attachments: Vec<ScopedOutgoingAttachment> = (0..=CHANNEL_MESSAGE_ATTACHMENT_REFS)
+        .map(|index| ScopedOutgoingAttachment {
+            source_path: std::path::PathBuf::from(format!("/nonexistent/attachment-{index}")),
+            file_name: ContentFileName::new(format!("attachment-{index}.bin")).unwrap(),
+            media_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+        })
+        .collect();
+    let actual = attachments.len();
+
+    let result = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "too many",
+            attachments,
+            owner.staging_dir(),
+            1_100,
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::TooManyAttachments {
+                max: CHANNEL_MESSAGE_ATTACHMENT_REFS,
+                actual: reported,
+            }) if reported == actual
+        ),
+        "{result:?}"
+    );
+}
+
+/// ADR 0055 plan slice S23b2: a peer's own encrypted payload can reference
+/// any operation id at all (`hub_room::scoped_space::authorize_attachment`'s
+/// own doc comment makes this point for admission; this is its read-side
+/// counterpart). Builds one real attachment origin admitted in `other`
+/// channel, then hand-builds a message in `home` channel whose own
+/// reference names that origin's id -- an origin that is genuinely
+/// admitted, just not in this message's own channel -- and confirms the
+/// page still loads and the reference can never become usable.
+///
+/// It reads [`ScopedAttachmentState::Pending`], not `Invalid`, and that is
+/// the correct answer rather than a gap: `messages` folds only this
+/// channel's own scopes, so an origin living in another channel's writer
+/// lane is simply not in that fold, exactly like one that has not synced
+/// yet -- and a reference to an operation id that exists nowhere at all
+/// reads the same way. What matters is that it is never `Available` or
+/// `NotDownloaded`: those require the origin to be admitted *in this
+/// channel*, which an origin in another channel never is, so a crafted
+/// cross-channel reference cannot be opened (its bytes are also keyed to a
+/// different channel's epoch, owner decision 21).
+#[tokio::test]
+async fn attachment_reference_to_origin_in_another_channel_never_resolves() {
+    let owner = TestAccount::create("s23b2-owner-4").await;
+    let (room_id, home_channel_id) = setup_owned_channel(&owner, 1_000);
+    let other_channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "other", 1_200)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, other_channel_id, 1_210)
+        .unwrap();
+
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "elsewhere.bin",
+        "application/octet-stream",
+        b"lives in the other channel",
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            other_channel_id,
+            "",
+            vec![attachment],
+            owner.staging_dir(),
+            1_300,
+        )
+        .await
+        .unwrap();
+    let other_page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            other_channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &other_page.messages[0].content
+    else {
+        panic!("expected available content");
+    };
+    let foreign_reference = attachments[0].clone();
+
+    let (signed, object) = build_message_with_attachment_reference(
+        &owner,
+        room_id,
+        home_channel_id,
+        &foreign_reference,
+        1_400,
+    );
+    let operation_id = signed.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed], vec![object], Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&operation_id), "{report:?}");
+
+    let home_page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            home_channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .expect("an invalid reference must not fail the whole page");
+    assert_eq!(home_page.messages.len(), 1, "{home_page:?}");
+    let ScopedMessageContent::Available { attachments, .. } = &home_page.messages[0].content else {
+        panic!(
+            "expected available content, got {:?}",
+            home_page.messages[0].content
+        );
+    };
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].state, ScopedAttachmentState::Pending);
+}
+
+#[tokio::test]
+async fn deleting_the_message_hides_its_attachments() {
+    let owner = TestAccount::create("s23b2-owner-5").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "deleted.bin",
+        "application/octet-stream",
+        b"will be deleted",
+    );
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "going away",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_200,
+        )
+        .unwrap();
+
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
+}
+
+/// Hand-builds (but does not admit) one `MESSAGE_CREATED` operation in
+/// `owner`'s own writer lane for `channel_id`, whose framed payload carries
+/// `text: None` and exactly one attachment reference copied from
+/// `foreign_reference` -- in the spirit of
+/// `super::projection_tests::build_message_with_raw_plaintext` (real grant,
+/// author step computed fresh), but encrypting a genuine
+/// [`ChannelMessagePayload`] instead of arbitrary bytes, so only the
+/// reference's own *origin* is foreign, never the payload's framing.
+fn build_message_with_attachment_reference(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    foreign_reference: &ScopedMessageAttachmentReference,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    let local_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let store = owner.app.store();
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let state = authoring::fetch_state(store, room_id, &[space, channel]).unwrap();
+    let grant_id = state
+        .channel_access_grant(channel_id, account_id)
+        .expect("owner holds channel access");
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
+    let epoch_key = owner
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, owner.device(), epoch_id)
+        .unwrap()
+        .expect("owner resolves its own freshly granted epoch key");
+
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    let (author_seq, previous) = authoring::next_author_step(
+        store,
+        writer,
+        account_id,
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    let causal_parents = authoring::causal_parents_excluding(store, writer, previous).unwrap();
+
+    let mut object_nonce = [0_u8; 32];
+    OsEntropy.fill(&mut object_nonce).unwrap();
+    let mut message_nonce = [0_u8; 32];
+    OsEntropy.fill(&mut message_nonce).unwrap();
+    let message_id_body = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id,
+        channel_id,
+        author_account_id: account_id,
+        nonce: message_nonce,
+    };
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: ChannelObjectKind::MESSAGE_REVISION,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        object_nonce,
+        message: Some(message_id_body),
+    };
+    let reference = ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: foreign_reference.origin_operation_id,
+        content_id: foreign_reference.content_id,
+        ciphertext_blob_hash: foreign_reference.ciphertext_blob_hash,
+        ciphertext_bytes: foreign_reference.ciphertext_bytes,
+        plaintext_bytes: foreign_reference.plaintext_bytes,
+        file_name: ContentFileName::new(foreign_reference.file_name.clone()).unwrap(),
+        media_type: ContentType::new(foreign_reference.media_type.clone()).unwrap(),
+    };
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: None,
+        attachments: BoundedVec::new(vec![reference]).unwrap(),
+    };
+    let payload_bytes = encode_canonical_body(&payload).unwrap();
+    let mut entropy = OsEntropy;
+    let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+        &epoch_key,
+        &identity,
+        &payload_bytes,
+        &mut entropy,
+    )
+    .unwrap();
+
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::MESSAGE_CREATED,
+        commitment: encrypted.commitment.clone(),
+        original_create_operation_id: None,
+    };
+    let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority,
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let signed = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap();
+    let object = RoomScopedAdmissionObject {
+        commitment: encrypted.commitment,
+        ciphertext: encrypted.ciphertext,
+    };
+    (signed, object)
+}

@@ -42,14 +42,25 @@ use crate::{
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
 const ROOM_BRANDING_PIN_PREFIX: &[u8] = b"hub/room-branding/";
 const SPACE_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/space-attachment/";
+/// ADR 0055 plan slice S23b2, owner decision 21: the scoped-protocol
+/// successor to [`SPACE_ATTACHMENT_PIN_PREFIX`], kept as its own prefix
+/// (rather than reusing `hub/content/`, whose [`PhysicalBlobPin::Content`]
+/// pins a functionally unrelated, single-recipient content-DM blob) so a
+/// scoped attachment's custody stays distinguishable and independently
+/// accountable in both this store's tag namespace and hub-store's own
+/// `PhysicalBlobTag`/`PhysicalBlobOwnerKind::ScopedAttachment` ledger.
+const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
 pub const MAX_ROOM_BRANDING_PINS: usize = 10_000;
 pub const MAX_SPACE_ATTACHMENT_PINS: usize = 10_000;
+pub const MAX_SCOPED_ATTACHMENT_PINS: usize = 10_000;
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTENT_PIN_SCAN_RESERVE: usize = 256;
 const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
-const MAX_PHYSICAL_PIN_SCAN: usize =
-    MAX_CONTENT_PIN_SCAN + MAX_ROOM_BRANDING_PINS + MAX_SPACE_ATTACHMENT_PINS;
+const MAX_PHYSICAL_PIN_SCAN: usize = MAX_CONTENT_PIN_SCAN
+    + MAX_ROOM_BRANDING_PINS
+    + MAX_SPACE_ATTACHMENT_PINS
+    + MAX_SCOPED_ATTACHMENT_PINS;
 pub const MAX_GC_PROTECTED_BLOBS: usize = MAX_PHYSICAL_PIN_SCAN;
 
 #[derive(Clone, Debug)]
@@ -511,6 +522,79 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
+    /// (ADR 0055 plan slice S23b2, owner decision 21), exactly the same
+    /// import-then-verify-then-pin shape
+    /// [`Self::import_pinned_space_attachment_ciphertext`] already uses for
+    /// the legacy attachment path: import through `add_path`/`temp_tag`
+    /// (so the blob is protected from the moment it is known, even before
+    /// this pin is durably named), then reject a size or hash that does not
+    /// match what the caller -- which has already streamed and hashed this
+    /// exact ciphertext -- expects, before naming a persistent pin at all.
+    /// Keyed by `content_id` rather than an attachment id: see
+    /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`'s own doc
+    /// comment (hub-store is not a dependency of this crate, so this is
+    /// prose, not a doc link) for why this object's [`ContentId`] is the
+    /// right identity to pin custody by.
+    pub async fn import_pinned_scoped_attachment_ciphertext(
+        &self,
+        path: impl AsRef<Path>,
+        content_id: ContentId,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        if content_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        let _operation = self.operations.write().await;
+        let path = path.as_ref();
+        let ciphertext_size = std::fs::metadata(path)
+            .map_err(|error| {
+                BlobStoreError::upstream("read scoped attachment import metadata", error)
+            })?
+            .len();
+        if ciphertext_size != expected_bytes {
+            return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+        }
+        let imported = self
+            .inner
+            .blobs()
+            .add_path(path)
+            .temp_tag()
+            .await
+            .map_err(|error| {
+                BlobStoreError::upstream("import scoped attachment ciphertext", error)
+            })?;
+        if imported.format() != BlobFormat::Raw {
+            return Err(BlobStoreError::UnexpectedBlobFormat);
+        }
+        let hash = imported.hash();
+        if hash.as_bytes() != expected_hash.as_bytes() {
+            return Err(BlobStoreError::ScopedAttachmentHashMismatch(content_id));
+        }
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify scoped attachment import", error))?
+        {
+            BlobStatus::Complete { size } if size == expected_bytes => {}
+            BlobStatus::Complete { .. } => {
+                return Err(BlobStoreError::ScopedAttachmentSizeMismatch(content_id));
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteScopedAttachment);
+            }
+        }
+        self.pin_scoped_attachment_hash_owned(content_id, hash)
+            .await?;
+        Ok(StoredCiphertextBlob {
+            hash: expected_hash,
+            ciphertext_size,
+        })
+    }
+
     pub async fn ensure_space_attachment_pin(
         &self,
         pin: SpaceAttachmentPin,
@@ -954,6 +1038,11 @@ impl FilesystemBlobStore {
                 pins.push(PhysicalBlobPin::SpaceAttachment(pin.attachment_id));
             }
         }
+        for pin in self.list_scoped_attachment_pins_owned().await? {
+            if pin.hash.as_bytes() == target.as_bytes() {
+                pins.push(PhysicalBlobPin::ScopedAttachment(pin.content_id));
+            }
+        }
         if pins.len() > MAX_PHYSICAL_PIN_SCAN {
             return Err(BlobStoreError::PhysicalPinQuotaExceeded);
         }
@@ -1036,6 +1125,16 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::PhysicalPinSetIncomplete);
             }
         }
+        for pin in self.list_scoped_attachment_pins_owned().await? {
+            let physical_pin = PhysicalBlobPin::ScopedAttachment(pin.content_id);
+            if expected.contains(&physical_pin) {
+                if pin.hash.as_bytes() != target.as_bytes() {
+                    return Err(BlobStoreError::ScopedAttachmentPinChanged(pin.content_id));
+                }
+            } else if pin.hash.as_bytes() == target.as_bytes() {
+                return Err(BlobStoreError::PhysicalPinSetIncomplete);
+            }
+        }
         for pin in expected_pins {
             match pin {
                 PhysicalBlobPin::Content(content_id) => {
@@ -1055,6 +1154,13 @@ impl FilesystemBlobStore {
                 PhysicalBlobPin::SpaceAttachment(attachment_id) => {
                     self.remove_space_attachment_pin_if_hash_owned(SpaceAttachmentPin {
                         attachment_id,
+                        hash: CiphertextBlobHash::from_bytes(target.into_bytes()),
+                    })
+                    .await?;
+                }
+                PhysicalBlobPin::ScopedAttachment(content_id) => {
+                    self.remove_scoped_attachment_pin_if_hash_owned(ScopedAttachmentPin {
+                        content_id,
                         hash: CiphertextBlobHash::from_bytes(target.into_bytes()),
                     })
                     .await?;
@@ -1339,6 +1445,115 @@ impl FilesystemBlobStore {
             .await
             .map_err(|error| BlobStoreError::upstream("remove Space attachment pin", error))?;
         Ok(removed != 0)
+    }
+
+    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
+    /// [`Self::pin_space_attachment_hash_owned`], keyed by [`ContentId`]
+    /// rather than [`hub_core::ids::RoomAttachmentId`].
+    async fn pin_scoped_attachment_hash_owned(
+        &self,
+        content_id: ContentId,
+        hash: Hash,
+    ) -> Result<(), BlobStoreError> {
+        let pin_name = scoped_attachment_pin_name(content_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&pin_name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::ScopedAttachmentPinConflict(content_id));
+            }
+            return Ok(());
+        }
+        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
+            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
+        }
+        self.inner
+            .tags()
+            .set(pin_name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))
+    }
+
+    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
+    /// [`Self::remove_space_attachment_pin_if_hash_owned`]. Not yet called
+    /// from anywhere in this crate outside [`Self::collect_exact_physical_owned`]'s
+    /// own generic per-pin removal loop -- nothing unpins a scoped
+    /// attachment yet (a known gap recorded for ADR 0055 plan slice S23c) --
+    /// kept `async fn` rather than `pub` for the same reason that loop's own
+    /// other three sibling removal calls are: this store's public surface
+    /// only ever removes a pin through the generic
+    /// [`Self::collect_exact_physical_blob`] entry point, never a
+    /// kind-specific one.
+    async fn remove_scoped_attachment_pin_if_hash_owned(
+        &self,
+        pin: ScopedAttachmentPin,
+    ) -> Result<bool, BlobStoreError> {
+        let name = scoped_attachment_pin_name(pin.content_id);
+        let Some(current) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?
+        else {
+            return Ok(false);
+        };
+        if current.format != BlobFormat::Raw
+            || CiphertextBlobHash::from_bytes(*current.hash.as_bytes()) != pin.hash
+        {
+            return Err(BlobStoreError::ScopedAttachmentPinChanged(pin.content_id));
+        }
+        let removed = self
+            .inner
+            .tags()
+            .delete(name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("remove scoped attachment pin", error))?;
+        Ok(removed != 0)
+    }
+
+    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
+    /// [`Self::list_space_attachment_pins_owned`].
+    async fn list_scoped_attachment_pins_owned(
+        &self,
+    ) -> Result<Vec<ScopedAttachmentPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(SCOPED_ATTACHMENT_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list scoped attachment pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            if pins.len() >= MAX_SCOPED_ATTACHMENT_PINS {
+                return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
+            }
+            let item = item
+                .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            let content_id: [u8; 32] = item
+                .name
+                .as_ref()
+                .strip_prefix(SCOPED_ATTACHMENT_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidScopedAttachmentPin)?;
+            if content_id == [0; 32] {
+                return Err(BlobStoreError::InvalidScopedAttachmentPin);
+            }
+            pins.push(ScopedAttachmentPin {
+                content_id: ContentId::from_bytes(content_id),
+                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
+            });
+        }
+        pins.sort_unstable_by_key(|pin| pin.content_id);
+        Ok(pins)
     }
 
     async fn list_space_attachment_pins_owned(
@@ -1717,6 +1932,17 @@ pub struct SpaceAttachmentPin {
     pub hash: CiphertextBlobHash,
 }
 
+/// ADR 0055 plan slice S23b2, owner decision 21: one scoped ATTACHMENT
+/// channel object's custody pin, keyed by [`ContentId`] -- see
+/// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`'s own doc comment
+/// for why this is the right identity, in place of
+/// [`SpaceAttachmentPin`]'s legacy `RoomAttachmentId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentPin {
+    pub content_id: ContentId,
+    pub hash: CiphertextBlobHash,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceAttachmentPinInstall {
     Existing,
@@ -1748,6 +1974,9 @@ pub enum PhysicalBlobPin {
     Content(ContentId),
     RoomBranding(RoomBrandingId),
     SpaceAttachment(RoomAttachmentId),
+    /// ADR 0055 plan slice S23b2: mirrors
+    /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`/`PhysicalBlobTag::ScopedAttachment`.
+    ScopedAttachment(ContentId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1788,6 +2017,20 @@ pub enum BlobStoreError {
     SpaceAttachmentSizeMismatch(RoomAttachmentId),
     #[error("Space attachment ciphertext is missing or incomplete")]
     IncompleteSpaceAttachment,
+    #[error("scoped attachment content id or persistent pin is malformed")]
+    InvalidScopedAttachmentPin,
+    #[error("scoped attachment content id already pins different ciphertext: {0:?}")]
+    ScopedAttachmentPinConflict(ContentId),
+    #[error("scoped attachment pin changed during reconciliation: {0:?}")]
+    ScopedAttachmentPinChanged(ContentId),
+    #[error("scoped attachment pin count exceeds local quota")]
+    ScopedAttachmentPinQuotaExceeded,
+    #[error("scoped attachment ciphertext hash does not match its commitment: {0:?}")]
+    ScopedAttachmentHashMismatch(ContentId),
+    #[error("scoped attachment ciphertext size does not match its commitment: {0:?}")]
+    ScopedAttachmentSizeMismatch(ContentId),
+    #[error("scoped attachment ciphertext is missing or incomplete")]
+    IncompleteScopedAttachment,
     #[error("room branding reference is invalid")]
     InvalidRoomBrandingReference,
     #[error("room branding encoded size overflowed the physical store")]
@@ -1852,6 +2095,7 @@ impl BlobStoreError {
             Self::ContentPinChanged(_)
                 | Self::RoomBrandingPinChanged(_)
                 | Self::SpaceAttachmentPinChanged(_)
+                | Self::ScopedAttachmentPinChanged(_)
                 | Self::PhysicalPinSetIncomplete
         )
     }
@@ -1888,6 +2132,13 @@ fn space_attachment_pin_name(attachment_id: RoomAttachmentId) -> Vec<u8> {
         Vec::with_capacity(SPACE_ATTACHMENT_PIN_PREFIX.len() + RoomAttachmentId::BYTE_LEN);
     name.extend_from_slice(SPACE_ATTACHMENT_PIN_PREFIX);
     name.extend_from_slice(attachment_id.as_bytes());
+    name
+}
+
+fn scoped_attachment_pin_name(content_id: ContentId) -> Vec<u8> {
+    let mut name = Vec::with_capacity(SCOPED_ATTACHMENT_PIN_PREFIX.len() + ContentId::BYTE_LEN);
+    name.extend_from_slice(SCOPED_ATTACHMENT_PIN_PREFIX);
+    name.extend_from_slice(content_id.as_bytes());
     name
 }
 

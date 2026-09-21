@@ -63,8 +63,9 @@ pub use audio_session::{
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
 };
 pub use channel_key_epoch::{
-    ChannelEpochKey, derive_channel_message_key, encrypt_channel_object_with_epoch,
-    open_channel_object_with_epoch,
+    ChannelEpochKey, VerifiedChannelAttachment, derive_channel_message_key,
+    encrypt_channel_attachment_with_epoch, encrypt_channel_object_with_epoch,
+    open_channel_attachment_with_epoch, open_channel_object_with_epoch,
 };
 pub use channel_object::{
     ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,

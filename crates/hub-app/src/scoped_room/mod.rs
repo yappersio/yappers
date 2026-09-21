@@ -21,6 +21,16 @@
 //! admission pipeline itself.
 
 mod admission;
+// ADR 0055 plan slice S23b2: the local-path attachment use cases -- author
+// (`attachment_authoring`) and export (`attachment_export`) -- kept as their
+// own siblings of `mod.rs`/`authoring` rather than folded into either: they
+// are large enough on their own (streaming encryption, blob-store custody,
+// off-executor blocking work) to warrant it, matching how `read_marker` is
+// already its own sibling rather than living in `projection` or `mod.rs`.
+mod attachment_authoring;
+mod attachment_export;
+#[cfg(test)]
+mod attachment_tests;
 mod authoring;
 #[cfg(test)]
 mod end_to_end_tests;
@@ -64,15 +74,17 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use attachment_authoring::{SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment};
+pub use attachment_export::ScopedAttachmentExportOutcome;
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
 };
 pub use projection::{
-    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedCategorySummary,
-    ScopedChannelSummary, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
+    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
+    ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageView, ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use session::{
@@ -415,6 +427,28 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
     },
+    /// ADR 0055 plan slice S23b2:
+    /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
+    /// own typed refusal for an `origin_operation_id` this device's local
+    /// state resolves no admitted `ATTACHMENT` origin for in `channel_id`
+    /// -- caught from local state before anything is decrypted, the same
+    /// "a caller can only ever have this id by already having observed it
+    /// locally" shape [`Self::MessageNotFound`] already documents.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} has no locally admitted attachment origin {origin_operation_id:?}"
+    )]
+    AttachmentOriginNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    },
+    /// ADR 0055 plan slice S23b2:
+    /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
+    /// own typed refusal for a destination path with no parent directory to
+    /// stage a hidden temporary file alongside (see that module's own
+    /// "Staging shape" doc).
+    #[error("attachment export destination has no parent directory: {destination:?}")]
+    AttachmentExportDestinationInvalid { destination: std::path::PathBuf },
     #[error(transparent)]
     Publication(#[from] hub_core::channel_publication::ChannelPublicationError),
     #[error(transparent)]
@@ -453,6 +487,45 @@ pub enum ScopedRoomError {
     Frontier(#[from] hub_core::room_scope_frontier::RoomScopeFrontierError),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
+    /// ADR 0055 plan slice S23b2: a fault importing, pinning or reading an
+    /// attachment's ciphertext blob
+    /// ([`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]/
+    /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]).
+    #[error(transparent)]
+    BlobStore(#[from] hub_net::BlobStoreError),
+    /// ADR 0055 plan slice S23b2: a fault recording or reading a scoped
+    /// attachment's durable custody row
+    /// (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`).
+    #[error(transparent)]
+    PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
+    /// ADR 0055 plan slice S23b2: a fault opening a local source file for
+    /// authoring, or staging a local export destination.
+    #[error(transparent)]
+    ContentStaging(#[from] hub_store::ContentStagingError),
+    /// ADR 0055 plan slice S23b2: local filesystem I/O outside the crypto
+    /// and staging layers' own typed errors (reading a source file's
+    /// metadata, creating a staging temp file).
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// ADR 0055 plan slice S23b2: an attachment's off-executor encrypt/hash
+    /// blocking task ([`content_finalize::supervisor::BlockingContentTask`])
+    /// panicked or was cancelled rather than returning normally.
+    #[error(transparent)]
+    Join(#[from] tokio::task::JoinError),
+    /// ADR 0055 plan slice S23b2:
+    /// [`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]'s
+    /// own refusal for more than
+    /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
+    /// attachments in one message, checked before any file is even opened.
+    #[error("at most {max} attachments are allowed per message, {actual} were given")]
+    TooManyAttachments { max: usize, actual: usize },
+    /// ADR 0055 plan slice S23b2:
+    /// [`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]'s
+    /// own refusal for an attachment file that is empty or exceeds
+    /// [`attachment_authoring::SCOPED_ATTACHMENT_MAX_FILE_BYTES`], checked
+    /// from the file's own metadata before any encryption work begins.
+    #[error("attachment file size {actual} is empty or exceeds the container's bound of {max}")]
+    AttachmentFileSizeInvalid { max: u64, actual: u64 },
 }
 
 /// Scoped-room use cases (ADR 0055 plan slice S6). Construct through

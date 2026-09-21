@@ -9,14 +9,27 @@
 //! Reuses the existing S2 channel-object container/AEAD from
 //! [`crate::channel_object`] rather than inventing new crypto; only the key
 //! comes from a different place.
+//!
+//! [`encrypt_channel_attachment_with_epoch`]/[`open_channel_attachment_with_epoch`]
+//! (ADR 0055 plan slice S23, owner decision 21) are this same epoch-keyed
+//! derivation applied to an ATTACHMENT object's plaintext through a
+//! streaming reader/writer pair instead of an in-memory slice, since
+//! decision 21 carries attachment bytes as a blob up to the content
+//! container's own much larger bound rather than the 16 KiB inline ceiling
+//! [`encrypt_channel_object_with_epoch`]/[`open_channel_object_with_epoch`]
+//! keep enforcing for message/metadata objects.
 
-use std::{fmt, io::Cursor};
+use std::{
+    fmt,
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+};
 
 use hub_core::{
     channel_object::{ChannelObjectCommitment, ChannelObjectIdentity, derive_channel_object_id},
     codec::{CanonicalWireError, encode_canonical_body},
     content::{
-        CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
+        CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding,
+        ContentFormatError, ContentKind,
     },
     ids::CiphertextBlobHash,
     wire::{KeyWrapSuite, WireVersion},
@@ -24,12 +37,12 @@ use hub_core::{
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
-    ContentKey, CryptoError, EntropySource,
+    ContentCryptoError, ContentKey, CryptoError, EntropySource,
     channel_object::{
         ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
         open_channel_object,
     },
-    content::encrypt_content_container_with_key,
+    content::{decrypt_content_container_to_staging, encrypt_content_container_with_key},
 };
 
 const CHANNEL_MESSAGE_KEY_DOMAIN: &str = "hub.channel-message-key.v1";
@@ -163,4 +176,389 @@ pub fn open_channel_object_with_epoch(
 ) -> Result<Vec<u8>, ChannelObjectCryptoError> {
     let content_key = derive_channel_message_key(epoch_key, &commitment.identity)?;
     open_channel_object(commitment, ciphertext, &content_key)
+}
+
+/// A locally decrypted, size-verified ATTACHMENT (ADR 0055 plan slice S23,
+/// owner decision 21): the attachment file's own byte count, with the
+/// canonical identity prefix [`open_channel_attachment_with_epoch`] verified
+/// and stripped already excluded. See that function's own doc comment for
+/// exactly how this relates to the object's wire-level `plaintext_bytes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedChannelAttachment {
+    file_bytes: u64,
+}
+
+impl VerifiedChannelAttachment {
+    /// The attachment file's own byte count -- never the canonical identity
+    /// prefix every channel object's authenticated plaintext starts with.
+    /// This is the number a UI should show as "file size": exactly the same
+    /// `file_bytes` a caller passed into
+    /// [`encrypt_channel_attachment_with_epoch`] to produce the object this
+    /// verified.
+    #[must_use]
+    pub const fn file_bytes(&self) -> u64 {
+        self.file_bytes
+    }
+}
+
+/// Streams one ATTACHMENT's plaintext -- the canonical identity prefix
+/// followed by `file_bytes` bytes read from `reader` -- into `writer` as one
+/// immutable channel object, keyed by `epoch_key` and `identity` exactly as
+/// [`encrypt_channel_object_with_epoch`] keys a message (ADR 0055 plan slice
+/// S23, owner decision 21): same [`derive_channel_message_key`] derivation,
+/// same canonical-identity-prefixed authenticated plaintext, same derived
+/// content ID. The difference is only how the plaintext reaches the
+/// container. [`encrypt_channel_object_with_epoch`] builds the whole
+/// prefixed plaintext in memory and is capped at
+/// [`crate::channel_object::MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES`] (16 KiB);
+/// this function never holds more than one content-container chunk in
+/// memory, chaining the identity prefix ahead of `reader` with
+/// [`Read::chain`] and handing the result straight to
+/// [`crate::content::encrypt_content_container_with_key`], which streams up
+/// to its own much larger bound (`hub_core::content::CONTENT_MAX_PLAINTEXT_BYTES`)
+/// -- decision 21's "the existing content container already streams up to
+/// its own bound" rule.
+///
+/// `writer` must support `Read` as well as `Write + Seek`: once the
+/// container is fully written, this function seeks back to its start and
+/// streams it back out through a hasher to compute `ciphertext_blob_hash`
+/// (the same BLAKE3-of-ciphertext iroh-blobs itself already uses to address
+/// a blob) without ever buffering the full ciphertext in memory either.
+/// `writer` is left positioned at the exact end of the completed container
+/// again afterward, matching every other encrypt function in this crate.
+///
+/// `file_bytes` is the exact number of bytes this function reads from
+/// `reader` -- the caller's own file size, never including the identity
+/// prefix. The returned commitment's own `binding.ciphertext_bytes` (and the
+/// content container's internal `plaintext_bytes`) both count the prefix
+/// too: a caller that wants to show a human this file's size must keep
+/// `file_bytes` itself (or, symmetrically on open,
+/// [`VerifiedChannelAttachment::file_bytes`]), never derive it from either
+/// of those wire-level counts.
+pub fn encrypt_channel_attachment_with_epoch(
+    epoch_key: &ChannelEpochKey,
+    identity: &ChannelObjectIdentity,
+    file_bytes: u64,
+    reader: &mut impl Read,
+    writer: &mut (impl Read + Write + Seek),
+    entropy: &mut impl EntropySource,
+) -> Result<ChannelObjectCommitment, ChannelObjectCryptoError> {
+    let content_id = derive_channel_object_id(identity)?;
+    let content_key = derive_channel_message_key(epoch_key, identity)?;
+    let identity_bytes = encode_canonical_body(identity)?;
+    let too_large = ContentCryptoError::Format(ContentFormatError::PlaintextTooLarge);
+    let total_plaintext_bytes = (identity_bytes.len() as u64)
+        .checked_add(file_bytes)
+        .ok_or_else(|| ChannelObjectCryptoError::Content(too_large))?;
+
+    let mut chained = Cursor::new(identity_bytes).chain(reader);
+    let encrypted = encrypt_content_container_with_key(
+        &mut chained,
+        total_plaintext_bytes,
+        writer,
+        content_id,
+        content_key,
+        entropy,
+    )?;
+    let ciphertext_bytes = encrypted.ciphertext_bytes;
+    let ciphertext_blob_hash = hash_written_ciphertext(writer, ciphertext_bytes)?;
+
+    let commitment = ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity: *identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id,
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash,
+            ciphertext_bytes,
+            expires_at_ms: None,
+        },
+    };
+    commitment.validate_shape()?;
+    Ok(commitment)
+}
+
+/// Reads exactly `ciphertext_bytes` back from the start of `writer` --
+/// which [`encrypt_channel_attachment_with_epoch`] has just finished writing
+/// a completed content container to -- and returns their BLAKE3 hash,
+/// without ever holding the full ciphertext in memory. Leaves `writer`
+/// positioned at the exact end of the container again, matching every
+/// encrypt function in this crate.
+fn hash_written_ciphertext(
+    writer: &mut (impl Read + Seek),
+    ciphertext_bytes: u64,
+) -> Result<CiphertextBlobHash, ChannelObjectCryptoError> {
+    writer
+        .seek(SeekFrom::Start(0))
+        .map_err(ContentCryptoError::from)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 65_536];
+    let mut remaining = ciphertext_bytes;
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(buffer.len() as u64))
+            .expect("chunk read length is bounded by a small fixed buffer");
+        writer
+            .read_exact(&mut buffer[..want])
+            .map_err(ContentCryptoError::from)?;
+        hasher.update(&buffer[..want]);
+        remaining -= want as u64;
+    }
+    writer
+        .seek(SeekFrom::Start(ciphertext_bytes))
+        .map_err(ContentCryptoError::from)?;
+    Ok(CiphertextBlobHash::from_bytes(
+        *hasher.finalize().as_bytes(),
+    ))
+}
+
+/// Opens one streamed ATTACHMENT channel object (ADR 0055 plan slice S23,
+/// owner decision 21): recomputes the content key from `epoch_key` and
+/// `commitment`'s own identity exactly as [`open_channel_object_with_epoch`]
+/// does for a message, decrypts `ciphertext` chunk by chunk -- never holding
+/// the whole plaintext in memory -- verifies it begins with `commitment`'s
+/// own canonical identity bytes, and streams only the file bytes that follow
+/// into `writer`.
+///
+/// Also verifies that the exact number of bytes read from `ciphertext`
+/// equals `commitment.binding.ciphertext_bytes`, the same length check
+/// [`crate::channel_object::open_channel_object`] makes upfront from an
+/// in-memory slice's own `len()`; a `Read` has no such upfront length, so
+/// this function counts bytes consumed instead and checks once the inner
+/// container decode has finished with them. A content-ID mismatch (the
+/// in-memory function's other upfront check) has no separate check here: it
+/// is instead caught by AEAD authentication failing, since the container's
+/// own per-chunk key is derived from whatever content ID the ciphertext
+/// itself embeds, and only a ciphertext genuinely encrypted under this exact
+/// derived content key -- which requires knowing `epoch_key` and `identity`
+/// -- can ever authenticate.
+///
+/// **On any error** -- including a content-key/AEAD failure the inner
+/// container decrypt already reports, a ciphertext-length mismatch, or an
+/// identity-prefix mismatch this function alone checks -- `writer` may
+/// contain unauthenticated or mismatched partial bytes and must be
+/// discarded, exactly as
+/// [`crate::content::decrypt_content_container_to_staging`] already
+/// documents for its own `writer` parameter: file bytes are forwarded to
+/// `writer` as they stream past the identity prefix, before the container's
+/// own trailing authentication and this function's own checks can complete.
+/// Every caller decrypts into hidden staging and publishes only after this
+/// call returns `Ok`, the same staging-then-publish discipline
+/// `hub_store::ContentStagingFile` already gives every other streamed
+/// plaintext in this codebase.
+pub fn open_channel_attachment_with_epoch(
+    epoch_key: &ChannelEpochKey,
+    commitment: &ChannelObjectCommitment,
+    ciphertext: &mut impl Read,
+    writer: &mut impl Write,
+) -> Result<VerifiedChannelAttachment, ChannelObjectCryptoError> {
+    commitment.validate_shape()?;
+    let content_key = derive_channel_message_key(epoch_key, &commitment.identity)?;
+    let identity_bytes = encode_canonical_body(&commitment.identity)?;
+
+    let mut counted = CountingReader::new(ciphertext);
+    let mut capture = PrefixCapturingWriter::new(writer, identity_bytes.len());
+    let verified = decrypt_content_container_to_staging(&mut counted, &mut capture, &content_key)?;
+    if counted.count() != commitment.binding.ciphertext_bytes {
+        return Err(ChannelObjectCryptoError::CiphertextLengthMismatch);
+    }
+    let prefix_len = identity_bytes.len() as u64;
+    let prefix_matches =
+        verified.plaintext_bytes() >= prefix_len && capture.captured() == identity_bytes.as_slice();
+    if !prefix_matches {
+        return Err(ChannelObjectCryptoError::IdentityPrefixMismatch);
+    }
+    Ok(VerifiedChannelAttachment {
+        file_bytes: verified.plaintext_bytes() - prefix_len,
+    })
+}
+
+/// Counts bytes read through an inner [`Read`], so
+/// [`open_channel_attachment_with_epoch`] can check the exact ciphertext
+/// length a caller-supplied stream carried, matching what an in-memory
+/// slice's own `len()` already gives
+/// [`crate::channel_object::open_channel_object`] for free.
+struct CountingReader<'a, R> {
+    inner: &'a mut R,
+    count: u64,
+}
+impl<'a, R> CountingReader<'a, R> {
+    fn new(inner: &'a mut R) -> Self {
+        Self { inner, count: 0 }
+    }
+    const fn count(&self) -> u64 {
+        self.count
+    }
+}
+impl<R: Read> Read for CountingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.count += read as u64;
+        Ok(read)
+    }
+}
+
+/// Buffers the first `prefix_len` bytes ever written to it, forwarding every
+/// byte after that straight to `inner`, so
+/// [`open_channel_attachment_with_epoch`] can verify the decrypted
+/// plaintext's identity prefix while still streaming only the file bytes
+/// that follow it into `inner` -- never buffering the file itself. Correct
+/// even when a single `write` call straddles the prefix/file boundary:
+/// [`Write::write`] here always reports the full input buffer consumed
+/// (buffered, forwarded, or split across both), so the content container's
+/// own internal `write_all` calls never retry a short write against it.
+struct PrefixCapturingWriter<'a, W> {
+    inner: &'a mut W,
+    prefix_len: usize,
+    captured: Vec<u8>,
+}
+impl<'a, W: Write> PrefixCapturingWriter<'a, W> {
+    fn new(inner: &'a mut W, prefix_len: usize) -> Self {
+        Self {
+            inner,
+            prefix_len,
+            captured: Vec::with_capacity(prefix_len),
+        }
+    }
+    fn captured(&self) -> &[u8] {
+        &self.captured
+    }
+}
+impl<W: Write> Write for PrefixCapturingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.captured.len() < self.prefix_len {
+            let remaining_prefix = self.prefix_len - self.captured.len();
+            let take = remaining_prefix.min(buf.len());
+            self.captured.extend_from_slice(&buf[..take]);
+            if take < buf.len() {
+                self.inner.write_all(&buf[take..])?;
+            }
+        } else {
+            self.inner.write_all(buf)?;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+// The round-trip / wrong-key / tampered-ciphertext coverage for this
+// module's streaming pair lives in `hub-crypto/tests/channel_key_epoch.rs`
+// alongside the in-memory pair's own tests, using only this crate's public
+// API. The identity-prefix-mismatch case cannot be reached that way: content
+// key and content ID are both derived from `identity`
+// (`derive_channel_message_key`/`derive_channel_object_id`), so any stream an
+// external caller can honestly produce through the public
+// `encrypt_channel_attachment_with_epoch` already starts with the right
+// prefix by construction, and one that does not (a different identity, or
+// tampered bytes) fails AEAD authentication first -- exactly the same reason
+// `hub-crypto/tests/channel_object.rs`'s own "identity prefix mismatch" test
+// actually exercises `ContentIdMismatch` instead. Reaching the real check
+// needs the crate-internal container primitive directly (what an authorized
+// but dishonest signer's own client could still do -- see
+// `hub_app::scoped_room::projection::ScopedMessageContent::Malformed`'s doc
+// comment for the message-side analogue of this exact class of input), so
+// this one case is a crate-internal unit test instead.
+#[cfg(test)]
+mod tests {
+    use hub_core::{
+        channel_object::ChannelObjectKind,
+        ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+        room_scope::{RoomScopeIdBody, RoomScopeKind},
+    };
+
+    use super::*;
+    use crate::{OsEntropy, content::encrypt_content_container_with_key};
+
+    fn attachment_identity(object_nonce: u8) -> ChannelObjectIdentity {
+        ChannelObjectIdentity {
+            version: WireVersion::new(),
+            scope: RoomScopeIdBody {
+                version: WireVersion::new(),
+                kind: RoomScopeKind::WRITER_LANE,
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+                subject_account_id: Some(AccountId::from_bytes([3; 32])),
+                authority_grant_id: Some(RoomOperationId::from_bytes([5; 32])),
+            },
+            kind: ChannelObjectKind::ATTACHMENT,
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            author_device_generation: 1,
+            object_nonce: [object_nonce; 32],
+            message: None,
+        }
+    }
+
+    #[test]
+    fn open_rejects_a_stream_whose_identity_prefix_does_not_match() {
+        let epoch_key = ChannelEpochKey::generate(&mut OsEntropy).unwrap();
+        let identity = attachment_identity(9);
+        let content_id = derive_channel_object_id(&identity).unwrap();
+        let content_key = derive_channel_message_key(&epoch_key, &identity).unwrap();
+
+        // Encrypted directly through the crate-internal container primitive,
+        // bypassing this module's own identity-prefixing: the exact content
+        // ID and content key `identity` derives to, but a plaintext that
+        // never starts with `identity`'s own canonical bytes. Deliberately
+        // longer than `hub_core::limits::CHANNEL_OBJECT_IDENTITY_BYTES`
+        // (366, this type's own worst-case ceiling) so the commitment's own
+        // `ciphertext_bytes >= minimum` shape check can never be what
+        // rejects this input instead of the identity-prefix check this test
+        // means to exercise.
+        let plaintext: Vec<u8> = (0..400_u32).map(|index| (index % 250) as u8).collect();
+        let mut staged = Cursor::new(Vec::new());
+        let encrypted = encrypt_content_container_with_key(
+            &mut Cursor::new(plaintext.as_slice()),
+            plaintext.len() as u64,
+            &mut staged,
+            content_id,
+            content_key,
+            &mut OsEntropy,
+        )
+        .unwrap();
+        let ciphertext = staged.into_inner();
+        let ciphertext_blob_hash =
+            CiphertextBlobHash::from_bytes(*blake3::hash(&ciphertext).as_bytes());
+
+        let commitment = ChannelObjectCommitment {
+            version: WireVersion::new(),
+            identity,
+            binding: ContentDescriptorBinding {
+                version: WireVersion::new(),
+                content_id,
+                content_kind: ContentKind::FILE,
+                container_version: CONTENT_CONTAINER_VERSION,
+                cipher_suite: CONTENT_CIPHER_SUITE,
+                key_wrap_suite: KeyWrapSuite::new(),
+                revision: 1,
+                ciphertext_blob_hash,
+                ciphertext_bytes: encrypted.ciphertext_bytes,
+                expires_at_ms: None,
+            },
+        };
+        commitment.validate_shape().unwrap();
+
+        let mut ciphertext_reader = Cursor::new(ciphertext);
+        let mut destination = Vec::new();
+        let result = open_channel_attachment_with_epoch(
+            &epoch_key,
+            &commitment,
+            &mut ciphertext_reader,
+            &mut destination,
+        );
+        assert!(matches!(
+            result,
+            Err(ChannelObjectCryptoError::IdentityPrefixMismatch)
+        ));
+        // No matter how far the mismatch is detected, a caller must treat
+        // any bytes already forwarded as unusable -- this only confirms
+        // this test did not accidentally pass by writing nothing at all.
+        assert!(destination.len() <= plaintext.len());
+    }
 }

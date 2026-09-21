@@ -398,7 +398,16 @@ pub(super) fn owner_serve_class(owner: &PhysicalBlobOwner) -> Option<PhysicalBlo
         PhysicalBlobOwnerKind::Content(_) | PhysicalBlobOwnerKind::BrandingPin { .. } => {
             Some(PhysicalBlobServeClass::Generic)
         }
-        PhysicalBlobOwnerKind::SpaceAttachmentPin { .. } => Some(PhysicalBlobServeClass::Space),
+        // ADR 0055 plan slice S23b2: a scoped attachment is the same kind of
+        // multi-recipient, room-scoped blob a legacy Space attachment is --
+        // retained on behalf of a channel rather than a single content-DM
+        // recipient -- and decision 21 already anticipates a later slice
+        // (S23c) serving it to other channel members the same way. Reusing
+        // `Space` here rather than inventing a third serve class keeps that
+        // later slice from having to teach every `Space`-serve-class
+        // consumer about a second, functionally identical class first.
+        PhysicalBlobOwnerKind::SpaceAttachmentPin { .. }
+        | PhysicalBlobOwnerKind::ScopedAttachment(_) => Some(PhysicalBlobServeClass::Space),
         PhysicalBlobOwnerKind::BrandingPreparation { .. }
         | PhysicalBlobOwnerKind::SpaceAttachmentPreparation { .. } => None,
     }
@@ -1079,6 +1088,11 @@ pub(super) fn validate_owner(owner: &PhysicalBlobOwner) -> Result<(), PhysicalBl
             && ciphertext_blob_hash.as_bytes() != &[0; 32]
             && *ciphertext_bytes != 0
             && *promoted_at_ms != 0 =>
+        {
+            Ok(())
+        }
+        PhysicalBlobOwnerKind::ScopedAttachment(content_id)
+            if content_id.as_bytes() != &[0; 32] =>
         {
             Ok(())
         }

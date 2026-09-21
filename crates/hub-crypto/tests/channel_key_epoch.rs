@@ -1,6 +1,9 @@
+use std::io::Cursor;
+
 use hub_core::{
     channel_epoch_key_grant::ChannelEpochKeyGrantAad,
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id},
+    content::CONTENT_CHUNK_PLAINTEXT_BYTES,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
     },
@@ -9,7 +12,8 @@ use hub_core::{
 };
 use hub_crypto::{
     ChannelEpochKey, ChannelObjectCryptoError, CryptoError, DeviceKeyBundle, EntropyError,
-    EntropySource, derive_channel_message_key, encrypt_channel_object_with_epoch,
+    EntropySource, derive_channel_message_key, encrypt_channel_attachment_with_epoch,
+    encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
     open_channel_epoch_key_grant, open_channel_object, open_channel_object_with_epoch,
     seal_channel_epoch_key_grant,
 };
@@ -36,6 +40,31 @@ fn identity(object_nonce: u8) -> ChannelObjectIdentity {
             authority_grant_id: None,
         },
         kind: ChannelObjectKind::CHANNEL_METADATA,
+        author_account_id: AccountId::from_bytes([3; 32]),
+        author_device_id: DeviceId::from_bytes([4; 32]),
+        author_device_generation: 1,
+        object_nonce: [object_nonce; 32],
+        message: None,
+    }
+}
+
+/// A writer-lane ATTACHMENT identity (ADR 0055 plan slice S23, owner
+/// decision 21), the shape [`encrypt_channel_attachment_with_epoch`]/
+/// [`open_channel_attachment_with_epoch`] are actually used with -- unlike
+/// [`identity`] above, whose `CHANNEL_AUTHORITY` scope only the in-memory,
+/// message-shaped pair in this file's existing tests needs.
+fn attachment_identity(object_nonce: u8) -> ChannelObjectIdentity {
+    ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::WRITER_LANE,
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+            subject_account_id: Some(AccountId::from_bytes([3; 32])),
+            authority_grant_id: Some(RoomOperationId::from_bytes([5; 32])),
+        },
+        kind: ChannelObjectKind::ATTACHMENT,
         author_account_id: AccountId::from_bytes([3; 32]),
         author_device_id: DeviceId::from_bytes([4; 32]),
         author_device_generation: 1,
@@ -245,6 +274,119 @@ fn wrong_epoch_key_cannot_open() {
         &wrong_epoch_key,
         &encrypted.commitment,
         &encrypted.ciphertext,
+    );
+    assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
+}
+
+/// ADR 0055 plan slice S23, owner decision 21: the streaming attachment pair
+/// round-trips a file spanning more than one content-container chunk
+/// (`CONTENT_CHUNK_PLAINTEXT_BYTES`, 1 MiB), proving the chunk boundary
+/// itself is handled correctly end to end -- not just a single-chunk file
+/// small enough to have passed even with a broken chunking implementation.
+#[test]
+fn attachment_round_trips_a_multi_chunk_file() {
+    let epoch_key = ChannelEpochKey::generate(&mut PatternEntropy(1)).unwrap();
+    let object_identity = attachment_identity(61);
+    let file_bytes: Vec<u8> = (0..(CONTENT_CHUNK_PLAINTEXT_BYTES + 500_000))
+        .map(|index| (index % 251) as u8)
+        .collect();
+
+    let mut source = Cursor::new(file_bytes.clone());
+    let mut staged = Cursor::new(Vec::new());
+    let commitment = encrypt_channel_attachment_with_epoch(
+        &epoch_key,
+        &object_identity,
+        file_bytes.len() as u64,
+        &mut source,
+        &mut staged,
+        &mut PatternEntropy(2),
+    )
+    .unwrap();
+    commitment.validate_shape().unwrap();
+    assert_eq!(
+        commitment.binding.content_id,
+        derive_channel_object_id(&object_identity).unwrap()
+    );
+    // The commitment's own wire-level byte counts include the canonical
+    // identity prefix; only the caller-tracked `file_bytes` (and, on open,
+    // `VerifiedChannelAttachment::file_bytes`) is the plain file size.
+    assert!(commitment.binding.ciphertext_bytes > file_bytes.len() as u64);
+
+    let ciphertext = staged.into_inner();
+    assert_eq!(ciphertext.len() as u64, commitment.binding.ciphertext_bytes);
+
+    let mut ciphertext_reader = Cursor::new(ciphertext);
+    let mut destination = Vec::new();
+    let verified = open_channel_attachment_with_epoch(
+        &epoch_key,
+        &commitment,
+        &mut ciphertext_reader,
+        &mut destination,
+    )
+    .unwrap();
+    assert_eq!(verified.file_bytes(), file_bytes.len() as u64);
+    assert_eq!(destination, file_bytes);
+}
+
+#[test]
+fn attachment_open_rejects_wrong_epoch_key() {
+    let epoch_key = ChannelEpochKey::generate(&mut PatternEntropy(1)).unwrap();
+    let wrong_epoch_key = ChannelEpochKey::generate(&mut PatternEntropy(2)).unwrap();
+    let object_identity = attachment_identity(62);
+    let file_bytes = b"a small attachment, wrong key must not open it".to_vec();
+
+    let mut source = Cursor::new(file_bytes.clone());
+    let mut staged = Cursor::new(Vec::new());
+    let commitment = encrypt_channel_attachment_with_epoch(
+        &epoch_key,
+        &object_identity,
+        file_bytes.len() as u64,
+        &mut source,
+        &mut staged,
+        &mut PatternEntropy(3),
+    )
+    .unwrap();
+
+    let mut ciphertext_reader = Cursor::new(staged.into_inner());
+    let mut destination = Vec::new();
+    let result = open_channel_attachment_with_epoch(
+        &wrong_epoch_key,
+        &commitment,
+        &mut ciphertext_reader,
+        &mut destination,
+    );
+    assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
+}
+
+#[test]
+fn attachment_open_rejects_tampered_ciphertext() {
+    let epoch_key = ChannelEpochKey::generate(&mut PatternEntropy(1)).unwrap();
+    let object_identity = attachment_identity(63);
+    let file_bytes = b"tamper with even a single byte of this attachment".to_vec();
+
+    let mut source = Cursor::new(file_bytes.clone());
+    let mut staged = Cursor::new(Vec::new());
+    let commitment = encrypt_channel_attachment_with_epoch(
+        &epoch_key,
+        &object_identity,
+        file_bytes.len() as u64,
+        &mut source,
+        &mut staged,
+        &mut PatternEntropy(2),
+    )
+    .unwrap();
+
+    let mut ciphertext = staged.into_inner();
+    let last = ciphertext.len() - 1;
+    ciphertext[last] ^= 0xFF;
+
+    let mut ciphertext_reader = Cursor::new(ciphertext);
+    let mut destination = Vec::new();
+    let result = open_channel_attachment_with_epoch(
+        &epoch_key,
+        &commitment,
+        &mut ciphertext_reader,
+        &mut destination,
     );
     assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
 }

@@ -175,6 +175,15 @@ fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
         PhysicalBlobPin::SpaceAttachment(attachment_id) => {
             PhysicalBlobTag::SpaceAttachment(attachment_id)
         }
+        // ADR 0055 plan slice S23b2: a scoped attachment's own owner row is
+        // added directly by its authoring use case
+        // (`hub_app::scoped_room::attachment_authoring`), never through this
+        // generic GC-candidate reconciliation path, so this arm is not
+        // reachable today -- kept so this exhaustive match stays total over
+        // `PhysicalBlobPin` rather than silently excluding the new variant.
+        PhysicalBlobPin::ScopedAttachment(content_id) => {
+            PhysicalBlobTag::ScopedAttachment(content_id)
+        }
     }
 }
 
@@ -184,6 +193,9 @@ fn net_pin(tag: PhysicalBlobTag) -> PhysicalBlobPin {
         PhysicalBlobTag::Branding(branding_id) => PhysicalBlobPin::RoomBranding(branding_id),
         PhysicalBlobTag::SpaceAttachment(attachment_id) => {
             PhysicalBlobPin::SpaceAttachment(attachment_id)
+        }
+        PhysicalBlobTag::ScopedAttachment(content_id) => {
+            PhysicalBlobPin::ScopedAttachment(content_id)
         }
     }
 }
