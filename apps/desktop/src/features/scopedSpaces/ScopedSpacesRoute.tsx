@@ -1,0 +1,126 @@
+import { useEffect, useMemo } from "react";
+import { useNavigate, useParams } from "react-router";
+
+import { scopedSpacesRoutePaths } from "../../app/router/routeDescriptors";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+
+import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedChannelView } from "./ScopedChannelView";
+import { ScopedSpaceRail } from "./ScopedSpaceRail";
+import { resolveScopedRouteSelection } from "./scopedRouteSelection";
+import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
+import { fetchScopedSpaceList } from "./scopedSpaceQueries";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedChannelMessagesKey,
+  scopedChannelsKey,
+} from "./scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
+
+/**
+ * The scoped Space shell (ADR 0055 plan slice S7b2b): the Space rail,
+ * the selected Space's channel sidebar, and the selected channel's
+ * messages, laid out for `/scoped-spaces`, `/scoped-spaces/:spaceId` and
+ * `/scoped-spaces/:spaceId/channels/:channelId` alike -- which of the three
+ * panes render is decided entirely by `resolveScopedRouteSelection`, the
+ * same way the legacy `SpacesRoute` reads its own params directly rather
+ * than through three separate route components.
+ *
+ * This is also the one owner component the invalidation and route-query
+ * wiring mount on: `useScopedSpacesInvalidationOwner` owns this feature's
+ * `app-state-changed` subscription for as long as this route stays mounted,
+ * and `useScopedRouteQuerySync` fetches whatever the current selection
+ * needs.
+ */
+export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
+  const { messages } = useI18n();
+  const navigate = useNavigate();
+  const params = useParams<{ spaceId?: string; channelId?: string }>();
+  const selection = useMemo(
+    () => resolveScopedRouteSelection(params),
+    [params.spaceId, params.channelId],
+  );
+
+  useScopedSpacesInvalidationOwner(accountId);
+  useScopedRouteQuerySync(scopedSpaceQueryStore, selection);
+
+  useEffect(() => {
+    void fetchScopedSpaceList(scopedSpaceQueryStore);
+  }, [accountId]);
+
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const spaces = listEntry?.kind === "spaceList" ? listEntry.spaces : [];
+
+  const activeSpaceId =
+    selection.kind === "space" || selection.kind === "channel" ? selection.spaceId : null;
+  const activeChannelId = selection.kind === "channel" ? selection.channelId : null;
+
+  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(activeSpaceId ?? ""));
+  const messagesEntry = useScopedSpaceQuery(
+    accountId,
+    scopedChannelMessagesKey(activeSpaceId ?? "", activeChannelId ?? ""),
+  );
+
+  const activeSpace = spaces.find((space) => space.spaceId === activeSpaceId) ?? null;
+  const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
+  const activeChannel = channels.find((channel) => channel.channelId === activeChannelId) ?? null;
+
+  if (selection.kind === "invalid") {
+    return (
+      <section className="scoped-spaces-invalid" aria-labelledby="scoped-spaces-invalid-title">
+        <h1 id="scoped-spaces-invalid-title">{messages.scopedSpaces.invalidLinkTitle}</h1>
+        <p>{messages.scopedSpaces.invalidLinkDescription}</p>
+        <HubButton
+          type="button"
+          onClick={() =>
+            void navigate(scopedSpacesRoutePaths.root, { replace: true })
+          }
+        >
+          {messages.scopedSpaces.backToSpaces}
+        </HubButton>
+      </section>
+    );
+  }
+
+  return (
+    <div
+      className="scoped-spaces-route"
+      data-sidebar-visible={activeSpaceId !== null ? "true" : "false"}
+    >
+      <ScopedSpaceRail
+        accountId={accountId}
+        entry={listEntry}
+        spaces={spaces}
+        activeSpaceId={activeSpaceId}
+      />
+      {activeSpaceId !== null && (
+        <ScopedChannelSidebar
+          accountId={accountId}
+          spaceId={activeSpaceId}
+          isOwner={activeSpace?.isOwner ?? false}
+          entry={channelsEntry}
+          activeChannelId={activeChannelId}
+        />
+      )}
+      <section className="scoped-spaces-main" aria-label={messages.scopedSpaces.mainLabel}>
+        {activeSpaceId !== null && activeChannelId !== null ? (
+          <ScopedChannelView
+            accountId={accountId}
+            spaceId={activeSpaceId}
+            channelId={activeChannelId}
+            channelName={activeChannel?.name ?? ""}
+            entry={messagesEntry}
+          />
+        ) : (
+          <p className="scoped-spaces-prompt">
+            {activeSpaceId !== null
+              ? messages.scopedSpaces.selectChannelPrompt
+              : messages.scopedSpaces.selectSpacePrompt}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}

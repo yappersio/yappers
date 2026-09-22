@@ -11,6 +11,7 @@ import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
+import { scopedSpacesMessages } from "./scopedSpaces";
 import { settingsMessages } from "./settings";
 import { spacesMessages } from "./spaces";
 
@@ -26,6 +27,7 @@ export const enCatalog = {
   home: homeMessages,
   messages: messagesMessages,
   spaces: spacesMessages,
+  scopedSpaces: scopedSpacesMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,

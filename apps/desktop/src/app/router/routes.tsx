@@ -5,6 +5,7 @@ import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRo
 import { ActivityRoute } from "../../features/activity/ActivityRoute";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
+import { ScopedSpacesRoute } from "../../features/scopedSpaces/ScopedSpacesRoute";
 import { SettingsRoute } from "../../features/settings/SettingsRoute";
 import { SpacesRoute } from "../../features/spaces/SpacesRoute";
 import { MessagesRoute } from "../../features/messages/MessagesRoute";
@@ -122,6 +123,18 @@ export function SpacesProductRoute() {
       canonicalRevision={state.snapshot.revision}
     />
   );
+}
+
+export function ScopedSpacesProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  return <ScopedSpacesRoute accountId={state.snapshot.account.accountId} />;
 }
 
 export function ActivityProductRoute() {

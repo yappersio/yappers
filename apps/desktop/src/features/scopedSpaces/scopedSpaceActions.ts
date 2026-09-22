@@ -1,0 +1,127 @@
+// Mutation orchestration for the scoped Space shell (ADR 0055 plan slice
+// S7b2b): create Space, create channel, send/edit/delete a channel message,
+// and mark-as-read. Each function calls exactly one typed bridge command
+// and then re-runs the matching already-tested store fetch/load so the
+// store's own generation guard is the only thing that ever writes a
+// message/channel/space list into the store -- these actions never write a
+// synthetic row themselves (the frontend rule "Optimistic UI may express pending
+// intent, never unproven durable outcome"; the brief's own "never render a
+// sent message before the backend confirms it and the store refetches").
+// Callers track their own local pending/error UI state around the returned
+// result; nothing here touches component state.
+
+import {
+  scopedCreateChannel,
+  scopedCreateSpace,
+} from "../../bridge/scopedSpacesBridge";
+import {
+  scopedDeleteMessage,
+  scopedEditMessage,
+  scopedSendMessage,
+} from "../../bridge/scopedMessagesBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+
+import {
+  loadScopedChannelMessages,
+  markScopedChannelRead,
+} from "./scopedChannelMessagesQuery";
+import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
+import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+export type ScopedActionResult = { ok: true } | { ok: false; errorCode: string };
+
+export async function createScopedSpaceAction(
+  store: ScopedSpaceQueryStore,
+  name: string,
+): Promise<{ ok: true; spaceId: string } | { ok: false; errorCode: string }> {
+  try {
+    const response = await scopedCreateSpace(name);
+    await fetchScopedSpaceList(store);
+    return { ok: true, spaceId: response.spaceId };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function createScopedChannelAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  name: string,
+): Promise<{ ok: true; channelId: string } | { ok: false; errorCode: string }> {
+  try {
+    const response = await scopedCreateChannel(spaceId, name);
+    await fetchScopedSpaceChannels(store, spaceId);
+    return { ok: true, channelId: response.channelId };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function sendScopedMessageAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  text: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedSendMessage(spaceId, channelId, text);
+    await loadScopedChannelMessages(store, spaceId, channelId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function editScopedMessageAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  text: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedEditMessage(spaceId, channelId, createOperationId, text);
+    await loadScopedChannelMessages(store, spaceId, channelId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function deleteScopedMessageAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedDeleteMessage(spaceId, channelId, createOperationId);
+    await loadScopedChannelMessages(store, spaceId, channelId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/**
+ * Marks a channel read against its newest loaded message, but only when
+ * that message is not already the one last marked -- called from the
+ * channel view whenever it is showing the latest page (brief: "Mark the
+ * channel read up to the newest visible message when the view shows the
+ * latest page"). Returns the operation id now considered marked, so the
+ * caller can hold it (e.g. in a ref) and pass it back in as `lastMarked` on
+ * the next call.
+ */
+export async function markScopedChannelReadIfNewest(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  newestOperationId: string | null,
+  lastMarked: string | null,
+): Promise<string | null> {
+  if (newestOperationId === null || newestOperationId === lastMarked) {
+    return lastMarked;
+  }
+  await markScopedChannelRead(store, spaceId, channelId, newestOperationId);
+  return newestOperationId;
+}

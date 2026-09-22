@@ -733,6 +733,34 @@
       "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",1]]
     },
     {
+      "id": "scroll.scoped-space-navigation-rails",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/scopedSpaces/ScopedSpacesRoute.tsx",
+      "styleOwners": ["src/styles/features/scoped-spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".scoped-space-rail and .scoped-channel-sidebar",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["Scoped Space navigation ownership"],
+      "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.scoped-space-timeline",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/scopedSpaces/ScopedChannelTimeline.tsx",
+      "styleOwners": ["src/styles/features/scoped-spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".scoped-channel-timeline",
+      "phase002Invariant": "preserve-message-anchoring",
+      "nonGoals": ["Scoped Space history pagination"],
+      "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
+    },
+    {
       "id": "scroll.space-mention-popover",
       "semanticKind": "scroll-owner",
       "descriptorKind": null,

@@ -28,4 +28,5 @@
 @import "./features/space-attachment-details.css";
 @import "./features/space-library.css";
 @import "./features/space-create.css";
+@import "./features/scoped-spaces.css";
 @import "./app/command.css";

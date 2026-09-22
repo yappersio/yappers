@@ -14,6 +14,19 @@ export const productRoutePaths = {
   settings: backedRoutePath("settings"),
 } as const;
 
+/**
+ * The scoped-protocol (ADR 0055) Space route family, registered beside the
+ * legacy `productRoutePaths.spaces` family (plan slice S7b2b). Deliberately
+ * not part of `backedRouteTargets`/`BackedProductRoute`: that closed union
+ * drives deep-link intent classification and Dock eligibility for the
+ * legacy top-level product destinations, neither of which this slice wires
+ * up yet, and extending it would ripple into every exhaustive switch over
+ * `BackedRouteKind` for no behavior this slice needs.
+ */
+export const scopedSpacesRoutePaths = {
+  root: "/scoped-spaces",
+} as const;
+
 export type BackedProductRoute = { kind: BackedRouteKind };
 
 export const productSettingsSections = [
@@ -77,6 +90,17 @@ export function buildSpaceChannelRoute(
   channelId: string,
 ): string {
   return `${buildSpaceRoute(spaceId)}/channels/${encodeURIComponent(channelId)}`;
+}
+
+export function buildScopedSpaceRoute(spaceId: string): string {
+  return `${scopedSpacesRoutePaths.root}/${encodeURIComponent(spaceId)}`;
+}
+
+export function buildScopedSpaceChannelRoute(
+  spaceId: string,
+  channelId: string,
+): string {
+  return `${buildScopedSpaceRoute(spaceId)}/channels/${encodeURIComponent(channelId)}`;
 }
 
 export function buildSettingsRoute(
