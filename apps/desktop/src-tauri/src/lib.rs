@@ -6,6 +6,7 @@ mod invalidation;
 mod network;
 mod projection;
 mod scoped_commands;
+mod scoped_settings_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
@@ -159,7 +160,23 @@ pub fn run() {
             scoped_commands::scoped_space_members,
             scoped_commands::scoped_create_invite_link,
             scoped_commands::scoped_cancel_invite,
-            scoped_commands::scoped_redeem_invite_link
+            scoped_commands::scoped_redeem_invite_link,
+            scoped_settings_commands::scoped_create_category,
+            scoped_settings_commands::scoped_rename_category,
+            scoped_settings_commands::scoped_archive_category,
+            scoped_settings_commands::scoped_move_channel,
+            scoped_settings_commands::scoped_search_messages,
+            scoped_settings_commands::scoped_set_space_avatar,
+            scoped_settings_commands::scoped_clear_space_avatar,
+            scoped_settings_commands::scoped_space_avatar_image,
+            scoped_settings_commands::scoped_fetch_space_avatar,
+            scoped_settings_commands::scoped_join_policy,
+            scoped_settings_commands::scoped_set_join_policy,
+            scoped_settings_commands::scoped_create_join_link,
+            scoped_settings_commands::scoped_redeem_join_link,
+            scoped_settings_commands::scoped_pending_join_requests,
+            scoped_settings_commands::scoped_approve_join_request,
+            scoped_settings_commands::scoped_deny_join_request
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -410,6 +427,41 @@ mod tests {
             "scoped_commands::scoped_create_invite_link",
             "scoped_commands::scoped_cancel_invite",
             "scoped_commands::scoped_redeem_invite_link",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// ADR 0055 plan slice S7b1b: categories and channel order, search, the
+    /// Space avatar and approval joins, registered beside S7b1a's commands.
+    #[test]
+    fn run_registers_every_scoped_settings_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_settings_commands::scoped_create_category",
+            "scoped_settings_commands::scoped_rename_category",
+            "scoped_settings_commands::scoped_archive_category",
+            "scoped_settings_commands::scoped_move_channel",
+            "scoped_settings_commands::scoped_search_messages",
+            "scoped_settings_commands::scoped_set_space_avatar",
+            "scoped_settings_commands::scoped_clear_space_avatar",
+            "scoped_settings_commands::scoped_space_avatar_image",
+            "scoped_settings_commands::scoped_fetch_space_avatar",
+            "scoped_settings_commands::scoped_join_policy",
+            "scoped_settings_commands::scoped_set_join_policy",
+            "scoped_settings_commands::scoped_create_join_link",
+            "scoped_settings_commands::scoped_redeem_join_link",
+            "scoped_settings_commands::scoped_pending_join_requests",
+            "scoped_settings_commands::scoped_approve_join_request",
+            "scoped_settings_commands::scoped_deny_join_request",
         ] {
             assert!(
                 handler.contains(command),

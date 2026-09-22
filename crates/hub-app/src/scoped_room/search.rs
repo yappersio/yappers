@@ -116,6 +116,63 @@ pub struct ScopedMessageSearchCursor {
     query_digest: [u8; 32],
 }
 
+/// Length of [`ScopedMessageSearchCursor::encode`]'s output: `room_id` (32
+/// bytes), `channel_id` (32 bytes), `resume_before`
+/// ([`ScopedMessageCursor::ENCODED_BYTES`], 40 bytes), then the 32-byte
+/// query digest.
+const SCOPED_MESSAGE_SEARCH_CURSOR_BYTES: usize = 32 + 32 + ScopedMessageCursor::ENCODED_BYTES + 32;
+
+impl ScopedMessageSearchCursor {
+    /// Length of [`Self::encode`]'s output (ADR 0055 plan slice S7b1b), for
+    /// a caller that checks a carried token's size before decoding it --
+    /// mirrors [`ScopedMessageCursor::ENCODED_BYTES`].
+    pub const ENCODED_BYTES: usize = SCOPED_MESSAGE_SEARCH_CURSOR_BYTES;
+
+    /// This cursor's fixed-size byte form (ADR 0055 plan slice S7b1b), for a
+    /// caller that has to carry it across a process boundary and hand it
+    /// back unchanged -- the desktop's IPC -- the same shape
+    /// [`ScopedMessageCursor::encode`] already gives a message page's own
+    /// resume cursor: `room_id` ‖ `channel_id` ‖ `resume_before.encode()` ‖
+    /// `query_digest`. Still opaque to that caller: only [`Self::decode`]
+    /// reads it, and a forged or tampered cursor still grants nothing --
+    /// [`ScopedRoomUseCases::search_messages`] independently re-checks the
+    /// room, channel and query digest against its own arguments, and
+    /// re-checks this device's current channel access, on every call
+    /// regardless of what a cursor claims.
+    #[must_use]
+    pub fn encode(self) -> [u8; SCOPED_MESSAGE_SEARCH_CURSOR_BYTES] {
+        let mut encoded = [0; SCOPED_MESSAGE_SEARCH_CURSOR_BYTES];
+        encoded[..32].copy_from_slice(self.room_id.as_bytes());
+        encoded[32..64].copy_from_slice(self.channel_id.as_bytes());
+        let resume_before_end = 64 + ScopedMessageCursor::ENCODED_BYTES;
+        encoded[64..resume_before_end].copy_from_slice(&self.resume_before.encode());
+        encoded[resume_before_end..].copy_from_slice(&self.query_digest);
+        encoded
+    }
+
+    /// Reads back [`Self::encode`]'s output; `None` for any other length.
+    /// See [`Self::encode`]'s own doc for why a decoded-but-forged cursor
+    /// still grants nothing.
+    #[must_use]
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let encoded: &[u8; SCOPED_MESSAGE_SEARCH_CURSOR_BYTES] = encoded.try_into().ok()?;
+        let mut room_id = [0; 32];
+        room_id.copy_from_slice(&encoded[..32]);
+        let mut channel_id = [0; 32];
+        channel_id.copy_from_slice(&encoded[32..64]);
+        let resume_before_end = 64 + ScopedMessageCursor::ENCODED_BYTES;
+        let resume_before = ScopedMessageCursor::decode(&encoded[64..resume_before_end])?;
+        let mut query_digest = [0; 32];
+        query_digest.copy_from_slice(&encoded[resume_before_end..]);
+        Some(Self {
+            room_id: RoomId::from_bytes(room_id),
+            channel_id: RoomChannelId::from_bytes(channel_id),
+            resume_before,
+            query_digest,
+        })
+    }
+}
+
 /// One [`ScopedRoomUseCases::search_messages`] page: `results` newest
 /// first, the same [`ScopedMessageView`] values
 /// [`super::projection::ScopedRoomUseCases::messages`] itself returns, so a

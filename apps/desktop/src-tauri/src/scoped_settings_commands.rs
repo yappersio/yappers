@@ -1,0 +1,213 @@
+//! Scoped-room desktop commands for categories/channel ordering, message
+//! search, the Space avatar, and approval joins (ADR 0055 plan slice
+//! S7b1b): beside `scoped_commands.rs`'s own S7b1a commands rather than
+//! folding into that file. Each forwards straight to its `DesktopState`
+//! method; see `state/scoped_space_settings.rs` for the guards, DTOs and
+//! error mapping.
+
+use tauri::State;
+
+use crate::commands::CommandError;
+use crate::state::{
+    DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
+    ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedJoinLinkResponse,
+    ScopedJoinPolicyResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
+    ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedSpaceAvatarImageResponse,
+};
+
+#[tauri::command]
+pub async fn scoped_create_category(
+    space_id: String,
+    name: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedCreateCategoryResponse, CommandError> {
+    state
+        .scoped_create_category(space_id, name)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_rename_category(
+    space_id: String,
+    category_id: String,
+    name: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_rename_category(space_id, category_id, name)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_archive_category(
+    space_id: String,
+    category_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_archive_category(space_id, category_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_move_channel(
+    space_id: String,
+    channel_id: String,
+    category_id: Option<String>,
+    after_channel_id: Option<String>,
+    before_channel_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_move_channel(
+            space_id,
+            channel_id,
+            category_id,
+            after_channel_id,
+            before_channel_id,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_search_messages(
+    space_id: String,
+    channel_id: String,
+    query: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedMessageSearchResponse, CommandError> {
+    state
+        .scoped_search_messages(space_id, channel_id, query, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_space_avatar(
+    space_id: String,
+    avatar_base64: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_space_avatar(space_id, avatar_base64)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_clear_space_avatar(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_clear_space_avatar(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_space_avatar_image(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpaceAvatarImageResponse, CommandError> {
+    state
+        .scoped_space_avatar_image(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_fetch_space_avatar(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedFetchSpaceAvatarResponse, CommandError> {
+    state
+        .scoped_fetch_space_avatar(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_join_policy(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinPolicyResponse, CommandError> {
+    state.scoped_join_policy(space_id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_join_policy(
+    space_id: String,
+    policy: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_join_policy(space_id, policy)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_create_join_link(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinLinkResponse, CommandError> {
+    state
+        .scoped_create_join_link(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_redeem_join_link(
+    link_text: String,
+    display_name: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedRedeemJoinLinkResponse, CommandError> {
+    state
+        .scoped_redeem_join_link(link_text, display_name)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_pending_join_requests(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedPendingJoinRequestsResponse, CommandError> {
+    state
+        .scoped_pending_join_requests(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_approve_join_request(
+    space_id: String,
+    requester_account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedApproveJoinRequestResponse, CommandError> {
+    state
+        .scoped_approve_join_request(space_id, requester_account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_deny_join_request(
+    space_id: String,
+    requester_account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedDenyJoinRequestResponse, CommandError> {
+    state
+        .scoped_deny_join_request(space_id, requester_account_id)
+        .await
+        .map_err(Into::into)
+}

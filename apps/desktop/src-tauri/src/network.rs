@@ -25,6 +25,12 @@ use hub_core::{
 use hub_net::{EndpointMode, FilesystemBlobStore};
 use hub_store::LocalIdentity;
 
+mod scoped;
+pub use scoped::{
+    DesktopScopedJoinLinkCreateNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
+    DesktopScopedSpaceAvatarFetchNetworkError,
+};
+
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
 const DESKTOP_NETWORK_LIFECYCLE_TRACE_CAPACITY: usize = 32;

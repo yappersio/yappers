@@ -1,0 +1,116 @@
+//! Scoped-room network-backed desktop commands (ADR 0055 plan slice S7b1b):
+//! a scoped Space's approval join link (create/redeem) and fetching its
+//! avatar ciphertext from a connected peer, beside `DesktopNetwork`'s own
+//! scoped invite redemption (`redeem_scoped_invite`, ADR 0055 plan slice
+//! S7b1a) in the parent module rather than duplicating its shape. Each
+//! method here is the same `if !self.ensure_running(app).await? {
+//! Unconfigured }` then `self.full_supervisor().ok_or(Unconfigured)?.<call>(…)`
+//! shape `redeem_scoped_invite` already uses; see that method's own doc. As
+//! this file is a child module of `network`, it can reach that private
+//! `full_supervisor` the same way `redeem_scoped_invite` itself does.
+
+use std::sync::Arc;
+
+use hub_app::{
+    AccountNetworkSupervisorError, HubApp, ScopedJoinLink, ScopedJoinLinkCreateError,
+    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedSpaceAvatarFetchError,
+    ScopedSpaceAvatarFetchOutcome,
+};
+use hub_core::ids::RoomId;
+
+use super::DesktopNetwork;
+
+impl DesktopNetwork {
+    /// Creates a scoped-room approval join link naming this device's own
+    /// running endpoint as its dial hint (ADR 0055 plan slice S25b1/S7b1b).
+    /// The supervisor's own
+    /// [`hub_app::AccountNetworkSupervisor::create_scoped_join_link`] is
+    /// itself synchronous -- it needs no network round trip, only this
+    /// account's already-running endpoint id and a local policy/permission
+    /// check, see that use case's own doc -- but starting the network first
+    /// if it is not already running is still this method's own job, so it
+    /// stays `async` like every other method here.
+    pub async fn create_scoped_join_link(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+    ) -> Result<ScopedJoinLink, DesktopScopedJoinLinkCreateNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopScopedJoinLinkCreateNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopScopedJoinLinkCreateNetworkError::Unconfigured)?
+            .create_scoped_join_link(room_id)?
+            .map_err(Into::into)
+    }
+
+    /// Redeems a scoped-room approval join link (ADR 0055 plan slice
+    /// S25b2/S7b1b): dials the link's own device and runs the join
+    /// exchange, either joining at once or leaving a pending request behind
+    /// -- see [`ScopedJoinLinkRedemption`]'s own doc for the two outcomes.
+    pub async fn redeem_scoped_join_link(
+        &mut self,
+        app: Arc<HubApp>,
+        link: ScopedJoinLink,
+        display_name: Option<String>,
+    ) -> Result<ScopedJoinLinkRedemption, DesktopScopedJoinLinkRedemptionNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopScopedJoinLinkRedemptionNetworkError::Unconfigured)?
+            .redeem_scoped_join_link(link, display_name)
+            .await?
+            .map_err(Into::into)
+    }
+
+    /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
+    /// plan slice S24b/S7b1b).
+    pub async fn fetch_scoped_space_avatar(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+    ) -> Result<ScopedSpaceAvatarFetchOutcome, DesktopScopedSpaceAvatarFetchNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured)?
+            .fetch_scoped_space_avatar(room_id)
+            .await?
+            .map_err(Into::into)
+    }
+}
+
+/// ADR 0055 plan slice S7b1b.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopScopedJoinLinkCreateNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Create(#[from] ScopedJoinLinkCreateError),
+}
+
+/// ADR 0055 plan slice S7b1b.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopScopedJoinLinkRedemptionNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Redemption(#[from] ScopedJoinLinkRedemptionError),
+}
+
+/// ADR 0055 plan slice S7b1b.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopScopedSpaceAvatarFetchNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Fetch(#[from] ScopedSpaceAvatarFetchError),
+}

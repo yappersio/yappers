@@ -34,7 +34,10 @@ use super::{
     ScopedMessageContent, ScopedOutgoingAttachment, ScopedProjectionError, ScopedRoomError,
     authoring,
     projection::message_cursor_key,
-    search::{ScopedMessageSearchError, normalize_search_text, scan_search_candidates},
+    search::{
+        ScopedMessageSearchCursor, ScopedMessageSearchError, normalize_search_text,
+        scan_search_candidates,
+    },
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -752,4 +755,43 @@ fn normalize_search_text_folds_case_accents_and_whitespace() {
         normalize_search_text("  leading and trailing  "),
         "leading and trailing"
     );
+}
+
+/// ADR 0055 plan slice S7b1b: [`ScopedMessageSearchCursor::encode`]/`decode`
+/// round-trip a cursor [`ScopedRoomUseCases::search_messages`] actually
+/// issued, and `decode` rejects any other length.
+#[test]
+fn search_cursor_round_trips_through_bytes_and_rejects_wrong_lengths() {
+    let owner = TestAccount::create("s7b1b-cursor-1");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let use_cases = owner.app.scoped_rooms();
+
+    for (index, now_ms) in [2_000_u64, 2_010, 2_020].into_iter().enumerate() {
+        use_cases
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("needle {index}"),
+                now_ms,
+            )
+            .unwrap();
+    }
+
+    let page = use_cases
+        .search_messages(owner.device(), room_id, channel_id, "needle", None, 2)
+        .unwrap();
+    let cursor = page.next_cursor.expect("more than one page of results");
+
+    let encoded = cursor.encode();
+    assert_eq!(encoded.len(), ScopedMessageSearchCursor::ENCODED_BYTES);
+    assert_eq!(ScopedMessageSearchCursor::decode(&encoded), Some(cursor));
+
+    assert_eq!(
+        ScopedMessageSearchCursor::decode(&encoded[..encoded.len() - 1]),
+        None
+    );
+    let mut too_long = encoded.to_vec();
+    too_long.push(0);
+    assert_eq!(ScopedMessageSearchCursor::decode(&too_long), None);
 }

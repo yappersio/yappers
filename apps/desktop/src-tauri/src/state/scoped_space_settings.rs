@@ -1,0 +1,1226 @@
+//! Scoped-room desktop commands' state methods for categories/channel
+//! ordering, message search, the Space avatar, and approval joins (ADR 0055
+//! plan slice S7b1b): their own DTOs and error mapping, beside
+//! `scoped_spaces.rs`'s own S7b1a methods rather than folding into that
+//! file. Reuses that file's id parsers, message DTO and
+//! `ScopedRoomError`/`ScopedProjectionError` mapping
+//! (`super::scoped_spaces::{…}`, `pub(super)` there for exactly this reuse)
+//! rather than duplicating them; this file adds its own mapping only for
+//! the hub-app error types S7b1a never surfaced (`ScopedJoinRequestError`,
+//! `ScopedMessageSearchError`, `ScopedJoinLinkError`,
+//! `ScopedJoinLinkCreateError`/`ScopedJoinLinkRedemptionError`,
+//! `ScopedSpaceAvatarFetchError`, plus this file's own three network error
+//! enums in `network/scoped.rs`). Like `scoped_spaces.rs`, every response
+//! here is flat and carries no room revision -- the scoped protocol has
+//! none (see the plan doc's "no scoped analogue, by design").
+//!
+//! One response type, [`ScopedOperationResponse`], is shared by every
+//! mutation below whose only interesting result is the operation id it
+//! authored (`rename_category`, `archive_category`, `move_channel`,
+//! `set_space_avatar`, `clear_space_avatar`, `set_join_policy`) -- the same
+//! reuse [`super::scoped_spaces::ScopedMessageSentResponse`] already gives
+//! both `scoped_send_message` and `scoped_edit_message`, extended here to
+//! every command that shape fits rather than minted fresh per command.
+
+use std::sync::Arc;
+
+use hub_app::{
+    ScopedChannelNeighbors, ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkError,
+    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
+    ScopedJoinRequestSummary, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarImage,
+};
+use hub_core::{
+    ids::RoomCategoryId, limits::ROOM_AVATAR_ENCODED_BYTES,
+    room_scoped_control::RoomScopedJoinPolicy,
+};
+use serde::Serialize;
+
+use crate::network::{
+    DesktopScopedJoinLinkCreateNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
+    DesktopScopedSpaceAvatarFetchNetworkError,
+};
+
+use super::scoped_spaces::{
+    ScopedErrorKind, ScopedMessageDto, decode_hex_32, map_scoped_projection_error,
+    map_scoped_room_error, parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_room_id,
+    scoped_invalid_input, scoped_message_dto, scoped_room_error_kind, scoped_stale_binding,
+};
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+
+/// Scratch directory, under the data directory, for scoped ciphertext between
+/// encryption and blob-store import (ADR 0055 plan slice S7b1b): the
+/// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` and
+/// `send_with_attachments` take. It sits beside `content-blobs` so the import
+/// stays on one volume, and apart from the legacy path's own staging so the
+/// two protocols never race over the same files.
+const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
+
+// -- Response DTOs --
+//
+// Flat and explicit, matching `scoped_spaces.rs`'s own convention: no
+// legacy fields, no room revision, fields left unmarked `pub` (private to
+// this module -- an external caller only ever sees these through
+// `Serialize`, the same way every `scoped_spaces.rs` response already
+// works).
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCreateCategoryResponse {
+    category_id: String,
+}
+
+/// Shared by every mutation below whose only interesting result is the
+/// operation id it authored -- see this module's own doc for why.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedOperationResponse {
+    operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMessageSearchResponse {
+    results: Vec<ScopedMessageDto>,
+    next_cursor: Option<String>,
+}
+
+/// `image` is `None` when the Space has no avatar set at all -- distinct
+/// from the avatar being set but not yet fetched to this device, which is a
+/// `ScopedRoomError::SpaceAvatarNotDownloaded` error instead (see
+/// `scoped_space_avatar_image`'s own doc). The frontend turns `data_base64`
+/// into a `blob:` URL; the desktop CSP allows `blob:` but not `data:`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceAvatarImageResponse {
+    image: Option<ScopedSpaceAvatarImageDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSpaceAvatarImageDto {
+    media_type: String,
+    pixel_width: u16,
+    pixel_height: u16,
+    data_base64: String,
+}
+
+/// `fetched` is true both when this call actually downloaded the avatar
+/// ciphertext and when this device already held it -- see
+/// `scoped_fetch_space_avatar`'s own doc for why "already have it" is folded
+/// into an ordinary success here rather than surfaced as an error.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedFetchSpaceAvatarResponse {
+    fetched: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedJoinPolicyResponse {
+    policy: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedJoinLinkResponse {
+    link_text: String,
+}
+
+/// Mirrors [`ScopedJoinLinkRedemption`]'s own two outcomes.
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ScopedRedeemJoinLinkResponse {
+    Joined { space_id: String },
+    RequestPending { space_id: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPendingJoinRequestsResponse {
+    requests: Vec<ScopedJoinRequestSummaryDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedJoinRequestSummaryDto {
+    requester_account_id: String,
+    display_name: Option<String>,
+    requested_at_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedApproveJoinRequestResponse {
+    invite_operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedDenyJoinRequestResponse {
+    removed: bool,
+}
+
+fn scoped_join_request_summary_dto(
+    summary: ScopedJoinRequestSummary,
+) -> ScopedJoinRequestSummaryDto {
+    ScopedJoinRequestSummaryDto {
+        requester_account_id: encode_id(summary.requester_account_id.as_bytes()),
+        display_name: summary.display_name,
+        requested_at_ms: summary.requested_at_ms,
+    }
+}
+
+fn scoped_space_avatar_image_dto(image: ScopedSpaceAvatarImage) -> ScopedSpaceAvatarImageDto {
+    ScopedSpaceAvatarImageDto {
+        media_type: image.media_type,
+        pixel_width: image.pixel_width,
+        pixel_height: image.pixel_height,
+        data_base64: data_encoding::BASE64.encode(&image.encoded),
+    }
+}
+
+// -- Id parsing and cursor encoding --
+
+/// The category id counterpart of `scoped_spaces.rs`'s own id parsers, on
+/// the same lowercase-hex, 32-byte encoding.
+fn parse_scoped_category_id(value: &str) -> Result<RoomCategoryId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(RoomCategoryId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
+/// A search page's `nextCursor` is [`ScopedMessageSearchCursor::encode`]'s
+/// bytes in the same lowercase hex `encode_id` already writes for every
+/// other id and cursor in this file's sibling -- the frontend hands it back
+/// unchanged as the next request's `cursor`.
+fn encode_scoped_message_search_cursor(cursor: ScopedMessageSearchCursor) -> String {
+    encode_id(&cursor.encode())
+}
+
+fn parse_scoped_message_search_cursor(
+    value: &str,
+) -> Result<ScopedMessageSearchCursor, DesktopStateError> {
+    if value.len() != 2 * ScopedMessageSearchCursor::ENCODED_BYTES {
+        return Err(scoped_invalid_input());
+    }
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|bytes| ScopedMessageSearchCursor::decode(&bytes))
+        .ok_or_else(scoped_invalid_input)
+}
+
+/// The base64 decoder for a Space avatar's raw image bytes, mirroring the
+/// legacy `state/rooms.rs`'s own `decode_space_avatar` (private to that
+/// module's file, so not reachable here) byte for byte -- same bound
+/// ([`ROOM_AVATAR_ENCODED_BYTES`]), same alphabet, same canonical-encoding
+/// round-trip check -- but failing closed with `scoped_invalid_input`
+/// rather than that function's own legacy error code.
+fn decode_scoped_space_avatar(value: &str) -> Result<Vec<u8>, DesktopStateError> {
+    let max_encoded_len = ROOM_AVATAR_ENCODED_BYTES.saturating_add(2) / 3 * 4;
+    if value.is_empty() || value.len() > max_encoded_len {
+        return Err(scoped_invalid_input());
+    }
+    let avatar = data_encoding::BASE64
+        .decode(value.as_bytes())
+        .map_err(|_| scoped_invalid_input())?;
+    if avatar.is_empty()
+        || avatar.len() > ROOM_AVATAR_ENCODED_BYTES
+        || data_encoding::BASE64.encode(&avatar) != value
+    {
+        return Err(scoped_invalid_input());
+    }
+    Ok(avatar)
+}
+
+/// `RoomScopedJoinPolicy` decodes from the wire only through its own three
+/// named consts (`hub_core::room_scoped_control`'s `closed_kind!` macro
+/// rejects anything else at `Deserialize`), so every value this process can
+/// ever hold is one of the three arms below; the trailing arm mirrors
+/// `ScopedRoomUseCases::record_join_request`'s own identical
+/// `_ => unreachable!("closed join policy")` for the same closed type.
+fn join_policy_wire_string(policy: RoomScopedJoinPolicy) -> &'static str {
+    if policy == RoomScopedJoinPolicy::INVITE_ONLY {
+        "invite_only"
+    } else if policy == RoomScopedJoinPolicy::APPROVAL {
+        "approval"
+    } else if policy == RoomScopedJoinPolicy::OPEN {
+        "open"
+    } else {
+        unreachable!("closed join policy")
+    }
+}
+
+fn parse_join_policy_wire_string(value: &str) -> Result<RoomScopedJoinPolicy, DesktopStateError> {
+    match value {
+        "invite_only" => Ok(RoomScopedJoinPolicy::INVITE_ONLY),
+        "approval" => Ok(RoomScopedJoinPolicy::APPROVAL),
+        "open" => Ok(RoomScopedJoinPolicy::OPEN),
+        _ => Err(scoped_invalid_input()),
+    }
+}
+
+// -- Error mapping --
+
+fn map_scoped_message_search_error(error: ScopedMessageSearchError) -> DesktopStateError {
+    match error {
+        ScopedMessageSearchError::InvalidQuery
+        | ScopedMessageSearchError::CursorScopeMismatch
+        | ScopedMessageSearchError::CursorQueryMismatch => {
+            DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+        }
+        ScopedMessageSearchError::Projection(inner) => map_scoped_projection_error(inner),
+    }
+}
+
+/// Every [`ScopedJoinRequestError`] variant this slice can surface, bucketed
+/// the way `scoped_spaces.rs`'s own mapping functions already do: a wrapped
+/// [`hub_app::ScopedRoomError`] delegates to [`scoped_room_error_kind`], a
+/// local store fault is `StorageUnavailable`, a raw operation-construction
+/// failure (`Canonical`/`Crypto`) is `Internal` matching
+/// [`hub_app::ScopedRoomError`]'s own identical variants, `Limit` is
+/// `InvalidInput` matching that same precedent, and a refusal this module's
+/// own local checks issue (`AlreadyMember`, `InvitePermissionDenied`,
+/// `PolicyDoesNotAcceptRequests`) is `Rejected`. `RequestNotFound` is
+/// `NotFound`: a caller can only ever have a `requester_account_id` to
+/// approve/deny by already having observed it in a pending-requests list.
+fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> DesktopStateError {
+    use ScopedJoinRequestError as E;
+    let kind = match &error {
+        E::Room(inner) => scoped_room_error_kind(inner),
+        E::Store(_) => ScopedErrorKind::StorageUnavailable,
+        E::Canonical(_) | E::Crypto(_) => ScopedErrorKind::Internal,
+        E::Limit(_) => ScopedErrorKind::InvalidInput,
+        E::AlreadyMember { .. }
+        | E::InvitePermissionDenied { .. }
+        | E::PolicyDoesNotAcceptRequests { .. } => ScopedErrorKind::Rejected,
+        E::RequestNotFound { .. } => ScopedErrorKind::NotFound,
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// Every [`ScopedJoinLinkError`] variant reached by parsing caller-supplied
+/// text (every variant but `OutputTooLong`) is a malformed-text shape, the
+/// same folding [`super::scoped_spaces`]'s own invite-link mapping already
+/// gives [`hub_app::ScopedInviteLinkError`]'s nine variants.
+/// [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a link this
+/// device just built from a fixed-width payload (per that type's own doc),
+/// never from caller input, so it is bucketed separately rather than folded
+/// in with the rest.
+fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
+    use ScopedJoinLinkError as E;
+    let kind = match error {
+        E::NonAscii
+        | E::InputTooLong
+        | E::InvalidPrefix
+        | E::InvalidEncoding
+        | E::UnsupportedVersion
+        | E::ChecksumMismatch => ScopedErrorKind::InvalidInput,
+        E::OutputTooLong => ScopedErrorKind::Internal,
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+fn scoped_join_link_create_error_kind(error: &ScopedJoinLinkCreateError) -> ScopedErrorKind {
+    use ScopedJoinLinkCreateError as E;
+    match error {
+        E::Room(inner) => scoped_room_error_kind(inner),
+        E::InvitePermissionDenied { .. } | E::PolicyIsInviteOnly { .. } => {
+            ScopedErrorKind::Rejected
+        }
+    }
+}
+
+fn map_scoped_join_link_create_network_error(
+    error: DesktopScopedJoinLinkCreateNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedJoinLinkCreateNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
+        E::Create(inner) => scoped_join_link_create_error_kind(inner),
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// Mirrors `scoped_spaces.rs`'s own `scoped_invite_redemption_error_kind`
+/// bucketing exactly, minus the two variants
+/// [`ScopedJoinLinkRedemptionError`] has no equivalent for (`NoEndpointHint`
+/// -- a join link always carries its dial hint; `IssuerMismatch` -- a join
+/// link names no issuer identity to mismatch against). In particular
+/// `InvalidEndpointHint` is `InvalidInput` there, not `NetworkUnavailable`,
+/// because the unusable hint traces back to a value another device
+/// produced rather than this call's own network state; kept identical here
+/// for the same reason.
+fn scoped_join_link_redemption_error_kind(
+    error: &ScopedJoinLinkRedemptionError,
+) -> ScopedErrorKind {
+    use ScopedJoinLinkRedemptionError as E;
+    match error {
+        E::Busy
+        | E::DialFailed(_)
+        | E::HandshakeFailed(_)
+        | E::TimedOut
+        | E::RuntimeShuttingDown => ScopedErrorKind::NetworkUnavailable,
+        E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
+        E::JoinRefused(_) => ScopedErrorKind::Rejected,
+        E::ClockUnavailable => ScopedErrorKind::Internal,
+    }
+}
+
+fn map_scoped_join_link_redemption_network_error(
+    error: DesktopScopedJoinLinkRedemptionNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedJoinLinkRedemptionNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
+        E::Redemption(inner) => scoped_join_link_redemption_error_kind(inner),
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// Every [`ScopedSpaceAvatarFetchError`] bucketed for this file's generic
+/// `scoped_*` error surface. [`ScopedSpaceAvatarFetchError::AlreadyAvailable`]
+/// is intercepted before this is ever reached -- see
+/// `DesktopState::scoped_fetch_space_avatar`'s own doc for why "this device
+/// already has it" is folded into an ordinary `fetched: true` success
+/// rather than surfaced as a caller-visible error -- so that arm is
+/// unreachable from this file's own call site; it is still given an honest
+/// bucket rather than `unreachable!()` so this stays a total, independently
+/// correct mapping of the type it names.
+fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> ScopedErrorKind {
+    use ScopedSpaceAvatarFetchError as E;
+    match error {
+        E::ContentUnavailable => ScopedErrorKind::NetworkUnavailable,
+        E::Room(inner) => scoped_room_error_kind(inner),
+        E::NoAvatar(_) => ScopedErrorKind::NotFound,
+        E::AlreadyAvailable => ScopedErrorKind::Internal,
+        E::NoConnectedPeer | E::EveryPeerRefused(_) | E::EveryTransferFailed(_) => {
+            ScopedErrorKind::NetworkUnavailable
+        }
+        E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
+        E::ClockUnavailable => ScopedErrorKind::Internal,
+    }
+}
+
+fn map_scoped_space_avatar_fetch_network_error(
+    error: DesktopScopedSpaceAvatarFetchNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedSpaceAvatarFetchNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
+        E::Fetch(inner) => scoped_space_avatar_fetch_error_kind(inner),
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+impl DesktopState {
+    /// [`SCOPED_CONTENT_STAGING_DIRECTORY`], created on first use. Shared by
+    /// every scoped command that encrypts content before importing it.
+    pub(super) fn scoped_content_staging_directory(
+        &self,
+    ) -> Result<std::path::PathBuf, DesktopStateError> {
+        let directory = self
+            .app
+            .store()
+            .data_dir()
+            .join(SCOPED_CONTENT_STAGING_DIRECTORY);
+        std::fs::create_dir_all(&directory)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        Ok(directory)
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_create_category(
+        &self,
+        space_id: String,
+        name: String,
+    ) -> Result<ScopedCreateCategoryResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result =
+            self.app
+                .scoped_rooms()
+                .create_category(device.signing_device(), room_id, &name, now);
+        device.lock();
+        let category_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedCreateCategoryResponse {
+            category_id: encode_id(category_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_rename_category(
+        &self,
+        space_id: String,
+        category_id: String,
+        name: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().rename_category(
+            device.signing_device(),
+            room_id,
+            category_id,
+            &name,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_archive_category(
+        &self,
+        space_id: String,
+        category_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().archive_category(
+            device.signing_device(),
+            room_id,
+            category_id,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// `category_id` is the channel's new target bucket (`None` for
+    /// uncategorised); `after_channel_id`/`before_channel_id` name its new
+    /// neighbours in that same bucket, exactly like
+    /// [`ScopedChannelNeighbors`]'s own doc describes (ADR 0055 plan slice
+    /// S7b1b).
+    pub async fn scoped_move_channel(
+        &self,
+        space_id: String,
+        channel_id: String,
+        category_id: Option<String>,
+        after_channel_id: Option<String>,
+        before_channel_id: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let category_id = category_id
+            .as_deref()
+            .map(parse_scoped_category_id)
+            .transpose()?;
+        let after = after_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let before = before_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().move_channel(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            category_id,
+            ScopedChannelNeighbors { after, before },
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// Search decrypts each candidate it inspects, so -- like
+    /// `scoped_channel_messages` -- this also unlocks the device (ADR 0055
+    /// plan slice S7b1b). The cursor travels as lowercase hex of
+    /// [`ScopedMessageSearchCursor::encode`], matching every other cursor
+    /// and id in this file's sibling.
+    pub async fn scoped_search_messages(
+        &self,
+        space_id: String,
+        channel_id: String,
+        query: String,
+        cursor: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedMessageSearchResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let cursor = cursor
+            .as_deref()
+            .map(parse_scoped_message_search_cursor)
+            .transpose()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().search_messages(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            &query,
+            cursor,
+            limit,
+        );
+        device.lock();
+        let page = result.map_err(map_scoped_message_search_error)?;
+        Ok(ScopedMessageSearchResponse {
+            results: page.results.into_iter().map(scoped_message_dto).collect(),
+            next_cursor: page.next_cursor.map(encode_scoped_message_search_cursor),
+        })
+    }
+
+    /// Order (ADR 0055 plan slice S7b1b): content-operation lease, decode
+    /// and validate the base64 input, resolve `blobs`, prepare the staging
+    /// directory, then the usual device-unlock/operations-lock/binding-check
+    /// dance around the actual write. Missing content storage at either the
+    /// lease or the `blobs` step is `StorageUnavailable`; image validation
+    /// itself (format, size, dimensions) happens inside
+    /// `ScopedRoomUseCases::set_space_avatar` and surfaces through
+    /// [`map_scoped_room_error`] as `InvalidInput`.
+    pub async fn scoped_set_space_avatar(
+        &self,
+        space_id: String,
+        avatar_base64: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let bytes = decode_scoped_space_avatar(&avatar_base64)?;
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let staging_directory = self.scoped_content_staging_directory()?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .set_space_avatar(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                bytes,
+                &staging_directory,
+                now,
+            )
+            .await;
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_clear_space_avatar(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result =
+            self.app
+                .scoped_rooms()
+                .clear_space_avatar(device.signing_device(), room_id, now);
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// `space_avatar_image` takes no device (it decrypts with the Space's
+    /// own content key, not this device's identity key), so this never
+    /// unlocks the device -- only `scoped_set_space_avatar` needs that (ADR
+    /// 0055 plan slice S7b1b). A Space with no avatar reads `image: None`; a
+    /// Space with an avatar this device has not fetched yet surfaces
+    /// `ScopedRoomError::SpaceAvatarNotDownloaded`, mapped like every other
+    /// `ScopedRoomError` through [`map_scoped_room_error`] -- the frontend
+    /// should call `scoped_fetch_space_avatar` and retry.
+    pub async fn scoped_space_avatar_image(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceAvatarImageResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        // `content_blobs` before `operations`, as in `scoped_set_space_avatar`:
+        // content storage initialization holds `content_blobs` while it
+        // takes other locks, so never wait for it while holding `operations`.
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let image = self
+            .app
+            .scoped_rooms()
+            .space_avatar_image(&blobs, room_id)
+            .await
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedSpaceAvatarImageResponse {
+            image: image.map(scoped_space_avatar_image_dto),
+        })
+    }
+
+    /// Fetches the Space avatar's ciphertext from a connected peer over the
+    /// network (ADR 0055 plan slice S7b1b). Never holds `self.operations`
+    /// across the network call, matching `scoped_redeem_invite_link`.
+    /// `ScopedSpaceAvatarFetchError::AlreadyAvailable` -- this device
+    /// already holds the ciphertext locally -- is folded into an ordinary
+    /// `fetched: true` success rather than surfaced as an error: from the
+    /// caller's own point of view (can `scoped_space_avatar_image` be
+    /// called now?) the two cases are identical.
+    pub async fn scoped_fetch_space_avatar(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedFetchSpaceAvatarResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let result = network
+            .fetch_scoped_space_avatar(Arc::clone(&self.app), room_id)
+            .await;
+        drop(network);
+        match result {
+            Ok(_outcome) => Ok(ScopedFetchSpaceAvatarResponse { fetched: true }),
+            Err(DesktopScopedSpaceAvatarFetchNetworkError::Fetch(
+                ScopedSpaceAvatarFetchError::AlreadyAvailable,
+            )) => Ok(ScopedFetchSpaceAvatarResponse { fetched: true }),
+            Err(other) => Err(map_scoped_space_avatar_fetch_network_error(other)),
+        }
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_join_policy(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedJoinPolicyResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let policy = self
+            .app
+            .scoped_rooms()
+            .join_policy(room_id)
+            .map_err(map_scoped_join_request_error)?;
+        Ok(ScopedJoinPolicyResponse {
+            policy: join_policy_wire_string(policy).to_owned(),
+        })
+    }
+
+    /// `policy` is one of `"invite_only"`/`"approval"`/`"open"`; anything
+    /// else is `scoped_invalid_input` before any operation is authored (ADR
+    /// 0055 plan slice S7b1b).
+    pub async fn scoped_set_join_policy(
+        &self,
+        space_id: String,
+        policy: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let policy = parse_join_policy_wire_string(&policy)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result =
+            self.app
+                .scoped_rooms()
+                .set_join_policy(device.signing_device(), room_id, policy, now);
+        device.lock();
+        let operation_id = result.map_err(map_scoped_join_request_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
+    /// Creates a scoped-room approval join link over the network, naming
+    /// this device's own running endpoint (ADR 0055 plan slice S7b1b).
+    /// Never holds `self.operations` across the network call, matching
+    /// `scoped_redeem_invite_link`.
+    pub async fn scoped_create_join_link(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedJoinLinkResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let link = network
+            .create_scoped_join_link(Arc::clone(&self.app), room_id)
+            .await
+            .map_err(map_scoped_join_link_create_network_error)?;
+        drop(network);
+        let link_text = link.into_text().map_err(map_scoped_join_link_error)?;
+        Ok(ScopedJoinLinkResponse { link_text })
+    }
+
+    /// Redeems a scoped-room approval join link over the network (ADR 0055
+    /// plan slice S7b1b). Never holds `self.operations` across the network
+    /// call, matching `scoped_redeem_invite_link`.
+    pub async fn scoped_redeem_join_link(
+        &self,
+        link_text: String,
+        display_name: Option<String>,
+    ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
+        let link = ScopedJoinLink::parse(&link_text).map_err(map_scoped_join_link_error)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let redemption = network
+            .redeem_scoped_join_link(Arc::clone(&self.app), link, display_name)
+            .await
+            .map_err(map_scoped_join_link_redemption_network_error)?;
+        drop(network);
+        Ok(match redemption {
+            ScopedJoinLinkRedemption::Joined(room_id) => ScopedRedeemJoinLinkResponse::Joined {
+                space_id: encode_id(room_id.as_bytes()),
+            },
+            ScopedJoinLinkRedemption::RequestPending(room_id) => {
+                ScopedRedeemJoinLinkResponse::RequestPending {
+                    space_id: encode_id(room_id.as_bytes()),
+                }
+            }
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1b.
+    pub async fn scoped_pending_join_requests(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedPendingJoinRequestsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let requests = self
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room_id)
+            .map_err(map_scoped_join_request_error)?;
+        Ok(ScopedPendingJoinRequestsResponse {
+            requests: requests
+                .into_iter()
+                .map(scoped_join_request_summary_dto)
+                .collect(),
+        })
+    }
+
+    /// Approves the request by issuing an ordinary targeted invite
+    /// (`ScopedRoomUseCases::approve_join_request` reuses `invite` as-is);
+    /// the requester receives it the next time it connects, so there is
+    /// nothing else to do here (ADR 0055 plan slice S7b1b).
+    pub async fn scoped_approve_join_request(
+        &self,
+        space_id: String,
+        requester_account_id: String,
+    ) -> Result<ScopedApproveJoinRequestResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let requester_account_id = parse_scoped_account_id(&requester_account_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().approve_join_request(
+            device.signing_device(),
+            room_id,
+            requester_account_id,
+            now,
+        );
+        device.lock();
+        let ticket = result.map_err(map_scoped_join_request_error)?;
+        let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+        Ok(ScopedApproveJoinRequestResponse {
+            invite_operation_id: encode_id(invite_operation_id.as_bytes()),
+        })
+    }
+
+    /// Denies (removes) a pending request. Idempotent: an unknown or
+    /// already-resolved requester returns `removed: false` rather than an
+    /// error (ADR 0055 plan slice S7b1b). Signs nothing, so this never
+    /// unlocks the device.
+    pub async fn scoped_deny_join_request(
+        &self,
+        space_id: String,
+        requester_account_id: String,
+    ) -> Result<ScopedDenyJoinRequestResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let requester_account_id = parse_scoped_account_id(&requester_account_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let removed = self
+            .app
+            .scoped_rooms()
+            .deny_join_request(room_id, requester_account_id)
+            .map_err(map_scoped_join_request_error)?;
+        Ok(ScopedDenyJoinRequestResponse { removed })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
+    /// convention: a fresh account, no network. The returned directory owns
+    /// the vault/store files and must outlive `state`.
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        (directory, state)
+    }
+
+    #[tokio::test]
+    async fn category_lifecycle_and_channel_move_are_reflected_in_space_channels() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Category Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        let created_category = state
+            .scoped_create_category(space_id.clone(), "Topics".to_owned())
+            .await
+            .unwrap();
+        let created_category = serde_json::to_value(created_category).unwrap();
+        let category_id = created_category["categoryId"].as_str().unwrap().to_owned();
+        assert_eq!(category_id.len(), 64);
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        let categories = channels["categories"].as_array().unwrap();
+        assert_eq!(categories.len(), 1);
+        assert_eq!(categories[0]["categoryId"].as_str().unwrap(), category_id);
+        assert_eq!(categories[0]["name"], "Topics");
+
+        let renamed = state
+            .scoped_rename_category(space_id.clone(), category_id.clone(), "Renamed".to_owned())
+            .await
+            .unwrap();
+        let renamed = serde_json::to_value(renamed).unwrap();
+        assert_eq!(renamed["operationId"].as_str().unwrap().len(), 64);
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(channels["categories"][0]["name"], "Renamed");
+
+        let moved = state
+            .scoped_move_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                Some(category_id.clone()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let moved = serde_json::to_value(moved).unwrap();
+        assert_eq!(moved["operationId"].as_str().unwrap().len(), 64);
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(
+            channels["channels"][0]["categoryId"].as_str().unwrap(),
+            category_id
+        );
+
+        let archived = state
+            .scoped_archive_category(space_id.clone(), category_id)
+            .await
+            .unwrap();
+        let archived = serde_json::to_value(archived).unwrap();
+        assert_eq!(archived["operationId"].as_str().unwrap().len(), 64);
+
+        let channels = state.scoped_space_channels(space_id).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert!(
+            channels["categories"].as_array().unwrap().is_empty(),
+            "an archived category must not be listed"
+        );
+        assert!(
+            channels["channels"][0]["categoryId"].is_null(),
+            "a channel placed in an archived category reads as uncategorised"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_finds_a_sent_message_and_pages_with_the_hex_cursor() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Search Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        for text in ["needle one", "needle two", "no match"] {
+            state
+                .scoped_send_message(space_id.clone(), channel_id.clone(), text.to_owned())
+                .await
+                .unwrap();
+        }
+
+        // One page at a time (limit 1), following `nextCursor`. Sends this
+        // close together can tie on `created_at_ms`, so -- like
+        // `scoped_spaces.rs`'s own `message_pages_follow_the_next_cursor_to_the_oldest_message`
+        // -- only the *set* found across pages is asserted, never which
+        // "needle" match lands on which page. A tie can also sort "no match"
+        // oldest, and then the last page inspects only it and comes back
+        // empty.
+        let mut found_texts = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = state
+                .scoped_search_messages(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    "needle".to_owned(),
+                    cursor,
+                    1,
+                )
+                .await
+                .unwrap();
+            let page = serde_json::to_value(page).unwrap();
+            let results = page["results"].as_array().unwrap();
+            assert!(results.len() <= 1, "{page:?}");
+            for result in results {
+                found_texts.push(result["content"]["text"].as_str().unwrap().to_owned());
+            }
+            match page["nextCursor"].as_str() {
+                Some(next) => {
+                    assert_eq!(next.len(), 2 * ScopedMessageSearchCursor::ENCODED_BYTES);
+                    cursor = Some(next.to_owned());
+                }
+                None => break,
+            }
+        }
+        found_texts.sort_unstable();
+        assert_eq!(found_texts, ["needle one", "needle two"]);
+    }
+
+    #[tokio::test]
+    async fn join_policy_round_trips_and_rejects_an_unknown_value() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Policy Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let policy = state.scoped_join_policy(space_id.clone()).await.unwrap();
+        let policy = serde_json::to_value(policy).unwrap();
+        assert_eq!(policy["policy"], "invite_only");
+
+        let set = state
+            .scoped_set_join_policy(space_id.clone(), "approval".to_owned())
+            .await
+            .unwrap();
+        let set = serde_json::to_value(set).unwrap();
+        assert_eq!(set["operationId"].as_str().unwrap().len(), 64);
+
+        let policy = state.scoped_join_policy(space_id.clone()).await.unwrap();
+        let policy = serde_json::to_value(policy).unwrap();
+        assert_eq!(policy["policy"], "approval");
+
+        assert!(matches!(
+            state
+                .scoped_set_join_policy(space_id, "not-a-policy".to_owned())
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+
+    #[tokio::test]
+    async fn pending_join_requests_start_empty_and_deny_of_an_unknown_requester_is_a_no_op() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Requests Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let pending = state
+            .scoped_pending_join_requests(space_id.clone())
+            .await
+            .unwrap();
+        let pending = serde_json::to_value(pending).unwrap();
+        assert!(pending["requests"].as_array().unwrap().is_empty());
+
+        let (_other_directory, other) = ready_state().await;
+        let other_snapshot = serde_json::to_value(other.snapshot().unwrap()).unwrap();
+        let other_account_id = other_snapshot["account"]["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let denied = state
+            .scoped_deny_join_request(space_id, other_account_id)
+            .await
+            .unwrap();
+        let denied = serde_json::to_value(denied).unwrap();
+        assert_eq!(denied["removed"], false);
+    }
+
+    /// The smallest valid PNG this codebase already trusts through the same
+    /// `hub_net::validate_room_avatar` pipeline the scoped avatar path uses
+    /// -- the exact literal `state/rooms.rs`'s own legacy avatar test
+    /// already sends through `set_space_avatar`. Reused rather than built
+    /// with the `image` crate's `PngEncoder` (what the hub-app-level
+    /// `scoped_room::space_avatar_tests` uses): `image` is not a dependency
+    /// of this crate.
+    const SAMPLE_AVATAR_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[tokio::test]
+    async fn space_avatar_round_trips_set_image_and_clear() {
+        let (_directory, state) = ready_state().await;
+        state.initialize_content_storage().await.unwrap();
+        let created = state
+            .scoped_create_space("Avatar Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let before = state
+            .scoped_space_avatar_image(space_id.clone())
+            .await
+            .unwrap();
+        let before = serde_json::to_value(before).unwrap();
+        assert!(before["image"].is_null());
+
+        let set = state
+            .scoped_set_space_avatar(space_id.clone(), SAMPLE_AVATAR_BASE64.to_owned())
+            .await
+            .unwrap();
+        let set = serde_json::to_value(set).unwrap();
+        assert_eq!(set["operationId"].as_str().unwrap().len(), 64);
+
+        let image = state
+            .scoped_space_avatar_image(space_id.clone())
+            .await
+            .unwrap();
+        let image = serde_json::to_value(image).unwrap();
+        assert!(!image["image"].is_null(), "avatar image present: {image:?}");
+        assert_eq!(image["image"]["mediaType"], "image/png");
+        assert_eq!(
+            image["image"]["dataBase64"].as_str().unwrap(),
+            SAMPLE_AVATAR_BASE64,
+            "a canonical base64 encoding round-trips byte for byte"
+        );
+
+        let cleared = state
+            .scoped_clear_space_avatar(space_id.clone())
+            .await
+            .unwrap();
+        let cleared = serde_json::to_value(cleared).unwrap();
+        assert_eq!(cleared["operationId"].as_str().unwrap().len(), 64);
+
+        let after = state.scoped_space_avatar_image(space_id).await.unwrap();
+        let after = serde_json::to_value(after).unwrap();
+        assert!(after["image"].is_null());
+    }
+}
