@@ -1,16 +1,30 @@
 // Catalog for the scoped-protocol (ADR 0055) Space surface (plan slices
-// S7b2b-c): the Space rail, channel sidebar, channel view, timeline,
+// S7b2b-d): the Space rail, channel sidebar, channel view, timeline,
 // composer and their create dialogs, plus members/invites, join policy and
-// requests, the Space avatar, and categories/channel ordering. Kept
-// separate from `spaces.ts`, which is the legacy room-protocol Space UI's
-// own catalog and stays untouched until its cutover removal.
+// requests, the Space avatar, categories/channel ordering, per-channel
+// search and message attachments. Kept separate from `spaces.ts`, which is
+// the legacy room-protocol Space UI's own catalog and stays untouched until
+// its cutover removal.
 //
-// `errorMessage` covers every `ScopedErrorCode`
-// (`bridge/scopedValidation.ts`) plus a closed set of purely local
-// client-side validation codes no backend command ever returns
-// (`scoped_avatar_*`, synthesized by `ScopedSpaceAvatarEditor.tsx` before it
-// ever calls the bridge) -- not typed against that narrower union so both
-// families share one switch instead of two error-rendering paths.
+// `errorMessage` covers every `ScopedErrorCode` (`bridge/scopedValidation.ts`)
+// plus a closed set of purely local client-side validation codes no backend
+// command ever returns (`scoped_avatar_*`, synthesized by
+// `ScopedSpaceAvatarEditor.tsx` before it ever calls the bridge) -- not typed
+// against that narrower union so both families share one switch instead of
+// two error-rendering paths. S7b2d adds the legacy picker/selection codes
+// `pickSpaceAttachments`/`discardSpaceAttachmentSelection`/
+// `removeSpaceAttachmentSelectionFile` (reused as-is for the scoped
+// composer, see `ScopedComposer.tsx`'s own doc) can return -- every code
+// `state/rooms.rs`'s own `map_attachment_selection_error` and
+// `pick_space_attachments`'s/`discard_space_attachment_selection`'s/
+// `remove_space_attachment_selection_file`'s own direct arms in
+// `commands.rs` produce -- plus `space_authority_unavailable`,
+// `state_unavailable`, `backend_unavailable` and `device_unlock_failed`,
+// each independently reachable from those same calls or from the new
+// `scoped_send_attachments`/`scoped_fetch_attachment`/
+// `scoped_export_attachment` commands (see `scopedAttachmentsBridge.ts`'s
+// own doc for why the latter three also surface the broader legacy codes,
+// not only the closed `ScopedErrorCode` set).
 
 export const scopedSpacesMessages = {
   railTitle: "Spaces",
@@ -67,6 +81,15 @@ export const scopedSpacesMessages = {
   emptyMessageContent: "(no content)",
   attachmentsLabel: "Attachments",
 
+  // Received attachments (S7b2d, brief item 3).
+  attachmentSave: "Save…",
+  attachmentSaving: "Saving…",
+  attachmentSaved: (destination: string) => `Saved to ${destination}`,
+  attachmentDownload: "Download",
+  attachmentDownloading: "Downloading…",
+  attachmentPending: "Waiting…",
+  attachmentUnavailable: "Unavailable",
+
   editMessage: "Edit message",
   deleteMessage: "Delete message",
   saveEdit: "Save",
@@ -78,7 +101,41 @@ export const scopedSpacesMessages = {
   send: "Send",
   sending: "Sending…",
 
+  // Composer attachments (S7b2d, brief item 2).
+  attachFiles: "Attach files",
+  choosingFiles: "Choosing files…",
+  selectedFiles: "Selected files",
+  removeFile: (fileName: string) => `Remove ${fileName}`,
+  clearSelectedFiles: "Clear selected files",
+
   unreadCount: (display: string) => `${display} unread`,
+
+  // Per-channel message search (S7b2d, brief item 1).
+  searchOpen: "Search messages",
+  searchClose: "Close search",
+  searchPanelTitle: "Search messages",
+  searchQueryLabel: "Search query",
+  searchQueryPlaceholder: (channelName: string) => `Search in #${channelName}`,
+  searchSubmit: "Search",
+  searching: "Searching…",
+  searchPrompt: "Search this channel's messages.",
+  searchResultsEmpty: "No messages matched that search.",
+  searchResultsErrorTitle: "Search unavailable",
+  searchResultsLabel: (channelName: string) => `Search results in ${channelName}`,
+  searchMore: "More results",
+  searchLoadingMore: "Loading more results…",
+  searchQueryRejectionMessage: (
+    reason: "empty" | "too_long" | "control_characters",
+  ): string => {
+    switch (reason) {
+      case "empty":
+        return "Enter a search query.";
+      case "too_long":
+        return "Search query is too long (maximum 256 bytes).";
+      case "control_characters":
+        return "Search query contains unsupported characters.";
+    }
+  },
 
   // Members and invites (S7b2c, brief items 1-2).
   members: "Members",
@@ -184,6 +241,29 @@ export const scopedSpacesMessages = {
         return "That image file is empty.";
       case "scoped_avatar_too_large":
         return "That image is too large (maximum 512 KiB).";
+      // Legacy picker/selection codes reused by the scoped composer's own
+      // attach/remove/discard actions (see this file's own top-of-module
+      // doc for exactly which calls can return each one).
+      case "space_attachment_selection_invalid":
+        return "The selected attachment set is empty or no longer valid.";
+      case "space_attachment_selection_expired":
+        return "Selected attachments expired. Choose them again.";
+      case "space_attachment_selection_in_use":
+        return "This attachment selection is already being sent.";
+      case "space_attachment_selection_capacity":
+        return "Too many attachment selections are in progress. Try again in a moment.";
+      case "space_attachment_picker_unavailable":
+        return "The file picker is unavailable right now.";
+      case "space_attachment_source_unavailable":
+        return "One of the selected files is no longer available.";
+      case "space_authority_unavailable":
+        return "Your account is not ready yet. Try again in a moment.";
+      case "state_unavailable":
+        return "This device's local state is temporarily unavailable.";
+      case "backend_unavailable":
+        return "The backend is temporarily unavailable.";
+      case "device_unlock_failed":
+        return "Your device could not be unlocked. Try again.";
       default:
         return "Something went wrong.";
     }

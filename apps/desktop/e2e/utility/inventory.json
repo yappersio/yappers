@@ -775,6 +775,20 @@
       "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
     },
     {
+      "id": "scroll.scoped-space-search-results",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/scopedSpaces/ScopedChannelSearchPanel.tsx",
+      "styleOwners": ["src/styles/features/scoped-spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".scoped-search-results",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["Scoped Space message search results"],
+      "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
+    },
+    {
       "id": "scroll.space-mention-popover",
       "semanticKind": "scroll-owner",
       "descriptorKind": null,

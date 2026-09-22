@@ -1,10 +1,12 @@
-import { useEffect, useRef } from "react";
+import { Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
+import { ScopedChannelSearchPanel } from "./ScopedChannelSearchPanel";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
 import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
@@ -12,7 +14,7 @@ import { markScopedChannelReadIfNewest } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
-/** Hosts the selected channel's timeline and composer, and marks the channel read up to the newest visible message while it is showing the latest page (ADR 0055 plan slice S7b2b, brief item 5). `entry` is read by the `ScopedSpacesRoute` container from the query store and passed down so this stays presentational. */
+/** Hosts the selected channel's timeline, its own search panel and the composer, and marks the channel read up to the newest visible message while it is showing the latest page (ADR 0055 plan slice S7b2b, brief item 5; search added in S7b2d, brief item 1). `entry` is read by the `ScopedSpacesRoute` container from the query store and passed down so this stays presentational. */
 export function ScopedChannelView({
   accountId,
   spaceId,
@@ -32,9 +34,13 @@ export function ScopedChannelView({
   const phase = scopedListPhase(entry, messageList.length);
   const lastMarkedRef = useRef<string | null>(null);
   const newestOperationId = messageList[0]?.createOperationId ?? null;
+  const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
     lastMarkedRef.current = null;
+    // A search panel is scoped to the channel that opened it; switching
+    // channels closes it rather than silently reusing it for the new one.
+    setSearchOpen(false);
   }, [spaceId, channelId]);
 
   const entryStatus = entry?.status ?? null;
@@ -88,18 +94,42 @@ export function ScopedChannelView({
               {messages.scopedSpaces.errorMessage(entry.errorCode)}
             </div>
           )}
-          <ScopedChannelTimeline
-            accountId={accountId}
-            spaceId={spaceId}
-            channelId={channelId}
-            channelName={channelName}
-            messages={messageList}
-            hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
-            loadingOlder={entry?.status === "loadingMore"}
-            onLoadOlder={() =>
-              void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId)
-            }
-          />
+          <div className="scoped-channel-view-content">
+            <div className="scoped-channel-view-toolbar">
+              <HubButton
+                type="button"
+                variant="quiet"
+                size="compact"
+                aria-pressed={searchOpen}
+                onClick={() => setSearchOpen((open) => !open)}
+              >
+                <Search aria-hidden="true" size={14} />
+                {searchOpen ? messages.scopedSpaces.searchClose : messages.scopedSpaces.searchOpen}
+              </HubButton>
+            </div>
+            {searchOpen ? (
+              <ScopedChannelSearchPanel
+                accountId={accountId}
+                spaceId={spaceId}
+                channelId={channelId}
+                channelName={channelName}
+                onClose={() => setSearchOpen(false)}
+              />
+            ) : (
+              <ScopedChannelTimeline
+                accountId={accountId}
+                spaceId={spaceId}
+                channelId={channelId}
+                channelName={channelName}
+                messages={messageList}
+                hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
+                loadingOlder={entry?.status === "loadingMore"}
+                onLoadOlder={() =>
+                  void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId)
+                }
+              />
+            )}
+          </div>
           <ScopedComposer spaceId={spaceId} channelId={channelId} channelName={channelName} />
         </>
       )}

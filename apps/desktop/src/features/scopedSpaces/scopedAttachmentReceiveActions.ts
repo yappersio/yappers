@@ -1,0 +1,49 @@
+// Thin, directly-testable wrappers around `scopedFetchAttachment`/
+// `scopedExportAttachment` for `ScopedMessageAttachmentView.tsx` (ADR 0055
+// plan slice S7b2d, brief item 3). The two bridge functions themselves are
+// already exhaustively argument/shape tested in
+// `scopedAttachmentsBridge.test.ts` (S7b2a); what is untested without this
+// file is whether the *component* passes the right ids through to them --
+// this codebase's component tests render with `renderToStaticMarkup`
+// (`ScopedMemberPanel.test.tsx`, `ScopedSpacesRoute.test.tsx`), which never
+// processes a click, so that pass-through is only directly testable as a
+// plain function call, the same reasoning `scopedAttachmentActions.ts`'s
+// own doc gives for the composer's pick/remove/discard/send.
+
+import { scopedExportAttachment, scopedFetchAttachment } from "../../bridge/scopedAttachmentsBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+
+export type ScopedAttachmentDownloadResult = { ok: true } | { ok: false; errorCode: string };
+
+export async function downloadScopedAttachment(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  originOperationId: string,
+): Promise<ScopedAttachmentDownloadResult> {
+  try {
+    await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export type ScopedAttachmentSaveResult =
+  | { ok: true; destination: string | null }
+  | { ok: false; errorCode: string };
+
+/** `destination: null` means the user cancelled the native folder picker -- not a failure. */
+export async function saveScopedAttachment(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  originOperationId: string,
+): Promise<ScopedAttachmentSaveResult> {
+  try {
+    const response = await scopedExportAttachment(spaceId, channelId, createOperationId, originOperationId);
+    return { ok: true, destination: response === null ? null : response.destination };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}

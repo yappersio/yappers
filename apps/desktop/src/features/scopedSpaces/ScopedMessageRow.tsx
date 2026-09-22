@@ -5,23 +5,26 @@ import type { ScopedMessage, ScopedMessageContent } from "../../bridge/scopedMes
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
+import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { deleteScopedMessageAction, editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 
-/** One message row: author/timestamp/edited marker, a state-appropriate body for every `ScopedMessageContent` kind, attachments listed by file name only, and edit/delete for the local account's own messages (ADR 0055 plan slice S7b2b, brief item 5). Edit/delete never touch the row's own displayed text directly -- both call the backend then let the channel view's refetched store data replace what is shown. */
+/** One message row: author/timestamp/edited marker, a state-appropriate body for every `ScopedMessageContent` kind, received attachments with their own download/save actions, and edit/delete for the local account's own messages (ADR 0055 plan slice S7b2b, brief item 5; attachments and `readOnly` added in S7b2d, brief items 1 and 3). Edit/delete never touch the row's own displayed text directly -- both call the backend then let the channel view's refetched store data replace what is shown. `readOnly` (search results, S7b2d brief item 1) suppresses only the own-message edit/delete actions; attachment download/save stay available since they are not message mutation. */
 export function ScopedMessageRow({
   accountId,
   spaceId,
   channelId,
   message,
   timestamp,
+  readOnly = false,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
   message: ScopedMessage;
   timestamp: string;
+  readOnly?: boolean;
 }) {
   const { messages } = useI18n();
   const [editing, setEditing] = useState(false);
@@ -114,7 +117,12 @@ export function ScopedMessageRow({
           </div>
         </form>
       ) : (
-        <ScopedMessageContentView content={message.content} />
+        <ScopedMessageContentView
+          content={message.content}
+          spaceId={spaceId}
+          channelId={channelId}
+          createOperationId={message.createOperationId}
+        />
       )}
 
       {error !== null && (
@@ -123,7 +131,7 @@ export function ScopedMessageRow({
         </p>
       )}
 
-      {isOwn && !editing && message.content.kind !== "deleted" && (
+      {!readOnly && isOwn && !editing && message.content.kind !== "deleted" && (
         <div className="scoped-message-actions">
           <HubButton
             type="button"
@@ -151,7 +159,17 @@ export function ScopedMessageRow({
   );
 }
 
-function ScopedMessageContentView({ content }: { content: ScopedMessageContent }) {
+function ScopedMessageContentView({
+  content,
+  spaceId,
+  channelId,
+  createOperationId,
+}: {
+  content: ScopedMessageContent;
+  spaceId: string;
+  channelId: string;
+  createOperationId: string;
+}) {
   const { messages } = useI18n();
   switch (content.kind) {
     case "available":
@@ -164,7 +182,13 @@ function ScopedMessageContentView({ content }: { content: ScopedMessageContent }
               aria-label={messages.scopedSpaces.attachmentsLabel}
             >
               {content.attachments.map((attachment) => (
-                <li key={attachment.originOperationId}>{attachment.fileName}</li>
+                <ScopedMessageAttachmentView
+                  key={attachment.originOperationId}
+                  spaceId={spaceId}
+                  channelId={channelId}
+                  createOperationId={createOperationId}
+                  attachment={attachment}
+                />
               ))}
             </ul>
           )}

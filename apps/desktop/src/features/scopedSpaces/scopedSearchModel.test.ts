@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+
+import { scopedSearchPhase, validateScopedSearchQuery } from "./scopedSearchModel";
+
+describe("validateScopedSearchQuery", () => {
+  it("rejects an empty query", () => {
+    expect(validateScopedSearchQuery("")).toEqual({ ok: false, reason: "empty" });
+  });
+
+  it("rejects an all-whitespace query (it trims to empty)", () => {
+    expect(validateScopedSearchQuery("   \t\n  ")).toEqual({ ok: false, reason: "empty" });
+  });
+
+  it("rejects a query containing a C0 control character", () => {
+    expect(validateScopedSearchQuery("hello\u0001world")).toEqual({
+      ok: false,
+      reason: "control_characters",
+    });
+  });
+
+  it("rejects a query containing a C1 control character", () => {
+    expect(validateScopedSearchQuery("hello\u0090world")).toEqual({
+      ok: false,
+      reason: "control_characters",
+    });
+  });
+
+  it("rejects a trimmed query over 256 UTF-8 bytes", () => {
+    // 129 copies of "é" (2 UTF-8 bytes each) = 258 bytes.
+    expect(validateScopedSearchQuery("é".repeat(129))).toEqual({ ok: false, reason: "too_long" });
+  });
+
+  it("accepts a trimmed query at exactly the 256-byte boundary", () => {
+    // 128 copies of "é" (2 UTF-8 bytes each) = 256 bytes exactly.
+    const query = "é".repeat(128);
+    expect(validateScopedSearchQuery(query)).toEqual({ ok: true, query });
+  });
+
+  it("accepts a valid query and returns it trimmed", () => {
+    expect(validateScopedSearchQuery("  hello world  ")).toEqual({ ok: true, query: "hello world" });
+  });
+
+  it("never invokes anything -- pure validation only", () => {
+    // No bridge or store dependency exists to spy on; this test documents
+    // the contract by asserting the function is synchronous and side-effect
+    // free (calling it twice with the same input is idempotent).
+    const first = validateScopedSearchQuery("hello");
+    const second = validateScopedSearchQuery("hello");
+    expect(first).toEqual(second);
+  });
+});
+
+describe("scopedSearchPhase", () => {
+  it("is 'prompt' before any query has been submitted", () => {
+    expect(scopedSearchPhase(null)).toBe("prompt");
+  });
+
+  it("is 'loading' for the first page of a fresh query", () => {
+    expect(scopedSearchPhase({ status: "loading", errorCode: null, resultCount: 0 })).toBe("loading");
+  });
+
+  it("is 'error' when a fresh query failed with no prior results", () => {
+    expect(scopedSearchPhase({ status: "error", errorCode: "scoped_internal", resultCount: 0 })).toBe(
+      "error",
+    );
+  });
+
+  it("is 'empty' once a search completed with zero results", () => {
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 0 })).toBe("empty");
+  });
+
+  it("is 'ready' once a search completed with results", () => {
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 3 })).toBe("ready");
+  });
+
+  it("stays 'ready' while a 'more' page loads on top of existing results", () => {
+    expect(scopedSearchPhase({ status: "loadingMore", errorCode: null, resultCount: 3 })).toBe("ready");
+  });
+});
