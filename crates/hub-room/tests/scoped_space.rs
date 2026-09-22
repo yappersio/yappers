@@ -41,10 +41,11 @@ use hub_core::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
         RoomChannelPlacementSetAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
-        RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
+        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -700,6 +701,37 @@ fn space_avatar_set_operation(
         avatar,
     };
     let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn space_join_policy_set_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    policy: RoomScopedJoinPolicy,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomSpaceJoinPolicySetAction {
+        version: WireVersion::new(),
+        policy,
+    };
+    let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
     build_operation(
         space_scope(room),
         author_key,
@@ -3364,4 +3396,207 @@ fn second_tombstone_for_same_message_is_rejected() {
         authorize_scoped_operation(&state, &second_tombstone),
         ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
     );
+}
+
+// ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+
+#[test]
+fn fresh_space_reads_invite_only_join_policy() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let state = reduce_scoped_space(room, &[genesis_op]).unwrap();
+    assert_eq!(state.join_policy(), RoomScopedJoinPolicy::INVITE_ONLY);
+    assert!(state.join_policy_operation_id().is_none());
+}
+
+#[test]
+fn owner_sets_join_policy_to_approval_then_open() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let approval_op = space_join_policy_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::APPROVAL,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_010,
+    );
+    let approval_op_id = approval_op.unsigned.operation_id;
+    let after_approval =
+        reduce_scoped_space(room, &[genesis_op.clone(), approval_op.clone()]).unwrap();
+    assert_eq!(after_approval.join_policy(), RoomScopedJoinPolicy::APPROVAL);
+    assert_eq!(
+        after_approval.join_policy_operation_id(),
+        Some(approval_op_id)
+    );
+
+    // The owner opens the Space further still: the policy and its recorded
+    // operation id both follow the latest admitted set.
+    let open_op = space_join_policy_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::OPEN,
+        3,
+        Some(approval_op_id),
+        1_020,
+    );
+    let open_op_id = open_op.unsigned.operation_id;
+    let after_open = reduce_scoped_space(room, &[genesis_op, approval_op, open_op]).unwrap();
+    assert_eq!(after_open.join_policy(), RoomScopedJoinPolicy::OPEN);
+    assert_eq!(after_open.join_policy_operation_id(), Some(open_op_id));
+}
+
+#[test]
+fn join_policy_set_requires_manage_space() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let invite_op_id = invite_op.unsigned.operation_id;
+    let request = join_request(&member_key, room, invite_op_id, [31; 32], 1_035);
+    let accept_op = acceptance_operation(&member_key, room, invite_op_id, request, 1_040);
+    let state = reduce_scoped_space(room, &[genesis_op, invite_op, accept_op]).unwrap();
+    assert!(state.is_member(MEMBER));
+    assert!(
+        !state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::MANAGE_SPACE)
+    );
+
+    // MEMBER holds only the default (view + send) permissions: refused.
+    let member_attempt = space_join_policy_set_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::OPEN,
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceJoinPolicyPermissionDenied)
+    );
+
+    // OWNER holds every assignable bit, including manage_space: admitted.
+    let owner_attempt = space_join_policy_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::APPROVAL,
+        3,
+        Some(invite_op_id),
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_attempt),
+        ScopedAuthorization::Admit
+    );
+}
+
+#[test]
+fn join_policy_set_rejects_non_space_scope() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let channel_op_id = channel_op.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op]).unwrap();
+
+    // SPACE_JOIN_POLICY_SET is Space-governance-only, exactly like
+    // SPACE_AVATAR_SET: an otherwise well-formed action carried by a
+    // channel-authority-scoped operation is out of partition.
+    let action = RoomSpaceJoinPolicySetAction {
+        version: WireVersion::new(),
+        policy: RoomScopedJoinPolicy::OPEN,
+    };
+    let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
+    let wrong_scope = build_operation(
+        channel_scope(room, channel),
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        2,
+        Some(channel_op_id),
+        vec![],
+        channel_grant_authority(room, channel),
+        1_020,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &wrong_scope),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload)
+    );
+}
+
+#[test]
+fn concurrent_join_policy_sets_fold_deterministically_under_every_permutation() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+
+    // Two independent policy sets, both claiming author_seq 2 and both
+    // naming the genesis as their predecessor: a genuine concurrent fork,
+    // exactly as `concurrent_space_avatar_sets_fold_deterministically` forks
+    // two sets of the same avatar field. Two elements have exactly two
+    // permutations, both checked below.
+    let candidate_a = space_join_policy_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::APPROVAL,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_020,
+    );
+    let candidate_b = space_join_policy_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        RoomScopedJoinPolicy::OPEN,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_020,
+    );
+    // SPACE_JOIN_POLICY_SET has no reference to conflict on either, so both
+    // candidates are admitted and simply overwrite in `reduce_scoped_space`'s
+    // canonical operation order -- the greater operation id applies last and
+    // therefore wins.
+    let winner_policy = if candidate_a.unsigned.operation_id > candidate_b.unsigned.operation_id {
+        RoomScopedJoinPolicy::APPROVAL
+    } else {
+        RoomScopedJoinPolicy::OPEN
+    };
+
+    let base = [genesis_op.clone()];
+    let mut ops_forward = base.to_vec();
+    ops_forward.push(candidate_a.clone());
+    ops_forward.push(candidate_b.clone());
+    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
+
+    let mut ops_reversed = base.to_vec();
+    ops_reversed.push(candidate_b.clone());
+    ops_reversed.push(candidate_a.clone());
+    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
+
+    assert_eq!(state_forward, state_reversed);
+    assert!(state_forward.is_admitted(candidate_a.unsigned.operation_id));
+    assert!(state_forward.is_admitted(candidate_b.unsigned.operation_id));
+    assert_eq!(state_forward.join_policy(), winner_policy);
 }

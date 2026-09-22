@@ -25,9 +25,9 @@ use crate::{
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
         ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -88,7 +88,28 @@ closed_kind!(
     // ADR 0055 plan slice S24a, owner decision 22: the members-only Space
     // avatar. Lives in SPACE_GOVERNANCE alongside the category actions above,
     // not a scope of its own.
-    SPACE_AVATAR_SET = 15
+    SPACE_AVATAR_SET = 15,
+    // ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+    // Also SPACE_GOVERNANCE, not a scope of its own -- Space-wide governance
+    // like the category and avatar actions above, not something that gates
+    // visibility the way a channel does.
+    SPACE_JOIN_POLICY_SET = 16
+);
+// ADR 0055 plan slice S25a, owner decision 23: the Space join policy. Closed
+// today at the three values the owner decided on; a future policy (such as a
+// password-gated join) gets its own code without a wire-breaking change to
+// the enclosing `RoomSpaceJoinPolicySetAction`. `INVITE_ONLY` is also the
+// implicit default a Space with no admitted `SPACE_JOIN_POLICY_SET` reads as
+// -- see `hub_room::scoped_space::ScopedSpaceState::join_policy` -- so a
+// Space is invite-only until its owner explicitly opens it, never the other
+// way around. This slice (S25a) defines and reduces the policy value only;
+// what an `APPROVAL`/`OPEN` policy actually lets a non-member do (the join
+// link, request intake and approval) is S25b.
+closed_kind!(
+    RoomScopedJoinPolicy,
+    INVITE_ONLY = 1,
+    APPROVAL = 2,
+    OPEN = 3
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 // Single closed variant today; a future authority scheme gets its own code
@@ -563,6 +584,36 @@ impl RoomSpaceAvatarSetAction {
     }
 }
 
+/// Sets the Space's join policy: how a non-member becomes a member (ADR 0055
+/// plan slice S25a, owner decision 23). A Space reads as `INVITE_ONLY` until
+/// its first `SPACE_JOIN_POLICY_SET` is admitted -- see
+/// `hub_room::scoped_space::ScopedSpaceState::join_policy` -- so this action
+/// has no "unset" representation of its own to carry or validate: every
+/// [`RoomScopedJoinPolicy`] value is already a complete, valid policy.
+/// Concurrent sets fold last-write-wins in the reducer's canonical operation
+/// order, the same plain-overwrite rule [`RoomSpaceAvatarSetAction`] already
+/// uses for concurrent Space-governance writes -- see
+/// `hub_room::scoped_space`'s reducer for the exact fold. This slice (S25a)
+/// defines and reduces the policy value only; the join link, request intake
+/// and approval that give `APPROVAL`/`OPEN` their actual effect are S25b.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceJoinPolicySetAction {
+    pub version: WireVersion,
+    pub policy: RoomScopedJoinPolicy,
+}
+
+impl RoomSpaceJoinPolicySetAction {
+    /// Every [`RoomScopedJoinPolicy`] value is already a complete, valid
+    /// policy, so there is nothing beyond its own `Deserialize` for this to
+    /// reject: an unknown policy code fails to decode at that step, before
+    /// shape validation ever runs, exactly as an unknown
+    /// `RoomScopedControlKind` code fails to decode before its own body's
+    /// shape is ever checked.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -587,6 +638,7 @@ pub enum DecodedRoomScopedControlAction {
     CategoryArchived(RoomCategoryArchivedAction),
     ChannelPlacementSet(RoomChannelPlacementSetAction),
     SpaceAvatarSet(RoomSpaceAvatarSetAction),
+    SpaceJoinPolicySet(RoomSpaceJoinPolicySetAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -722,6 +774,11 @@ impl RoomScopedControlAction {
     pub fn space_avatar_set(body: &RoomSpaceAvatarSetAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_AVATAR_SET, body)
     }
+    pub fn space_join_policy_set(
+        body: &RoomSpaceJoinPolicySetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_JOIN_POLICY_SET, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -784,6 +841,10 @@ impl RoomScopedControlAction {
             }
             RoomScopedControlKind::SPACE_AVATAR_SET => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::SpaceAvatarSet),
+            RoomScopedControlKind::SPACE_JOIN_POLICY_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceJoinPolicySet)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -837,6 +898,10 @@ pub fn decode_room_scoped_control_action(
         // parties who see this scope's operations ever see its content key
         // (ADR 0055 plan slice S24a, owner decision 22).
         DecodedRoomScopedControlAction::SpaceAvatarSet(_) => public,
+        // Space-governance only (ADR 0055 plan slice S25a, owner decision
+        // 23): the join policy is Space-wide governance, like the category
+        // and avatar actions above, not a channel-scoped concern.
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -1175,6 +1240,15 @@ impl CanonicalBody for RoomSpaceAvatarSetAction {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid space avatar set action"))
+    }
+}
+impl private::Sealed for RoomSpaceJoinPolicySetAction {}
+impl CanonicalBody for RoomSpaceJoinPolicySetAction {
+    const BODY_NAME: &'static str = "room-space-join-policy-set-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid space join policy set action"))
     }
 }
 impl private::Sealed for RoomScopedControlAction {}

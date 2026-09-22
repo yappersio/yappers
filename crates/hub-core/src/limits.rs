@@ -160,6 +160,13 @@ pub const ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES: usize = 67;
 /// 524,288 plaintext bytes + one 16-byte AEAD tag = 524,492) = 141):
 /// 1 + 1 + 141 = 143.
 pub const ROOM_SPACE_AVATAR_SET_ACTION_BYTES: usize = 143;
+/// Exact maximum canonical `SPACE_JOIN_POLICY_SET` body (ADR 0055 plan slice
+/// S25a, owner decision 23): V1 byte + one closed `RoomScopedJoinPolicy` code
+/// byte (`INVITE_ONLY`/`APPROVAL`/`OPEN` are 1/2/3, every one of them well
+/// inside Postcard's one-byte varint range, same as every other closed-kind
+/// byte counted elsewhere in this file) = 1 + 1 = 2. Every valid encoding is
+/// exactly this size, not merely bounded by it.
+pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
 pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
 pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
     ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);

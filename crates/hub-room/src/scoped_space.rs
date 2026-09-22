@@ -51,12 +51,12 @@ use hub_core::{
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
-        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction, RoomScopedSpaceAvatar,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_category_created_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction, RoomScopedJoinPolicy,
+        RoomScopedSpaceAvatar, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        validate_category_created_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
@@ -192,6 +192,24 @@ pub struct ScopedSpaceAvatarState {
     pub avatar: RoomScopedSpaceAvatar,
 }
 
+/// The Space's current join-policy operation (ADR 0055 plan slice S25a,
+/// owner decision 23): the exact `SPACE_JOIN_POLICY_SET` operation id that
+/// set the current policy, alongside the policy value itself.
+/// `SPACE_JOIN_POLICY_SET` folds by the same plain-overwrite rule as
+/// `CategoryUpdated`/`ChannelPlacementSet`/`SpaceAvatarSet` (see
+/// [`apply_admitted_governance`]): it carries no reference to "the state it
+/// expected to update", so two concurrent sets simply both apply in
+/// [`reduce_scoped_space`]'s canonical operation order, and whichever is
+/// last to apply wins. `None` on [`ScopedSpaceState`] (no
+/// `SPACE_JOIN_POLICY_SET` admitted yet) reads as `INVITE_ONLY` -- see
+/// [`ScopedSpaceState::join_policy`] -- a Space is invite-only until its
+/// owner opens it, never the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceJoinPolicyState {
+    pub operation_id: RoomOperationId,
+    pub policy: RoomScopedJoinPolicy,
+}
+
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
@@ -225,6 +243,11 @@ pub struct ScopedSpaceState {
     /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
     /// decision 22). `None` covers both "never set" and "explicitly cleared".
     space_avatar: Option<ScopedSpaceAvatarState>,
+    /// The Space's current join policy, once at least one
+    /// `SPACE_JOIN_POLICY_SET` has been admitted (ADR 0055 plan slice S25a,
+    /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
+    /// still holds -- see [`ScopedSpaceState::join_policy`].
+    join_policy: Option<ScopedSpaceJoinPolicyState>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and
@@ -267,6 +290,7 @@ impl ScopedSpaceState {
             categories: BTreeMap::new(),
             channel_placements: BTreeMap::new(),
             space_avatar: None,
+            join_policy: None,
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -410,6 +434,30 @@ impl ScopedSpaceState {
     #[must_use]
     pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
         self.space_avatar.as_ref()
+    }
+
+    /// The Space's current join policy (ADR 0055 plan slice S25a, owner
+    /// decision 23): `INVITE_ONLY` until at least one `SPACE_JOIN_POLICY_SET`
+    /// has been admitted -- a Space is invite-only until its owner opens it
+    /// -- then whichever policy [`reduce_scoped_space`]'s canonical
+    /// operation order last applied. Unlike every point accessor above (see
+    /// [`ScopedSpaceState::channel`]'s doc comment), this never returns an
+    /// absence: a join policy is always well-defined, even before genesis.
+    #[must_use]
+    pub fn join_policy(&self) -> RoomScopedJoinPolicy {
+        self.join_policy
+            .as_ref()
+            .map_or(RoomScopedJoinPolicy::INVITE_ONLY, |state| state.policy)
+    }
+
+    /// The exact `SPACE_JOIN_POLICY_SET` operation id that set the Space's
+    /// current join policy, if at least one has been admitted (ADR 0055 plan
+    /// slice S25a, owner decision 23). `None` means the policy is still the
+    /// implicit `INVITE_ONLY` default [`ScopedSpaceState::join_policy`]
+    /// returns for a Space no such operation has ever touched.
+    #[must_use]
+    pub fn join_policy_operation_id(&self) -> Option<RoomOperationId> {
+        self.join_policy.as_ref().map(|state| state.operation_id)
     }
 
     /// Whether the message this create founded has an admitted tombstone
@@ -560,6 +608,8 @@ pub enum ScopedRejectReason {
     ChannelPlacementPermissionDenied,
     #[error("issuer lacks manage_space permission for the Space avatar")]
     SpaceAvatarPermissionDenied,
+    #[error("issuer lacks manage_space permission for the Space join policy")]
+    SpaceJoinPolicyPermissionDenied,
     #[error("message edit does not bind its exact original create, or the create is not a message")]
     InvalidMessageEditContext,
     #[error("message edit's author does not match the original message's author")]
@@ -788,6 +838,9 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::SpaceAvatarSet(_) => {
             authorize_space_avatar_set(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => {
+            authorize_space_join_policy_set(state, operation)
         }
         DecodedRoomScopedControlAction::Denial(_)
         | DecodedRoomScopedControlAction::ObservedUnban(_)
@@ -1244,6 +1297,32 @@ fn authorize_space_avatar_set(
             ScopedAuthorization::Admit
         }
         _ => ScopedAuthorization::Reject(ScopedRejectReason::SpaceAvatarPermissionDenied),
+    }
+}
+
+/// Sets the Space's join policy (ADR 0055 plan slice S25a, owner decision
+/// 23). Unlike `authorize_category_created`/`authorize_channel_created`, no
+/// dedicated context validator is needed: `RoomSpaceJoinPolicySetAction`
+/// embeds no room-bound identity of its own to bind -- it carries only a
+/// closed policy code, not a scope or room selector -- so there is nothing
+/// beyond scope partition to check, and that partition is already enforced
+/// by `decode_room_scoped_control_action`'s own SPACE_GOVERNANCE-only
+/// allow-list before this function is ever reached, exactly as it already is
+/// for `authorize_space_avatar_set`. The Space owner holds every assignable
+/// bit (including `manage_space`); an ordinary member holds only the Space's
+/// default permissions and is refused. Concurrency is a plain overwrite,
+/// exactly like `CategoryUpdated`/`ChannelPlacementSet`/`SpaceAvatarSet`: see
+/// [`apply_admitted_governance`]'s own `SpaceJoinPolicySet` arm.
+fn authorize_space_join_policy_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::SpaceJoinPolicyPermissionDenied),
     }
 }
 
@@ -1905,6 +1984,15 @@ fn apply_admitted_governance(
             state.space_avatar = action.avatar.map(|avatar| ScopedSpaceAvatarState {
                 operation_id,
                 avatar,
+            });
+        }
+        // Plain overwrite, same rule as CategoryUpdated/ChannelPlacementSet/
+        // SpaceAvatarSet: whichever SPACE_JOIN_POLICY_SET
+        // `reduce_scoped_space`'s canonical order applies last wins.
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(action) => {
+            state.join_policy = Some(ScopedSpaceJoinPolicyState {
+                operation_id,
+                policy: action.policy,
             });
         }
         DecodedRoomScopedControlAction::Denial(_)

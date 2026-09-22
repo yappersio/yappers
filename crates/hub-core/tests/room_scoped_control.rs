@@ -9,6 +9,7 @@ use hub_core::{
     limits::{
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
     },
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
@@ -740,8 +741,9 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // 10 is CHANNEL_KEY_EPOCH since owner decision 20; 11-14 are
     // CATEGORY_CREATED/CATEGORY_UPDATED/CATEGORY_ARCHIVED/
     // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is SPACE_AVATAR_SET
-    // since plan slice S24a; 16 is the first unassigned code.
-    for code in [0, 16, u16::MAX] {
+    // since plan slice S24a; 16 is SPACE_JOIN_POLICY_SET since plan slice
+    // S25a; 17 is the first unassigned code.
+    for code in [0, 17, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -988,8 +990,74 @@ fn space_avatar_set_rejects_zero_key_zero_hash_inconsistent_size_and_bad_image()
 }
 
 #[test]
-fn space_avatar_set_kind_code_is_fifteen_and_sixteen_is_still_unknown() {
+fn space_avatar_set_kind_code_is_fifteen() {
+    // Code 16 was still unassigned when this probe was written for S24a; it
+    // is SPACE_JOIN_POLICY_SET as of plan slice S25a -- see
+    // `space_join_policy_set_kind_code_is_sixteen_and_seventeen_is_still_unknown`
+    // for that probe now.
     assert_eq!(RoomScopedControlKind::SPACE_AVATAR_SET.code(), 15);
     assert!(RoomScopedControlKind::from_code(15).is_ok());
-    assert!(RoomScopedControlKind::from_code(16).is_err());
+}
+
+// ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
+
+/// Every [`RoomScopedJoinPolicy`] code is a single-byte Postcard varint, so
+/// unlike `maximal_space_avatar`'s fixture there is no smaller/larger valid
+/// shape for this action: every policy's encoding is already the exact
+/// maximum, not just some "maximal" choice among them.
+fn space_join_policy_set(policy: RoomScopedJoinPolicy) -> RoomSpaceJoinPolicySetAction {
+    RoomSpaceJoinPolicySetAction {
+        version: WireVersion::new(),
+        policy,
+    }
+}
+
+#[test]
+fn space_join_policy_set_round_trips_every_policy_and_hits_its_exact_bound() {
+    for policy in [
+        RoomScopedJoinPolicy::INVITE_ONLY,
+        RoomScopedJoinPolicy::APPROVAL,
+        RoomScopedJoinPolicy::OPEN,
+    ] {
+        let action = space_join_policy_set(policy);
+        let bytes = encode_canonical_body(&action).unwrap();
+        assert_eq!(bytes.len(), ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RoomSpaceJoinPolicySetAction>(&bytes).unwrap(),
+            action
+        );
+
+        // Space-governance only: an otherwise identical channel-scoped
+        // envelope is out of partition, exactly as SPACE_AVATAR_SET's own is.
+        let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
+        let operation = envelope(&control, false);
+        assert_eq!(
+            decode_room_scoped_control_action(&operation).unwrap(),
+            DecodedRoomScopedControlAction::SpaceJoinPolicySet(action)
+        );
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&control, true)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn space_join_policy_set_rejects_unknown_policy_codes() {
+    let bytes =
+        encode_canonical_body(&space_join_policy_set(RoomScopedJoinPolicy::INVITE_ONLY)).unwrap();
+    // Byte 1 is the policy code; 0 and 4 are both outside the closed
+    // INVITE_ONLY(1)/APPROVAL(2)/OPEN(3) range.
+    for invalid_code in [0u8, 4u8] {
+        let mut invalid = bytes.clone();
+        invalid[1] = invalid_code;
+        assert!(decode_canonical_body::<RoomSpaceJoinPolicySetAction>(&invalid).is_err());
+    }
+}
+
+#[test]
+fn space_join_policy_set_kind_code_is_sixteen_and_seventeen_is_still_unknown() {
+    assert_eq!(RoomScopedControlKind::SPACE_JOIN_POLICY_SET.code(), 16);
+    assert!(RoomScopedControlKind::from_code(16).is_ok());
+    assert!(RoomScopedControlKind::from_code(17).is_err());
 }
