@@ -45,6 +45,7 @@ pub mod root;
 pub mod seed;
 pub mod signing;
 pub mod space_attachment_grant;
+pub mod space_avatar;
 pub mod space_blob_preflight;
 pub mod stream_resume;
 pub mod stream_session;
@@ -197,6 +198,10 @@ pub use signing::{
 };
 pub use space_attachment_grant::{
     open_space_attachment_key_grant, seal_space_attachment_key_grant,
+};
+pub use space_avatar::{
+    EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
+    encrypt_space_avatar, open_space_avatar,
 };
 pub use space_blob_preflight::{
     SPACE_BLOB_PREFLIGHT_EXPORTER_LABEL, SpaceBlobPreflightExporterSecret,

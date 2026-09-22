@@ -1,8 +1,16 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
-    limits::{ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS},
+    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
+    ids::{
+        AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
+        RoomChannelId, RoomId, RoomOperationId,
+    },
+    limits::{
+        ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+    },
+    room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -731,9 +739,9 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // 10 is CHANNEL_KEY_EPOCH since owner decision 20; 11-14 are
     // CATEGORY_CREATED/CATEGORY_UPDATED/CATEGORY_ARCHIVED/
-    // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is the first
-    // unassigned code.
-    for code in [0, 15, u16::MAX] {
+    // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is SPACE_AVATAR_SET
+    // since plan slice S24a; 16 is the first unassigned code.
+    for code in [0, 16, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -860,4 +868,128 @@ fn channel_access_grants_reject_zero_selectors_and_noncanonical_payloads() {
         body: BoundedBytes::new(trailing).unwrap(),
     };
     assert!(encode_canonical_body(&wrapper).is_err());
+}
+
+// ADR 0055 plan slice S24a: the members-only Space avatar.
+
+fn maximal_space_avatar_image() -> RoomAvatarContentRef {
+    RoomAvatarContentRef {
+        version: WireVersion::new(),
+        branding_id: RoomBrandingId::from_bytes([0xAA; 32]),
+        blob_hash: RoomBrandingBlobHash::from_bytes([0xBB; 32]),
+        encoded_bytes: ROOM_AVATAR_ENCODED_BYTES as u32,
+        media_type: RoomAvatarMediaType::PNG,
+        pixel_width: ROOM_AVATAR_MAX_DIMENSION,
+        pixel_height: ROOM_AVATAR_MAX_DIMENSION,
+    }
+}
+
+/// A maximal-size, shape-valid `RoomScopedSpaceAvatar`: `ciphertext_bytes` is
+/// derived with the exact same formula `RoomScopedSpaceAvatar::validate_shape`
+/// checks it against (one content-container chunk at this encoded size), so
+/// this fixture can never silently drift from that formula.
+fn maximal_space_avatar() -> RoomScopedSpaceAvatar {
+    let image = maximal_space_avatar_image();
+    let chunk_count = content_chunk_count(u64::from(image.encoded_bytes)).unwrap();
+    let ciphertext_bytes = CONTENT_CONTAINER_PREFIX_BYTES as u64
+        + u64::from(image.encoded_bytes)
+        + chunk_count * CONTENT_AEAD_TAG_BYTES as u64;
+    RoomScopedSpaceAvatar {
+        version: WireVersion::new(),
+        image,
+        content_key: RoomScopedSpaceAvatarKey::from_bytes([0xCC; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([0xDD; 32]),
+        ciphertext_bytes,
+    }
+}
+
+#[test]
+fn space_avatar_set_round_trips_with_and_without_an_avatar_and_hits_its_exact_bound() {
+    let avatar = maximal_space_avatar();
+    avatar.validate_shape().unwrap();
+
+    let with_avatar = RoomSpaceAvatarSetAction {
+        version: WireVersion::new(),
+        avatar: Some(avatar),
+    };
+    let bytes = encode_canonical_body(&with_avatar).unwrap();
+    assert_eq!(bytes.len(), ROOM_SPACE_AVATAR_SET_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceAvatarSetAction>(&bytes).unwrap(),
+        with_avatar
+    );
+
+    // A cleared avatar is a valid, strictly smaller body: no avatar at all.
+    let cleared = RoomSpaceAvatarSetAction {
+        version: WireVersion::new(),
+        avatar: None,
+    };
+    let cleared_bytes = encode_canonical_body(&cleared).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceAvatarSetAction>(&cleared_bytes).unwrap(),
+        cleared
+    );
+    assert!(cleared_bytes.len() < bytes.len());
+
+    // Space-governance only: an otherwise identical channel-scoped envelope
+    // is out of partition -- only current members (and an invitee during its
+    // join exchange) ever see this action's content key.
+    let action = RoomScopedControlAction::space_avatar_set(&with_avatar).unwrap();
+    let operation = envelope(&action, false);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::SpaceAvatarSet(with_avatar)
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&action, true)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+}
+
+#[test]
+fn space_avatar_set_rejects_zero_key_zero_hash_inconsistent_size_and_bad_image() {
+    let valid = maximal_space_avatar();
+    valid.validate_shape().unwrap();
+
+    let mut zero_key = valid.clone();
+    zero_key.content_key = RoomScopedSpaceAvatarKey::from_bytes([0; 32]);
+    assert_eq!(
+        zero_key.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+
+    let mut zero_hash = valid.clone();
+    zero_hash.ciphertext_blob_hash = CiphertextBlobHash::from_bytes([0; 32]);
+    assert_eq!(
+        zero_hash.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+
+    let mut short_ciphertext = valid.clone();
+    short_ciphertext.ciphertext_bytes -= 1;
+    assert_eq!(
+        short_ciphertext.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidCiphertextSize)
+    );
+
+    let mut long_ciphertext = valid.clone();
+    long_ciphertext.ciphertext_bytes += 1;
+    assert_eq!(
+        long_ciphertext.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidCiphertextSize)
+    );
+
+    let mut bad_image = valid;
+    bad_image.image.encoded_bytes = 0;
+    assert_eq!(
+        bad_image.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidSpaceAvatarImage)
+    );
+}
+
+#[test]
+fn space_avatar_set_kind_code_is_fifteen_and_sixteen_is_still_unknown() {
+    assert_eq!(RoomScopedControlKind::SPACE_AVATAR_SET.code(), 15);
+    assert!(RoomScopedControlKind::from_code(15).is_ok());
+    assert!(RoomScopedControlKind::from_code(16).is_err());
 }

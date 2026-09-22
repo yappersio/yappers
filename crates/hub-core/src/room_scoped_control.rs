@@ -1,6 +1,8 @@
 //! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
+use std::fmt;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
@@ -10,22 +12,28 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
+    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     domains::IdentifierDomain,
     fractional_index::OrderKey,
-    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, RoomCategoryId, RoomId,
+        RoomOperationId,
+    },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_CREATED_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
+    room_metadata::RoomAvatarContentRef,
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopeKind,
@@ -76,7 +84,11 @@ closed_kind!(
     CATEGORY_CREATED = 11,
     CATEGORY_UPDATED = 12,
     CATEGORY_ARCHIVED = 13,
-    CHANNEL_PLACEMENT_SET = 14
+    CHANNEL_PLACEMENT_SET = 14,
+    // ADR 0055 plan slice S24a, owner decision 22: the members-only Space
+    // avatar. Lives in SPACE_GOVERNANCE alongside the category actions above,
+    // not a scope of its own.
+    SPACE_AVATAR_SET = 15
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 // Single closed variant today; a future authority scheme gets its own code
@@ -458,6 +470,99 @@ impl ChannelKeyEpochAnnouncementAction {
     }
 }
 
+/// Fresh random per-avatar content-encryption key (ADR 0055 plan slice S24a,
+/// owner decision 22). It travels in the clear inside the signed
+/// `SPACE_AVATAR_SET` governance action -- every current member, and an
+/// invitee during its join exchange, sees the operation and therefore this
+/// key -- so the ciphertext blob alone reveals nothing to anyone else. The
+/// blob itself is still served only on a session permit, like an
+/// attachment's. `Debug` is redacted defensively even though the key is not
+/// secret beyond scope visibility, matching every other key type in this
+/// codebase.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomScopedSpaceAvatarKey([u8; 32]);
+
+impl RoomScopedSpaceAvatarKey {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for RoomScopedSpaceAvatarKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RoomScopedSpaceAvatarKey([REDACTED])")
+    }
+}
+
+/// Members-only Space avatar image (ADR 0055 plan slice S24a, owner decision
+/// 22). Only its ciphertext is ever stored or transferred as a blob; the
+/// plaintext legacy image reference and the key that opens it travel solely
+/// inside the signed `SPACE_AVATAR_SET` governance action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedSpaceAvatar {
+    pub version: WireVersion,
+    pub image: RoomAvatarContentRef,
+    pub content_key: RoomScopedSpaceAvatarKey,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+}
+
+impl RoomScopedSpaceAvatar {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.image
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidSpaceAvatarImage)?;
+        if self.content_key.as_bytes() == &[0; 32]
+            || self.ciphertext_blob_hash.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        // Exact ciphertext size the content container produces for this many
+        // plaintext bytes: fixed header/manifest prefix, the plaintext
+        // itself, and one AEAD tag per chunk. Re-derived from the same
+        // constants/functions the container itself uses, rather than
+        // restated as a bare number, so it can never drift from them.
+        let chunk_count = content_chunk_count(u64::from(self.image.encoded_bytes))
+            .map_err(|_| RoomScopedControlShapeError::InvalidCiphertextSize)?;
+        let expected_ciphertext_bytes = chunk_count
+            .checked_mul(CONTENT_AEAD_TAG_BYTES as u64)
+            .and_then(|tags| tags.checked_add(u64::from(self.image.encoded_bytes)))
+            .and_then(|value| value.checked_add(CONTENT_CONTAINER_PREFIX_BYTES as u64))
+            .ok_or(RoomScopedControlShapeError::InvalidCiphertextSize)?;
+        if self.ciphertext_bytes != expected_ciphertext_bytes {
+            return Err(RoomScopedControlShapeError::InvalidCiphertextSize);
+        }
+        Ok(())
+    }
+}
+
+/// Sets or clears the members-only Space avatar (ADR 0055 plan slice S24a,
+/// owner decision 22). A `None` avatar is an ordinary overwrite to "no
+/// avatar", folded by the same plain-overwrite rule [`RoomCategoryUpdatedAction`]
+/// already uses for concurrent Space-governance writes -- see
+/// `hub_room::scoped_space`'s reducer for the exact fold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceAvatarSetAction {
+    pub version: WireVersion,
+    pub avatar: Option<RoomScopedSpaceAvatar>,
+}
+
+impl RoomSpaceAvatarSetAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if let Some(avatar) = &self.avatar {
+            avatar.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -481,6 +586,7 @@ pub enum DecodedRoomScopedControlAction {
     CategoryUpdated(RoomCategoryUpdatedAction),
     CategoryArchived(RoomCategoryArchivedAction),
     ChannelPlacementSet(RoomChannelPlacementSetAction),
+    SpaceAvatarSet(RoomSpaceAvatarSetAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -613,6 +719,9 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_PLACEMENT_SET, body)
     }
+    pub fn space_avatar_set(body: &RoomSpaceAvatarSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_AVATAR_SET, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -673,6 +782,8 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelPlacementSet)
             }
+            RoomScopedControlKind::SPACE_AVATAR_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceAvatarSet),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -722,6 +833,10 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::CategoryUpdated(_)
         | DecodedRoomScopedControlAction::CategoryArchived(_) => public,
         DecodedRoomScopedControlAction::ChannelPlacementSet(_) => channel,
+        // Space-governance only: the Space avatar is members-only, and only
+        // parties who see this scope's operations ever see its content key
+        // (ADR 0055 plan slice S24a, owner decision 22).
+        DecodedRoomScopedControlAction::SpaceAvatarSet(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -1053,6 +1168,15 @@ impl CanonicalBody for RoomChannelPlacementSetAction {
             .map_err(|_| CanonicalShapeError::new("invalid channel placement set action"))
     }
 }
+impl private::Sealed for RoomSpaceAvatarSetAction {}
+impl CanonicalBody for RoomSpaceAvatarSetAction {
+    const BODY_NAME: &'static str = "room-space-avatar-set-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SPACE_AVATAR_SET_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid space avatar set action"))
+    }
+}
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -1096,6 +1220,10 @@ pub enum RoomScopedControlShapeError {
     InvalidOrderKey,
     #[error("category update names neither a new name nor a new order key")]
     EmptyCategoryUpdate,
+    #[error("space avatar image reference is invalid")]
+    InvalidSpaceAvatarImage,
+    #[error("space avatar ciphertext size is inconsistent with its image reference")]
+    InvalidCiphertextSize,
 }
 
 #[derive(Debug, thiserror::Error)]

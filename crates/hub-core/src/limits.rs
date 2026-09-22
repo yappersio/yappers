@@ -148,6 +148,18 @@ pub const ROOM_CATEGORY_UPDATED_ACTION_BYTES: usize = 169;
 pub const ROOM_CATEGORY_ARCHIVED_ACTION_BYTES: usize = 33;
 /// V1 byte + optional category id + order key.
 pub const ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES: usize = 67;
+/// Exact maximum canonical `SPACE_AVATAR_SET` body (ADR 0055 plan slice
+/// S24a): V1 byte + Option tag byte + a maximal `RoomScopedSpaceAvatar` (V1
+/// byte + maximal image reference [V1 byte + 32-byte branding id + 32-byte
+/// blob hash + 3-byte varint for `encoded_bytes` up to
+/// `ROOM_AVATAR_ENCODED_BYTES` (524,288) + 1-byte media type + two 2-byte
+/// varints for pixel dimensions up to `ROOM_AVATAR_MAX_DIMENSION` (1,024) =
+/// 73] + 32-byte content key + 32-byte ciphertext blob hash + 3-byte varint
+/// for `ciphertext_bytes` up to the content container's ciphertext size for
+/// `ROOM_AVATAR_ENCODED_BYTES` plaintext bytes (one chunk: 188-byte prefix +
+/// 524,288 plaintext bytes + one 16-byte AEAD tag = 524,492) = 141):
+/// 1 + 1 + 141 = 143.
+pub const ROOM_SPACE_AVATAR_SET_ACTION_BYTES: usize = 143;
 pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
 pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
     ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);

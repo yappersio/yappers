@@ -15,7 +15,7 @@ use hub_core::{
     codec::encode_canonical_body,
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
-        CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
+        CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind, content_chunk_count,
     },
     fractional_index::OrderKey,
     ids::{
@@ -26,6 +26,10 @@ use hub_core::{
     room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
+    room_metadata::{
+        RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
+        derive_room_branding_id,
+    },
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{
@@ -37,6 +41,7 @@ use hub_core::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
         RoomChannelPlacementSetAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
+        RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction,
         RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
         RoomTargetInviteAction, RoomTargetInviteCancellationAction,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
@@ -640,6 +645,70 @@ fn channel_placement_set_operation(
         previous,
         vec![],
         channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+/// A structurally valid `RoomScopedSpaceAvatar` fixture (ADR 0055 plan slice
+/// S24a): `ciphertext_bytes` is derived from `encoded_bytes` with the exact
+/// same formula `RoomScopedSpaceAvatar::validate_shape` checks it against
+/// (one content-container chunk for any size this small), rather than a
+/// hand-picked number that could silently drift from that formula. This
+/// reducer only ever inspects the carrier's shape, never the actual
+/// ciphertext bytes -- see `hub-crypto`'s own `space_avatar` tests for the
+/// real encrypt/open round trip.
+fn space_avatar_fixture(fill: u8, encoded_bytes: u32) -> RoomScopedSpaceAvatar {
+    let encoded = vec![fill; encoded_bytes as usize];
+    let chunk_count = content_chunk_count(u64::from(encoded_bytes)).unwrap();
+    let ciphertext_bytes = chunk_count
+        .checked_mul(CONTENT_AEAD_TAG_BYTES as u64)
+        .and_then(|tags| tags.checked_add(u64::from(encoded_bytes)))
+        .and_then(|value| value.checked_add(CONTENT_CONTAINER_PREFIX_BYTES as u64))
+        .unwrap();
+    RoomScopedSpaceAvatar {
+        version: WireVersion::new(),
+        image: RoomAvatarContentRef {
+            version: WireVersion::new(),
+            branding_id: derive_room_branding_id(&encoded),
+            blob_hash: derive_room_branding_blob_hash(&encoded),
+            encoded_bytes,
+            media_type: RoomAvatarMediaType::PNG,
+            pixel_width: 4,
+            pixel_height: 4,
+        },
+        content_key: RoomScopedSpaceAvatarKey::from_bytes([fill; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([fill.wrapping_add(1); 32]),
+        ciphertext_bytes,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn space_avatar_set_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    avatar: Option<RoomScopedSpaceAvatar>,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomSpaceAvatarSetAction {
+        version: WireVersion::new(),
+        avatar,
+    };
+    let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        vec![],
+        space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
         encode_canonical_body(&control).unwrap(),
@@ -2684,6 +2753,215 @@ fn placement_naming_archived_category_is_admitted_and_still_resolves_to_the_arch
     // archived -- the read side treats that as uncategorised, this reducer
     // does not rewrite or drop the placement because of it.
     assert!(state.category(category_id).unwrap().archived);
+}
+
+// ADR 0055 plan slice S24a: the members-only Space avatar.
+
+#[test]
+fn owner_sets_space_avatar_and_state_exposes_it() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let avatar = space_avatar_fixture(31, 512);
+    let set_op = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        Some(avatar.clone()),
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_010,
+    );
+    let set_op_id = set_op.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, set_op]).unwrap();
+    assert!(state.is_admitted(set_op_id));
+    let recorded = state.space_avatar().unwrap();
+    assert_eq!(recorded.operation_id, set_op_id);
+    assert_eq!(recorded.avatar, avatar);
+}
+
+#[test]
+fn space_avatar_set_requires_manage_space() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let invite_op_id = invite_op.unsigned.operation_id;
+    let request = join_request(&member_key, room, invite_op_id, [31; 32], 1_035);
+    let accept_op = acceptance_operation(&member_key, room, invite_op_id, request, 1_040);
+    let state = reduce_scoped_space(room, &[genesis_op, invite_op, accept_op]).unwrap();
+    assert!(state.is_member(MEMBER));
+    assert!(
+        !state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::MANAGE_SPACE)
+    );
+
+    // MEMBER holds only the default (view + send) permissions: refused.
+    let member_attempt = space_avatar_set_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        Some(space_avatar_fixture(41, 128)),
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceAvatarPermissionDenied)
+    );
+
+    // OWNER holds every assignable bit, including manage_space: admitted.
+    let owner_attempt = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        Some(space_avatar_fixture(42, 128)),
+        3,
+        Some(invite_op_id),
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_attempt),
+        ScopedAuthorization::Admit
+    );
+}
+
+#[test]
+fn space_avatar_set_rejects_non_space_scope() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let channel_op_id = channel_op.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op]).unwrap();
+
+    // SPACE_AVATAR_SET is Space-governance-only: the Space avatar is
+    // members-only, and only parties who see SPACE_GOVERNANCE's operations
+    // ever see its content key. An otherwise well-formed action carried by a
+    // channel-authority-scoped operation is out of partition.
+    let action = RoomSpaceAvatarSetAction {
+        version: WireVersion::new(),
+        avatar: Some(space_avatar_fixture(21, 256)),
+    };
+    let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
+    let wrong_scope = build_operation(
+        channel_scope(room, channel),
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        2,
+        Some(channel_op_id),
+        vec![],
+        channel_grant_authority(room, channel),
+        1_020,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &wrong_scope),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload)
+    );
+}
+
+#[test]
+fn space_avatar_set_then_clear_leaves_no_avatar() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let set_op = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        Some(space_avatar_fixture(51, 200)),
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_010,
+    );
+    let set_op_id = set_op.unsigned.operation_id;
+    let clear_op = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        None,
+        3,
+        Some(set_op_id),
+        1_020,
+    );
+    let clear_op_id = clear_op.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, set_op, clear_op]).unwrap();
+    assert!(state.is_admitted(clear_op_id));
+    assert!(state.space_avatar().is_none());
+}
+
+#[test]
+fn concurrent_space_avatar_sets_fold_deterministically() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+
+    // Two independent avatars, both claiming author_seq 2 and both naming
+    // the genesis as their predecessor: a genuine concurrent fork, exactly
+    // as `concurrent_category_updates_fold_deterministically` forks two
+    // renames of the same category.
+    let avatar_a = space_avatar_fixture(61, 100);
+    let avatar_b = space_avatar_fixture(71, 200);
+    let candidate_a = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        Some(avatar_a.clone()),
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_020,
+    );
+    let candidate_b = space_avatar_set_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        Some(avatar_b.clone()),
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        1_020,
+    );
+    // SPACE_AVATAR_SET has no reference to conflict on either, so both
+    // candidates are admitted and simply overwrite in `reduce_scoped_space`'s
+    // canonical operation order -- the greater operation id applies last and
+    // therefore wins.
+    let winner_avatar = if candidate_a.unsigned.operation_id > candidate_b.unsigned.operation_id {
+        avatar_a
+    } else {
+        avatar_b
+    };
+
+    let base = [genesis_op.clone()];
+    let mut ops_forward = base.to_vec();
+    ops_forward.push(candidate_a.clone());
+    ops_forward.push(candidate_b.clone());
+    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
+
+    let mut ops_reversed = base.to_vec();
+    ops_reversed.push(candidate_b.clone());
+    ops_reversed.push(candidate_a.clone());
+    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
+
+    assert_eq!(state_forward, state_reversed);
+    assert!(state_forward.is_admitted(candidate_a.unsigned.operation_id));
+    assert!(state_forward.is_admitted(candidate_b.unsigned.operation_id));
+    assert_eq!(state_forward.space_avatar().unwrap().avatar, winner_avatar);
 }
 
 // ADR 0055 plan slice S21: message edit and delete.

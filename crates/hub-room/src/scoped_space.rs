@@ -51,7 +51,7 @@ use hub_core::{
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
-        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction,
+        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction, RoomScopedSpaceAvatar,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
         decode_room_scoped_control_action, validate_category_created_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
@@ -176,6 +176,22 @@ pub struct ScopedChannelPlacement {
     pub order_key: OrderKey,
 }
 
+/// The Space's current members-only avatar (ADR 0055 plan slice S24a, owner
+/// decision 22): the exact `SPACE_AVATAR_SET` operation id that set it,
+/// alongside the carried image reference, content key and ciphertext
+/// binding. `SPACE_AVATAR_SET` folds by the same plain-overwrite rule as
+/// `CategoryUpdated`/`ChannelPlacementSet` (see [`apply_admitted_governance`]):
+/// it carries no reference to "the state it expected to update", so two
+/// concurrent sets simply both apply in [`reduce_scoped_space`]'s canonical
+/// operation order, and whichever is last to apply wins. A cleared avatar
+/// (`avatar: None` on the action) is an ordinary overwrite to "no avatar" --
+/// see [`ScopedSpaceState::space_avatar`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceAvatarState {
+    pub operation_id: RoomOperationId,
+    pub avatar: RoomScopedSpaceAvatar,
+}
+
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
@@ -205,6 +221,10 @@ pub struct ScopedSpaceState {
     /// Every channel's current placement, once at least one
     /// `CHANNEL_PLACEMENT_SET` has been admitted for it.
     channel_placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
+    /// The Space's current members-only avatar, once at least one
+    /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
+    /// decision 22). `None` covers both "never set" and "explicitly cleared".
+    space_avatar: Option<ScopedSpaceAvatarState>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
     /// nothing in this reducer ever removes an entry once added -- and
@@ -246,6 +266,7 @@ impl ScopedSpaceState {
             channel_key_epochs: BTreeMap::new(),
             categories: BTreeMap::new(),
             channel_placements: BTreeMap::new(),
+            space_avatar: None,
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
@@ -378,6 +399,17 @@ impl ScopedSpaceState {
     #[must_use]
     pub fn channel_placement(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelPlacement> {
         self.channel_placements.get(&channel_id)
+    }
+
+    /// The Space's current members-only avatar, if at least one
+    /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
+    /// decision 22). `None` covers "never set", "not yet folded" and
+    /// "explicitly cleared" uniformly -- the same contract every other point
+    /// accessor on this type already has (see
+    /// [`ScopedSpaceState::channel`]'s doc comment).
+    #[must_use]
+    pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
+        self.space_avatar.as_ref()
     }
 
     /// Whether the message this create founded has an admitted tombstone
@@ -526,6 +558,8 @@ pub enum ScopedRejectReason {
     CategoryArchivePermissionDenied,
     #[error("issuer lacks manage_channels permission for channel placement")]
     ChannelPlacementPermissionDenied,
+    #[error("issuer lacks manage_space permission for the Space avatar")]
+    SpaceAvatarPermissionDenied,
     #[error("message edit does not bind its exact original create, or the create is not a message")]
     InvalidMessageEditContext,
     #[error("message edit's author does not match the original message's author")]
@@ -751,6 +785,9 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::ChannelPlacementSet(action) => {
             authorize_channel_placement_set(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::SpaceAvatarSet(_) => {
+            authorize_space_avatar_set(state, operation)
         }
         DecodedRoomScopedControlAction::Denial(_)
         | DecodedRoomScopedControlAction::ObservedUnban(_)
@@ -1179,6 +1216,34 @@ fn authorize_channel_placement_set(
             ScopedAuthorization::Admit
         }
         _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied),
+    }
+}
+
+/// Sets or clears the Space's members-only avatar (ADR 0055 plan slice S24a,
+/// owner decision 22). Unlike `authorize_category_created`/
+/// `authorize_channel_created`, no dedicated context validator is needed:
+/// `RoomSpaceAvatarSetAction` embeds no room-bound identity of its own to
+/// bind (its `avatar`, when present, carries only the legacy image
+/// reference and crypto material, not a scope or room selector), so there is
+/// nothing beyond scope partition to check -- and that partition is already
+/// enforced by `decode_room_scoped_control_action`'s own SPACE_GOVERNANCE-only
+/// allow-list before this function is ever reached, exactly as it already is
+/// for `authorize_target_invite_created`, which needs no separate scope
+/// check for the identical reason. The Space owner holds every assignable
+/// bit (including `manage_space`); an ordinary member holds only the
+/// Space's default permissions and is refused. Concurrency is a plain
+/// overwrite, exactly like `CategoryUpdated`/`ChannelPlacementSet`: see
+/// [`apply_admitted_governance`]'s own `SpaceAvatarSet` arm.
+fn authorize_space_avatar_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::SpaceAvatarPermissionDenied),
     }
 }
 
@@ -1832,6 +1897,15 @@ fn apply_admitted_governance(
                     },
                 );
             }
+        }
+        // Plain overwrite, same rule as CategoryUpdated/ChannelPlacementSet:
+        // a `None` avatar overwrites to "no avatar", an ordinary outcome,
+        // not a distinct "clear" operation.
+        DecodedRoomScopedControlAction::SpaceAvatarSet(action) => {
+            state.space_avatar = action.avatar.map(|avatar| ScopedSpaceAvatarState {
+                operation_id,
+                avatar,
+            });
         }
         DecodedRoomScopedControlAction::Denial(_)
         | DecodedRoomScopedControlAction::ObservedUnban(_)
