@@ -35,6 +35,10 @@ use crate::room_durability_repair_runtime::{
 use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
+use crate::scoped_attachment_fetch::{
+    ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
+    fetch_scoped_attachment_ciphertext,
+};
 use crate::scoped_room::ScopedRoomSessionRuntime;
 use crate::sync::{
     RoomSyncAddressLookup, RoomSyncNetworkAuth, RoomSyncNetworkError,
@@ -233,6 +237,12 @@ pub struct AccountNetworkRuntime {
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
+    /// ADR 0055 plan slice S23c2b: per-content-id fetch mutual exclusion
+    /// for [`Self::fetch_scoped_attachment`] -- see
+    /// [`ScopedAttachmentFetchGuards`]'s own doc. One instance for this
+    /// account's whole runtime lifetime, exactly like every other
+    /// per-account registry this struct owns.
+    scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards,
 }
 
 impl AccountNetworkRuntime {
@@ -331,7 +341,8 @@ impl AccountNetworkRuntime {
                             .await);
                         }
                     };
-                let mut starting_content = StartingContent::new(server, serve);
+                let mut starting_content =
+                    StartingContent::new(server, serve, content.blobs().clone());
                 let attachment_reconciliation =
                     crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime::spawn(
                         Arc::clone(&app),
@@ -527,6 +538,7 @@ impl AccountNetworkRuntime {
                     relationship_publication,
                     content,
                     server,
+                    scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards::default(),
                 })
             }
             Err(error) => {
@@ -1025,6 +1037,56 @@ impl AccountNetworkRuntime {
         self.scoped_room_sessions.connected_peers(room_id).await
     }
 
+    /// ADR 0055 plan slice S23c2b, owner decision 21: downloads one scoped
+    /// `ATTACHMENT` this device has not fetched yet -- `origin_operation_id`,
+    /// referenced from `create_operation_id`'s own decrypted payload in
+    /// `channel_id` -- turning its projection from
+    /// [`crate::ScopedAttachmentState::NotDownloaded`] to
+    /// [`crate::ScopedAttachmentState::Available`] on success. See
+    /// [`crate::scoped_attachment_fetch`]'s own module doc for the full
+    /// shape: the message's own decrypted reference is the sole local
+    /// authority for what is fetched and how the downloaded bytes are
+    /// verified, a peer's own permit grant is trusted only once it agrees
+    /// with that reference, and every connected peer in `room_id`
+    /// ([`Self::scoped_room_connected_peers`]) is tried in turn
+    /// ([`Self::request_scoped_attachment_permit`]) before this reports
+    /// failure. Resolves this account's own device and content blob store
+    /// the same way [`Self::signing_device`]/every other content-dependent
+    /// call here already does, rather than taking either from the caller.
+    pub async fn fetch_scoped_attachment(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        create_operation_id: hub_core::ids::RoomOperationId,
+        origin_operation_id: hub_core::ids::RoomOperationId,
+    ) -> Result<ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
+        let blobs = self
+            .content_blobs()
+            .ok_or(ScopedAttachmentFetchError::ContentUnavailable)?;
+        let device = self.signing_device();
+        fetch_scoped_attachment_ciphertext(
+            Arc::clone(&self.app),
+            self.server.endpoint(),
+            blobs,
+            &self.scoped_room_sessions,
+            &self.scoped_attachment_fetch_guards,
+            &device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        )
+        .await
+    }
+
+    /// This account's own content blob store, if its content runtime is
+    /// active -- see [`AccountContentRuntimes::blobs`]'s own doc for why
+    /// this is the one place `content` is ever read back out after
+    /// startup.
+    fn content_blobs(&self) -> Option<&FilesystemBlobStore> {
+        self.content.as_ref().map(|content| &content.blobs)
+    }
+
     #[must_use]
     pub fn room_durability_repair_snapshot(
         &self,
@@ -1406,11 +1468,21 @@ struct AccountContentRuntimes {
     branding_live: RoomBrandingProviderLiveRuntime,
     branding_recovery: Option<RoomBrandingRecoveryRuntime>,
     serve: ContentServePolicyRuntime,
+    /// ADR 0055 plan slice S23c2b: this account's own content blob store,
+    /// held here (a cheap clone of the same handle every content
+    /// sub-runtime above was already given at startup -- see
+    /// `AccountContentRuntimeConfig::blobs`) so
+    /// `AccountNetworkRuntime::fetch_scoped_attachment` has one to fetch
+    /// into without this struct's own callers needing to supply it. Nothing
+    /// before this slice ever read `content` back out of `AccountNetworkRuntime`
+    /// after startup, so no other field here was ever retained this way.
+    blobs: FilesystemBlobStore,
 }
 
 struct StartingContent {
     server: Option<AccountProtocolServer>,
     serve: Option<ContentServePolicyRuntime>,
+    blobs: FilesystemBlobStore,
     attachment_reconciliation: Option<
         crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
     >,
@@ -1422,10 +1494,15 @@ struct StartingContent {
 }
 
 impl StartingContent {
-    fn new(server: AccountProtocolServer, serve: ContentServePolicyRuntime) -> Self {
+    fn new(
+        server: AccountProtocolServer,
+        serve: ContentServePolicyRuntime,
+        blobs: FilesystemBlobStore,
+    ) -> Self {
         Self {
             server: Some(server),
             serve: Some(serve),
+            blobs,
             attachment_reconciliation: None,
             lifecycle: None,
             live: None,
@@ -1461,6 +1538,7 @@ impl StartingContent {
                 .expect("staged branding provider live runtime is present"),
             branding_recovery: self.branding_recovery,
             serve: self.serve.expect("staged content serve policy is present"),
+            blobs: self.blobs,
         };
         (server, content)
     }

@@ -741,6 +741,78 @@ impl FilesystemBlobStore {
         Ok(SpaceAttachmentPinInstall::Inserted)
     }
 
+    /// ADR 0055 plan slice S23c2b, owner decision 21: the scoped-attachment
+    /// counterpart of [`Self::install_verified_space_attachment_pin`] --
+    /// installs the persistent scoped-attachment pin for one attachment
+    /// downloaded from a peer, keyed by [`ContentId`] through
+    /// [`ScopedAttachmentPin`] rather than a legacy [`RoomAttachmentId`],
+    /// otherwise identical: re-verifies the downloaded blob is still
+    /// complete at exactly its own recorded size before naming the pin, and
+    /// returns [`SpaceAttachmentPinInstall::Existing`] rather than erroring
+    /// if a matching pin already exists (the same idempotent-retry shape
+    /// every other pin-install call in this module already gives -- a
+    /// fetch use case that races itself, or resumes after a partial
+    /// failure, must be able to call this again for the same content
+    /// without it becoming a hard error). Reuses [`SpaceAttachmentPinInstall`]
+    /// rather than a second, functionally identical result enum, matching
+    /// how [`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`]'s own doc
+    /// already treats a scoped attachment as the legacy Space attachment's
+    /// structural sibling.
+    ///
+    /// Callers hold their own app-level physical-blob barrier until the
+    /// matching durable `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`
+    /// owner is committed -- a crash before that commit leaves only an
+    /// orphan pin, reclaimed the same way [`Self::collect_exact_physical_blob`]'s
+    /// own generic sweep already reclaims one for the legacy path.
+    pub async fn install_verified_scoped_attachment_pin(
+        &self,
+        verified: &VerifiedSpaceBlobDownload,
+        pin: ScopedAttachmentPin,
+    ) -> Result<SpaceAttachmentPinInstall, BlobStoreError> {
+        let stored = verified.stored;
+        if pin.content_id.as_bytes() == &[0; 32] || pin.hash != stored.hash {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        let _operation = self.operations.write().await;
+        let hash = Hash::from_bytes(stored.hash.into_bytes());
+        match self.inner.blobs().status(hash).await.map_err(|error| {
+            BlobStoreError::upstream("reverify scoped attachment download", error)
+        })? {
+            BlobStatus::Complete { size } if size == stored.ciphertext_size => {}
+            BlobStatus::Complete { size } => {
+                return Err(BlobStoreError::SpaceBlobFetchSizeMismatch {
+                    expected: stored.ciphertext_size,
+                    actual: size,
+                });
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        let name = scoped_attachment_pin_name(pin.content_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read scoped attachment pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::ScopedAttachmentPinConflict(pin.content_id));
+            }
+            return Ok(SpaceAttachmentPinInstall::Existing);
+        }
+        if self.list_scoped_attachment_pins_owned().await?.len() >= MAX_SCOPED_ATTACHMENT_PINS {
+            return Err(BlobStoreError::ScopedAttachmentPinQuotaExceeded);
+        }
+        self.inner
+            .tags()
+            .set(name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))?;
+        Ok(SpaceAttachmentPinInstall::Inserted)
+    }
+
     pub async fn export_ciphertext(
         &self,
         hash: CiphertextBlobHash,
@@ -1005,6 +1077,27 @@ impl FilesystemBlobStore {
         }
         let _operation = self.operations.write().await;
         self.remove_space_attachment_pin_if_hash_owned(pin).await
+    }
+
+    /// ADR 0055 plan slice S23c2b, owner decision 21: the scoped-attachment
+    /// counterpart of [`Self::remove_space_attachment_pin_if_hash`] --
+    /// closes the gap [`Self::remove_scoped_attachment_pin_if_hash_owned`]'s
+    /// own doc comment recorded for this slice. A scoped attachment fetch
+    /// use case that installs [`Self::install_verified_scoped_attachment_pin`]'s
+    /// pin and then fails a later step (recording durable ownership in
+    /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`) calls this to
+    /// roll the pin back alone, the same "install, then unpin alone on a
+    /// later failure" shape the legacy Space attachment fetch path already
+    /// uses (`hub_app::space_attachment_fetch::promote_ciphertext`).
+    pub async fn remove_scoped_attachment_pin_if_hash(
+        &self,
+        pin: ScopedAttachmentPin,
+    ) -> Result<bool, BlobStoreError> {
+        if pin.content_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidScopedAttachmentPin);
+        }
+        let _operation = self.operations.write().await;
+        self.remove_scoped_attachment_pin_if_hash_owned(pin).await
     }
 
     pub async fn list_ciphertext_hashes(&self) -> Result<Vec<CiphertextBlobHash>, BlobStoreError> {
@@ -1538,15 +1631,14 @@ impl FilesystemBlobStore {
     }
 
     /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
-    /// [`Self::remove_space_attachment_pin_if_hash_owned`]. Not yet called
-    /// from anywhere in this crate outside [`Self::collect_exact_physical_owned`]'s
-    /// own generic per-pin removal loop -- nothing unpins a scoped
-    /// attachment yet (a known gap recorded for ADR 0055 plan slice S23c) --
-    /// kept `async fn` rather than `pub` for the same reason that loop's own
-    /// other three sibling removal calls are: this store's public surface
-    /// only ever removes a pin through the generic
-    /// [`Self::collect_exact_physical_blob`] entry point, never a
-    /// kind-specific one.
+    /// [`Self::remove_space_attachment_pin_if_hash_owned`]. Expects the
+    /// caller already holds `self.operations`'s write guard -- both
+    /// [`Self::remove_scoped_attachment_pin_if_hash`] (ADR 0055 plan slice
+    /// S23c2b, a fetch use case rolling back its own failed pin install) and
+    /// [`Self::collect_exact_physical_owned`]'s own generic per-pin removal
+    /// loop already do, so this stays `async fn` rather than `pub` for the
+    /// same reason its sibling `remove_space_attachment_pin_if_hash_owned`
+    /// does.
     async fn remove_scoped_attachment_pin_if_hash_owned(
         &self,
         pin: ScopedAttachmentPin,

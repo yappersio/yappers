@@ -858,6 +858,69 @@ impl ScopedRoomUseCases {
         })
     }
 
+    /// ADR 0055 plan slice S23c2b, owner decision 21: resolves exactly one
+    /// message's current view by its own create operation id -- the same
+    /// fold [`Self::messages`] itself builds from (channel access required,
+    /// every current writer lane included so `is_message_deleted`/
+    /// `message_edit` answer for real), but without paging through that
+    /// method's own newest-first list to find one specific message. This is
+    /// what lets the attachment fetch use case
+    /// (`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`,
+    /// reached through `AccountNetworkRuntime::fetch_scoped_attachment`)
+    /// treat "the message's own decrypted payload, via the projection" as
+    /// the sole local authority for one attachment reference: it resolves
+    /// this exact view, then reads the matching entry out of
+    /// [`ScopedMessageContent::Available::attachments`] itself, rather than
+    /// this module inventing a second, narrower attachment-only accessor.
+    ///
+    /// `Ok(None)` when this device holds no admitted `MESSAGE_CREATED` with
+    /// this id in `channel_id` at all: a stale, foreign or mistyped id, or
+    /// one this device has simply not synced yet -- the same "not yet
+    /// observed" case [`Self::channel_message_cursor`] already reports as
+    /// `None` for the identical lookup, and the same "resolve against local
+    /// state before doing any work" discipline every other lookup-by-id
+    /// method in this crate already follows.
+    pub(crate) fn scoped_message_view(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<ScopedMessageView>, ScopedProjectionError> {
+        let store = self.app.store();
+        let local_account_id = self.local_account_id()?;
+
+        let space_scope = authoring::space_scope(room_id);
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        let mut scopes = vec![space_scope, channel_scope];
+        scopes.extend(authoring::channel_writer_scopes(
+            store, room_id, channel_id,
+        )?);
+        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        if state
+            .channel_access_grant(channel_id, local_account_id)
+            .is_none()
+        {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+
+        let Some(operation) = self
+            .channel_message_operations(room_id, channel_id)?
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == create_operation_id)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.open_scoped_message_view(
+            device, room_id, &state, &operation,
+        )?))
+    }
+
     /// The local account id, resolved fresh from the store's own identity
     /// every call. `pub(super)`: [`super::read_marker`] needs exactly this
     /// same resolution for its own two methods, and every other authoring

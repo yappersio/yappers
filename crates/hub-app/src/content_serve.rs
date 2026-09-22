@@ -438,15 +438,8 @@ async fn admit_get(
             // for, and never itself checks for, a `ScopedAttachment` owner,
             // so the legacy path stays exactly as it was.
             if is_scoped_attachment_owned(app, hash).map_err(|_| AbortReason::Permission)? {
-                admit_scoped_attachment_get(
-                    app,
-                    blobs,
-                    signals,
-                    active_policy_serves,
-                    endpoint_id,
-                    intent,
-                )
-                .await
+                admit_scoped_attachment_get(app, blobs, active_policy_serves, endpoint_id, intent)
+                    .await
             } else {
                 admit_space_get(
                     app,
@@ -841,12 +834,20 @@ async fn admit_space_get(
 
 /// ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
 /// counterpart of [`admit_space_get`] above, which this closely mirrors --
-/// same lease token/operation-barrier/double-revalidation shape, same
-/// `ServeClass::Policy` classification
-/// (`hub_store::physical_blobs::transaction::owner_serve_class`'s own S23b2
-/// doc explains why a scoped attachment is policy-classed exactly like a
-/// legacy one) -- differing only in which permit book and which
-/// revalidation this device consults: `HubApp::scoped_room_runtime`'s own
+/// same lease token/operation-barrier/double-revalidation shape -- differing
+/// in its serve class and in which permit book and revalidation this device
+/// consults.
+///
+/// **Serve class (ADR 0055 owner decision 21, plan slice S23c2b).** A
+/// scoped attachment is served as `ServeClass::Direct`, not `Policy`:
+/// handing a channel's file to a member who holds a permit for it is part
+/// of the chat itself, not optional reseeding, so it never waits for the
+/// content resource policy's opt-in (`ContentResourcePolicy::enabled`, off
+/// by default). The permit already bounds who is served and how often
+/// (member-only, one use, a 15s window). The legacy Space path keeps its
+/// `Policy` class and is deleted at the cutover.
+///
+/// Permit book and revalidation: `HubApp::scoped_room_runtime`'s own
 /// [`hub_net::ScopedAttachmentPermitBook`], reserved by a scoped room
 /// session's own grant (`hub_app::scoped_room::attachment_permit`) rather
 /// than the legacy preflight protocol, and
@@ -860,7 +861,6 @@ async fn admit_space_get(
 async fn admit_scoped_attachment_get(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
-    signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
     endpoint_id: Option<IrohEndpointId>,
     intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
@@ -879,11 +879,6 @@ async fn admit_scoped_attachment_get(
         .attachment_permits()
         .consume(endpoint_id, digest, &intent, locked_now_ms)
         .map_err(|_| AbortReason::Permission)?;
-    require_policy_admission(
-        app,
-        *signals.borrow(),
-        active_policy_serves.load(Ordering::Acquire),
-    )?;
     if !app
         .scoped_rooms()
         .revalidate_scoped_attachment_permit(&permit)
@@ -941,22 +936,10 @@ async fn admit_scoped_attachment_get(
             .release_lease(token, final_now_ms);
         return Err(AbortReason::Permission);
     }
-    if let Err(reason) = require_policy_admission(
-        app,
-        *signals.borrow(),
-        active_policy_serves.load(Ordering::Acquire),
-    ) {
-        let _ = app
-            .store()
-            .physical_blobs()
-            .release_lease(token, final_now_ms);
-        return Err(reason);
-    }
-    active_policy_serves.fetch_add(1, Ordering::AcqRel);
     Ok(ServeAdmission {
         content_id: Some(permit.content_id),
         hash: permit.ciphertext_blob_hash,
-        class: ServeClass::Policy,
+        class: ServeClass::Direct,
         authorized_peer_account_id: Some(permit.requester_account_id),
         durable: DurableServeLease::ScopedAttachment(token),
         _blob: ServeBlobLease::Ciphertext { _lease: blob },
@@ -1547,22 +1530,10 @@ mod tests {
         };
         let reference = attachments.first().unwrap().clone();
 
-        // A `ServeClass::Policy` blob (which a scoped attachment always is,
-        // mirroring a legacy Space attachment -- see `admit_scoped_attachment_get`'s
-        // own doc) admits nothing until content resource policy is
-        // explicitly enabled, exactly as `crates/hub-app/tests/content_serve.rs`'s
-        // own `blob_provider_enforces_reseed_policy_and_releases_serve_leases`
-        // test already establishes for the legacy Policy class.
-        crate::replace_content_resource_policy(
-            &app,
-            0,
-            hub_store::ContentResourcePolicy {
-                enabled: true,
-                ..hub_store::ContentResourcePolicy::default()
-            },
-        )
-        .unwrap();
-
+        // The content resource policy is deliberately left at its default
+        // (disabled): a scoped attachment is served as `ServeClass::Direct`
+        // (owner decision 21), so every admission below must succeed or
+        // fail on its permit alone, never on the reseed opt-in.
         ScopedAttachmentFixture {
             _app_dir: app_dir,
             _blobs_dir: blobs_dir,

@@ -111,6 +111,9 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod route_publication_runtime;
+mod scoped_attachment_fetch;
+#[cfg(all(test, windows))]
+mod scoped_attachment_fetch_tests;
 mod scoped_invite_link;
 mod scoped_room;
 mod search;
@@ -558,6 +561,9 @@ pub use route_publication_runtime::{
     ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
+};
+pub use scoped_attachment_fetch::{
+    ScopedAttachmentFetchError, ScopedAttachmentFetchOutcome, ScopedAttachmentTransferError,
 };
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_room::{
