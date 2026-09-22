@@ -137,20 +137,25 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId},
     message::MessageType,
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedSessionRole,
+        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkDisplayName,
+        RoomScopedJoinLinkRefusal, RoomScopedJoinLinkResult, RoomScopedSessionRole,
     },
     room_target_join::SignedRoomTargetJoinRequest,
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{GenericFrameIoError, ScopedLink, ScopedRecvStream, ScopedSendStream};
+use hub_room::ScopedRejectReason;
 
 use crate::HubApp;
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, ScopedRoomError, ScopedSessionVisibility,
-    ScopedSyncHandle, authoring, sync,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedJoinRequestError,
+    ScopedJoinRequestRecorded, ScopedRoomError, ScopedSessionVisibility, ScopedSyncHandle,
+    authoring, session, sync,
 };
 
 /// Bound on reading each join-phase frame. Matches the handshake's own
@@ -190,6 +195,20 @@ pub enum ScopedJoinError {
     /// invitee's own two join frames complete.
     #[error("scoped join protocol violation: {0}")]
     Protocol(&'static str),
+    /// ADR 0055 plan slice S25b2: a fault from the local join-policy/request-
+    /// book use cases (`join_request::ScopedRoomUseCases::record_join_request`/
+    /// `approve_join_request`) other than the specific outcomes
+    /// [`run_link_issuer_join`] maps to a typed `JoinLinkResponse::Refused`.
+    #[error(transparent)]
+    JoinRequest(#[from] ScopedJoinRequestError),
+    /// A join-link requester's self-asserted display name exceeded its wire
+    /// bound.
+    #[error(transparent)]
+    Limit(#[from] hub_core::bounded::LimitError),
+    /// The link device answered `JoinLinkResponse::Refused` (ADR 0055 plan
+    /// slice S25b2, owner decision 23).
+    #[error("the link device refused the join request: {0:?}")]
+    LinkRefused(RoomScopedJoinLinkRefusal),
 }
 
 /// Runs the S11b2 join exchange (if `session`'s visibility calls for one)
@@ -254,11 +273,12 @@ pub async fn establish_and_join_scoped_session(
     ))
 }
 
-/// The issuer side of the join exchange: reads and validates the two join
-/// frames, admits the acceptance, grants and regrants channel access, and
-/// echoes the acceptance back. `pub(super)` so `join_tests` can drive it
-/// directly against a hand-fed peer, without a real invitee-side driver,
-/// for the "wrong frame first" protocol-violation case.
+/// The issuer side of the join exchange: reads the first join-phase frame
+/// (a ticket holder's `JoinRequest`, or -- ADR 0055 plan slice S25b2, owner
+/// decision 23 -- a previously-approved requester's `JoinLinkRequest`,
+/// reconnecting through the same link with no ticket of its own to build one
+/// from) and hands off to [`finish_ticket_join`] for the shared tail once it
+/// holds `(request, invite_operation_id)` either way.
 async fn run_issuer_join(
     app: &Arc<HubApp>,
     send: &mut ScopedSendStream,
@@ -272,6 +292,54 @@ async fn run_issuer_join(
     let (request, invite_operation_id) = match request_frame.kind {
         RoomScopedFrameKind::JoinRequest(request, invite_operation_id) => {
             (request, invite_operation_id)
+        }
+        RoomScopedFrameKind::JoinLinkRequest { .. } => {
+            // This function only ever runs for a peer the handshake already
+            // classified `Invitee` (see `establish_and_join_scoped_session`),
+            // which means it already found this peer's own active invite
+            // moments ago -- hand it straight back so the peer can build a
+            // `JoinRequest` from it, the same as any other ticket holder.
+            let Some(invite_operation) =
+                session::active_invite_operation(app, room_id, peer_account_id, now_ms)?
+            else {
+                // Defensive only: unreachable in practice per the note above.
+                return Err(abort(send, ScopedJoinError::Unauthorized).await);
+            };
+            write_frame(
+                send,
+                &RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::JoinLinkResponse {
+                        result: RoomScopedJoinLinkResult::InviteIssued(invite_operation),
+                    },
+                },
+                SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+            )
+            .await?;
+            let next_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+            match next_frame.kind {
+                RoomScopedFrameKind::JoinRequest(request, invite_operation_id) => {
+                    (request, invite_operation_id)
+                }
+                RoomScopedFrameKind::Close {
+                    code,
+                    retry_after_ms,
+                } => {
+                    return Err(ScopedJoinError::ClosedByPeer {
+                        code: code.code(),
+                        retry_after_ms,
+                    });
+                }
+                _ => {
+                    return Err(abort(
+                        send,
+                        ScopedJoinError::Protocol(
+                            "expected a join request right after the invite was issued",
+                        ),
+                    )
+                    .await);
+                }
+            }
         }
         RoomScopedFrameKind::Close {
             code,
@@ -293,6 +361,38 @@ async fn run_issuer_join(
         }
     };
 
+    finish_ticket_join(
+        app,
+        send,
+        recv,
+        room_id,
+        peer_account_id,
+        device,
+        request,
+        invite_operation_id,
+        now_ms,
+    )
+    .await
+}
+
+/// The join exchange's shared tail once `(request, invite_operation_id)` is
+/// in hand, whichever frame produced it: validates the request, reads and
+/// admits the invitee's `JoinAccepted`, grants channel access, and echoes
+/// the acceptance back. Shared (ADR 0055 plan slice S25b2) by
+/// [`run_issuer_join`]'s own direct `JoinRequest` and reconnecting-invitee
+/// paths and by [`run_link_issuer_join`]'s `ApproveNow` path, both of which
+/// reach this exact point once an invite has been issued or already exists.
+async fn finish_ticket_join(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
+    request: SignedRoomTargetJoinRequest,
+    invite_operation_id: RoomOperationId,
+    now_ms: u64,
+) -> Result<(), ScopedJoinError> {
     if let Err(error) = validate_join_request(
         app,
         room_id,
@@ -366,11 +466,11 @@ async fn run_issuer_join(
         )?;
     }
 
-    // This is the join exchange's very last frame: `run_issuer_join` does
+    // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller
-    // (`establish_and_join_scoped_session`) does not hand the stream to the
-    // ordinary sync loop until this function has already returned -- see
-    // the module doc's note right after step 5.
+    // (`establish_and_join_scoped_session`/`establish_and_answer_join_link`)
+    // does not hand the stream to the ordinary sync loop until this function
+    // has already returned -- see the module doc's note right after step 5.
     write_frame(
         send,
         &RoomScopedFrame {
@@ -424,6 +524,13 @@ async fn run_invitee_join(
     device: &DeviceKeyBundle,
     now_ms: u64,
 ) -> Result<(), ScopedJoinError> {
+    // An acceptance signed before its invite's own `created_at_ms` is
+    // rejected as `BeforeIssue` (`validate_target_invite_acceptance_time`).
+    // The invite carries the issuer's clock, so a joiner whose clock lags --
+    // or one that read its clock before an open-policy link device authored
+    // the invite mid-session (ADR 0055 plan slice S25b2) -- signs no earlier
+    // than the invite itself.
+    let now_ms = now_ms.max(ticket.invite_operation.unsigned.id_body.created_at_ms);
     let use_cases = app.scoped_rooms();
     let request = use_cases.request_join(device, ticket, now_ms)?;
     write_frame(
@@ -482,6 +589,399 @@ async fn run_invitee_join(
         )
         .await),
     }
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S25b2, owner decision 23: approval joins, session half.
+// A link holder (visibility `Requester`, or `Invitee` reconnecting after
+// approval with no ticket of its own) asks the link's own device to join.
+// See `session.rs`'s own "Visibility" section for exactly which peer lands
+// where; `run_issuer_join`'s own `JoinLinkRequest` arm above covers the
+// reconnecting-invitee case, and everything below covers a genuine
+// `Requester`.
+// ---------------------------------------------------------------------------
+
+/// What [`establish_and_answer_join_link`] leaves behind. `pub(super)` so
+/// `session_runtime.rs`'s own `run_inbound_accept` can decide whether a live
+/// handle exists to track -- unlike [`establish_and_join_scoped_session`],
+/// this never unconditionally hands the caller a handle, since a merely
+/// stored or refused request ends the session with nothing to install.
+pub(super) enum ScopedJoinLinkAnswer {
+    Joined(ScopedSyncHandle),
+    Ended,
+}
+
+/// Runs the S25b2 join-link exchange for a peer the handshake classified
+/// [`ScopedSessionVisibility::Requester`], over the exact stream
+/// [`sync::establish_sync_stream`] establishes -- the `Requester` counterpart
+/// of [`establish_and_join_scoped_session`]'s own `Member`/`Invitee` paths,
+/// called instead of it (never after it: a `Requester` is neither, so
+/// neither of that function's own branches would otherwise fire, and it
+/// would fall straight through to the ordinary sync loop with no join
+/// exchange at all -- exactly what a requester must never reach).
+pub(super) async fn establish_and_answer_join_link(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+    device: Arc<DeviceKeyBundle>,
+    now_ms: u64,
+) -> Result<ScopedJoinLinkAnswer, ScopedJoinError> {
+    let room_id = session.room_id;
+    let peer_account_id = session.peer_account_id;
+
+    let (mut send, mut recv, permit) = sync::establish_sync_stream(&app, &link, &session).await?;
+
+    match run_link_issuer_join(
+        &app,
+        &mut send,
+        &mut recv,
+        room_id,
+        peer_account_id,
+        &device,
+        now_ms,
+    )
+    .await?
+    {
+        LinkIssuerOutcome::Ended => Ok(ScopedJoinLinkAnswer::Ended),
+        LinkIssuerOutcome::Joined => Ok(ScopedJoinLinkAnswer::Joined(
+            sync::spawn_from_established_stream(
+                app,
+                link,
+                room_id,
+                peer_account_id,
+                send,
+                recv,
+                permit,
+                device,
+            ),
+        )),
+    }
+}
+
+enum LinkIssuerOutcome {
+    Ended,
+    Joined,
+}
+
+/// The link-device (issuer) side of one `JoinLinkRequest` from a genuine
+/// `Requester` peer (ADR 0055 plan slice S25b2, owner decision 23): stores
+/// the request, approves it at once, or refuses it -- see
+/// `join_request::ScopedRoomUseCases::record_join_request`'s own doc for
+/// exactly how each outcome is decided. `Stored`/`Refused` reply and end the
+/// session cleanly (`LinkIssuerOutcome::Ended`, a normal `DONE` close, never
+/// an error); `ApproveNow` issues the new invite and falls through to
+/// [`finish_ticket_join`] exactly like an ordinary ticket holder.
+async fn run_link_issuer_join(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<LinkIssuerOutcome, ScopedJoinError> {
+    let first_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+    let display_name = match first_frame.kind {
+        RoomScopedFrameKind::JoinLinkRequest { display_name } => display_name,
+        RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        } => {
+            return Err(ScopedJoinError::ClosedByPeer {
+                code: code.code(),
+                retry_after_ms,
+            });
+        }
+        _ => {
+            return Err(abort(
+                send,
+                ScopedJoinError::Protocol(
+                    "expected a join-link request as the first frame from a requester peer",
+                ),
+            )
+            .await);
+        }
+    };
+    let display_name = display_name.map(RoomScopedJoinLinkDisplayName::into_inner);
+
+    let use_cases = app.scoped_rooms();
+    match use_cases.record_join_request(room_id, peer_account_id, display_name.as_deref(), now_ms) {
+        Ok(ScopedJoinRequestRecorded::Stored) => {
+            reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
+            end_join_link_session(send).await?;
+            Ok(LinkIssuerOutcome::Ended)
+        }
+        Ok(ScopedJoinRequestRecorded::ApproveNow) => {
+            match use_cases.approve_join_request(device, room_id, peer_account_id, now_ms) {
+                Ok(ticket) => {
+                    reply_join_link(
+                        send,
+                        RoomScopedJoinLinkResult::InviteIssued(ticket.invite_operation),
+                    )
+                    .await?;
+                    let next_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+                    let (request, invite_operation_id) = match next_frame.kind {
+                        RoomScopedFrameKind::JoinRequest(request, invite_operation_id) => {
+                            (request, invite_operation_id)
+                        }
+                        RoomScopedFrameKind::Close {
+                            code,
+                            retry_after_ms,
+                        } => {
+                            return Err(ScopedJoinError::ClosedByPeer {
+                                code: code.code(),
+                                retry_after_ms,
+                            });
+                        }
+                        _ => {
+                            return Err(abort(
+                                send,
+                                ScopedJoinError::Protocol(
+                                    "expected a join request right after the invite was issued",
+                                ),
+                            )
+                            .await);
+                        }
+                    };
+                    finish_ticket_join(
+                        app,
+                        send,
+                        recv,
+                        room_id,
+                        peer_account_id,
+                        device,
+                        request,
+                        invite_operation_id,
+                        now_ms,
+                    )
+                    .await?;
+                    Ok(LinkIssuerOutcome::Joined)
+                }
+                // The Space's policy is `OPEN`, so the request was approved
+                // at once, but this device's own local account does not
+                // hold the invite permission needed to author the resulting
+                // targeted invite -- `ScopedRoomUseCases::invite`'s own S3
+                // reducer rejection, surfaced through `approve_join_request`.
+                Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+                    ScopedRejectReason::InvitePermissionDenied,
+                ))) => {
+                    reply_join_link(
+                        send,
+                        RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::NOT_PERMITTED),
+                    )
+                    .await?;
+                    end_join_link_session(send).await?;
+                    Ok(LinkIssuerOutcome::Ended)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { .. }) => {
+            reply_join_link(
+                send,
+                RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::POLICY_CLOSED),
+            )
+            .await?;
+            end_join_link_session(send).await?;
+            Ok(LinkIssuerOutcome::Ended)
+        }
+        Err(ScopedJoinRequestError::AlreadyMember { .. }) => {
+            reply_join_link(
+                send,
+                RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::ALREADY_MEMBER),
+            )
+            .await?;
+            end_join_link_session(send).await?;
+            Ok(LinkIssuerOutcome::Ended)
+        }
+        // The device-local pending-request book (or this room's own slice
+        // of it) is already at its bound -- `Store::put_room_scoped_join_request`'s
+        // own two quotas.
+        Err(ScopedJoinRequestError::Store(
+            hub_store::RoomScopedJoinRequestError::RoomQuotaExceeded { .. }
+            | hub_store::RoomScopedJoinRequestError::QuotaExceeded,
+        )) => {
+            reply_join_link(
+                send,
+                RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::REQUEST_BOOK_FULL),
+            )
+            .await?;
+            end_join_link_session(send).await?;
+            Ok(LinkIssuerOutcome::Ended)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn reply_join_link(
+    send: &mut ScopedSendStream,
+    result: RoomScopedJoinLinkResult,
+) -> Result<(), ScopedJoinError> {
+    write_frame(
+        send,
+        &RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::JoinLinkResponse { result },
+        },
+        SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+    )
+    .await
+}
+
+/// Ends a join-link session cleanly: a normal `DONE` close, never an error
+/// close code -- `RequestStored`/`Refused` are themselves the answer, already
+/// sent as the preceding `JoinLinkResponse`, so there is nothing left for
+/// this session to do (ADR 0055 plan slice S25b2, owner decision 23).
+async fn end_join_link_session(send: &mut ScopedSendStream) -> Result<(), ScopedJoinError> {
+    write_close(
+        send,
+        RoomScopedCloseCode::DONE,
+        SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+    )
+    .await
+}
+
+/// What [`establish_and_redeem_join_link`] leaves behind: joined and syncing
+/// exactly like a redeemed invite ticket's own session (ADR 0055 plan slice
+/// S15), or pending -- the session already ended cleanly, and the caller
+/// learns the outcome only by reconnecting later (owner decision 23:
+/// nothing is pushed to a non-member).
+pub(super) enum ScopedJoinLinkRequesterOutcome {
+    Joined(ScopedSyncHandle),
+    Pending,
+}
+
+/// Runs the S25b2 join-link exchange as the link holder, over the exact
+/// stream [`sync::establish_sync_stream`] establishes, then falls through to
+/// the ordinary sync loop on a successful `InviteIssued` exactly like
+/// [`run_invitee_join`] does -- see this module's own doc and
+/// `session_runtime.rs`'s "Invite redemption"/`redeem_join_link` for why
+/// this is called directly rather than through
+/// [`establish_and_join_scoped_session`]'s own visibility dispatch: that
+/// dispatch exists to resolve a *known* pairing, but a join link names no
+/// account to key an attempt by until this exchange's own handshake already
+/// authenticated one.
+pub(super) async fn establish_and_redeem_join_link(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+    device: Arc<DeviceKeyBundle>,
+    display_name: Option<String>,
+    now_ms: u64,
+) -> Result<ScopedJoinLinkRequesterOutcome, ScopedJoinError> {
+    let room_id = session.room_id;
+    let peer_account_id = session.peer_account_id;
+
+    let (mut send, mut recv, permit) = sync::establish_sync_stream(&app, &link, &session).await?;
+
+    match run_link_requester_join(&mut send, &mut recv, display_name).await? {
+        LinkRequesterOutcome::InviteIssued(operation) => {
+            let ticket =
+                verify_issued_invite(&app, &mut send, room_id, peer_account_id, operation).await?;
+            run_invitee_join(&app, &mut send, &mut recv, &ticket, &device, now_ms).await?;
+            Ok(ScopedJoinLinkRequesterOutcome::Joined(
+                sync::spawn_from_established_stream(
+                    app,
+                    link,
+                    room_id,
+                    peer_account_id,
+                    send,
+                    recv,
+                    permit,
+                    device,
+                ),
+            ))
+        }
+        LinkRequesterOutcome::Pending => Ok(ScopedJoinLinkRequesterOutcome::Pending),
+    }
+}
+
+enum LinkRequesterOutcome {
+    InviteIssued(SignedRoomScopedOperation),
+    Pending,
+}
+
+/// The link-holder (requester) side: sends `JoinLinkRequest` and reads the
+/// answer. `display_name` is validated (bounded, then the frame's own
+/// `validate_shape` on write additionally requires it nonempty with no
+/// control characters) before anything is sent.
+async fn run_link_requester_join(
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    display_name: Option<String>,
+) -> Result<LinkRequesterOutcome, ScopedJoinError> {
+    let display_name = display_name
+        .map(RoomScopedJoinLinkDisplayName::new)
+        .transpose()?;
+    write_frame(
+        send,
+        &RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::JoinLinkRequest { display_name },
+        },
+        SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+    )
+    .await?;
+
+    let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+    match response_frame.kind {
+        RoomScopedFrameKind::JoinLinkResponse {
+            result: RoomScopedJoinLinkResult::InviteIssued(operation),
+        } => Ok(LinkRequesterOutcome::InviteIssued(operation)),
+        RoomScopedFrameKind::JoinLinkResponse {
+            result: RoomScopedJoinLinkResult::RequestStored,
+        } => Ok(LinkRequesterOutcome::Pending),
+        RoomScopedFrameKind::JoinLinkResponse {
+            result: RoomScopedJoinLinkResult::Refused(code),
+        } => Err(ScopedJoinError::LinkRefused(code)),
+        RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        } => Err(ScopedJoinError::ClosedByPeer {
+            code: code.code(),
+            retry_after_ms,
+        }),
+        _ => Err(abort(
+            send,
+            ScopedJoinError::Protocol("expected a join-link response or a close frame"),
+        )
+        .await),
+    }
+}
+
+/// Never trusts `operation` merely because the link device handed it over
+/// inside this authenticated session (ADR 0055 plan slice S25b2): it must
+/// independently decode as an admitted-shape `TARGET_INVITE_CREATED` in this
+/// exact room, naming this device's own local account, and -- since a
+/// first-time joiner cannot yet resolve the issuer's own authority to check
+/// a real signature -- authored by exactly the account this session
+/// authenticated as its peer during the S11a handshake. A failure here
+/// closes `UNAUTHORIZED`: the link device either lied or made a mistake, and
+/// either way this session must not proceed as though it had been handed a
+/// real invite.
+async fn verify_issued_invite(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    operation: SignedRoomScopedOperation,
+) -> Result<ScopedInviteTicket, ScopedJoinError> {
+    let local_account_id = app.scoped_rooms().local_account_id()?;
+    let valid = operation.unsigned.id_body.author_account_id == peer_account_id
+        && operation.unsigned.id_body.scope == authoring::space_scope(room_id)
+        && matches!(
+            decode_room_scoped_control_action(&operation),
+            Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action))
+                if action.target_account_id == local_account_id
+        );
+    if !valid {
+        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+    }
+    Ok(ScopedInviteTicket {
+        room_id,
+        invite_operation: operation,
+        issuer_endpoint_hint: None,
+    })
 }
 
 async fn read_frame(

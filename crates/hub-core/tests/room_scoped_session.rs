@@ -322,6 +322,40 @@ fn join_accepted_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::JoinAccepted(anchor())
 }
 
+// ---- ADR 0055 plan slice S25b2 join-link fixtures. ----
+
+fn join_link_display_name(byte: u8) -> RoomScopedJoinLinkDisplayName {
+    RoomScopedJoinLinkDisplayName::new(String::from_utf8(vec![byte; 4]).unwrap()).unwrap()
+}
+
+fn join_link_request_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinLinkRequest {
+        display_name: Some(join_link_display_name(b'A')),
+    }
+}
+
+fn join_link_request_anonymous_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinLinkRequest { display_name: None }
+}
+
+fn join_link_response_invited_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinLinkResponse {
+        result: RoomScopedJoinLinkResult::InviteIssued(anchor()),
+    }
+}
+
+fn join_link_response_stored_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinLinkResponse {
+        result: RoomScopedJoinLinkResult::RequestStored,
+    }
+}
+
+fn join_link_response_refused_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinLinkResponse {
+        result: RoomScopedJoinLinkResult::Refused(RoomScopedJoinLinkRefusal::POLICY_CLOSED),
+    }
+}
+
 // ---- G11 peer account-authority exchange fixtures. ----
 
 fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> RootGovernanceEnvelope {
@@ -506,6 +540,11 @@ fn frame_round_trips_every_tag() {
         attachment_permit_request_kind(),
         attachment_permit_response_granted_kind(),
         attachment_permit_response_refused_kind(),
+        join_link_request_kind(),
+        join_link_request_anonymous_kind(),
+        join_link_response_invited_kind(),
+        join_link_response_stored_kind(),
+        join_link_response_refused_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -946,4 +985,73 @@ fn attachment_permit_response_correlates_by_nonce_not_origin_alone() {
     };
     assert_ne!(first, second);
     second.validate_shape().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S25b2: join-link request/response.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn join_link_display_name_rejects_empty_long_and_control_characters() {
+    join_link_request_kind().validate_shape().unwrap();
+    join_link_request_anonymous_kind().validate_shape().unwrap();
+
+    let empty = RoomScopedFrameKind::JoinLinkRequest {
+        display_name: Some(RoomScopedJoinLinkDisplayName::new(String::new()).unwrap()),
+    };
+    assert!(matches!(
+        empty.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName)
+    ));
+
+    let control_character = RoomScopedFrameKind::JoinLinkRequest {
+        display_name: Some(RoomScopedJoinLinkDisplayName::new("a\u{0007}b".to_owned()).unwrap()),
+    };
+    assert!(matches!(
+        control_character.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName)
+    ));
+
+    // The byte bound itself is enforced at construction, before shape
+    // validation ever runs.
+    let oversized = "a".repeat(hub_core::limits::ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES + 1);
+    assert!(RoomScopedJoinLinkDisplayName::new(oversized).is_err());
+
+    // Exactly at the bound is accepted.
+    let exact = "a".repeat(hub_core::limits::ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES);
+    RoomScopedFrameKind::JoinLinkRequest {
+        display_name: Some(RoomScopedJoinLinkDisplayName::new(exact).unwrap()),
+    }
+    .validate_shape()
+    .unwrap();
+}
+
+#[test]
+fn join_link_response_invite_issued_requires_operation_integrity() {
+    join_link_response_invited_kind().validate_shape().unwrap();
+    join_link_response_stored_kind().validate_shape().unwrap();
+    join_link_response_refused_kind().validate_shape().unwrap();
+
+    let mut broken = anchor();
+    broken.unsigned.operation_id = RoomOperationId::from_bytes([0; 32]);
+    let invalid = RoomScopedFrameKind::JoinLinkResponse {
+        result: RoomScopedJoinLinkResult::InviteIssued(broken),
+    };
+    assert!(matches!(
+        invalid.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidJoinLinkInvite)
+    ));
+}
+
+#[test]
+fn join_link_refusal_code_is_closed() {
+    for code in [1_u16, 2, 3, 4] {
+        RoomScopedJoinLinkRefusal::from_code(code).unwrap();
+    }
+    for code in [0_u16, 5, u16::MAX] {
+        assert!(matches!(
+            RoomScopedJoinLinkRefusal::from_code(code),
+            Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal)
+        ));
+    }
 }

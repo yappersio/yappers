@@ -162,15 +162,19 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HubApp,
+    HubApp, ScopedJoinLink,
     sync::{RECOVERY_TOTAL_DEADLINE, RoomRecoveryRetrySchedule},
 };
 
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedInviteTicket, ScopedJoinError, ScopedSessionError, ScopedSyncHandle, authoring,
-    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
-    spawn_scoped_sync,
+    ScopedInviteTicket, ScopedJoinError, ScopedSessionError, ScopedSessionVisibility,
+    ScopedSyncHandle, authoring, establish_and_join_scoped_session,
+    join::{
+        ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
+        establish_and_redeem_join_link,
+    },
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 
 /// How often the reconciliation pass re-lists known rooms/members and
@@ -283,6 +287,69 @@ pub enum ScopedInviteRedemptionError {
     RuntimeShuttingDown,
 }
 
+/// Outcome of [`ScopedRoomSessionRuntime::redeem_join_link`] (ADR 0055 plan
+/// slice S25b2, owner decision 23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedJoinLinkRedemption {
+    /// The link device admitted this account as a member in this same
+    /// session (its policy is `OPEN`, or this account's own earlier request
+    /// was already approved). The installed session keeps syncing
+    /// afterward exactly like a redeemed invite ticket's own
+    /// (`redeem_invite`).
+    Joined(RoomId),
+    /// The request was stored durably on the link device; nothing was
+    /// installed here. This account learns the outcome only by redeeming
+    /// the same link again later (owner decision 23: nothing is pushed to
+    /// a non-member).
+    RequestPending(RoomId),
+}
+
+/// Why [`ScopedRoomSessionRuntime::redeem_join_link`] could not resolve a
+/// [`ScopedJoinLink`] to either outcome above (ADR 0055 plan slice S25b2).
+/// Mirrors [`ScopedInviteRedemptionError`]'s own shape and its "own doc" note
+/// on why each variant names a distinct reason rather than wrapping an inner
+/// error verbatim; also never retried on its own, for the same reason that
+/// module's doc gives.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedJoinLinkRedemptionError {
+    /// The link's own endpoint id could not be turned into a dialable
+    /// address.
+    #[error("the join link's endpoint is unusable: {0}")]
+    InvalidEndpointHint(#[from] EndpointHintError),
+    /// This room's outbound recovery budget already has an establishment in
+    /// flight -- see the module doc's "Backoff and the outbound budget".
+    #[error("this room's outbound recovery budget is busy with another attempt")]
+    Busy,
+    /// Dialing the link's device failed (unreachable, refused, or
+    /// partitioned in a test).
+    #[error("dialing the link device failed: {0}")]
+    DialFailed(#[from] ScopedLinkError),
+    /// The S11a handshake with the dialed endpoint did not complete --
+    /// including a `Requester`/`Invitee` classification refusal
+    /// (`UNAUTHORIZED`) when the Space's policy has since switched back to
+    /// `INVITE_ONLY`.
+    #[error("the handshake with the link device failed: {0}")]
+    HandshakeFailed(#[from] ScopedSessionError),
+    /// The S25b2 join-link exchange itself did not complete: see
+    /// `join.rs`'s own `run_link_issuer_join`/`run_link_requester_join` for
+    /// the exact reasons, including a typed `ScopedJoinError::LinkRefused`
+    /// when the link device answered `Refused`.
+    #[error("the link device refused the join: {0}")]
+    JoinRefused(#[from] ScopedJoinError),
+    /// The dial, handshake and join-link exchange together did not finish
+    /// within [`RECOVERY_TOTAL_DEADLINE`].
+    #[error("redeeming the join link exceeded the recovery deadline")]
+    TimedOut,
+    /// The local system clock is unavailable or out of range (see
+    /// [`current_time_ms`]'s own doc).
+    #[error("the local system clock is unavailable")]
+    ClockUnavailable,
+    /// The runtime's own loop was not available to run this redemption --
+    /// see [`ScopedInviteRedemptionError::RuntimeShuttingDown`]'s own doc.
+    #[error("the scoped room session runtime is shutting down")]
+    RuntimeShuttingDown,
+}
+
 /// A caller-driven request sent into this runtime's own loop from outside
 /// it -- [`ScopedRoomSessionRuntime::redeem_invite`] (ADR 0055 plan slice
 /// S15), and, as of ADR 0055 plan slice S23c2a,
@@ -298,6 +365,16 @@ enum RuntimeCommand {
     RedeemInvite {
         ticket: ScopedInviteTicket,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
+    },
+    /// ADR 0055 plan slice S25b2, owner decision 23: redeem a join link --
+    /// see [`ScopedRoomSessionRuntime::redeem_join_link`]'s own doc. Unlike
+    /// `RedeemInvite`, this carries no account id at all: a join link names
+    /// only a room and an endpoint, so there is nothing to key an in-flight
+    /// attempt by until the dial's own handshake authenticates a peer.
+    RedeemJoinLink {
+        join_link: ScopedJoinLink,
+        display_name: Option<String>,
+        reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     },
     /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
     /// attachment-permit request onto `peer_account_id`'s own live session
@@ -424,6 +501,37 @@ impl ScopedRoomSessionRuntime {
             .map_err(|_recv_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?
     }
 
+    /// Redeems a [`ScopedJoinLink`] (ADR 0055 plan slice S25b2, owner
+    /// decision 23): dials the link's own device, asks to join, and either
+    /// installs a joined session (`ScopedJoinLinkRedemption::Joined`,
+    /// through the exact same [`install_session`] call `redeem_invite`'s
+    /// own successful redemption uses) or leaves nothing installed
+    /// (`RequestPending`) when the request was merely stored for later
+    /// approval. Sent into this runtime's own loop as a [`RuntimeCommand`]
+    /// exactly like [`Self::redeem_invite`], for the same reason that
+    /// method's own doc gives -- and, like that method, never retried on
+    /// its own: the caller decides whether and when to ask again (a
+    /// pending requester's only way to learn the outcome is to redeem the
+    /// same link again later).
+    pub(crate) async fn redeem_join_link(
+        &self,
+        join_link: ScopedJoinLink,
+        display_name: Option<String>,
+    ) -> Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::RedeemJoinLink {
+                join_link,
+                display_name,
+                reply,
+            })
+            .await
+            .map_err(|_send_error| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?;
+        reply_rx
+            .await
+            .map_err(|_recv_error| ScopedJoinLinkRedemptionError::RuntimeShuttingDown)?
+    }
+
     /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
     /// scoped attachment permit from `peer_account_id`'s own live session in
     /// `room_id`, over that exact authenticated session -- forwarded into
@@ -520,6 +628,25 @@ struct InboundEstablished {
 enum OutboundAttemptOutcome {
     Ordinary(Option<ScopedSyncHandle>),
     Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
+    /// ADR 0055 plan slice S25b2: a caller-driven `redeem_join_link`
+    /// attempt. Spawned onto this same `outbound_attempts` `JoinSet`, but
+    /// its own completion is handled entirely through `join_link_replies`,
+    /// never through `in_flight` -- see that map's own doc in `run` for
+    /// why a join-link attempt has no `(RoomId, AccountId)` to be keyed by
+    /// until it completes.
+    JoinLinkRedemption(Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError>),
+}
+
+/// What one successful `JoinLinkRedemption` attempt learned (ADR 0055 plan
+/// slice S25b2): the peer account the handshake authenticated -- discovered
+/// only by dialing, unlike every other attempt kind here, which already
+/// knows its target account up front -- alongside a live handle when the
+/// exchange actually joined, or none when it merely stored or was refused
+/// and already closed the session cleanly on its own.
+struct JoinLinkRedemptionOutcome {
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    handle: Option<ScopedSyncHandle>,
 }
 
 async fn run(
@@ -555,6 +682,19 @@ async fn run(
     let mut redemption_replies: HashMap<
         tokio::task::Id,
         oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
+    > = HashMap::new();
+    // ADR 0055 plan slice S25b2: a `RedeemJoinLink` task's own reply
+    // channel, keyed by task id like `redemption_replies` but held
+    // separately and never mirrored into `in_flight`: an invite ticket
+    // already names its issuer account (so `redeem_invite` can key its
+    // attempt into the ordinary `(RoomId, AccountId)` bookkeeping before
+    // dialing), but a bare join link names only a room and an endpoint --
+    // there is no account to key by until this exact attempt's own
+    // handshake authenticates one. The completion arm below checks this map
+    // first, before ever consulting `in_flight`.
+    let mut join_link_replies: HashMap<
+        tokio::task::Id,
+        oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
     > = HashMap::new();
     let mut retries: BTreeMap<(RoomId, AccountId), RetryState> = BTreeMap::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
@@ -622,6 +762,21 @@ async fn run(
                         in_flight.insert(abort_handle.id(), key);
                         redemption_replies.insert(abort_handle.id(), reply);
                     }
+                    Some(RuntimeCommand::RedeemJoinLink {
+                        join_link,
+                        display_name,
+                        reply,
+                    }) => {
+                        let abort_handle =
+                            outbound_attempts.spawn(join_link_redemption_attempt_outcome(
+                                Arc::clone(&app),
+                                Arc::clone(&dialer),
+                                Arc::clone(&device),
+                                join_link,
+                                display_name,
+                            ));
+                        join_link_replies.insert(abort_handle.id(), reply);
+                    }
                     Some(RuntimeCommand::RequestAttachmentPermit {
                         room_id,
                         peer_account_id,
@@ -682,7 +837,53 @@ async fn run(
                         Ok((task_id, attempt)) => (task_id, Some(attempt)),
                         Err(join_error) => (join_error.id(), None),
                     };
-                    if let Some(key) = in_flight.remove(&task_id) {
+                    // ADR 0055 plan slice S25b2: checked first, and
+                    // exclusive of the `in_flight`-keyed branch below -- a
+                    // `RedeemJoinLink` task's id is only ever registered
+                    // here, never in `in_flight` (see `join_link_replies`'
+                    // own doc), so at most one of the two `if let`s below
+                    // ever matches for a given completion.
+                    if let Some(reply) = join_link_replies.remove(&task_id) {
+                        match attempt {
+                            Some(OutboundAttemptOutcome::JoinLinkRedemption(Ok(outcome))) => {
+                                let key = (outcome.room_id, outcome.peer_account_id);
+                                let resolved = match outcome.handle {
+                                    Some(handle) => {
+                                        install_session(
+                                            &mut sessions,
+                                            local_account_id,
+                                            key,
+                                            handle,
+                                            true,
+                                        )
+                                        .await;
+                                        ScopedJoinLinkRedemption::Joined(outcome.room_id)
+                                    }
+                                    None => ScopedJoinLinkRedemption::RequestPending(outcome.room_id),
+                                };
+                                retries.remove(&key);
+                                let _ = reply.send(Ok(resolved));
+                            }
+                            Some(OutboundAttemptOutcome::JoinLinkRedemption(Err(error))) => {
+                                tracing::warn!(
+                                    account = ?local_account_id,
+                                    ?error,
+                                    "scoped session runtime: a join-link redemption failed"
+                                );
+                                let _ = reply.send(Err(error));
+                            }
+                            // A task whose id was registered in
+                            // `join_link_replies` is always spawned by
+                            // `join_link_redemption_attempt_outcome`, which
+                            // only ever produces `JoinLinkRedemption` --
+                            // unreachable other than a panic (`attempt:
+                            // None`), which simply drops `reply` unanswered,
+                            // surfacing `RuntimeShuttingDown` to the waiting
+                            // caller exactly like every other never-answered
+                            // reply in this file.
+                            Some(_) | None => {}
+                        }
+                    } else if let Some(key) = in_flight.remove(&task_id) {
                         // Present only for a redemption's own task id (see
                         // `redemption_replies`' own doc); taken unconditionally
                         // so every arm below -- including a panic, which
@@ -719,6 +920,11 @@ async fn run(
                                     let _ = reply.send(Err(error));
                                 }
                             }
+                            // `JoinLinkRedemption` never reaches this branch
+                            // (see the note above); kept as its own no-op arm
+                            // so this match stays exhaustive over the full
+                            // `OutboundAttemptOutcome` registry.
+                            Some(OutboundAttemptOutcome::JoinLinkRedemption(_)) => {}
                             // The task panicked. An ordinary attempt (no
                             // reply registered) still gets the usual retry
                             // clock; a redemption instead never schedules
@@ -1239,6 +1445,100 @@ async fn redeem_over_dial(
     .map_err(ScopedInviteRedemptionError::from)
 }
 
+/// Runs [`run_join_link_redemption_attempt`] and folds its result into the
+/// same [`OutboundAttemptOutcome`] [`ordinary_attempt_outcome`]/
+/// [`redemption_attempt_outcome`] produce -- see the latter's own doc for why
+/// this wrapping is what lets every attempt kind share one `JoinSet`.
+async fn join_link_redemption_attempt_outcome(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    join_link: ScopedJoinLink,
+    display_name: Option<String>,
+) -> OutboundAttemptOutcome {
+    OutboundAttemptOutcome::JoinLinkRedemption(
+        run_join_link_redemption_attempt(app, dialer, device, join_link, display_name).await,
+    )
+}
+
+/// One caller-driven [`ScopedRoomSessionRuntime::redeem_join_link`] attempt
+/// (ADR 0055 plan slice S25b2, owner decision 23) -- mirrors
+/// [`run_redemption_attempt`] closely (resolve an endpoint, acquire the
+/// room's own outbound recovery budget permit, then run a bounded
+/// dial/handshake/join-link sequence), with the one structural difference
+/// [`RuntimeCommand::RedeemJoinLink`]'s own doc already names: there is no
+/// expected peer account to cross-check the dialed endpoint's handshake
+/// against (unlike [`dial_and_handshake`]/[`redeem_over_dial`]'s identical
+/// defensive checks) -- a join link is meaningful purely by the *device* it
+/// names, so whichever account answers there is exactly who this attempt
+/// asks to join.
+async fn run_join_link_redemption_attempt(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    join_link: ScopedJoinLink,
+    display_name: Option<String>,
+) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
+    let room_id = join_link.room_id();
+    let remote = endpoint_addr_from_device_route(join_link.issuer_endpoint_id(), None)?;
+
+    // Same one-outbound-establishment-per-room budget `run_redemption_attempt`
+    // itself acquires, held across the dial, handshake *and* join-link
+    // exchange for the same reason that function's own doc gives: there is
+    // no ordinary sync loop to hand off to until the exchange itself
+    // completes (or ends the session cleanly on its own, for a merely
+    // stored or refused request).
+    let budget = app.scoped_room_runtime.recovery_budget(room_id);
+    let permit = budget
+        .try_acquire_outbound()
+        .map_err(|_busy| ScopedJoinLinkRedemptionError::Busy)?;
+    let outcome = tokio::time::timeout(
+        RECOVERY_TOTAL_DEADLINE,
+        redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, remote),
+    )
+    .await;
+    drop(permit);
+
+    outcome.map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
+}
+
+/// The dial, handshake and join-link-exchange sequence
+/// [`run_join_link_redemption_attempt`] bounds and gates -- split out for the
+/// same reason [`redeem_over_dial`] is its own function. `device` is owned,
+/// since [`establish_and_redeem_join_link`] must move it into its own
+/// spawned session task on success.
+async fn redeem_join_link_over_dial(
+    app: &Arc<HubApp>,
+    dialer: &Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    join_link: ScopedJoinLink,
+    display_name: Option<String>,
+    remote: IrohEndpointAddr,
+) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
+    let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
+    let now_ms = current_time_ms().ok_or(ScopedJoinLinkRedemptionError::ClockUnavailable)?;
+    let room_id = join_link.room_id();
+    let session = scoped_session_initiate(app, Arc::clone(&link), room_id, &device, now_ms).await?;
+    let peer_account_id = session.peer_account_id;
+    let outcome = establish_and_redeem_join_link(
+        Arc::clone(app),
+        link,
+        session,
+        device,
+        display_name,
+        now_ms,
+    )
+    .await?;
+    Ok(JoinLinkRedemptionOutcome {
+        room_id,
+        peer_account_id,
+        handle: match outcome {
+            ScopedJoinLinkRequesterOutcome::Joined(handle) => Some(handle),
+            ScopedJoinLinkRequesterOutcome::Pending => None,
+        },
+    })
+}
+
 async fn run_inbound_accept(
     app: Arc<HubApp>,
     device: Arc<DeviceKeyBundle>,
@@ -1261,6 +1561,33 @@ async fn run_inbound_accept(
     };
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
+    // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
+    // the join-link exchange instead of `establish_and_join_scoped_session`
+    // -- that function's own dispatch only ever fires for `Invitee`, so a
+    // `Requester` reaching it would fall straight through to the ordinary
+    // sync loop with no join exchange at all, which a peer this device has
+    // not yet decided to admit must never reach. See
+    // `join::establish_and_answer_join_link`'s own doc.
+    if session.visibility == ScopedSessionVisibility::Requester {
+        return match establish_and_answer_join_link(app, link, session, device, now_ms).await {
+            Ok(ScopedJoinLinkAnswer::Joined(handle)) => Some(InboundEstablished {
+                room_id,
+                peer_account_id,
+                handle,
+            }),
+            Ok(ScopedJoinLinkAnswer::Ended) => None,
+            Err(error) => {
+                tracing::warn!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    peer = ?peer_account_id,
+                    ?error,
+                    "scoped session runtime: answering a join-link request failed"
+                );
+                None
+            }
+        };
+    }
     let handle =
         match establish_and_join_scoped_session(app, link, session, device, None, now_ms).await {
             Ok(handle) => handle,

@@ -245,10 +245,6 @@ impl ScopedRoomUseCases {
     /// stores nothing and returns [`ScopedJoinRequestRecorded::ApproveNow`],
     /// so the caller immediately calls [`Self::approve_join_request`]
     /// instead.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "S25b2's session issuer is its production caller")
-    )]
     pub(crate) fn record_join_request(
         &self,
         room_id: RoomId,

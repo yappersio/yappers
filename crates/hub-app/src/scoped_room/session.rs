@@ -60,7 +60,7 @@
 //! claims. The acceptor admits a peer's session as [`ScopedSessionVisibility::Member`]
 //! when the reducer's `ScopedSpaceState::is_member` says so. A non-member is
 //! classified [`ScopedSessionVisibility::Invitee`] only when the room's
-//! genesis is locally known *and* [`has_active_invite`] finds a locally
+//! genesis is locally known *and* [`active_invite_operation`] finds a locally
 //! admitted `TARGET_INVITE_CREATED` addressed to the peer's account that no
 //! admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED` has resolved
 //! and that has not expired. `RoomScopedHello` carries no invite-ticket
@@ -71,11 +71,14 @@
 //! `authoring::channel_member_accounts`'s own doc comment already records
 //! doing for channel membership -- `ScopedSpaceState` folds exactly this
 //! internally but exposes lookup only by exact invite operation id, never by
-//! target account, so [`has_active_invite`] recomputes it directly from the
-//! scope's own admitted operations. Every other case -- an unknown room, or
-//! a non-member with no active invite -- closes with `UNAUTHORIZED`. The
-//! initiator applies the same classification to its own account against its
-//! own local state purely for the informational
+//! target account, so [`active_invite_operation`] recomputes it directly from
+//! the scope's own admitted operations. ADR 0055 plan slice S25b2, owner
+//! decision 23: a non-member, non-invitee peer is instead classified
+//! [`ScopedSessionVisibility::Requester`] when the genesis is known and the
+//! Space's own join policy is `APPROVAL` or `OPEN` -- every other case (an
+//! unknown room, or a policy of `INVITE_ONLY`) closes with `UNAUTHORIZED`.
+//! The initiator applies the same classification to its own account against
+//! its own local state purely for the informational
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
 //! itself); if that local lookup fails outright (for example, a first-time
 //! joiner with no local room state yet), it defaults to `Invitee` rather
@@ -119,8 +122,10 @@ use hub_core::{
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomTargetInviteAction, decode_room_scoped_control_action,
+        DecodedRoomScopedControlAction, RoomScopedJoinPolicy, RoomTargetInviteAction,
+        decode_room_scoped_control_action,
     },
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedAuthorityEnvelopes, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedHello, RoomScopedReady, RoomScopedSessionRole, RoomScopedSessionScopes,
@@ -174,6 +179,16 @@ pub enum ScopedSessionVisibility {
     /// The peer is not yet a member; this slice allows the session to exist
     /// only so a later slice's session driver can carry join frames over it.
     Invitee,
+    /// ADR 0055 plan slice S25b2, owner decision 23: the peer is neither a
+    /// member nor an invitee, but the room's genesis is locally known and
+    /// its join policy currently accepts requests (`APPROVAL` or `OPEN`).
+    /// It may do nothing on this session but ask to join
+    /// (`hub_app::scoped_room::join`'s own link-issuer path) -- see
+    /// [`classify_visibility`] for exactly how this is decided and
+    /// `visible_scopes_for_peer`/the ordinary sync loop for why a peer
+    /// classified this way is never handed any scope or admitted into that
+    /// loop at all.
+    Requester,
 }
 
 /// One established, authority-checked scoped room session. No sync loop or
@@ -517,37 +532,56 @@ fn classify_visibility(
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }
-    if state.genesis_operation_id().is_some()
-        && has_active_invite(app, room_id, peer_account_id, now_ms)?
-    {
-        Ok(ScopedSessionVisibility::Invitee)
-    } else {
-        Err(ScopedSessionError::Unauthorized)
+    if state.genesis_operation_id().is_none() {
+        return Err(ScopedSessionError::Unauthorized);
+    }
+    if active_invite_operation(app, room_id, peer_account_id, now_ms)?.is_some() {
+        return Ok(ScopedSessionVisibility::Invitee);
+    }
+    // ADR 0055 plan slice S25b2, owner decision 23: a non-member, non-invitee
+    // peer may still open a join-link session while the Space's own policy
+    // accepts requests -- see `ScopedSessionVisibility::Requester`'s own doc.
+    match state.join_policy() {
+        RoomScopedJoinPolicy::APPROVAL | RoomScopedJoinPolicy::OPEN => {
+            Ok(ScopedSessionVisibility::Requester)
+        }
+        _ => Err(ScopedSessionError::Unauthorized),
     }
 }
 
-/// Whether `peer_account_id` holds a currently active target invite in
-/// `room_id`'s local Space-governance state: a locally admitted
+/// `peer_account_id`'s own currently active target invite operation in
+/// `room_id`'s local Space-governance state, if any: a locally admitted
 /// `TARGET_INVITE_CREATED` addressed to that account, not yet resolved by any
 /// locally admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED`
 /// naming its exact operation id, and not expired as of `now_ms`. See the
 /// module doc's "Visibility" section for why this recomputes the check
 /// directly from admitted operations rather than widening
-/// `hub_room::ScopedSpaceState`'s own public surface.
-fn has_active_invite(
+/// `hub_room::ScopedSpaceState`'s own public surface. `pub(super)` (ADR 0055
+/// plan slice S25b2) so `join.rs`'s own link-issuer path can hand a
+/// previously-approved, reconnecting requester back its own already-active
+/// invite -- see that module's "Invitee + JoinLinkRequest" handling. Returns
+/// the bare [`ScopedRoomError`] its own read can produce, not
+/// [`ScopedSessionError`]: unlike every other function in this module, both
+/// of its callers (this module's own [`classify_visibility`] and `join.rs`)
+/// convert into two *different* outer error types, and [`ScopedRoomError`]
+/// already has a `#[from]` conversion into each.
+pub(super) fn active_invite_operation(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     now_ms: u64,
-) -> Result<bool, ScopedSessionError> {
+) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
     let operations =
         authoring::fetch_scope_operations(app.store(), authoring::space_scope(room_id))?;
     let mut resolved: BTreeSet<RoomOperationId> = BTreeSet::new();
-    let mut created: BTreeMap<RoomOperationId, RoomTargetInviteAction> = BTreeMap::new();
+    let mut created: BTreeMap<
+        RoomOperationId,
+        (RoomTargetInviteAction, SignedRoomScopedOperation),
+    > = BTreeMap::new();
     for operation in &operations {
         match decode_room_scoped_control_action(operation) {
             Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action)) => {
-                created.insert(operation.unsigned.operation_id, action);
+                created.insert(operation.unsigned.operation_id, (action, operation.clone()));
             }
             Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
                 resolved.insert(action.invite_operation_id);
@@ -558,11 +592,14 @@ fn has_active_invite(
             _ => {}
         }
     }
-    Ok(created.into_iter().any(|(operation_id, action)| {
-        !resolved.contains(&operation_id)
-            && action.target_account_id == peer_account_id
-            && action.expires_at_ms > now_ms
-    }))
+    Ok(created
+        .into_iter()
+        .find(|(operation_id, (action, _))| {
+            !resolved.contains(operation_id)
+                && action.target_account_id == peer_account_id
+                && action.expires_at_ms > now_ms
+        })
+        .map(|(_, (_, operation))| operation))
 }
 
 /// Cross-checks a peer's claimed `device_signing_public_key` (from its Hello

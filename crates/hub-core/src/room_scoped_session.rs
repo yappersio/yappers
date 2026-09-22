@@ -18,7 +18,7 @@ use serde::{
 };
 
 use crate::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_epoch_key_grant::{CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS, ChannelEpochKeyGrant},
     channel_object::ChannelObjectCommitment,
     codec::{
@@ -31,13 +31,13 @@ use crate::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId,
     },
     limits::{
-        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
-        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
+        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -78,6 +78,12 @@ pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_O
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
     BoundedVec<RootGovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
+/// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
+/// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
+/// Bytes alone are bounded here; [`RoomScopedFrameKind::validate_shape`] additionally
+/// requires it nonempty with no control characters, the same split
+/// `RoomSpaceCreatedAction`'s own `name` field already uses.
+pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES>;
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
 /// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
@@ -532,6 +538,148 @@ impl<'de> Deserialize<'de> for RoomScopedAttachmentPermitResult {
     }
 }
 
+/// ADR 0055 plan slice S25b2, owner decision 23: closed refusal registry for
+/// `RoomScopedFrameKind::JoinLinkResponse`. Each value names exactly one
+/// reason a link device declined a `JoinLinkRequest` -- see
+/// `hub_app::scoped_room`'s own join-link issuer path for exactly how each is
+/// decided; this carrier only shapes and bounds the wire value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedJoinLinkRefusal(u16);
+
+impl RoomScopedJoinLinkRefusal {
+    /// The Space's current join policy is `INVITE_ONLY`: it accepts neither
+    /// stored requests nor immediate approval.
+    pub const POLICY_CLOSED: Self = Self(1);
+    /// The policy is `OPEN`, so this request was approved at once, but the
+    /// local account answering it does not hold the invite permission needed
+    /// to author the resulting targeted invite.
+    pub const NOT_PERMITTED: Self = Self(2);
+    /// The device's local pending-request book (or its per-room slice) is
+    /// already at its bound.
+    pub const REQUEST_BOOK_FULL: Self = Self(3);
+    /// The requesting account already holds Space membership; it has no
+    /// reason to request one.
+    pub const ALREADY_MEMBER: Self = Self(4);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
+        match code {
+            1 | 2 | 3 | 4 => Ok(Self(code)),
+            _ => Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal),
+        }
+    }
+}
+
+impl Serialize for RoomScopedJoinLinkRefusal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedJoinLinkRefusal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// A `JoinLinkResponse`'s closed answer (ADR 0055 plan slice S25b2, owner
+/// decision 23): the requester is handed a targeted invite to redeem in this
+/// same session (`InviteIssued`), its request was stored durably for later
+/// approval (`RequestStored`), or it was refused outright with a typed
+/// reason. Manually tagged, the same shape [`RoomScopedAttachmentPermitResult`]
+/// already uses for its own "value, unit, or typed refusal" carrier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomScopedJoinLinkResult {
+    /// A targeted `TARGET_INVITE_CREATED` operation naming the requester,
+    /// signed by the issuing device's own account. The receiver must verify
+    /// this independently (admitted shape, this room, this account, signed
+    /// by the session's authenticated peer) before trusting it for
+    /// anything -- see `hub_app::scoped_room::join`'s own requester path.
+    InviteIssued(SignedRoomScopedOperation),
+    /// The request was stored durably; the requester learns the outcome by
+    /// reconnecting later (owner decision 23: nothing is pushed to it).
+    RequestStored,
+    Refused(RoomScopedJoinLinkRefusal),
+}
+
+impl RoomScopedJoinLinkResult {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        match self {
+            Self::InviteIssued(operation) => operation
+                .validate_integrity()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidJoinLinkInvite),
+            Self::RequestStored | Self::Refused(_) => Ok(()),
+        }
+    }
+}
+
+impl Serialize for RoomScopedJoinLinkResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::InviteIssued(operation) => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(operation)?;
+            }
+            Self::RequestStored => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Refused(refusal) => {
+                tuple.serialize_element(&3_u16)?;
+                tuple.serialize_element(refusal)?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedJoinLinkResult {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ResultVisitor;
+        impl<'de> Visitor<'de> for ResultVisitor {
+            type Value = RoomScopedJoinLinkResult;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged scoped join-link result")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                match tag {
+                    1 => {
+                        let operation = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedJoinLinkResult::InviteIssued(operation))
+                    }
+                    2 => {
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedJoinLinkResult::RequestStored)
+                    }
+                    3 => {
+                        let refusal = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomScopedJoinLinkResult::Refused(refusal))
+                    }
+                    _ => Err(de::Error::custom("unknown scoped join-link result tag")),
+                }
+            }
+        }
+        deserializer.deserialize_tuple(2, ResultVisitor)
+    }
+}
+
 /// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
@@ -609,6 +757,18 @@ pub enum RoomScopedFrameKind {
         origin_operation_id: RoomOperationId,
         nonce: RoomScopedAttachmentPermitNonce,
         result: RoomScopedAttachmentPermitResult,
+    },
+    /// ADR 0055 plan slice S25b2, owner decision 23: a non-member link
+    /// holder's first frame on the join stream, alongside (or instead of)
+    /// [`Self::JoinRequest`] -- see `hub_app::scoped_room::join`'s own module
+    /// doc for exactly which peers may send this and how the issuer answers.
+    /// `display_name` is entirely self-asserted and unverified.
+    JoinLinkRequest {
+        display_name: Option<RoomScopedJoinLinkDisplayName>,
+    },
+    /// The answer to one `JoinLinkRequest`.
+    JoinLinkResponse {
+        result: RoomScopedJoinLinkResult,
     },
 }
 
@@ -760,6 +920,16 @@ impl RoomScopedFrameKind {
                     .validate_shape()
                     .map_err(|_| RoomScopedSessionShapeError::InvalidAttachmentPermitResponse)
             }
+            Self::JoinLinkRequest { display_name } => {
+                if let Some(display_name) = display_name {
+                    let display_name = display_name.as_str();
+                    if display_name.is_empty() || display_name.chars().any(char::is_control) {
+                        return Err(RoomScopedSessionShapeError::InvalidJoinLinkDisplayName);
+                    }
+                }
+                Ok(())
+            }
+            Self::JoinLinkResponse { result } => result.validate_shape(),
         }
     }
 }
@@ -885,6 +1055,20 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(origin_operation_id)?;
                 tuple.serialize_element(nonce)?;
                 tuple.serialize_element(result)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinLinkRequest { display_name } => {
+                tuple.serialize_element(&14_u16)?;
+                tuple.serialize_element(display_name)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinLinkResponse { result } => {
+                tuple.serialize_element(&15_u16)?;
+                tuple.serialize_element(result)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -1129,6 +1313,36 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             result,
                         }
                     }
+                    14 => {
+                        let display_name = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::JoinLinkRequest { display_name }
+                    }
+                    15 => {
+                        let result = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::JoinLinkResponse { result }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -1307,6 +1521,12 @@ pub enum RoomScopedSessionShapeError {
     InvalidAttachmentPermitRequest,
     #[error("room scoped attachment permit response is invalid or does not match its request")]
     InvalidAttachmentPermitResponse,
+    #[error("room scoped join-link refusal code is unknown")]
+    UnknownJoinLinkRefusal,
+    #[error("room scoped join-link display name must be nonempty with no control characters")]
+    InvalidJoinLinkDisplayName,
+    #[error("room scoped join-link invite operation failed integrity checks")]
+    InvalidJoinLinkInvite,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

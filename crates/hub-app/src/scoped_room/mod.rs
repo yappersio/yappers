@@ -42,6 +42,11 @@ mod authoring;
 #[cfg(test)]
 mod end_to_end_tests;
 mod join;
+// ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
+// the session exchange itself lives in `join` and `session_runtime`.
+mod join_link;
+#[cfg(test)]
+mod join_link_tests;
 // ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
 // device-local join request book's use cases.
 mod join_request;
@@ -105,6 +110,7 @@ pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
 };
+pub use join_link::ScopedJoinLinkCreateError;
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
@@ -145,7 +151,9 @@ pub(crate) use session_runtime::ScopedRoomSessionRuntime;
 // caller will need to name, so it is re-exported here and from this
 // crate's own root the same way `ScopedJoinError`/`ScopedSessionError`
 // already are.
-pub use session_runtime::ScopedInviteRedemptionError;
+pub use session_runtime::{
+    ScopedInviteRedemptionError, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
+};
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,

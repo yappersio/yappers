@@ -331,6 +331,12 @@ pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELL
 pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 
+/// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
+/// bounded, self-asserted display name (`JoinLinkRequest`), shown to the
+/// member deciding whether to approve the request. Never authenticated --
+/// this only bounds and shapes it.
+pub const ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES: usize = 64;
+
 /// `AuthorityPage` bounds one page of the S11a peer account-authority
 /// exchange (owner decision/gap G11): root-governance envelopes for one
 /// exchanged account. Reuses the existing 512-envelope/262,000-byte

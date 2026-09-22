@@ -1008,6 +1008,40 @@ impl AccountNetworkRuntime {
         self.scoped_room_sessions.redeem_invite(ticket).await
     }
 
+    /// ADR 0055 plan slice S25b2, owner decision 23: redeems a
+    /// [`crate::ScopedJoinLink`] by dialing its own device and asking to
+    /// join, leaving a joined session in the scoped session runtime's own
+    /// hands so it keeps syncing afterward -- the join-link counterpart of
+    /// [`Self::redeem_scoped_invite`], forwarded the same way. `display_name`
+    /// is this account's own bounded, self-asserted name, shown to whichever
+    /// member later decides the request.
+    pub async fn redeem_scoped_join_link(
+        &self,
+        link: crate::ScopedJoinLink,
+        display_name: Option<String>,
+    ) -> Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError> {
+        self.scoped_room_sessions
+            .redeem_join_link(link, display_name)
+            .await
+    }
+
+    /// ADR 0055 plan slice S25b2, owner decision 23: builds a
+    /// [`crate::ScopedJoinLink`] naming `room_id` and this runtime's own
+    /// endpoint identity -- see
+    /// [`crate::scoped_room::ScopedRoomUseCases::create_join_link`]'s own
+    /// doc for exactly which local standing this refuses without. Not
+    /// forwarded through `scoped_room_sessions`: unlike redeeming a link,
+    /// building one touches no session state, only this account's own
+    /// already-admitted local Space state and its own endpoint identity.
+    pub fn create_scoped_join_link(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError> {
+        self.app
+            .scoped_rooms()
+            .create_join_link(room_id, self.identity().iroh_endpoint_id())
+    }
+
     /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
     /// scoped attachment permit from a connected peer's own live session --
     /// see [`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`]'s

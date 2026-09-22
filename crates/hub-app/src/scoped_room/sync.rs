@@ -1626,7 +1626,14 @@ async fn handle_inbound_frame(
         | RoomScopedFrameKind::Objects { .. }
         | RoomScopedFrameKind::JoinRequest(..)
         | RoomScopedFrameKind::JoinAccepted(_)
-        | RoomScopedFrameKind::AuthorityPage { .. } => Err(ScopedSyncError::Protocol(
+        | RoomScopedFrameKind::AuthorityPage { .. }
+        // ADR 0055 plan slice S25b2: join-link frames, like `JoinRequest`/
+        // `JoinAccepted`, belong only to the join exchange phase that runs
+        // before this loop's own frame reader is ever created (see
+        // `join.rs`'s module doc); one reaching here is the same kind of
+        // genuine violation as any other join-phase frame arriving late.
+        | RoomScopedFrameKind::JoinLinkRequest { .. }
+        | RoomScopedFrameKind::JoinLinkResponse { .. } => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
     }
