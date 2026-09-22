@@ -63,6 +63,11 @@ mod real_iroh_tests;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
+// ADR 0055 plan slice S22: local per-channel message search over the
+// projection -- its own sibling like `read_marker`, since it only reads.
+mod search;
+#[cfg(test)]
+mod search_tests;
 mod session;
 mod session_runtime;
 #[cfg(test)]
@@ -94,6 +99,10 @@ pub use projection::{
     ScopedMessageView, ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
+pub use search::{
+    MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedMessageSearchPage,
+};
 pub use session::{
     EstablishedScopedSession, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
     SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,

@@ -995,7 +995,7 @@ impl ScopedRoomUseCases {
     /// surfaces downstream from [`Self::open_scoped_message_view`]'s own
     /// re-decode, exactly as it did before this function started
     /// filtering by kind.
-    fn channel_message_operations(
+    pub(super) fn channel_message_operations(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
@@ -1139,7 +1139,7 @@ impl ScopedRoomUseCases {
     /// an edit always lives in its create's own lane, since only the
     /// original author ever edits) -- supplies `content` instead of the
     /// create's own object, and `edited` is `true`.
-    fn open_scoped_message_view(
+    pub(super) fn open_scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -1606,7 +1606,7 @@ pub(super) fn known_channel_ids(
         .collect())
 }
 
-fn message_cursor_key(operation: &SignedRoomScopedOperation) -> (u64, RoomOperationId) {
+pub(super) fn message_cursor_key(operation: &SignedRoomScopedOperation) -> (u64, RoomOperationId) {
     (
         operation.unsigned.id_body.created_at_ms,
         operation.unsigned.operation_id,
