@@ -186,6 +186,8 @@ pub(super) fn fetch_scope_operations(
     store: &Store,
     scope: RoomScopeIdBody,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+    #[cfg(test)]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::FetchScopeOperations);
     let scope_id = derive_room_scope_id(&scope)?;
     let generation_id = genesis_generation_id(scope_id)?;
     Ok(store.room_scoped_admission_operations(scope_id, generation_id, SCOPED_ROOM_WORK_LIMIT)?)
@@ -229,6 +231,8 @@ pub(super) fn fetch_state(
         }
     }
     let operations: Vec<_> = by_id.into_values().collect();
+    #[cfg(test)]
+    let _timer = super::metrics::Timer::start(super::metrics::Phase::ReduceScopedSpace);
     Ok(hub_room::reduce_scoped_space(room_id, &operations)?)
 }
 

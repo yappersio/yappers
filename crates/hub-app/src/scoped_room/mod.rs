@@ -39,6 +39,10 @@ mod attachment_permit;
 #[cfg(test)]
 mod attachment_tests;
 mod authoring;
+// ADR 0055 plan slice B1a: the release-mode baseline measurement, run by
+// hand with `--ignored --exact`, one test at a time.
+#[cfg(test)]
+mod b1_measurement_tests;
 // ADR 0055 plan slice S7b1a: opening a new channel to every current member,
 // which `create_channel` itself leaves to its caller.
 mod channel_members;
@@ -57,6 +61,9 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
+// ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
+#[cfg(test)]
+mod metrics;
 mod projection;
 #[cfg(test)]
 mod projection_tests;

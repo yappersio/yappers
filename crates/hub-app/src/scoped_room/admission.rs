@@ -294,6 +294,8 @@ impl ScopedRoomUseCases {
         epoch_key_grants: Vec<ChannelEpochKeyGrant>,
         origin: Option<AccountId>,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        #[cfg(test)]
+        let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
@@ -412,6 +414,9 @@ impl ScopedRoomUseCases {
                 scope,
                 operation_id,
             };
+            #[cfg(test)]
+            let _verify_signature_timer =
+                super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
             if let Err(signature_error) =
                 hub_room::verify_scoped_support_signature(&record, &operation, authority)
             {
@@ -452,6 +457,9 @@ impl ScopedRoomUseCases {
                     .or_insert_with(|| operation.clone());
             }
             let ops_vec: Vec<_> = combined.into_values().collect();
+            #[cfg(test)]
+            let _reduce_scoped_space_timer =
+                super::metrics::Timer::start(super::metrics::Phase::ReduceScopedSpace);
             let state = hub_room::reduce_scoped_space(room_id, &ops_vec)?;
 
             for (operation_id, operation) in signature_passed {
@@ -615,11 +623,21 @@ impl ScopedRoomUseCases {
                 key_grants: BoundedVec::new(Vec::new())?,
                 epoch_key_grants: BoundedVec::new(epoch_key_grants_to_commit)?,
             };
+            // B1a: timed narrowly around the commit call alone -- dropped
+            // explicitly right after it, rather than left to fall out at
+            // this `if` block's own end, so the live-push and invalidation
+            // calls below (genuinely separate costs) never count against
+            // `AdmissionCommit`.
+            #[cfg(test)]
+            let _admission_commit_timer =
+                super::metrics::Timer::start(super::metrics::Phase::AdmissionCommit);
             store.commit_room_scoped_admission(
                 &batch,
                 &authorities_for_commit,
                 authoring::SCOPED_ROOM_WORK_LIMIT,
             )?;
+            #[cfg(test)]
+            drop(_admission_commit_timer);
             // ADR 0055 plan slice S11b1: live-push exactly the operations
             // this call newly admitted (never an idempotent re-admission
             // already reported above, and never a rejection) to every

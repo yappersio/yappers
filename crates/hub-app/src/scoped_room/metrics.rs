@@ -1,0 +1,249 @@
+//! Test-only phase timers for ADR 0055 plan slice B1a (baseline measurement
+//! and profile): a process-wide registry of per-phase call counts, total
+//! elapsed nanoseconds and the slowest single call's elapsed nanoseconds,
+//! used by [`super::b1_measurement_tests`] to show where `admit_batch`
+//! (`super::admission`) and the read-side folds (`super::authoring`)
+//! actually spend their time, ahead of S28's "stop refolding" redesign.
+//!
+//! This whole module is compiled only under `#[cfg(test)]` (see
+//! `scoped_room/mod.rs`'s own `#[cfg(test)] mod metrics;`), and every call
+//! site in `admission.rs`/`authoring.rs` that records into it is itself
+//! wrapped in `#[cfg(test)]` (two lines: a `Timer::start` binding, dropped at
+//! the end of its own tight scope), so a non-test build carries zero cost --
+//! no atomics, no [`Instant::now`], not even this module's own code exists
+//! in that build -- and no unused-import warning either, since the call
+//! sites' own `use`s of this module are themselves `#[cfg(test)]`.
+//!
+//! # Every B1 test must run alone
+//!
+//! The registry below is genuinely global: one set of atomics for the whole
+//! test binary process, shared by every account and every store in it. Rust's
+//! default test harness runs `#[test]`/`#[tokio::test]` functions
+//! concurrently on a thread pool, so a B1 test sharing a process with any
+//! other test that also exercises `admit_batch`/`authoring::fetch_state`
+//! would have its [`snapshot`] polluted by that other test's timings, and two
+//! B1 tests running at once would corrupt each other's per-round [`reset`].
+//! Both B1 tests are already `#[ignore]`, so an ordinary `cargo test` run
+//! never touches this registry at all; the coordinator runs each one alone,
+//! one process invocation per test:
+//!
+//! ```text
+//! cargo test --release -p hub-app --lib -- --ignored --exact <full test path>
+//! ```
+//!
+//! `--exact` selects exactly one test; running the whole `--ignored` set in
+//! one process would let two B1 tests interleave on the harness's own thread
+//! pool and corrupt each other's snapshots.
+//!
+//! # What a snapshot actually bounds
+//!
+//! Every instrumentation site is exactly two lines -- a `Timer::start`
+//! binding placed immediately before the call it measures -- so the timer's
+//! `Drop` fires wherever that binding's own lexical scope naturally ends.
+//! Most sites are already tight (the timer *is* the whole function, or the
+//! last statement before a `?`-propagated return); the one site where an
+//! unrelated, non-trivial call would otherwise share the same scope
+//! (`admission.rs`'s own commit step, followed by a live-push and an
+//! invalidation publish in the same `if` block) drops the guard explicitly
+//! with `drop(_timer)` right after the call it measures, rather than letting
+//! it fall out at the block's end. A couple of sites let a few adjacent,
+//! genuinely cheap statements (a `BTreeMap` insert, a handful of lookups
+//! against an already-folded state) share the timer's tail; see each call
+//! site's own comment for exactly what it brackets.
+
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
+};
+
+/// One phase of the admission/read path B1a measures. See this module's own
+/// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`
+/// for exactly what each one brackets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// The store read plus decode in `authoring::fetch_scope_operations`:
+    /// every call, whether reached from admission or from an authoring/read
+    /// call through `authoring::fetch_state`.
+    FetchScopeOperations,
+    /// Every `hub_room::reduce_scoped_space` call: both in
+    /// `authoring::fetch_state` (so every authoring and read call that folds
+    /// state) and in `admission::admit_batch`'s own step 3.
+    ReduceScopedSpace,
+    /// The per-operation historical signature check in `admit_batch`
+    /// (`hub_room::verify_scoped_support_signature`).
+    VerifySignature,
+    /// The durable commit at the end of `admit_batch`
+    /// (`hub_store::Store::commit_room_scoped_admission`).
+    AdmissionCommit,
+    /// The whole `admit_batch` call, start to finish -- the umbrella every
+    /// other phase above is a sub-interval of.
+    AdmitBatch,
+}
+
+/// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
+/// compile error at [`COUNTERS`]'s definition (array length vs
+/// [`Phase::ALL`]'s length), never a silent truncation.
+const PHASE_COUNT: usize = 5;
+
+impl Phase {
+    /// Every phase, in the fixed order [`snapshot`] reports them.
+    const ALL: [Phase; PHASE_COUNT] = [
+        Phase::FetchScopeOperations,
+        Phase::ReduceScopedSpace,
+        Phase::VerifySignature,
+        Phase::AdmissionCommit,
+        Phase::AdmitBatch,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Phase::FetchScopeOperations => 0,
+            Phase::ReduceScopedSpace => 1,
+            Phase::VerifySignature => 2,
+            Phase::AdmissionCommit => 3,
+            Phase::AdmitBatch => 4,
+        }
+    }
+
+    /// A short, stable, lowercase identifier for this phase -- used as the
+    /// JSON key and the human summary label in `b1_measurement_tests`, never
+    /// [`std::fmt::Debug`]'s own derived spelling, so a report's shape does
+    /// not shift if this enum's variant names ever change.
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Phase::FetchScopeOperations => "fetch_scope_operations",
+            Phase::ReduceScopedSpace => "reduce_scoped_space",
+            Phase::VerifySignature => "verify_signature",
+            Phase::AdmissionCommit => "admission_commit",
+            Phase::AdmitBatch => "admit_batch",
+        }
+    }
+}
+
+/// One phase's accumulated counters: call count, total elapsed nanoseconds
+/// across every [`Timer`] that recorded this phase since the last [`reset`],
+/// and the single slowest call's elapsed nanoseconds. Nanoseconds saturate at
+/// [`u64::MAX`] rather than wrapping (see [`Timer::drop`]); a real process
+/// would need to run for roughly 584 years to reach that ceiling, so this is
+/// purely a defensive bound, never expected to matter.
+#[derive(Default)]
+struct Counter {
+    calls: AtomicU64,
+    total_nanos: AtomicU64,
+    max_nanos: AtomicU64,
+}
+
+impl Counter {
+    fn record(&self, elapsed_nanos: u64) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.total_nanos.fetch_add(elapsed_nanos, Ordering::Relaxed);
+        self.max_nanos.fetch_max(elapsed_nanos, Ordering::Relaxed);
+    }
+
+    fn reset(&self) {
+        self.calls.store(0, Ordering::Relaxed);
+        self.total_nanos.store(0, Ordering::Relaxed);
+        self.max_nanos.store(0, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> PhaseSnapshot {
+        PhaseSnapshot {
+            calls: self.calls.load(Ordering::Relaxed),
+            total_nanos: self.total_nanos.load(Ordering::Relaxed),
+            max_nanos: self.max_nanos.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// [`Counter`]'s own state, read out as plain numbers for a report. Each
+/// field mirrors that struct's own doc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PhaseSnapshot {
+    pub(super) calls: u64,
+    pub(super) total_nanos: u64,
+    pub(super) max_nanos: u64,
+}
+
+impl PhaseSnapshot {
+    /// `total_nanos / calls`, or `0.0` for a phase nothing recorded this
+    /// round -- never a division-by-zero `NaN`, so a report can print this
+    /// unconditionally.
+    pub(super) fn mean_nanos(self) -> f64 {
+        if self.calls == 0 {
+            0.0
+        } else {
+            self.total_nanos as f64 / self.calls as f64
+        }
+    }
+}
+
+/// One zeroed [`Counter`] used to seed [`COUNTERS`]: a `const` (not a
+/// `Copy` value) so the repeat expression below is legal despite
+/// [`AtomicU64`] not implementing `Copy` -- the compiler evaluates this
+/// `const` fresh at each of the five positions rather than copying a single
+/// runtime value.
+const ZEROED_COUNTER: Counter = Counter {
+    calls: AtomicU64::new(0),
+    total_nanos: AtomicU64::new(0),
+    max_nanos: AtomicU64::new(0),
+};
+
+/// The process-wide registry itself, indexed by [`Phase::index`]. See this
+/// module's own top doc for why every B1 test must run alone against it.
+static COUNTERS: [Counter; PHASE_COUNT] = [ZEROED_COUNTER; PHASE_COUNT];
+
+/// An RAII guard that records its own lifetime against `phase` when dropped
+/// -- including on an early `?`-return or a panic unwind out of its own
+/// scope, so a candidate that bails out mid-batch never silently loses that
+/// call's timing. Construct with [`Timer::start`]; every instrumentation
+/// call site binds the result to a named, underscore-prefixed variable
+/// (`let _timer = ...`), never `let _ = ...`: the latter is a *different*
+/// pattern -- a wildcard, not a binding -- that drops the guard immediately
+/// at that statement and records approximately zero elapsed time, silently
+/// discarding the measurement. `#[must_use]` catches exactly that mistake
+/// (and a bare `Timer::start(phase);` statement, which drops just as
+/// immediately) with a compiler warning; a real, named binding is "used" by
+/// being held until its own scope ends, so it never triggers the lint.
+#[must_use = "Timer only records on Drop: bind it with a name (`let _timer = ...`), \
+              never `let _ = ...` or a bare statement, or it records ~0ns"]
+pub(super) struct Timer {
+    phase: Phase,
+    started_at: Instant,
+}
+
+impl Timer {
+    pub(super) fn start(phase: Phase) -> Timer {
+        Timer {
+            phase,
+            started_at: Instant::now(),
+        }
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        let elapsed_nanos = u64::try_from(self.started_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        COUNTERS[self.phase.index()].record(elapsed_nanos);
+    }
+}
+
+/// Every phase's current counters, keyed by [`Phase::name`], in
+/// [`Phase::ALL`]'s fixed order. Call after a round (optionally right after
+/// [`reset`], to see exactly that round's cost) or at the end of a whole run
+/// (to see the run's cumulative cost).
+pub(super) fn snapshot() -> [(&'static str, PhaseSnapshot); PHASE_COUNT] {
+    let mut out = [("", PhaseSnapshot::default()); PHASE_COUNT];
+    for phase in Phase::ALL {
+        out[phase.index()] = (phase.name(), COUNTERS[phase.index()].snapshot());
+    }
+    out
+}
+
+/// Zeroes every phase's counters. Call between rounds so each round's own
+/// [`snapshot`] reports only that round's cost, never a running total across
+/// every round so far.
+pub(super) fn reset() {
+    for counter in &COUNTERS {
+        counter.reset();
+    }
+}
