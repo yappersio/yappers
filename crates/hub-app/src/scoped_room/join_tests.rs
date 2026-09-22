@@ -31,10 +31,10 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
 use hub_store::LocalIdentity;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionError, ScopedSessionVisibility,
@@ -44,16 +44,25 @@ use super::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One locally created account plus its data directory, closed over its own
-/// `HubApp`. Trimmed to exactly what this file's tests use.
+/// `HubApp`. Trimmed to exactly what this file's tests use. Unlike this
+/// struct's own pre-S23c2a shape, `device` is an owned `Arc<DeviceKeyBundle>`
+/// rather than a borrow through `UnlockedLocalDevice`: ADR 0055 plan slice
+/// S23c2a's `join::establish_and_join_scoped_session` must move a device
+/// into the session task it spawns, and `DeviceKeyBundle` has no `Clone`, so
+/// an `Arc` -- obtained the same way `session_runtime_tests.rs`'s own
+/// `TestAccount` already does, by binding one throwaway `LocalOnly` endpoint
+/// purely to move the device out of its vault session -- is the only way to
+/// share it. `.device()` keeps returning a bare `&DeviceKeyBundle` for
+/// every other call site here that only ever needs to borrow it.
 struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,
     identity: LocalIdentity,
-    unlocked: UnlockedLocalDevice,
+    device: Arc<DeviceKeyBundle>,
 }
 
 impl TestAccount {
-    fn create(password: &str) -> Self {
+    async fn create(password: &str) -> Self {
         let dir = tempfile::tempdir().expect("create test data directory");
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
         let vault_password = VaultPassword::new(password);
@@ -64,16 +73,21 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
         Self {
             _dir: dir,
             app,
             identity,
-            unlocked,
+            device,
         }
     }
 
     fn device(&self) -> &DeviceKeyBundle {
-        self.unlocked.signing_device()
+        &self.device
     }
 
     fn account_id(&self) -> AccountId {
@@ -210,8 +224,8 @@ fn owner_creates_space_with_history_and_invites(
 
 #[tokio::test(start_paused = true)]
 async fn invitee_joins_over_session_and_receives_history() {
-    let owner = TestAccount::create("s11b2-owner-1");
-    let member = TestAccount::create("s11b2-member-1");
+    let owner = TestAccount::create("s11b2-owner-1").await;
+    let member = TestAccount::create("s11b2-member-1").await;
     let member_account = member.account_id();
 
     let (room_id, channel_id, ticket) =
@@ -239,7 +253,7 @@ async fn invitee_joins_over_session_and_receives_history() {
             Arc::clone(&member.app),
             dialer_link,
             member_session,
-            member.device(),
+            Arc::clone(&member.device),
             Some(&ticket),
             2_100,
         ),
@@ -247,7 +261,7 @@ async fn invitee_joins_over_session_and_receives_history() {
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
-            owner.device(),
+            Arc::clone(&owner.device),
             None,
             2_100,
         ),
@@ -279,8 +293,8 @@ async fn invitee_joins_over_session_and_receives_history() {
 
 #[tokio::test(start_paused = true)]
 async fn joined_member_continues_in_the_same_session() {
-    let owner = TestAccount::create("s11b2-owner-2");
-    let member = TestAccount::create("s11b2-member-2");
+    let owner = TestAccount::create("s11b2-owner-2").await;
+    let member = TestAccount::create("s11b2-member-2").await;
     let member_account = member.account_id();
 
     let (room_id, channel_id, ticket) =
@@ -306,7 +320,7 @@ async fn joined_member_continues_in_the_same_session() {
             Arc::clone(&member.app),
             dialer_link,
             member_session,
-            member.device(),
+            Arc::clone(&member.device),
             Some(&ticket),
             2_100,
         ),
@@ -314,7 +328,7 @@ async fn joined_member_continues_in_the_same_session() {
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
-            owner.device(),
+            Arc::clone(&owner.device),
             None,
             2_100,
         ),
@@ -351,8 +365,8 @@ async fn joined_member_continues_in_the_same_session() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_invite_join_is_refused() {
-    let owner = TestAccount::create("s11b2-owner-3");
-    let member = TestAccount::create("s11b2-member-3");
+    let owner = TestAccount::create("s11b2-owner-3").await;
+    let member = TestAccount::create("s11b2-member-3").await;
     let member_account = member.account_id();
 
     let space = owner
@@ -395,7 +409,7 @@ async fn expired_invite_join_is_refused() {
             Arc::clone(&member.app),
             dialer_link,
             member_session,
-            member.device(),
+            Arc::clone(&member.device),
             Some(&ticket),
             join_now_ms,
         ),
@@ -403,7 +417,7 @@ async fn expired_invite_join_is_refused() {
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
-            owner.device(),
+            Arc::clone(&owner.device),
             None,
             join_now_ms,
         ),
@@ -444,8 +458,8 @@ async fn expired_invite_join_is_refused() {
 /// conditions.
 #[tokio::test(start_paused = true)]
 async fn cancelled_invite_join_is_refused() {
-    let owner = TestAccount::create("s19-owner-1");
-    let member = TestAccount::create("s19-member-1");
+    let owner = TestAccount::create("s19-owner-1").await;
+    let member = TestAccount::create("s19-member-1").await;
     let member_account = member.account_id();
 
     let space = owner
@@ -505,7 +519,7 @@ async fn cancelled_invite_join_is_refused() {
             Arc::clone(&member.app),
             dialer_link,
             member_session,
-            member.device(),
+            Arc::clone(&member.device),
             Some(&ticket),
             2_100,
         ),
@@ -513,7 +527,7 @@ async fn cancelled_invite_join_is_refused() {
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
-            owner.device(),
+            Arc::clone(&owner.device),
             None,
             2_100,
         ),
@@ -555,8 +569,8 @@ async fn cancelled_invite_join_is_refused() {
 /// mid-join race is the rarer one.
 #[tokio::test(start_paused = true)]
 async fn cancelled_invite_is_refused_at_the_handshake() {
-    let owner = TestAccount::create("s19-owner-2");
-    let member = TestAccount::create("s19-member-2");
+    let owner = TestAccount::create("s19-owner-2").await;
+    let member = TestAccount::create("s19-member-2").await;
     let member_account = member.account_id();
 
     let (room_id, _channel_id, ticket) =
@@ -603,8 +617,8 @@ async fn cancelled_invite_is_refused_at_the_handshake() {
 
 #[tokio::test(start_paused = true)]
 async fn invitee_cannot_send_ops_before_joining() {
-    let owner = TestAccount::create("s11b2-owner-4");
-    let member = TestAccount::create("s11b2-member-4");
+    let owner = TestAccount::create("s11b2-owner-4").await;
+    let member = TestAccount::create("s11b2-member-4").await;
     let member_account = member.account_id();
 
     let space = owner
@@ -644,7 +658,7 @@ async fn invitee_cannot_send_ops_before_joining() {
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
-            owner.device(),
+            Arc::clone(&owner.device),
             None,
             2_100,
         ),

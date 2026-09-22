@@ -50,7 +50,7 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
-    room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
@@ -313,9 +313,8 @@ fn spawn_manual_acceptor(
                 else {
                     return;
                 };
-                let _ =
-                    establish_and_join_scoped_session(app, link, session, &device, None, now_ms)
-                        .await;
+                let _ = establish_and_join_scoped_session(app, link, session, device, None, now_ms)
+                    .await;
             });
         }
     })
@@ -905,4 +904,113 @@ async fn redeem_invite_with_an_unreachable_issuer_fails() {
         result.expect("bounded above").is_ok(),
         "shutdown must report success"
     );
+}
+
+/// ADR 0055 plan slice S23c2a, owner decision 21: the runtime-level entry
+/// points -- `ScopedRoomSessionRuntime::request_attachment_permit`/
+/// `connected_peers` -- forwarding into a live session and back. The grant
+/// decision itself (the four conditions) is exhaustively covered at the
+/// session level already (`sync_tests.rs`, `attachment_permit.rs`'s own
+/// S23c1 tests); a made-up origin id and a refusal are enough here to prove
+/// this runtime's own command-forwarding plumbing (`RuntimeCommand`, the
+/// `permit_request_tasks` `JoinSet`, `sync::AttachmentPermitRequester`)
+/// carries a real answer all the way from one runtime's own public method,
+/// through its loop and a live session's wire round trip, and back.
+#[tokio::test(start_paused = true)]
+async fn runtime_requests_attachment_permit_from_a_connected_peer() {
+    let owner = TestAccount::create("s23c2a-runtime-owner-1").await;
+    let member = TestAccount::create("s23c2a-runtime-member-1").await;
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dial_count),
+    );
+
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    wait_for(|| {
+        owner
+            .app
+            .store()
+            .peer_governance()
+            .snapshot(owner_account, member_account)
+            .unwrap_or(None)
+            .is_some()
+    })
+    .await;
+    settle().await;
+
+    let peers = owner_runtime.connected_peers(room_id).await;
+    assert_eq!(
+        peers,
+        vec![member_account],
+        "owner's own runtime must report exactly member as a connected peer"
+    );
+
+    let bogus_origin_id = RoomOperationId::from_bytes([55; 32]);
+    let error = owner_runtime
+        .request_attachment_permit(room_id, member_account, bogus_origin_id)
+        .await
+        .expect_err("a made-up origin id can never be granted");
+    assert!(
+        matches!(
+            error,
+            sync::ScopedAttachmentPermitRequestError::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT
+            )
+        ),
+        "expected a typed refusal forwarded from member's own live session, got {error:?}"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S23c2a: `request_attachment_permit` resolves
+/// `NoLiveSession` itself, before ever touching a session, for a peer this
+/// runtime has no live session with -- member's own runtime here never
+/// reaches owner at all (nothing on `network` ever listens for owner), so
+/// no session can ever be installed for this pair.
+#[tokio::test(start_paused = true)]
+async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
+    let owner = TestAccount::create("s23c2a-runtime-owner-2").await;
+    let member = TestAccount::create("s23c2a-runtime-member-2").await;
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let member_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&member.app),
+        member.identity,
+        Arc::clone(&member.device),
+        network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    settle().await;
+
+    let bogus_origin_id = RoomOperationId::from_bytes([56; 32]);
+    let error = member_runtime
+        .request_attachment_permit(room_id, owner.account_id(), bogus_origin_id)
+        .await
+        .expect_err("no live session with owner exists");
+    assert!(
+        matches!(
+            error,
+            sync::ScopedAttachmentPermitRequestError::NoLiveSession
+        ),
+        "expected NoLiveSession, got {error:?}"
+    );
+
+    let _ = member_runtime.shutdown().await;
 }

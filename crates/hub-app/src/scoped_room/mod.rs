@@ -115,7 +115,8 @@ pub(crate) use session_runtime::ScopedRoomSessionRuntime;
 pub use session_runtime::ScopedInviteRedemptionError;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
-    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
+    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
+    ScopedAttachmentPermitRequestError, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
 
 use std::{

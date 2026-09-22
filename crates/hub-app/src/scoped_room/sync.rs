@@ -256,9 +256,43 @@
 //! device's own grant the first time it is actually needed -- exactly once
 //! it is durably admitted here, "later messages decrypt" already holds
 //! without this loop itself ever touching key material.
+//!
+//! ## Attachment permit requests (ADR 0055 plan slice S23c2a, owner decision 21)
+//!
+//! The requester-side counterpart to [`serve_attachment_permit_request`]'s
+//! own provider duty (S23c1): [`ScopedSyncHandle::request_attachment_permit`]
+//! (or, for `session_runtime.rs`'s own runtime-forwarded callers,
+//! [`AttachmentPermitRequester::request`]) sends a fresh
+//! `AttachmentPermitRequest` on this exact live session and awaits the
+//! matching `AttachmentPermitResponse`, correlated by a nonce the requester
+//! itself generates (several requests for the same origin can be
+//! outstanding on one session at once -- see
+//! [`hub_core::wire::RoomScopedAttachmentPermitNonce`]'s own doc). The
+//! caller and the loop never touch each other directly: an
+//! `mpsc::Sender<AttachmentPermitCommand>` carries a `Request` (a fresh
+//! nonce and a `oneshot::Sender` to reply on) or a `Cancel` (a
+//! since-abandoned nonce, best-effort removed) into this session's own loop,
+//! which owns the one `pending_permit_requests` table this whole mechanism
+//! turns on -- see that local's own doc, right before this loop's `loop {`,
+//! for exactly how dropping it on any exit path already gives "fail every
+//! pending waiter promptly" for free, with no explicit shutdown code of its
+//! own.
+//!
+//! Three bounds keep this from growing unbounded or hanging: a per-request
+//! timeout ([`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`]), a ceiling on
+//! how many requests one session holds pending replies for at once
+//! ([`SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS`], refused
+//! locally -- before anything reaches the peer -- once exceeded), and the
+//! command channel's own bounded capacity (sized to that same ceiling, so a
+//! well-behaved caller's `send` never needs to wait for room). An
+//! unsolicited or duplicate `AttachmentPermitResponse` -- any nonce this
+//! table holds no entry for -- is silently dropped by
+//! [`handle_inbound_frame`]'s own arm for it, never an error: a peer can
+//! send anything, and only a response to *this* session's own still-pending
+//! request should ever be able to affect it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -283,18 +317,20 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        RoomScopedCloseCode, RoomScopedEpochKeyGrantBatch, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedHeadsList, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
-        RoomScopedSessionRole, RoomScopedWantOpsList,
+        RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
+        RoomScopedAttachmentPermitResult, RoomScopedCloseCode, RoomScopedEpochKeyGrantBatch,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
+        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole, RoomScopedWantOpsList,
     },
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     GenericFrameIoError, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedRecvStream,
     ScopedSendStream,
 };
 use hub_store::{RoomScopedAdmissionObject, Store};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
@@ -380,6 +416,38 @@ const SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES: usize = ROOM_SCOPED_SESSION_OPS_
 /// buffer more than four maximal pushes' worth of bytes it cannot get rid
 /// of, which is this session's problem to refuse, not to keep absorbing.
 const SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES: usize = SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES * 4;
+/// ADR 0055 plan slice S23c2a, owner decision 21: bound on one requester-side
+/// [`ScopedSyncHandle::request_attachment_permit`] call awaiting its own
+/// `AttachmentPermitResponse`. Generous relative to an ordinary round trip --
+/// the provider's own grant decision walks its whole room's scopes to
+/// resolve the origin and, on a live check, decrypts every non-deleted
+/// message in the channel (`attachment_permit.rs`'s own module doc, step 1
+/// and 4) -- while still short enough that a caller trying several peers in
+/// turn (S23c2b) does not stall long on one that never answers. Well inside
+/// [`SCOPED_SYNC_FRAME_READ_TIMEOUT`], so a provider that is merely slow
+/// still has room to answer before this side's own read loop would time out
+/// for an unrelated reason.
+pub(super) const SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// ADR 0055 plan slice S23c2a: hard ceiling on how many attachment-permit
+/// requests one session will hold answers pending for at once. Twice
+/// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
+/// (8) -- generous enough that a caller fetching every attachment off one
+/// richly-attached message from the same peer concurrently never trips it,
+/// while still bounded: nothing here lets a caller (or a bug) grow this
+/// session's own pending-reply table without limit. A request past this
+/// bound is refused locally, before anything is even sent to the peer --
+/// see [`ScopedAttachmentPermitRequestError::TooManyOutstanding`].
+pub(super) const SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS: usize = 16;
+/// Capacity of the channel [`ScopedSyncHandle::request_attachment_permit`]
+/// sends its own commands into. Sized to
+/// [`SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS`]: a
+/// well-behaved caller never has more requests in flight than this session
+/// will ever admit into its own pending table at once, so the channel
+/// itself never needs to make a well-behaved caller's `send` wait for room;
+/// the pending-table bound above, not this capacity, is what actually
+/// refuses an excess request.
+const SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY: usize =
+    SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedSyncError {
@@ -438,6 +506,196 @@ pub enum ScopedSyncError {
     StopTimedOut,
 }
 
+/// ADR 0055 plan slice S23c2a, owner decision 21: what a successful
+/// [`ScopedSyncHandle::request_attachment_permit`] hands its caller --
+/// enough to issue the later Blob GET (S23c2b does the fetching itself):
+/// the wire grant's own hash and size
+/// ([`hub_core::room_scoped_session::RoomScopedAttachmentPermitGrant`]),
+/// plus the provider's own endpoint. `provider_endpoint_id` is never a
+/// separate lookup: it is exactly the endpoint this session's own S11a
+/// handshake already authenticated its peer as -- the same
+/// `peer_endpoint_id` [`serve_attachment_permit_request`]'s provider side
+/// binds a granted permit to
+/// (`hub_net::ScopedAttachmentPermitAuthority::requester_endpoint_id`) --
+/// so this can never name a different endpoint than the one the permit is
+/// actually redeemable against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentPermitGrant {
+    pub grant: RoomScopedAttachmentPermitGrant,
+    pub provider_endpoint_id: IrohEndpointId,
+}
+
+/// ADR 0055 plan slice S23c2a: every way a requester-side
+/// [`ScopedSyncHandle::request_attachment_permit`] call can end without a
+/// grant. [`Self::Refused`] carries the provider's own typed reason
+/// verbatim (`attachment_permit.rs`'s own four grant conditions); every
+/// other variant is local to this side -- the provider never sent, or
+/// never had the chance to send, an answer at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScopedAttachmentPermitRequestError {
+    /// The provider answered with a typed refusal.
+    #[error("the provider refused the attachment permit: {0:?}")]
+    Refused(RoomScopedAttachmentPermitRefusal),
+    /// No live scoped sync session with the requested peer exists in this
+    /// room right now. `session_runtime.rs`'s own
+    /// `ScopedRoomSessionRuntime::request_attachment_permit` resolves this
+    /// case itself, before ever touching a session -- kept here too so a
+    /// caller driving a [`ScopedSyncHandle`] directly (this module's own
+    /// tests) has the identical typed reason available, for a session that
+    /// simply never existed rather than one that ended.
+    #[error("no live scoped sync session with that peer")]
+    NoLiveSession,
+    /// [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] elapsed with no
+    /// answer.
+    #[error("the attachment permit request timed out")]
+    TimedOut,
+    /// [`SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS`] were
+    /// already pending on this session; refused locally, before this
+    /// request was ever sent to the peer.
+    #[error("too many attachment permit requests are already outstanding on this session")]
+    TooManyOutstanding,
+    /// This session ended (for any reason) before answering -- including
+    /// while this exact request was still pending, in which case the
+    /// loop's own shutdown resolves it promptly rather than leaving it to
+    /// this call's own [`Self::TimedOut`] bound (see the module doc's new
+    /// "Attachment permit requests" section).
+    #[error("the scoped sync session ended before answering the attachment permit request")]
+    SessionEnded,
+}
+
+/// The channel [`ScopedSyncHandle::request_attachment_permit`] (via
+/// [`send_attachment_permit_request`]) replies on: `Ok` carries the raw
+/// wire result exactly as the provider sent it (translated to a
+/// [`ScopedAttachmentPermitGrant`] or
+/// [`ScopedAttachmentPermitRequestError::Refused`] by the caller), `Err` a
+/// reason the loop itself decided locally, before ever consulting the wire
+/// (today, only [`ScopedAttachmentPermitRequestError::TooManyOutstanding`]).
+type AttachmentPermitReply =
+    oneshot::Sender<Result<RoomScopedAttachmentPermitResult, ScopedAttachmentPermitRequestError>>;
+
+/// One command sent from [`ScopedSyncHandle::request_attachment_permit`] (or
+/// [`AttachmentPermitRequester::request`]) into this exact session's own
+/// loop -- ADR 0055 plan slice S23c2a. Never constructed or matched outside
+/// this module: `session_runtime.rs` reaches a session's own request
+/// channel only through the cloneable [`AttachmentPermitRequester`], never
+/// by naming this type.
+enum AttachmentPermitCommand {
+    /// Send a fresh `AttachmentPermitRequest` for `origin_operation_id`,
+    /// correlated by `nonce` (requester-generated, per
+    /// [`RoomScopedAttachmentPermitNonce`]'s own doc), and register `reply`
+    /// to receive the matching `AttachmentPermitResponse`.
+    Request {
+        origin_operation_id: RoomOperationId,
+        nonce: RoomScopedAttachmentPermitNonce,
+        reply: AttachmentPermitReply,
+    },
+    /// The caller waiting on `nonce` gave up
+    /// ([`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] elapsed):
+    /// best-effort removes its now-unwanted entry from the loop's own
+    /// pending table, so
+    /// [`SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS`] frees
+    /// this slot immediately rather than only once a (now-unwanted)
+    /// response eventually arrives or the session itself ends.
+    Cancel {
+        nonce: RoomScopedAttachmentPermitNonce,
+    },
+}
+
+/// A cheap, cloneable capability to send an attachment-permit request into
+/// one specific live session's own loop -- ADR 0055 plan slice S23c2a.
+/// [`ScopedSyncHandle`] itself is not `Clone` (it uniquely owns the
+/// session's [`tokio::task::JoinHandle`]/[`CancellationToken`]), so
+/// `session_runtime.rs`'s own runtime loop -- which must forward a
+/// caller's request without blocking its own reconciliation loop on the
+/// up-to-[`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] round trip --
+/// clones one of these out of the session's own tracked entry and moves it
+/// into its own spawned forwarding task, rather than trying to move or
+/// borrow the handle itself out of the map that still owns it.
+#[derive(Clone)]
+pub(super) struct AttachmentPermitRequester {
+    commands: mpsc::Sender<AttachmentPermitCommand>,
+    provider_endpoint_id: IrohEndpointId,
+}
+
+impl AttachmentPermitRequester {
+    /// See [`ScopedSyncHandle::request_attachment_permit`]; identical
+    /// behaviour, reached through a clone of the session's own request
+    /// channel instead of the handle itself.
+    pub(super) async fn request(
+        &self,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+        send_attachment_permit_request(
+            &self.commands,
+            self.provider_endpoint_id,
+            origin_operation_id,
+        )
+        .await
+    }
+}
+
+/// Sends one `AttachmentPermitRequest` on the session `commands` belongs to
+/// and awaits its matching `AttachmentPermitResponse`, bounded by
+/// [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] -- the shared
+/// implementation behind [`ScopedSyncHandle::request_attachment_permit`]
+/// and [`AttachmentPermitRequester::request`]. Generates this request's own
+/// nonce itself: the requester is exactly who owner decision 21 makes
+/// responsible for it (see [`RoomScopedAttachmentPermitNonce`]'s own doc),
+/// and nothing above this function has any other use for one. On a
+/// timeout, best-effort sends [`AttachmentPermitCommand::Cancel`] so the
+/// loop's own pending table frees this slot promptly rather than only once
+/// the session itself eventually ends; a failure to deliver that cancel
+/// (the loop is already gone) is not itself reported, since
+/// [`ScopedAttachmentPermitRequestError::TimedOut`] already tells the
+/// caller everything it needs to know.
+async fn send_attachment_permit_request(
+    commands: &mpsc::Sender<AttachmentPermitCommand>,
+    provider_endpoint_id: IrohEndpointId,
+    origin_operation_id: RoomOperationId,
+) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+    // `OsEntropy` failing at all is exceedingly rare (an unavailable OS RNG
+    // source) and, like every other nonce/key generation call site in this
+    // crate family, is treated as a typed-but-unspecific local failure
+    // rather than a panic; `SessionEnded` is the closest fit among this
+    // enum's own variants for "this call cannot proceed for a local reason
+    // that has nothing to do with the peer's own answer."
+    let mut nonce_bytes = [0_u8; 32];
+    OsEntropy
+        .fill(&mut nonce_bytes)
+        .map_err(|_entropy_error| ScopedAttachmentPermitRequestError::SessionEnded)?;
+    let nonce = RoomScopedAttachmentPermitNonce::from_bytes(nonce_bytes);
+
+    let (reply, reply_rx) = oneshot::channel();
+    commands
+        .send(AttachmentPermitCommand::Request {
+            origin_operation_id,
+            nonce,
+            reply,
+        })
+        .await
+        .map_err(|_send_error| ScopedAttachmentPermitRequestError::SessionEnded)?;
+
+    match tokio::time::timeout(SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT, reply_rx).await {
+        Ok(Ok(Ok(RoomScopedAttachmentPermitResult::Granted(grant)))) => {
+            Ok(ScopedAttachmentPermitGrant {
+                grant,
+                provider_endpoint_id,
+            })
+        }
+        Ok(Ok(Ok(RoomScopedAttachmentPermitResult::Refused(refusal)))) => {
+            Err(ScopedAttachmentPermitRequestError::Refused(refusal))
+        }
+        Ok(Ok(Err(local_error))) => Err(local_error),
+        Ok(Err(_recv_error)) => Err(ScopedAttachmentPermitRequestError::SessionEnded),
+        Err(_elapsed) => {
+            let _ = commands
+                .send(AttachmentPermitCommand::Cancel { nonce })
+                .await;
+            Err(ScopedAttachmentPermitRequestError::TimedOut)
+        }
+    }
+}
+
 /// A running sync session's handle (see the module doc's "Session
 /// shutdown"). Dropping this without calling [`Self::stop`] leaves the
 /// session running detached; callers that need a clean shutdown call
@@ -446,6 +704,17 @@ pub enum ScopedSyncError {
 pub struct ScopedSyncHandle {
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
+    /// ADR 0055 plan slice S23c2a: this session's own attachment-permit
+    /// request channel -- see [`Self::request_attachment_permit`] and
+    /// [`Self::attachment_permit_requester`].
+    permit_requests: mpsc::Sender<AttachmentPermitCommand>,
+    /// This session's own authenticated peer endpoint, computed once here
+    /// from the same [`hub_net::ScopedLink::remote`] call
+    /// `run_scoped_sync_loop_body`'s own identically-named local derives
+    /// from, so a granted permit's own
+    /// [`ScopedAttachmentPermitGrant::provider_endpoint_id`] can never
+    /// disagree with what this session actually authenticated.
+    peer_endpoint_id: IrohEndpointId,
 }
 
 impl ScopedSyncHandle {
@@ -467,22 +736,78 @@ impl ScopedSyncHandle {
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
+
+    /// ADR 0055 plan slice S23c2a, owner decision 21: sends an
+    /// `AttachmentPermitRequest` for `origin_operation_id` on this live
+    /// session and awaits the matching grant or refusal -- see
+    /// [`send_attachment_permit_request`] for the correlation, timeout and
+    /// cleanup this performs. The direct entry point this module's own
+    /// tests drive a session with; `session_runtime.rs`'s own
+    /// runtime-forwarded callers use [`Self::attachment_permit_requester`]
+    /// instead, since they cannot hold (or clone) this handle itself across
+    /// their own spawned forwarding task. Test-only for exactly that
+    /// reason: production never holds a `ScopedSyncHandle` across the task
+    /// that waits, so only this module's tests call it directly.
+    #[cfg(test)]
+    pub(super) async fn request_attachment_permit(
+        &self,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+        send_attachment_permit_request(
+            &self.permit_requests,
+            self.peer_endpoint_id,
+            origin_operation_id,
+        )
+        .await
+    }
+
+    /// A cheap, cloneable [`AttachmentPermitRequester`] onto this exact
+    /// session -- see that type's own doc for why `session_runtime.rs`
+    /// needs this rather than the handle itself.
+    pub(super) fn attachment_permit_requester(&self) -> AttachmentPermitRequester {
+        AttachmentPermitRequester {
+            commands: self.permit_requests.clone(),
+            provider_endpoint_id: self.peer_endpoint_id,
+        }
+    }
 }
 
 /// Spawns the sync loop for one already-established session (see the module
 /// doc). `link` must be the same link `session`'s handshake ran over; this
-/// opens (or accepts) a *second* bidirectional stream on it.
+/// opens (or accepts) a *second* bidirectional stream on it. `device` --
+/// ADR 0055 plan slice S23c2a -- is this session's own copy of the runtime's
+/// `Arc<DeviceKeyBundle>` (`DeviceKeyBundle` has no `Clone`, so every
+/// session sharing one device shares the same `Arc`): threaded all the way
+/// down to [`serve_attachment_permit_request`], whose own doc explains what
+/// it is for.
 #[must_use]
 pub fn spawn_scoped_sync(
     app: Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
     session: EstablishedScopedSession,
+    device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
-    let task =
-        tokio::spawn(async move { establish_and_drive(app, link, session, task_cancel).await });
-    ScopedSyncHandle { cancel, task }
+    // ADR 0055 plan slice S23c2a: this session's own authenticated peer
+    // endpoint, resolved here -- before the link is moved into the spawned
+    // task below -- so it is available on the returned handle immediately,
+    // for `ScopedAttachmentPermitGrant::provider_endpoint_id`, without
+    // waiting for the loop itself to start. Pure and cheap (reads the
+    // link's already-established identity; no I/O), and always equal to
+    // `run_scoped_sync_loop_body`'s own identically-derived local -- see
+    // `ScopedSyncHandle::peer_endpoint_id`'s own doc.
+    let peer_endpoint_id = link.remote().endpoint_id();
+    let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
+    let task = tokio::spawn(async move {
+        establish_and_drive(app, link, session, task_cancel, device, permit_rx).await
+    });
+    ScopedSyncHandle {
+        cancel,
+        task,
+        permit_requests: permit_tx,
+        peer_endpoint_id,
+    }
 }
 
 async fn establish_and_drive(
@@ -490,6 +815,8 @@ async fn establish_and_drive(
     link: Arc<dyn ScopedLink>,
     session: EstablishedScopedSession,
     cancel: CancellationToken,
+    device: Arc<DeviceKeyBundle>,
+    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
@@ -503,6 +830,8 @@ async fn establish_and_drive(
         &link,
         &cancel,
         permit,
+        &device,
+        permit_commands,
     )
     .await
 }
@@ -550,9 +879,14 @@ pub(super) fn spawn_from_established_stream(
     send: ScopedSendStream,
     recv: ScopedRecvStream,
     permit: Option<crate::sync::RoomRecoveryPermit>,
+    device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
     let cancel = CancellationToken::new();
     let task_cancel = cancel.clone();
+    // See `spawn_scoped_sync`'s own identical computation for why this is
+    // resolved here rather than only inside the loop.
+    let peer_endpoint_id = link.remote().endpoint_id();
+    let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
     let task = tokio::spawn(async move {
         drive_established_stream(
             &app,
@@ -563,10 +897,17 @@ pub(super) fn spawn_from_established_stream(
             &link,
             &task_cancel,
             permit,
+            &device,
+            permit_rx,
         )
         .await
     });
-    ScopedSyncHandle { cancel, task }
+    ScopedSyncHandle {
+        cancel,
+        task,
+        permit_requests: permit_tx,
+        peer_endpoint_id,
+    }
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -577,7 +918,9 @@ pub(super) fn spawn_from_established_stream(
 /// `_permit` alive for exactly this call's duration, releasing it (if any)
 /// on return -- matching the lifetime the inbound budget permit was held
 /// for before this helper existed (the whole session, established stream
-/// through loop exit).
+/// through loop exit). `device`/`permit_commands` -- ADR 0055 plan slice
+/// S23c2a -- thread straight through to [`run_scoped_sync_loop`]; see
+/// [`spawn_scoped_sync`]'s own doc for what `device` is for.
 async fn drive_established_stream(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -587,8 +930,21 @@ async fn drive_established_stream(
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
     _permit: Option<crate::sync::RoomRecoveryPermit>,
+    device: &Arc<DeviceKeyBundle>,
+    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
-    run_scoped_sync_loop(app, room_id, peer_account_id, send, recv, link, cancel).await
+    run_scoped_sync_loop(
+        app,
+        room_id,
+        peer_account_id,
+        send,
+        recv,
+        link,
+        cancel,
+        device,
+        permit_commands,
+    )
+    .await
 }
 
 /// Accepts this module's own second bidirectional stream and clears this
@@ -848,6 +1204,11 @@ enum LoopStep {
     Tick,
     Live(Result<registry::ScopedLiveAdmission, broadcast::error::RecvError>),
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
+    /// ADR 0055 plan slice S23c2a: one command from this session's own
+    /// `permit_commands` channel; `None` once every sender (every
+    /// [`ScopedSyncHandle`]/[`AttachmentPermitRequester`] this session's
+    /// handle was ever cloned into) has been dropped.
+    PermitCommand(Option<AttachmentPermitCommand>),
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -870,6 +1231,8 @@ async fn run_scoped_sync_loop(
     recv: ScopedRecvStream,
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
+    device: &Arc<DeviceKeyBundle>,
+    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
     let (frame_tx, frame_rx) = mpsc::unbounded_channel();
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
@@ -890,6 +1253,8 @@ async fn run_scoped_sync_loop(
         link,
         cancel,
         failure_rx,
+        device,
+        permit_commands,
     )
     .await;
 
@@ -917,6 +1282,8 @@ async fn run_scoped_sync_loop_body(
     link: &Arc<dyn ScopedLink>,
     cancel: &CancellationToken,
     mut failure_rx: mpsc::UnboundedReceiver<ScopedSyncError>,
+    device: &Arc<DeviceKeyBundle>,
+    mut permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -973,6 +1340,30 @@ async fn run_scoped_sync_loop_body(
 
     let (mut frame_rx, _reader) = spawn_frame_reader(recv);
     let mut chase_budget = ChaseBudget::default();
+    // ADR 0055 plan slice S23c2a: every attachment-permit request this
+    // session's own `request_attachment_permit`/`AttachmentPermitRequester`
+    // callers are currently awaiting an answer for, keyed by each request's
+    // own nonce. A local variable, not a field: dropping it (on *any* exit
+    // from this function, every `return`/`?` alike) drops every
+    // `AttachmentPermitReply` oneshot sender still inside, which resolves
+    // each waiting caller's own `reply_rx.await` to an immediate `Err` --
+    // exactly "fail every pending waiter promptly" with no explicit
+    // shutdown code of its own required. See the module doc's new
+    // "Attachment permit requests" section.
+    let mut pending_permit_requests: HashMap<
+        RoomScopedAttachmentPermitNonce,
+        AttachmentPermitReply,
+    > = HashMap::new();
+    // Set once every sender for `permit_commands` has been dropped, which
+    // disables that arm below for the rest of this session. It must: a
+    // closed `mpsc` channel's `recv()` resolves to `None` immediately on
+    // every poll, so an arm left enabled would be ready on every iteration
+    // and this loop would spin -- burning a core in production, and under
+    // a paused test clock never letting the runtime go idle, so no timer
+    // (anti-entropy, write timeouts, a test's own deadline) ever fires.
+    // The same reason the runtime disables its own drained channels
+    // (`session_runtime.rs`'s `commands_closed`/`listener_closed`).
+    let mut permit_commands_closed = false;
     loop {
         // Every branch below is already bounded on its own (a timer, or
         // real non-timer work raced against one); this outer timeout is a
@@ -1000,6 +1391,16 @@ async fn run_scoped_sync_loop_body(
                 _ = interval.tick() => LoopStep::Tick,
                 live = live_rx.recv() => LoopStep::Live(live),
                 next = frame_rx.recv() => LoopStep::Frame(next),
+                // ADR 0055 plan slice S23c2a: lowest priority among these
+                // arms (last in this `biased` select) is exactly right for a
+                // caller-initiated, non-time-critical command competing
+                // against this session's own protocol traffic -- it never
+                // starves outright, since `select!` still polls it, and
+                // simply loses ties to the traffic that keeps the session
+                // itself alive.
+                command = permit_commands.recv(), if !permit_commands_closed => {
+                    LoopStep::PermitCommand(command)
+                }
             }
         })
         .await
@@ -1059,6 +1460,8 @@ async fn run_scoped_sync_loop_body(
                     queue,
                     frame,
                     &mut chase_budget,
+                    device,
+                    &mut pending_permit_requests,
                 )
                 .await?;
                 match outcome {
@@ -1066,6 +1469,52 @@ async fn run_scoped_sync_loop_body(
                     LoopControl::Stop => return Ok(()),
                 }
             }
+            LoopStep::PermitCommand(command) => match command {
+                Some(AttachmentPermitCommand::Request {
+                    origin_operation_id,
+                    nonce,
+                    reply,
+                }) => {
+                    if pending_permit_requests.len()
+                        >= SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS
+                    {
+                        let _ =
+                            reply.send(Err(ScopedAttachmentPermitRequestError::TooManyOutstanding));
+                    } else {
+                        let frame = RoomScopedFrame {
+                            version: WireVersion::new(),
+                            kind: RoomScopedFrameKind::AttachmentPermitRequest {
+                                origin_operation_id,
+                                nonce,
+                            },
+                        };
+                        // ADR 0055 plan slice S23c2a: a permit request is
+                        // must-deliver, never a droppable live push -- see
+                        // `WriterQueue::enqueue_required`'s own doc and the
+                        // module doc's "Writer task": silently dropping
+                        // this would strand this session's own caller
+                        // waiting on a request the peer never actually saw.
+                        // A failure here (the hard byte ceiling) ends this
+                        // session via `?`; `reply` simply drops as part of
+                        // that unwind, which is exactly this session's own
+                        // documented "session ended" outcome for every
+                        // other pending request too.
+                        queue.enqueue_required(frame)?;
+                        pending_permit_requests.insert(nonce, reply);
+                    }
+                }
+                Some(AttachmentPermitCommand::Cancel { nonce }) => {
+                    pending_permit_requests.remove(&nonce);
+                }
+                // Every sender this session's handle was ever cloned into
+                // (`ScopedSyncHandle`/`AttachmentPermitRequester`) has been
+                // dropped: nothing will ever ask this session for a permit
+                // again. The session keeps running exactly as if the
+                // channel had never been used, with this arm disabled from
+                // here on -- see `permit_commands_closed` above for why
+                // leaving it enabled would spin the loop.
+                None => permit_commands_closed = true,
+            },
         }
     }
 }
@@ -1078,6 +1527,8 @@ async fn handle_inbound_frame(
     queue: &WriterQueue,
     frame: RoomScopedFrame,
     chase_budget: &mut ChaseBudget,
+    device: &Arc<DeviceKeyBundle>,
+    pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
@@ -1138,8 +1589,35 @@ async fn handle_inbound_frame(
                 queue,
                 origin_operation_id,
                 nonce,
+                device,
             )
             .await?;
+            Ok(LoopControl::Continue)
+        }
+        // ADR 0055 plan slice S23c2a, owner decision 21: the answer to one
+        // of this session's own outbound `AttachmentPermitRequest`s,
+        // correlated by `nonce` alone (never `origin_operation_id`: see
+        // `RoomScopedAttachmentPermitNonce`'s own doc on why the nonce is
+        // what a requester actually waits on). `pending_permit_requests`
+        // holds an entry only for a nonce this exact session generated and
+        // is still waiting on; a response naming any other nonce -- late
+        // (already timed out and cancelled), duplicate (the peer answered
+        // twice), or entirely unsolicited (a peer sending something it was
+        // never asked for, which this session must tolerate: a peer can
+        // send anything) -- simply finds nothing to remove and is dropped,
+        // never an error that would end this otherwise-healthy session.
+        RoomScopedFrameKind::AttachmentPermitResponse {
+            origin_operation_id: _,
+            nonce,
+            result,
+        } => {
+            if let Some(reply) = pending_permit_requests.remove(&nonce) {
+                // A `send` failure here means the caller already gave up
+                // (its own timeout fired and it stopped polling the
+                // receiver) -- discarded, exactly like every other
+                // best-effort reply in this module.
+                let _ = reply.send(Ok(result));
+            }
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::SupportFetchRequest(_)
@@ -1148,27 +1626,25 @@ async fn handle_inbound_frame(
         | RoomScopedFrameKind::Objects { .. }
         | RoomScopedFrameKind::JoinRequest(..)
         | RoomScopedFrameKind::JoinAccepted(_)
-        | RoomScopedFrameKind::AuthorityPage { .. }
-        // ADR 0055 plan slice S23c1: this device only ever *serves*
-        // `AttachmentPermitRequest` (the arm above); it never issues one
-        // itself yet (S23c2), so an inbound response is never expected
-        // here -- the same "not this slice's job" treatment every other
-        // not-yet-served frame kind above already gets.
-        | RoomScopedFrameKind::AttachmentPermitResponse { .. } => Err(ScopedSyncError::Protocol(
+        | RoomScopedFrameKind::AuthorityPage { .. } => Err(ScopedSyncError::Protocol(
             "frame kind is not served by the S11b1 sync loop",
         )),
     }
 }
 
 /// ADR 0055 plan slice S23c1, owner decision 21: answers one inbound
-/// `AttachmentPermitRequest` -- this device's own provider duty for this
-/// slice; the requesting side (sending a request, awaiting this response,
-/// fetching, pinning) is S23c2 and does not exist yet. The whole decision
-/// (four grant conditions) and, on a grant, the permit book reservation
-/// live in [`super::ScopedRoomUseCases::grant_scoped_attachment_permit`] --
-/// this function only resolves the session's own real wall-clock time,
-/// calls it, and answers with the exact `origin_operation_id`/`nonce` the
-/// request carried, so the peer can correlate the response.
+/// `AttachmentPermitRequest` -- this device's own provider duty; the
+/// requesting side (sending a request, awaiting this response) is this same
+/// module's [`ScopedSyncHandle::request_attachment_permit`] as of ADR 0055
+/// plan slice S23c2a (fetching and pinning the blob itself is still S23c2b
+/// and does not exist yet). The whole decision (four grant conditions) and,
+/// on a grant, the permit book reservation live in
+/// [`super::ScopedRoomUseCases::grant_scoped_attachment_permit`] -- this
+/// function only resolves the session's own real wall-clock time, calls it
+/// with this session's own `device` (ADR 0055 plan slice S23c2a: see that
+/// method's own doc for what threading the device through this call closes),
+/// and answers with the exact `origin_operation_id`/`nonce` the request
+/// carried, so the peer can correlate the response.
 ///
 /// [`WriterQueue::enqueue_required`], never [`WriterQueue::enqueue_live`]:
 /// a permit response is direct evidence this session is making progress on
@@ -1183,6 +1659,7 @@ async fn serve_attachment_permit_request(
     queue: &WriterQueue,
     origin_operation_id: RoomOperationId,
     nonce: RoomScopedAttachmentPermitNonce,
+    device: &Arc<DeviceKeyBundle>,
 ) -> Result<(), ScopedSyncError> {
     let now_ms = system_now_ms()?;
     let result = app.scoped_rooms().grant_scoped_attachment_permit(
@@ -1190,6 +1667,7 @@ async fn serve_attachment_permit_request(
         peer_account_id,
         peer_endpoint_id,
         origin_operation_id,
+        device,
         now_ms,
     )?;
     let frame = RoomScopedFrame {

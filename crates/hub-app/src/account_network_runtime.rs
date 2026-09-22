@@ -995,6 +995,36 @@ impl AccountNetworkRuntime {
         self.scoped_room_sessions.redeem_invite(ticket).await
     }
 
+    /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
+    /// scoped attachment permit from a connected peer's own live session --
+    /// see [`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`]'s
+    /// own doc for the correlation, timeout and outstanding-request bound
+    /// this enforces. Forwarded the same way [`Self::redeem_scoped_invite`]
+    /// is.
+    pub async fn request_scoped_attachment_permit(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        peer_account_id: AccountId,
+        origin_operation_id: hub_core::ids::RoomOperationId,
+    ) -> Result<crate::ScopedAttachmentPermitGrant, crate::ScopedAttachmentPermitRequestError> {
+        self.scoped_room_sessions
+            .request_attachment_permit(room_id, peer_account_id, origin_operation_id)
+            .await
+    }
+
+    /// ADR 0055 plan slice S23c2a: the account ids of every peer this
+    /// account currently holds a live scoped sync session with in
+    /// `room_id` -- for a caller (S23c2b) that wants to try more than one
+    /// peer in turn for the same attachment. See
+    /// [`crate::scoped_room::ScopedRoomSessionRuntime::connected_peers`]'s
+    /// own doc.
+    pub async fn scoped_room_connected_peers(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Vec<AccountId> {
+        self.scoped_room_sessions.connected_peers(room_id).await
+    }
+
     #[must_use]
     pub fn room_durability_repair_snapshot(
         &self,

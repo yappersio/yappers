@@ -1,10 +1,12 @@
 //! In-process tests for ADR 0055 plan slice S11b1: the scoped session sync
 //! loop, over `hub_net::scoped_link::MemoryNetwork` with a paused clock. No
-//! real network, iroh endpoint bind, or account network runtime is started
-//! anywhere in this file. `TestAccount` is trimmed from
-//! `scoped_room::tests::TestAccount` to exactly what this file needs
-//! (no `restart`), per that module's own doc comment about copying rather
-//! than sharing across sibling test modules.
+//! real network, iroh endpoint bind (beyond the throwaway one
+//! `TestAccount::create`/`TestAccount::restart` bind purely to extract an
+//! `Arc<DeviceKeyBundle>`; see that struct's own doc), or account network
+//! runtime is started anywhere in this file. `TestAccount` is trimmed from
+//! `scoped_room::tests::TestAccount` to exactly what this file needs, per
+//! that module's own doc comment about copying rather than sharing across
+//! sibling test modules.
 //!
 //! Every multi-account scenario below bootstraps a Space and (where needed)
 //! a channel through the exact S6/S10 in-process authoring/import path
@@ -35,41 +37,54 @@ use hub_core::{
     room_scope::RoomScopeKind,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal,
-        RoomScopedAttachmentPermitResult, RoomScopedCloseCode, RoomScopedFrame,
-        RoomScopedFrameKind, RoomScopedObjectPush,
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitGrant,
+        RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult, RoomScopedCloseCode,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedObjectPush,
     },
     wire::{ContentType, RoomScopedAttachmentPermitNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
+    EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
     read_frame_generic, write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::io::AsyncWriteExt;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedMessageSent, ScopedOutgoingAttachment, authoring,
-    scoped_session_accept, scoped_session_initiate, sync,
+    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentPermitRequestError,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedMessageSent, ScopedOutgoingAttachment, authoring, scoped_session_accept,
+    scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One locally created account plus its data directory, closed over its own
-/// `HubApp`. Trimmed to exactly what this file's tests use: no `restart`.
+/// `HubApp`. Unlike this struct's own pre-S23c2a shape, `device` is an owned
+/// `Arc<DeviceKeyBundle>` (obtained the same way `session_runtime_tests.rs`'s
+/// own `TestAccount` already does, by binding one throwaway `LocalOnly`
+/// endpoint purely to move the device out of its vault session) rather than
+/// a borrow through `UnlockedLocalDevice`: `sync::spawn_scoped_sync`/
+/// `sync::spawn_from_established_stream` must move a device into the
+/// session task they spawn, and `DeviceKeyBundle` has no `Clone`, so an
+/// `Arc` is the only way to share it. `.device()` keeps returning a bare
+/// `&DeviceKeyBundle` for every call site here that only ever needs to
+/// borrow it. `restart` (needed only by this file's own cold-epoch-key-cache
+/// test) is a trimmed copy of `tests.rs`'s own same-named method, adapted to
+/// re-bind afterward the same way `create` does.
 struct TestAccount {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     app: Arc<HubApp>,
     identity: LocalIdentity,
-    unlocked: UnlockedLocalDevice,
+    device: Arc<DeviceKeyBundle>,
+    password: String,
 }
 
 impl TestAccount {
-    fn create(password: &str) -> Self {
+    async fn create(password: &str) -> Self {
         let dir = tempfile::tempdir().expect("create test data directory");
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
         let vault_password = VaultPassword::new(password);
@@ -80,20 +95,72 @@ impl TestAccount {
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
         Self {
-            _dir: dir,
+            dir,
             app,
             identity,
-            unlocked,
+            device,
+            password: password.to_owned(),
         }
     }
 
     fn device(&self) -> &DeviceKeyBundle {
-        self.unlocked.signing_device()
+        &self.device
+    }
+
+    fn device_arc(&self) -> Arc<DeviceKeyBundle> {
+        Arc::clone(&self.device)
     }
 
     fn account_id(&self) -> AccountId {
         self.identity.account_id()
+    }
+
+    /// Closes this account's `HubApp` and reopens it from the same
+    /// directory, exactly like a process restart -- ADR 0055 plan slice
+    /// S23c2a's own cold-cache test needs this: reopening constructs a
+    /// brand new `registry::ScopedRoomRuntime`, so its in-process channel
+    /// epoch key cache starts genuinely empty, while every durable fact
+    /// (the channel's self-sealed epoch key grant, custody, the attachment
+    /// origin and the message referencing it) survives on disk. Mirrors
+    /// `tests.rs`'s own `restart`, plus re-binding a fresh throwaway
+    /// endpoint for the reopened device's own `Arc`, the same way `create`
+    /// does.
+    async fn restart(self, now_ms: u64) -> Self {
+        let TestAccount {
+            dir, password, app, ..
+        } = self;
+        // Release the data directory lock exactly like a process exit
+        // before reopening; `device` (and the endpoint node it came from)
+        // is already dropped by the destructuring above.
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen app"));
+        let identity = app
+            .store()
+            .local_identity()
+            .expect("read local identity")
+            .expect("local identity survives restart");
+        let vault_password = VaultPassword::new(&password);
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, now_ms)
+            .expect("unlock device after restart");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            dir,
+            app,
+            identity,
+            device,
+            password,
+        }
     }
 }
 
@@ -429,8 +496,8 @@ async fn settle() {
 
 #[tokio::test(start_paused = true)]
 async fn member_catches_up_missing_history_on_connect() {
-    let owner = TestAccount::create("s11b1-owner-1");
-    let member = TestAccount::create("s11b1-member-1");
+    let owner = TestAccount::create("s11b1-owner-1").await;
+    let member = TestAccount::create("s11b1-member-1").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
     owner
@@ -461,11 +528,13 @@ async fn member_catches_up_missing_history_on_connect() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Bounded overall (30 virtual seconds, well under `WAIT_FOR_HARD_BOUND`)
@@ -503,8 +572,8 @@ async fn member_catches_up_missing_history_on_connect() {
 
 #[tokio::test(start_paused = true)]
 async fn live_message_reaches_connected_peer() {
-    let owner = TestAccount::create("s11b1-owner-2");
-    let member = TestAccount::create("s11b1-member-2");
+    let owner = TestAccount::create("s11b1-owner-2").await;
+    let member = TestAccount::create("s11b1-member-2").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -524,11 +593,13 @@ async fn live_message_reaches_connected_peer() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Let the initial (empty) catch-up round settle before authoring
@@ -554,8 +625,8 @@ async fn live_message_reaches_connected_peer() {
 
 #[tokio::test(start_paused = true)]
 async fn partition_then_heal_recovers_via_anti_entropy() {
-    let owner = TestAccount::create("s11b1-owner-3");
-    let member = TestAccount::create("s11b1-member-3");
+    let owner = TestAccount::create("s11b1-owner-3").await;
+    let member = TestAccount::create("s11b1-member-3").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -578,11 +649,13 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     settle().await;
 
@@ -633,11 +706,13 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member re-initiates after heal"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner re-accepts after heal"),
+        owner.device_arc(),
     );
 
     // Exercises the same reconciliation `send_all_heads` runs for the new
@@ -651,10 +726,10 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
     let _ = owner_handle.stop().await;
 }
 
-#[test]
-fn peer_without_channel_access_gets_no_channel_heads() {
-    let owner = TestAccount::create("s11b1-owner-4");
-    let member = TestAccount::create("s11b1-member-4");
+#[tokio::test]
+async fn peer_without_channel_access_gets_no_channel_heads() {
+    let owner = TestAccount::create("s11b1-owner-4").await;
+    let member = TestAccount::create("s11b1-member-4").await;
     let member_account = member.account_id();
 
     let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
@@ -682,7 +757,7 @@ fn peer_without_channel_access_gets_no_channel_heads() {
 
 #[tokio::test(start_paused = true)]
 async fn third_inbound_session_is_closed_busy() {
-    let owner = TestAccount::create("s11b1-owner-5");
+    let owner = TestAccount::create("s11b1-owner-5").await;
     let room_id = RoomId::from_bytes([77; 32]);
 
     let network = MemoryNetwork::new();
@@ -747,10 +822,10 @@ async fn open_and_reveal(
     (send, recv)
 }
 
-#[test]
-fn unknown_reference_rounds_are_bounded() {
-    let owner = TestAccount::create("s11b1-owner-6");
-    let importer = TestAccount::create("s11b1-importer-6");
+#[tokio::test]
+async fn unknown_reference_rounds_are_bounded() {
+    let owner = TestAccount::create("s11b1-owner-6").await;
+    let importer = TestAccount::create("s11b1-importer-6").await;
     let owner_account = owner.account_id();
 
     let space = owner
@@ -857,10 +932,10 @@ fn unknown_reference_rounds_are_bounded() {
     ));
 }
 
-#[test]
-fn duplicate_push_is_idempotent() {
-    let owner = TestAccount::create("s11b1-owner-7");
-    let member = TestAccount::create("s11b1-member-7");
+#[tokio::test]
+async fn duplicate_push_is_idempotent() {
+    let owner = TestAccount::create("s11b1-owner-7").await;
+    let member = TestAccount::create("s11b1-member-7").await;
     let owner_account = owner.account_id();
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
@@ -992,8 +1067,8 @@ fn duplicate_push_is_idempotent() {
 /// `sync.rs`'s module doc step 6 and `note_visible_scopes_grew`).
 #[tokio::test(start_paused = true)]
 async fn grant_after_connect_delivers_existing_channel_history_promptly() {
-    let owner = TestAccount::create("s16-owner-1");
-    let member = TestAccount::create("s16-member-1");
+    let owner = TestAccount::create("s16-owner-1").await;
+    let member = TestAccount::create("s16-member-1").await;
     let member_account = member.account_id();
 
     let (room_id, accept_operation_id) = join_space(&owner, &member, 1_000);
@@ -1035,11 +1110,13 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Settle the on-connect round first: member has no channel access yet,
@@ -1094,10 +1171,10 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
 /// easily observe a *negative* about (there is no black-box way to prove
 /// an extra `Heads` frame was *not* sent, short of instrumenting the
 /// transport).
-#[test]
-fn ordinary_message_does_not_grow_visible_scopes() {
-    let owner = TestAccount::create("s16-owner-3");
-    let member = TestAccount::create("s16-member-3");
+#[tokio::test]
+async fn ordinary_message_does_not_grow_visible_scopes() {
+    let owner = TestAccount::create("s16-owner-3").await;
+    let member = TestAccount::create("s16-member-3").await;
     let member_account = member.account_id();
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
@@ -1147,8 +1224,8 @@ fn ordinary_message_does_not_grow_visible_scopes() {
 /// to guard. Mirrors `live_message_reaches_connected_peer`'s own shape.
 #[tokio::test(start_paused = true)]
 async fn maximum_plaintext_message_reaches_connected_peer() {
-    let owner = TestAccount::create("s11b1-owner-8");
-    let member = TestAccount::create("s11b1-member-8");
+    let owner = TestAccount::create("s11b1-owner-8").await;
+    let member = TestAccount::create("s11b1-member-8").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -1168,11 +1245,13 @@ async fn maximum_plaintext_message_reaches_connected_peer() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Let the initial (empty) catch-up round settle before authoring
@@ -1448,8 +1527,8 @@ async fn expect_convergence_or_report_session_death(
 /// session dies to a write timeout it was never supposed to hit.
 #[tokio::test(start_paused = true)]
 async fn owner_burst_converges_under_flow_control_pressure() {
-    let owner = TestAccount::create("s26-owner-1");
-    let member = TestAccount::create("s26-member-1");
+    let owner = TestAccount::create("s26-owner-1").await;
+    let member = TestAccount::create("s26-member-1").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -1469,11 +1548,13 @@ async fn owner_burst_converges_under_flow_control_pressure() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Let the initial (empty) catch-up round settle before the burst, so
@@ -1551,8 +1632,8 @@ async fn owner_burst_converges_under_flow_control_pressure() {
 /// reaches both peers, and neither session dies to a write timeout.
 #[tokio::test(start_paused = true)]
 async fn simultaneous_bursts_converge_under_flow_control_pressure() {
-    let owner = TestAccount::create("s26-owner-2");
-    let member = TestAccount::create("s26-member-2");
+    let owner = TestAccount::create("s26-owner-2").await;
+    let member = TestAccount::create("s26-member-2").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -1572,11 +1653,13 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // `setup_pending_channel` deliberately never hands the member anything
@@ -1732,8 +1815,8 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
 /// that the in-process tests have not already proven.
 #[tokio::test(start_paused = true)]
 async fn live_edit_and_delete_reach_connected_peer() {
-    let owner = TestAccount::create("s21-owner-sync-1");
-    let member = TestAccount::create("s21-member-sync-1");
+    let owner = TestAccount::create("s21-owner-sync-1").await;
+    let member = TestAccount::create("s21-member-sync-1").await;
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
@@ -1753,11 +1836,13 @@ async fn live_edit_and_delete_reach_connected_peer() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
 
     // Let the initial (empty) catch-up round settle before authoring
@@ -1988,8 +2073,8 @@ async fn request_attachment_permit(
 
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_grants_member_with_channel_access() {
-    let owner = TestAccount::create("s23c1-owner-1");
-    let member = TestAccount::create("s23c1-member-1");
+    let owner = TestAccount::create("s23c1-owner-1").await;
+    let member = TestAccount::create("s23c1-member-1").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let blobs_dir = tempfile::tempdir().unwrap();
@@ -2024,6 +2109,7 @@ async fn attachment_permit_grants_member_with_channel_access() {
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     let (mut send, mut recv, _permit) =
         sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
@@ -2049,8 +2135,8 @@ async fn attachment_permit_grants_member_with_channel_access() {
 
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_refuses_member_without_channel_access() {
-    let owner = TestAccount::create("s23c1-owner-2");
-    let member = TestAccount::create("s23c1-member-2");
+    let owner = TestAccount::create("s23c1-owner-2").await;
+    let member = TestAccount::create("s23c1-member-2").await;
     let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
     let channel_id = owner
         .app
@@ -2095,6 +2181,7 @@ async fn attachment_permit_refuses_member_without_channel_access() {
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     let (mut send, mut recv, _permit) =
         sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
@@ -2118,8 +2205,8 @@ async fn attachment_permit_refuses_member_without_channel_access() {
 
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_refuses_non_attachment_origin() {
-    let owner = TestAccount::create("s23c1-owner-3");
-    let member = TestAccount::create("s23c1-member-3");
+    let owner = TestAccount::create("s23c1-owner-3").await;
+    let member = TestAccount::create("s23c1-member-3").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
     let sent = owner
         .app
@@ -2143,6 +2230,7 @@ async fn attachment_permit_refuses_non_attachment_origin() {
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     let (mut send, mut recv, _permit) =
         sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
@@ -2165,8 +2253,8 @@ async fn attachment_permit_refuses_non_attachment_origin() {
 
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_refuses_when_not_custodied() {
-    let owner = TestAccount::create("s23c1-owner-4");
-    let member = TestAccount::create("s23c1-member-4");
+    let owner = TestAccount::create("s23c1-owner-4").await;
+    let member = TestAccount::create("s23c1-member-4").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let blobs_dir = tempfile::tempdir().unwrap();
@@ -2207,11 +2295,13 @@ async fn attachment_permit_refuses_when_not_custodied() {
         Arc::clone(&member.app),
         dialer_link,
         init.expect("member initiates"),
+        member.device_arc(),
     );
     let owner_handle = sync::spawn_scoped_sync(
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     wait_for(|| has_message_text(&member, room_id, channel_id, "owner's file")).await;
     let _ = member_handle.stop().await;
@@ -2235,6 +2325,7 @@ async fn attachment_permit_refuses_when_not_custodied() {
         Arc::clone(&member.app),
         acceptor_link,
         acc.expect("member accepts"),
+        member.device_arc(),
     );
     let (mut send, mut recv, _permit) =
         sync::establish_sync_stream(&owner.app, &dialer_link, &init.expect("owner initiates"))
@@ -2255,8 +2346,8 @@ async fn attachment_permit_refuses_when_not_custodied() {
 
 #[tokio::test(start_paused = true)]
 async fn attachment_permit_refuses_after_message_deleted() {
-    let owner = TestAccount::create("s23c1-owner-5");
-    let member = TestAccount::create("s23c1-member-5");
+    let owner = TestAccount::create("s23c1-owner-5").await;
+    let member = TestAccount::create("s23c1-member-5").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
     let blobs_dir = tempfile::tempdir().unwrap();
@@ -2303,6 +2394,7 @@ async fn attachment_permit_refuses_after_message_deleted() {
         Arc::clone(&owner.app),
         acceptor_link,
         acc.expect("owner accepts"),
+        owner.device_arc(),
     );
     let (mut send, mut recv, _permit) =
         sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
@@ -2318,5 +2410,467 @@ async fn attachment_permit_refuses_after_message_deleted() {
 
     drop(send);
     drop(recv);
+    let _ = owner_handle.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S23c2a, owner decision 21: the requester side of
+// attachment transfer -- sending an `AttachmentPermitRequest` on a live
+// session through `sync::ScopedSyncHandle::request_attachment_permit`/
+// `sync::AttachmentPermitRequester`, and closing S23c1's own recorded
+// cold-epoch-key-cache limit. `request_attachment_permit` above (this
+// file's own hand-rolled wire helper) drove only the provider side, S23c1's
+// whole job; every test below drives the real requester-side production API
+// on at least one side of its own session, the way a real caller now would.
+// ---------------------------------------------------------------------------
+
+/// Reads frames off `recv` -- skipping this session's own ordinary
+/// `Heads`/`OpsPush` traffic, which interleaves on the same stream -- until
+/// an `AttachmentPermitRequest` arrives, returning its own
+/// `origin_operation_id`/`nonce`. The mirror image of this file's own
+/// `request_attachment_permit`'s read loop (which waits for a *response*
+/// instead); bounded the same generous but finite way.
+async fn read_attachment_permit_request(
+    recv: &mut hub_net::ScopedRecvStream,
+) -> (RoomOperationId, RoomScopedAttachmentPermitNonce) {
+    for _ in 0..32 {
+        let frame = read_frame_generic(recv, &[MessageType::RoomScoped], TEST_TIMEOUT)
+            .await
+            .expect("read frame while awaiting an attachment permit request");
+        let decoded: RoomScopedFrame =
+            decode_canonical_body(frame.body()).expect("decode room scoped frame");
+        if let RoomScopedFrameKind::AttachmentPermitRequest {
+            origin_operation_id,
+            nonce,
+        } = decoded.kind
+        {
+            return (origin_operation_id, nonce);
+        }
+    }
+    panic!("no attachment permit request within 32 frames");
+}
+
+/// Writes one bare `AttachmentPermitResponse` on `send`, naming whatever
+/// `origin_operation_id`/`nonce`/`result` the caller supplies -- used by
+/// tests that hand-drive a session's peer to inject a response the real
+/// requester on the other end never actually asked for (unsolicited), or to
+/// replay one it already consumed (duplicate).
+async fn write_bare_attachment_permit_response(
+    send: &mut hub_net::ScopedSendStream,
+    origin_operation_id: RoomOperationId,
+    nonce: RoomScopedAttachmentPermitNonce,
+    result: RoomScopedAttachmentPermitResult,
+) {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::AttachmentPermitResponse {
+            origin_operation_id,
+            nonce,
+            result,
+        },
+    };
+    write_frame_generic(
+        send,
+        MessageType::RoomScoped,
+        &encode_canonical_body(&frame).expect("encode attachment permit response"),
+        TEST_TIMEOUT,
+    )
+    .await
+    .expect("write attachment permit response");
+}
+
+#[tokio::test(start_paused = true)]
+async fn attachment_permit_request_grants_with_provider_endpoint() {
+    let owner = TestAccount::create("s23c2a-owner-1").await;
+    let member = TestAccount::create("s23c2a-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let listener_seed = 151;
+    let (dialer_link, acceptor_link) = dial_pair(&network, 150, listener_seed).await;
+    // The endpoint member's own session authenticates owner as -- see
+    // `dial_pair`'s own doc: the dialer's link (member's, here) reports the
+    // *listener's* seed-derived identity as its remote.
+    let (_, owner_endpoint_id) = endpoint_id_from_seed(listener_seed);
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+
+    let grant = member_handle
+        .request_attachment_permit(reference.origin_operation_id)
+        .await
+        .expect("member's request for the owner's live attachment is granted");
+    assert_eq!(grant.grant.content_id, reference.content_id);
+    assert_eq!(
+        grant.grant.ciphertext_blob_hash,
+        reference.ciphertext_blob_hash
+    );
+    assert_eq!(grant.grant.ciphertext_bytes, reference.ciphertext_bytes);
+    assert_eq!(
+        grant.provider_endpoint_id, owner_endpoint_id,
+        "the grant's own provider endpoint must be exactly this session's authenticated peer"
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn attachment_permit_request_returns_typed_refusal() {
+    let owner = TestAccount::create("s23c2a-owner-2").await;
+    let member = TestAccount::create("s23c2a-member-2").await;
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_040)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_050)
+        .unwrap();
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "hidden",
+        b"no access",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 152, 153).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+
+    let error = member_handle
+        .request_attachment_permit(reference.origin_operation_id)
+        .await
+        .expect_err("member has no access to owner's channel, so this must be refused");
+    assert_eq!(
+        error,
+        ScopedAttachmentPermitRequestError::Refused(
+            RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE
+        )
+    );
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn attachment_permit_request_fails_promptly_when_session_ends() {
+    let owner = TestAccount::create("s23c2a-owner-3").await;
+    let member = TestAccount::create("s23c2a-member-3").await;
+    let (room_id, _channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 154, 155).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    // Member's session is spawned first because it is the initiator: it
+    // opens the second stream, and the owner's side below only accepts it,
+    // so awaiting the owner's establishment before this spawn would leave
+    // each side waiting on the other until establishment timed out.
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    // Owner's own second stream is established but deliberately never
+    // driven by a real loop and never answers: this test needs the request
+    // to genuinely still be outstanding when member's own session ends,
+    // which a real (possibly near-instant, in-process) grant or refusal
+    // could otherwise race. Kept alive (never dropped) for the rest of this
+    // test so member's own link never simply looks closed instead.
+    let (_owner_send, _owner_recv, _owner_permit) =
+        sync::establish_sync_stream(&owner.app, &acceptor_link, &acc.expect("owner accepts"))
+            .await
+            .expect("owner establishes its own stream");
+
+    let requester = member_handle.attachment_permit_requester();
+    let bogus_origin_id = RoomOperationId::from_bytes([77; 32]);
+    let request_task = tokio::spawn(async move { requester.request(bogus_origin_id).await });
+    // Lets the loop actually receive and process the `Request` command
+    // (encode and enqueue the wire frame, record the pending waiter) before
+    // this session ends -- see this test's own name: the case under test is
+    // specifically a request that is still *pending*, not one that never
+    // got as far as being sent.
+    settle().await;
+    let _ = member_handle.stop().await;
+
+    let result = request_task
+        .await
+        .expect("the permit request task itself must not panic");
+    assert_eq!(
+        result,
+        Err(ScopedAttachmentPermitRequestError::SessionEnded),
+        "a session that ends while a request is pending must fail it promptly with \
+         `SessionEnded`, never leaving it to its own much longer request timeout"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsolicited_and_duplicate_attachment_permit_responses_are_ignored() {
+    let owner = TestAccount::create("s23c2a-owner-4").await;
+    let member = TestAccount::create("s23c2a-member-4").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 156, 157).await;
+    // Owner drives the real requester-side production API under test;
+    // member is hand-fed so this test can inject responses the requester
+    // never actually asked for, and replay one it already consumed.
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &owner.app,
+            dialer_link.clone(),
+            room_id,
+            owner.device(),
+            2_000
+        ),
+        scoped_session_accept(&member.app, acceptor_link.clone(), member.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        dialer_link,
+        init.expect("owner initiates"),
+        owner.device_arc(),
+    );
+    let (mut member_send, mut member_recv, _member_permit) =
+        sync::establish_sync_stream(&member.app, &acceptor_link, &acc.expect("member accepts"))
+            .await
+            .expect("member establishes its own stream");
+
+    // Entirely unsolicited: no request was ever sent under this nonce, so
+    // this must be silently dropped, never an error that ends the session.
+    write_bare_attachment_permit_response(
+        &mut member_send,
+        reference.origin_operation_id,
+        RoomScopedAttachmentPermitNonce::from_bytes([201; 32]),
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE),
+    )
+    .await;
+    settle().await;
+    assert!(
+        !owner_handle.is_finished(),
+        "an unsolicited attachment permit response must not end the session"
+    );
+
+    // A genuine request, answered once...
+    let requester = owner_handle.attachment_permit_requester();
+    let origin_operation_id = reference.origin_operation_id;
+    let request_task = tokio::spawn(async move { requester.request(origin_operation_id).await });
+    let (request_origin, request_nonce) = read_attachment_permit_request(&mut member_recv).await;
+    assert_eq!(
+        request_origin, reference.origin_operation_id,
+        "owner's own request names the origin it actually asked about"
+    );
+    let genuine_result =
+        RoomScopedAttachmentPermitResult::Granted(RoomScopedAttachmentPermitGrant {
+            content_id: reference.content_id,
+            ciphertext_blob_hash: reference.ciphertext_blob_hash,
+            ciphertext_bytes: reference.ciphertext_bytes,
+        });
+    write_bare_attachment_permit_response(
+        &mut member_send,
+        request_origin,
+        request_nonce,
+        genuine_result,
+    )
+    .await;
+    let outcome = request_task
+        .await
+        .expect("the permit request task itself must not panic");
+    assert!(
+        outcome.is_ok(),
+        "the genuine, first response for this nonce must still grant: {outcome:?}"
+    );
+
+    // ...then replayed as a duplicate: this nonce's own entry is already
+    // gone from the loop's own pending table (the first response already
+    // consumed and removed it), so this must also be silently dropped.
+    let duplicate_result =
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED);
+    write_bare_attachment_permit_response(
+        &mut member_send,
+        request_origin,
+        request_nonce,
+        duplicate_result,
+    )
+    .await;
+    settle().await;
+    assert!(
+        !owner_handle.is_finished(),
+        "a duplicate attachment permit response must not end the session either"
+    );
+
+    drop(member_send);
+    drop(member_recv);
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
+    let owner = TestAccount::create("s23c2a-owner-5").await;
+    let member = TestAccount::create("s23c2a-member-5").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "still here",
+        b"after a restart",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+
+    // ADR 0055 plan slice S23c2a: reopen owner's own `HubApp` -- a brand new
+    // `registry::ScopedRoomRuntime`, so its in-process channel epoch key
+    // cache starts genuinely empty, exactly the "device that restarted and
+    // has not opened the channel" scenario S23c1's own commit recorded as a
+    // known limit. Every durable fact the grant needs survives on disk: the
+    // channel's self-sealed epoch key grant, custody, the attachment origin
+    // and the still-undeleted message referencing it -- so, with the S23c2a
+    // fix, this must still grant rather than refuse `NOT_LIVE`.
+    let owner = owner.restart(1_900).await;
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 158, 159).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+
+    let grant = member_handle
+        .request_attachment_permit(reference.origin_operation_id)
+        .await
+        .expect(
+            "owner's freshly restarted process must still grant a live attachment: its \
+             liveness check now opens the durable epoch key grant instead of refusing on a \
+             cold cache",
+        );
+    assert_eq!(grant.grant.content_id, reference.content_id);
+    assert_eq!(
+        grant.grant.ciphertext_blob_hash,
+        reference.ciphertext_blob_hash
+    );
+    assert_eq!(grant.grant.ciphertext_bytes, reference.ciphertext_bytes);
+
+    let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;
 }

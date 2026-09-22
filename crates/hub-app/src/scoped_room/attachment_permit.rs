@@ -2,8 +2,10 @@
 //! whether this device grants a scoped `ATTACHMENT` blob permit to a
 //! connected peer, and reserves the one-use permit
 //! (`hub_net::ScopedAttachmentPermitBook`) a grant promises. The requesting
-//! side -- sending the request, awaiting the response, fetching, pinning --
-//! is S23c2 and does not live here.
+//! side -- sending the request and awaiting the response -- is ADR 0055
+//! plan slice S23c2a's own [`super::sync::ScopedSyncHandle::request_attachment_permit`]
+//! and does not live here; fetching and pinning the blob itself is still
+//! S23c2b and does not exist yet.
 //!
 //! [`ScopedRoomUseCases::resolve_scoped_attachment_permit`] is the single
 //! source of truth for "would this device grant a permit for this origin to
@@ -17,7 +19,13 @@
 //! Blob GET actually arriving -- the same "decide once, re-decide identically
 //! at serve time" shape `hub_app::sync::revalidate_space_blob_permit_authority`
 //! already uses for the legacy path. Neither caller re-implements any of the
-//! four grant conditions itself.
+//! four grant conditions itself. The two callers differ in one respect, ADR
+//! 0055 plan slice S23c2a: the sync loop always has this device's own
+//! `DeviceKeyBundle` to give the liveness condition (step 4) below, since
+//! S23c2a threads it all the way down to here; `crate::content_serve` still
+//! does not, and does not need to -- see
+//! [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]'s
+//! own "Key material" doc for exactly why that stays correct.
 //!
 //! # The four grant conditions, in the order they are checked
 //!
@@ -65,6 +73,7 @@ use hub_core::{
     },
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobGetIntentV1},
 };
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
@@ -95,11 +104,17 @@ impl ScopedRoomUseCases {
     /// reserved for a genuine local fault (a store error, a malformed
     /// locally-admitted publication); every ordinary "no" is a typed
     /// [`ScopedAttachmentPermitOutcome::Refused`], not an error.
+    ///
+    /// `local_device` (ADR 0055 plan slice S23c2a) is threaded straight
+    /// through to step 4's own liveness check -- see
+    /// [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]'s
+    /// "Key material" doc for what each caller passes and why.
     pub(crate) fn resolve_scoped_attachment_permit(
         &self,
         room_id: RoomId,
         peer_account_id: AccountId,
         origin_operation_id: RoomOperationId,
+        local_device: Option<&DeviceKeyBundle>,
     ) -> Result<ScopedAttachmentPermitOutcome, ScopedRoomError> {
         let store = self.app.store();
 
@@ -187,6 +202,7 @@ impl ScopedRoomUseCases {
             room_id,
             origin.channel_id,
             origin_operation_id,
+            local_device,
         )? {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::NOT_LIVE,
@@ -219,16 +235,28 @@ impl ScopedRoomUseCases {
     /// `SpaceBlobPermitBook::reserve` failure (`SpaceBlobPreflightServiceError::Unavailable`):
     /// both are rare, protective conditions, never a normal per-request
     /// outcome a typed wire refusal should have to model.
+    ///
+    /// `local_device` (ADR 0055 plan slice S23c2a): the sync loop's own
+    /// device, always available here (unlike
+    /// [`Self::revalidate_scoped_attachment_permit`]'s own caller) since
+    /// this method's only caller is the live session itself, which now
+    /// holds a shared `Arc<DeviceKeyBundle>` for its whole lifetime -- see
+    /// `super::sync::spawn_scoped_sync`'s own doc.
     pub(super) fn grant_scoped_attachment_permit(
         &self,
         room_id: RoomId,
         peer_account_id: AccountId,
         peer_endpoint_id: IrohEndpointId,
         origin_operation_id: RoomOperationId,
+        local_device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
-        let outcome =
-            self.resolve_scoped_attachment_permit(room_id, peer_account_id, origin_operation_id)?;
+        let outcome = self.resolve_scoped_attachment_permit(
+            room_id,
+            peer_account_id,
+            origin_operation_id,
+            Some(local_device),
+        )?;
         let (channel_id, content_id, ciphertext_blob_hash, ciphertext_bytes) = match outcome {
             ScopedAttachmentPermitOutcome::Refused(reason) => {
                 return Ok(RoomScopedAttachmentPermitResult::Refused(reason));
@@ -304,10 +332,14 @@ impl ScopedRoomUseCases {
         &self,
         authority: &ScopedAttachmentPermitAuthority,
     ) -> Result<bool, ScopedRoomError> {
+        // `None`: `crate::content_serve` has no device key to give -- see
+        // `channel_has_live_attachment_reference`'s own "Key material" doc
+        // for why that stays correct here.
         let outcome = self.resolve_scoped_attachment_permit(
             authority.room_id,
             authority.requester_account_id,
             authority.origin_operation_id,
+            None,
         )?;
         Ok(match outcome {
             ScopedAttachmentPermitOutcome::Granted {

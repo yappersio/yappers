@@ -198,11 +198,19 @@ pub enum ScopedJoinError {
 /// see the module doc. `invite_ticket` is required exactly when this side
 /// is a self-classified invitee (`local_role == INITIATOR` and
 /// `visibility == Invitee`) and ignored otherwise.
+/// `device` -- ADR 0055 plan slice S23c2a -- is taken by owned `Arc` rather
+/// than by reference: this function's own last step,
+/// [`sync::spawn_from_established_stream`], spawns this session's dedicated
+/// task and must hand it a value that outlives this call, which a borrowed
+/// `&DeviceKeyBundle` cannot do (`DeviceKeyBundle` has no `Clone`, so an
+/// `Arc` is the only way to share it). Every caller here already holds one:
+/// `session_runtime.rs`'s own runtime keeps the device it was spawned with
+/// for exactly its own long-running tasks' sake.
 pub async fn establish_and_join_scoped_session(
     app: Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
     session: EstablishedScopedSession,
-    device: &DeviceKeyBundle,
+    device: Arc<DeviceKeyBundle>,
     invite_ticket: Option<&ScopedInviteTicket>,
     now_ms: u64,
 ) -> Result<ScopedSyncHandle, ScopedJoinError> {
@@ -221,7 +229,7 @@ pub async fn establish_and_join_scoped_session(
             &mut recv,
             room_id,
             peer_account_id,
-            device,
+            &device,
             now_ms,
         )
         .await?;
@@ -229,7 +237,7 @@ pub async fn establish_and_join_scoped_session(
         let ticket = invite_ticket.ok_or(ScopedJoinError::Protocol(
             "an invitee-visibility session requires an invite ticket to join",
         ))?;
-        run_invitee_join(&app, &mut send, &mut recv, ticket, device, now_ms).await?;
+        run_invitee_join(&app, &mut send, &mut recv, ticket, &device, now_ms).await?;
     }
     // Otherwise either side is already a member: no join exchange to run,
     // exactly `spawn_scoped_sync`'s own existing behaviour.
@@ -242,6 +250,7 @@ pub async fn establish_and_join_scoped_session(
         send,
         recv,
         permit,
+        device,
     ))
 }
 

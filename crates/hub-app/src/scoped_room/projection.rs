@@ -1403,36 +1403,35 @@ impl ScopedRoomUseCases {
     /// is always exactly as correct as `Self::messages` itself already is,
     /// for free.
     ///
-    /// **Key material.** Decrypts only from this process's own
-    /// already-warmed channel epoch key cache
-    /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`), never
-    /// opening a fresh durable grant the way
-    /// [`Self::open_scoped_message_content`] can -- that needs this
-    /// device's own `DeviceKeyBundle`, which the sync loop calling this has
-    /// no way to supply (see `super::sync`'s own module doc; threading a
-    /// device key through every session for this one read did not carry
-    /// its own weight against the alternative below). This is exactly
-    /// correct for every origin this slice can ever grant a permit for:
-    /// custody (`PhysicalBlobOwnerKind::ScopedAttachment`) exists today
-    /// only because this same device authored the attachment itself
-    /// (`attachment_authoring::ScopedRoomUseCases::send_with_attachments`),
-    /// in this same process run, which always resolves and caches the
-    /// channel's epoch key *before* committing anything -- so the cache is
-    /// never actually cold for a channel this device could pass the
-    /// custody check for. A cold cache (this process restarted since
-    /// authoring, with nothing else in this channel having warmed it
-    /// again) simply finds no live reference here -- refused by this
-    /// method's caller exactly as a genuinely deleted reference is, never
-    /// served on an unverified guess: the direction this can be wrong in
-    /// is "refuses a still-live attachment", never "serves a deleted one".
-    /// ADR 0055 plan slice S23c2's own fetch path will need this device's
-    /// key material for other reasons regardless; re-plumbing it into this
-    /// method is left to it.
+    /// **Key material.** ADR 0055 plan slice S23c2a closed this method's own
+    /// original limit: `local_device` -- `Some` whenever the caller actually
+    /// has one to give (`super::sync`'s own sync loop, as of S23c2a, always
+    /// does; see that module's "Attachment permit requests" section) --
+    /// resolves the epoch key exactly the way [`Self::open_scoped_message_content`]
+    /// does, through [`Self::resolve_channel_epoch_key`]: this process's own
+    /// already-warmed cache first, falling back to opening (and caching)
+    /// this device's own durable, restart-safe self-sealed grant when the
+    /// cache is cold. `None` -- `crate::content_serve`'s own serve-time
+    /// revalidation, which still has no device key to give (see that
+    /// module's own doc for why widening its own wiring for this one read
+    /// did not carry its own weight) -- keeps this method's original
+    /// cache-only behaviour, which stays exactly correct there: revalidation
+    /// only ever runs against a permit this same process already granted
+    /// moments earlier, and granting is exactly what just warmed the cache
+    /// for this same epoch, through the `Some` branch above, so revalidation
+    /// never actually observes a cold one. Either way, a cache miss simply
+    /// finds no live reference here -- refused by this method's caller
+    /// exactly as a genuinely deleted reference is, never served on an
+    /// unverified guess: the direction this can still be wrong in is
+    /// "refuses a still-live attachment" (only ever reachable through the
+    /// `None` branch's own narrower guarantee above), never "serves a
+    /// deleted one".
     pub(super) fn channel_has_live_attachment_reference(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         origin_operation_id: RoomOperationId,
+        local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
         let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
@@ -1483,11 +1482,18 @@ impl ScopedRoomUseCases {
             };
             let epoch_id =
                 derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
-            let Some(epoch_key) = self
-                .app
-                .scoped_room_runtime
-                .cached_channel_epoch_key(epoch_id)
-            else {
+            // ADR 0055 plan slice S23c2a: with a device, resolve exactly the
+            // way an ordinary read does (durable fallback on a cold cache);
+            // without one, stay cache-only -- see this method's own "Key
+            // material" doc for why each caller gets the treatment it does.
+            let epoch_key = match local_device {
+                Some(device) => self.resolve_channel_epoch_key(room_id, device, epoch_id)?,
+                None => self
+                    .app
+                    .scoped_room_runtime
+                    .cached_channel_epoch_key(epoch_id),
+            };
+            let Some(epoch_key) = epoch_key else {
                 continue;
             };
             let Ok(plaintext) = hub_crypto::open_channel_object_with_epoch(

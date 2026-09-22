@@ -146,7 +146,7 @@ use std::{
 
 use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
-    ids::{AccountId, RoomId},
+    ids::{AccountId, RoomId, RoomOperationId},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
@@ -167,9 +167,10 @@ use crate::{
 };
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, ScopedJoinError, ScopedSessionError,
-    ScopedSyncHandle, authoring, establish_and_join_scoped_session, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
+    ScopedInviteTicket, ScopedJoinError, ScopedSessionError, ScopedSyncHandle, authoring,
+    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
+    spawn_scoped_sync,
 };
 
 /// How often the reconciliation pass re-lists known rooms/members and
@@ -283,17 +284,42 @@ pub enum ScopedInviteRedemptionError {
 }
 
 /// A caller-driven request sent into this runtime's own loop from outside
-/// it -- today, only [`ScopedRoomSessionRuntime::redeem_invite`] (ADR 0055
-/// plan slice S15). Modelled as a channel plus enum, rather than (say) a
-/// `Mutex`-guarded field this method could just write into directly,
-/// because the loop already owns every piece of state a command needs to
-/// touch (`outbound_attempts`, `in_flight`) and must stay the *only*
-/// mutator of it -- exactly why the module doc's "Invite redemption"
-/// insists this command runs inside the loop, not beside it.
+/// it -- [`ScopedRoomSessionRuntime::redeem_invite`] (ADR 0055 plan slice
+/// S15), and, as of ADR 0055 plan slice S23c2a,
+/// [`ScopedRoomSessionRuntime::request_attachment_permit`]/
+/// [`ScopedRoomSessionRuntime::connected_peers`]. Modelled as a channel plus
+/// enum, rather than (say) a `Mutex`-guarded field this method could just
+/// write into directly, because the loop already owns every piece of state
+/// a command needs to touch (`sessions`, `outbound_attempts`, `in_flight`)
+/// and must stay the *only* mutator of it -- exactly why the module doc's
+/// "Invite redemption" insists this command runs inside the loop, not
+/// beside it.
 enum RuntimeCommand {
     RedeemInvite {
         ticket: ScopedInviteTicket,
         reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
+    },
+    /// ADR 0055 plan slice S23c2a, owner decision 21: forward a requester's
+    /// attachment-permit request onto `peer_account_id`'s own live session
+    /// in `room_id`, if one currently exists -- see
+    /// [`ScopedRoomSessionRuntime::request_attachment_permit`]'s own doc.
+    RequestAttachmentPermit {
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        origin_operation_id: RoomOperationId,
+        reply: oneshot::Sender<
+            Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError>,
+        >,
+    },
+    /// ADR 0055 plan slice S23c2a: every peer this runtime currently holds
+    /// a live session with in `room_id` -- see
+    /// [`ScopedRoomSessionRuntime::connected_peers`]'s own doc. Answered
+    /// synchronously, right inside the loop's own command-handling branch
+    /// (a plain read of `sessions`, no `.await` involved), unlike
+    /// `RequestAttachmentPermit` above.
+    ConnectedPeers {
+        room_id: RoomId,
+        reply: oneshot::Sender<Vec<AccountId>>,
     },
 }
 
@@ -397,6 +423,68 @@ impl ScopedRoomSessionRuntime {
             .await
             .map_err(|_recv_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?
     }
+
+    /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use
+    /// scoped attachment permit from `peer_account_id`'s own live session in
+    /// `room_id`, over that exact authenticated session -- forwarded into
+    /// this runtime's own loop the same way [`Self::redeem_invite`] is (see
+    /// the module doc's "Invite redemption" for why every command like this
+    /// runs inside the loop rather than beside it), which resolves
+    /// [`ScopedAttachmentPermitRequestError::NoLiveSession`] itself before
+    /// ever touching a session, and otherwise clones a cheap
+    /// [`super::sync::AttachmentPermitRequester`] out of the session's own
+    /// tracked entry and spawns the actual up-to-
+    /// [`super::sync::SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`]-bounded
+    /// wait onto its own `permit_request_tasks` [`JoinSet`] -- so this
+    /// `await` only ever blocks the *caller*, never the loop's own
+    /// reconciliation pass, exactly the same shape `redeem_invite`'s own
+    /// dial/handshake/join already uses for the identical reason. See
+    /// [`super::sync::ScopedSyncHandle::request_attachment_permit`]'s own
+    /// doc for the correlation, timeout and outstanding-request bound this
+    /// enforces once it reaches the session.
+    pub(crate) async fn request_attachment_permit(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::RequestAttachmentPermit {
+                room_id,
+                peer_account_id,
+                origin_operation_id,
+                reply,
+            })
+            .await
+            .map_err(|_send_error| ScopedAttachmentPermitRequestError::SessionEnded)?;
+        match reply_rx.await {
+            Ok(result) => result,
+            Err(_recv_error) => Err(ScopedAttachmentPermitRequestError::SessionEnded),
+        }
+    }
+
+    /// ADR 0055 plan slice S23c2a: the account ids of every peer this
+    /// runtime currently holds a live scoped sync session with in
+    /// `room_id` -- for a caller (S23c2b) that wants to try more than one
+    /// peer in turn for the same attachment. Empty, never an error, when
+    /// this runtime's own loop is not available to ask (already shut down,
+    /// or every handle dropped without calling [`Self::shutdown`]): unlike
+    /// every other method here, there is no meaningfully distinct failure
+    /// to report for a request this simple, and "no peers reachable" is
+    /// already the honest answer in that case.
+    pub(crate) async fn connected_peers(&self, room_id: RoomId) -> Vec<AccountId> {
+        let (reply, reply_rx) = oneshot::channel();
+        if self
+            .commands
+            .send(RuntimeCommand::ConnectedPeers { room_id, reply })
+            .await
+            .is_err()
+        {
+            return Vec::new();
+        }
+        reply_rx.await.unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -471,6 +559,16 @@ async fn run(
     let mut retries: BTreeMap<(RoomId, AccountId), RetryState> = BTreeMap::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
+    // ADR 0055 plan slice S23c2a: forwarded `RequestAttachmentPermit`
+    // commands, each spawned so the up-to-`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`
+    // wait for a session's own answer never blocks this loop's own
+    // reconciliation pass -- see `ScopedRoomSessionRuntime::request_attachment_permit`'s
+    // own doc. `JoinSet<()>`, not a richer outcome type: each task already
+    // delivers its own result straight to its caller over the runtime-level
+    // `oneshot` it captured, so this set exists purely to let the task run
+    // detached from this loop's own stack while still being reaped (never
+    // simply `tokio::spawn`-ed and forgotten) and aborted on shutdown.
+    let mut permit_request_tasks: JoinSet<()> = JoinSet::new();
 
     // Run the first reconciliation pass immediately, before any tick has
     // fired -- this codebase's own established convention for "act once
@@ -523,6 +621,37 @@ async fn run(
                         ));
                         in_flight.insert(abort_handle.id(), key);
                         redemption_replies.insert(abort_handle.id(), reply);
+                    }
+                    Some(RuntimeCommand::RequestAttachmentPermit {
+                        room_id,
+                        peer_account_id,
+                        origin_operation_id,
+                        reply,
+                    }) => {
+                        match sessions.get(&(room_id, peer_account_id)) {
+                            Some(entry) if !entry.handle.is_finished() => {
+                                let requester = entry.handle.attachment_permit_requester();
+                                permit_request_tasks.spawn(async move {
+                                    let result = requester.request(origin_operation_id).await;
+                                    let _ = reply.send(result);
+                                });
+                            }
+                            _ => {
+                                let _ = reply.send(Err(
+                                    ScopedAttachmentPermitRequestError::NoLiveSession,
+                                ));
+                            }
+                        }
+                    }
+                    Some(RuntimeCommand::ConnectedPeers { room_id, reply }) => {
+                        let peers: Vec<AccountId> = sessions
+                            .iter()
+                            .filter(|((session_room_id, _), entry)| {
+                                *session_room_id == room_id && !entry.handle.is_finished()
+                            })
+                            .map(|((_, peer_account_id), _)| *peer_account_id)
+                            .collect();
+                        let _ = reply.send(peers);
                     }
                     // Every `ScopedRoomSessionRuntime` handle (hence every
                     // sender for this channel) was dropped without calling
@@ -614,6 +743,15 @@ async fn run(
                         .await;
                 }
             }
+            // ADR 0055 plan slice S23c2a: reaps a finished
+            // `RequestAttachmentPermit` forwarding task. Nothing to do with
+            // either outcome -- a normal completion already delivered its
+            // own result straight to its own caller over its own
+            // runtime-level `oneshot`, and a panic only means that
+            // `oneshot::Sender` simply dropped unanswered, surfacing
+            // `SessionEnded` to that caller exactly like every other
+            // never-answered reply in this file.
+            _ = permit_request_tasks.join_next(), if !permit_request_tasks.is_empty() => {}
             _ = tick.tick() => {
                 reconcile_needed = true;
             }
@@ -629,6 +767,7 @@ async fn run(
     while shutdowns.join_next().await.is_some() {}
     outbound_attempts.shutdown().await;
     inbound_accepts.shutdown().await;
+    permit_request_tasks.shutdown().await;
     let _ = accept_loop_task.await;
 }
 
@@ -902,7 +1041,7 @@ async fn run_outbound_attempt(
     drop(permit);
 
     match outcome {
-        Ok(Some((link, session))) => Some(spawn_scoped_sync(app, link, session)),
+        Ok(Some((link, session))) => Some(spawn_scoped_sync(app, link, session, device)),
         Ok(None) => {
             tracing::debug!(
                 account = ?local_account_id,
@@ -1052,7 +1191,7 @@ async fn run_redemption_attempt(
         .map_err(|_busy| ScopedInviteRedemptionError::Busy)?;
     let outcome = tokio::time::timeout(
         RECOVERY_TOTAL_DEADLINE,
-        redeem_over_dial(&app, &dialer, &device, issuer_account_id, ticket, remote),
+        redeem_over_dial(&app, &dialer, device, issuer_account_id, ticket, remote),
     )
     .await;
     drop(permit);
@@ -1065,11 +1204,13 @@ async fn run_redemption_attempt(
 /// recovery budget permit. Split out only so the outer function can hold
 /// that permit across exactly this span via a plain `drop(permit)` once the
 /// `timeout` future resolves -- the same shape `run_outbound_attempt`/
-/// [`dial_and_handshake`] already use.
+/// [`dial_and_handshake`] already use. `device` is owned (ADR 0055 plan
+/// slice S23c2a), not borrowed, since [`establish_and_join_scoped_session`]
+/// below must move it into its own spawned session task.
 async fn redeem_over_dial(
     app: &Arc<HubApp>,
     dialer: &Arc<dyn ScopedDialer>,
-    device: &DeviceKeyBundle,
+    device: Arc<DeviceKeyBundle>,
     issuer_account_id: AccountId,
     ticket: ScopedInviteTicket,
     remote: IrohEndpointAddr,
@@ -1077,7 +1218,7 @@ async fn redeem_over_dial(
     let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
     let now_ms = current_time_ms().ok_or(ScopedInviteRedemptionError::ClockUnavailable)?;
     let session =
-        scoped_session_initiate(app, Arc::clone(&link), ticket.room_id, device, now_ms).await?;
+        scoped_session_initiate(app, Arc::clone(&link), ticket.room_id, &device, now_ms).await?;
     // Defensive, exactly like `dial_and_handshake`'s own identical check:
     // only ever trust a handshake that authenticated as the exact account
     // this ticket names as its issuer, never merely whoever answered at the
@@ -1121,7 +1262,7 @@ async fn run_inbound_accept(
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
     let handle =
-        match establish_and_join_scoped_session(app, link, session, &device, None, now_ms).await {
+        match establish_and_join_scoped_session(app, link, session, device, None, now_ms).await {
             Ok(handle) => handle,
             Err(error) => {
                 tracing::warn!(
