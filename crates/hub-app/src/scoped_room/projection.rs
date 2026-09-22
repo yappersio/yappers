@@ -952,6 +952,9 @@ impl ScopedRoomUseCases {
     /// this exact view, then reads the matching entry out of
     /// [`ScopedMessageContent::Available::attachments`] itself, rather than
     /// this module inventing a second, narrower attachment-only accessor.
+    /// `pub` since ADR 0055 plan slice S7b1c, so the desktop's attachment
+    /// export resolves the one message it exports from instead of paging the
+    /// channel for it.
     ///
     /// `Ok(None)` when this device holds no admitted `MESSAGE_CREATED` with
     /// this id in `channel_id` at all: a stale, foreign or mistyped id, or
@@ -960,7 +963,7 @@ impl ScopedRoomUseCases {
     /// `None` for the identical lookup, and the same "resolve against local
     /// state before doing any work" discipline every other lookup-by-id
     /// method in this crate already follows.
-    pub(crate) fn scoped_message_view(
+    pub fn scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,

@@ -1,0 +1,994 @@
+//! Scoped-room desktop commands for message attachments (ADR 0055 plan
+//! slice S7b1c): sending a message with attachments, fetching a peer's
+//! attachment ciphertext over the network, and exporting an already-local
+//! attachment to a folder the user picks. Beside `scoped_spaces.rs`'s own
+//! S7b1a methods and `scoped_space_settings.rs`'s own S7b1b methods rather
+//! than folding into either file. Reuses `scoped_spaces.rs`'s id parsers and
+//! `ScopedRoomError`/`ScopedProjectionError` mapping
+//! (`super::scoped_spaces::{…}`, `pub(super)` there for exactly this reuse)
+//! rather than duplicating them; this file adds its own mapping only for the
+//! two error types those two files never had to bucket: this crate's own
+//! local `AttachmentSelectionError` (`state/attachment_selections.rs`, the
+//! protocol-agnostic selection registry) and hub-app's own
+//! `ScopedAttachmentFetchError`, plus this file's own network error enum in
+//! `network/scoped_attachment.rs`.
+//! Like its two siblings, every response here is flat and carries no room
+//! revision -- the scoped protocol has none (see the plan doc's "no scoped
+//! analogue, by design").
+//!
+//! # The selection registry is reused, not reinvented
+//!
+//! `state/attachment_selections.rs`'s `AttachmentSelectionRegistry` is
+//! protocol-agnostic (it binds a selection to an account, session, room id
+//! and channel id, and scoped ids use the exact same 32-byte hex encoding a
+//! legacy `Space`/channel id already does), so the frontend keeps using the
+//! existing `pick_space_attachments`/`discard_space_attachment_selection`/
+//! `remove_space_attachment_selection_file` commands to build a selection
+//! for a scoped channel too. [`DesktopState::scoped_send_attachments`] below
+//! only ever *consumes* a selection someone else already built, the same
+//! division `state/rooms.rs`'s own legacy `send_space_message` already
+//! draws between picking (`register_space_attachment_selection`) and
+//! sending.
+//!
+//! # `SpaceAttachmentSelectionRefInput` is not reachable here
+//!
+//! `state/rooms.rs`'s `SpaceAttachmentSelectionRefInput` -- the type this
+//! slice's own brief names as `scoped_send_attachments`'s parameter type --
+//! has private fields (`selection_token`/`generation`), reachable only from
+//! `state::rooms` itself: this file is that type's *sibling*, not its
+//! descendant, so it cannot read them back out even though it can name the
+//! type. [`ScopedAttachmentSelectionRef`] below is a from-scratch type with
+//! the identical wire shape (`selectionToken`/`generation`,
+//! `deny_unknown_fields`), the same "define your own" answer this slice's
+//! own brief already gives for `ScopedMessageSentResponse`'s identical
+//! privacy shape (see [`ScopedSendAttachmentsResponse`]), applied here to an
+//! input type instead of a response one.
+//!
+//! # An attachment's file name is a peer's data, not this device's
+//!
+//! [`sanitize_export_file_name`] is the one non-negotiable security
+//! step in this file: `reference.file_name`, read back out of a decrypted
+//! `MESSAGE_CREATED`/`MESSAGE_EDITED` payload, is exactly what the
+//! message's *author* -- any other member of the channel -- chose to claim,
+//! never independently checked against anything (see
+//! [`hub_app::ScopedMessageAttachmentReference`]'s own doc comment). It is
+//! never joined onto `scoped_export_attachment`'s destination folder without
+//! that check running first.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use hub_app::{
+    ScopedAttachmentExportOutcome, ScopedAttachmentFetchError, ScopedAttachmentState,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageSent,
+    ScopedOutgoingAttachment,
+};
+use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::FilesystemBlobStore;
+use serde::{Deserialize, Serialize};
+
+use crate::network::DesktopScopedAttachmentFetchNetworkError;
+
+use super::attachment_selections::{AttachmentSelectionError, AttachmentSelectionLease};
+use super::scoped_spaces::{
+    ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
+    parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input, scoped_room_error_kind,
+    scoped_stale_binding,
+};
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+
+/// The media type an outgoing attachment claims when its extension is not
+/// one [`scoped_attachment_media_type`] recognises. The selection registry
+/// carries only a path, a validated name and a size, and
+/// `hub_app::ScopedOutgoingAttachment::media_type` is not optional.
+const SCOPED_ATTACHMENT_FALLBACK_MEDIA_TYPE: &str = "application/octet-stream";
+
+/// The longest file name an export writes, in bytes: the common limit of
+/// NTFS, ext4 and APFS for one path component.
+const SCOPED_ATTACHMENT_EXPORT_FILE_NAME_MAX_BYTES: usize = 255;
+
+/// How many `name (n).ext` variants an export tries before giving up when
+/// the plain name is already taken in the chosen folder.
+const SCOPED_ATTACHMENT_EXPORT_NAME_ATTEMPTS: u32 = 99;
+
+/// Used when a peer's file name sanitizes to nothing at all.
+const SCOPED_ATTACHMENT_EXPORT_FALLBACK_NAME: &str = "attachment";
+
+/// Windows device names, reserved with or without an extension and in any
+/// case, so a file named `con.txt` would address the console instead of a
+/// file. Superscript digits are reserved too.
+const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 32] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3",
+    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
+// -- Response DTOs and input types --
+//
+// Flat and explicit, matching `scoped_spaces.rs`/`scoped_space_settings.rs`'s
+// own convention: no legacy fields, no room revision, fields left unmarked
+// `pub` (private to this module -- an external caller only ever sees these
+// through `Serialize`).
+
+/// Mirrors the legacy `state::rooms::SpaceAttachmentSelectionRefInput`'s own
+/// wire shape exactly. Redefined here rather than imported: that type's
+/// fields are private to `state::rooms`, not reachable from this sibling
+/// module -- see this module's own doc for the full reasoning.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScopedAttachmentSelectionRef {
+    selection_token: String,
+    generation: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSendAttachmentsResponse {
+    message_id: String,
+    operation_id: String,
+}
+
+/// `fetched` is true both when this call actually downloaded the
+/// attachment's ciphertext and when this device already held it locally --
+/// the same "already have it" fold [`DesktopState::scoped_fetch_space_avatar`]
+/// already applies (see this method's own doc). The remaining fields mirror
+/// [`hub_app::ScopedAttachmentFetchOutcome`] honestly: `None` exactly when
+/// this call folded an "already available" refusal into success rather than
+/// completing a fresh fetch, since there is then no freshly-resolved
+/// ciphertext identity or provider to report and this never fabricates one
+/// the caller did not already have from its own last channel read.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedFetchAttachmentResponse {
+    fetched: bool,
+    content_id: Option<String>,
+    ciphertext_blob_hash: Option<String>,
+    ciphertext_bytes: Option<u64>,
+    provider_account_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedExportAttachmentResponse {
+    destination: String,
+    file_bytes: u64,
+}
+
+// -- Error mapping --
+//
+// `AttachmentSelectionError`/`ScopedAttachmentFetchError` are the only two
+// hub-app-adjacent error types `scoped_spaces.rs`/`scoped_space_settings.rs`
+// never had to bucket; every `ScopedRoomError` variant this slice's own
+// calls (`send_with_attachments`/`export_scoped_attachment`) can produce --
+// including `AttachmentOriginNotFound`, `TooManyAttachments`,
+// `AttachmentFileSizeInvalid`, `AttachmentExportDestinationInvalid` -- is
+// already bucketed by `scoped_spaces.rs`'s own `scoped_room_error_kind`, so
+// this file adds no new `ScopedRoomError` arm at all.
+
+/// Every [`AttachmentSelectionError`] variant, bucketed for this file's
+/// generic `scoped_*` error surface the same way `state/rooms.rs`'s own
+/// `map_attachment_selection_error` buckets it for the legacy one --
+/// `Invalid`/`Expired`/`InUse`/`Capacity` are all a caller-visible selection
+/// token that no longer resolves to anything usable, so all four fold to
+/// `InvalidInput` (matching this codebase's own precedent of bucketing a
+/// resource-limit refusal as `InvalidInput` too, see
+/// `scoped_spaces.rs`'s own `scoped_room_error_kind`'s `Limit`/
+/// `TooManyAttachments` arm); `SourceUnavailable` -- the local file a
+/// selection named has since gone missing or changed shape -- is a local
+/// storage-layer fact, not a malformed request, so it is `StorageUnavailable`;
+/// `EntropyUnavailable` cannot be the caller's fault at all, so it is
+/// `Internal`.
+fn map_scoped_attachment_selection_error(error: AttachmentSelectionError) -> DesktopStateError {
+    use AttachmentSelectionError as E;
+    let kind = match error {
+        E::Invalid | E::Expired | E::InUse | E::Capacity => ScopedErrorKind::InvalidInput,
+        E::SourceUnavailable => ScopedErrorKind::StorageUnavailable,
+        E::EntropyUnavailable => ScopedErrorKind::Internal,
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// Every [`ScopedAttachmentFetchError`] variant bucketed for this file's
+/// generic `scoped_*` error surface, mirroring
+/// `scoped_space_settings.rs`'s own `scoped_space_avatar_fetch_error_kind`
+/// as closely as the two types' own shapes allow. `MessageNotFound`/
+/// `AttachmentNotReferenced` are a stale or mistyped id, matching this
+/// codebase's own `NotFound` precedent for "a caller can only ever have
+/// this id by already having observed it" (see `scoped_spaces.rs`'s own
+/// `ScopedRoomError::InviteNotFound` doc). `MessageDeleted`/
+/// `ReferenceUnresolved`/`AttachmentPending`/`AttachmentInvalid` all refuse
+/// to proceed given the referencing message or reference's own *current*
+/// state rather than anything wrong with the request itself -- the same
+/// `Rejected` bucket `scoped_spaces.rs`'s own `scoped_room_error_kind`
+/// already gives `ScopedRoomError::Pending`. `AlreadyAvailable` is
+/// intercepted before this is ever reached by
+/// [`DesktopState::scoped_fetch_attachment`] (see that method's own doc for
+/// why "this device already has it" is folded into an ordinary
+/// `fetched: true` success rather than surfaced as a caller-visible error),
+/// so that arm is unreachable from this file's own call site; it is still
+/// given an honest bucket rather than `unreachable!()` so this stays a
+/// total, independently correct mapping of the type it names, matching
+/// `scoped_space_avatar_fetch_error_kind`'s own identical precedent for its
+/// own `AlreadyAvailable` arm.
+fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> ScopedErrorKind {
+    use ScopedAttachmentFetchError as E;
+    match error {
+        E::Projection(inner) => scoped_projection_error_kind(inner),
+        E::ContentUnavailable
+        | E::NoConnectedPeer
+        | E::EveryPeerRefused(_)
+        | E::EveryTransferFailed(_) => ScopedErrorKind::NetworkUnavailable,
+        E::MessageNotFound | E::AttachmentNotReferenced => ScopedErrorKind::NotFound,
+        E::MessageDeleted
+        | E::ReferenceUnresolved
+        | E::AttachmentPending
+        | E::AttachmentInvalid => ScopedErrorKind::Rejected,
+        E::AlreadyAvailable => ScopedErrorKind::Internal,
+        E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
+        E::ClockUnavailable => ScopedErrorKind::Internal,
+    }
+}
+
+/// A local, independent copy of `scoped_spaces::map_scoped_projection_error`'s
+/// own `Room`/`Publication`/`MissingMessageIdentity` bucketing, needed here
+/// only for its [`ScopedErrorKind`] half: that function returns a
+/// [`DesktopStateError`] directly, one level higher than what
+/// [`scoped_attachment_fetch_error_kind`] needs to compose with its own
+/// sibling arms. The same "own trimmed copy rather than reaching across a
+/// module boundary neither needs to cross for any other reason" precedent
+/// `scoped_space_settings.rs`'s own `parse_scoped_category_id` doc already
+/// sets for `decode_hex_32`.
+fn scoped_projection_error_kind(error: &hub_app::ScopedProjectionError) -> ScopedErrorKind {
+    use hub_app::ScopedProjectionError as E;
+    match error {
+        E::Room(inner) => scoped_room_error_kind(inner),
+        E::Publication(_) | E::MissingMessageIdentity => ScopedErrorKind::Internal,
+    }
+}
+
+fn map_scoped_attachment_fetch_network_error(
+    error: DesktopScopedAttachmentFetchNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedAttachmentFetchNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
+        E::Fetch(inner) => scoped_attachment_fetch_error_kind(inner),
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+// -- File-name sanitization (security-critical, see module doc) --
+
+/// Unicode's bidirectional controls. None is a control character by
+/// `char::is_control`, yet each can reorder how a name is displayed:
+/// `invoice<U+202E>fdp.exe` shows as `invoiceexe.pdf`.
+const fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Characters no file name may contain on Windows, macOS or Linux: the two
+/// path separators, `:` (an NTFS alternate data stream selector) and the
+/// wildcard and redirection characters Windows refuses.
+fn is_forbidden_file_name_character(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+        )
+}
+
+/// Splits `name` at its last `.` into stem and extension, treating a leading
+/// dot as part of the stem (`.bashrc` has no extension).
+fn split_file_name(name: &str) -> (&str, Option<&str>) {
+    match name.rfind('.') {
+        Some(index) if index > 0 => (&name[..index], Some(&name[index + 1..])),
+        _ => (name, None),
+    }
+}
+
+/// Truncates `stem` at a character boundary so that `stem` plus `reserved`
+/// more bytes fit in [`SCOPED_ATTACHMENT_EXPORT_FILE_NAME_MAX_BYTES`].
+fn truncate_stem(stem: &str, reserved: usize) -> &str {
+    let budget = SCOPED_ATTACHMENT_EXPORT_FILE_NAME_MAX_BYTES.saturating_sub(reserved);
+    if stem.len() <= budget {
+        return stem;
+    }
+    let mut end = budget;
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    &stem[..end]
+}
+
+/// Turns a peer-supplied attachment file name into one that is safe to
+/// create inside the folder the user picked (ADR 0055 plan slice S7b1c).
+/// The name comes from the author's encrypted payload and is only
+/// shape-checked on admission, so it is treated as hostile here. Like a
+/// browser saving a download, this repairs rather than refuses, so the user
+/// still gets the file:
+///
+/// - path separators, `:`, wildcards and control characters become `_`,
+///   so the name can never leave the folder or open an alternate stream;
+/// - bidirectional controls are dropped, so the saved name reads as what
+///   it is;
+/// - trailing dots and spaces are dropped, since Windows drops them anyway
+///   and `CON.` would otherwise reach the check below as something else;
+/// - a Windows device name, with or without an extension, gets a `_`
+///   prefix;
+/// - a name left empty becomes `attachment`, and the stem is cut to keep
+///   the whole name within 255 bytes.
+fn sanitize_export_file_name(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .filter(|character| !is_bidi_control(*character))
+        .map(|character| {
+            if is_forbidden_file_name_character(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = replaced.trim_start().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        return SCOPED_ATTACHMENT_EXPORT_FALLBACK_NAME.to_owned();
+    }
+    let device_stem = trimmed.split('.').next().unwrap_or(trimmed).trim_end();
+    let reserved = WINDOWS_RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|device| device_stem.to_ascii_uppercase() == *device);
+    let name = if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    let (stem, extension) = split_file_name(&name);
+    match extension {
+        Some(extension) => format!("{}.{extension}", truncate_stem(stem, extension.len() + 1)),
+        None => truncate_stem(stem, 0).to_owned(),
+    }
+}
+
+/// A path in `parent` for `file_name` that nothing occupies yet: the name
+/// itself, or else `stem (n).ext` for the first free `n`, the way a browser
+/// names a second download of the same file. The export itself still
+/// refuses to replace anything (it publishes with a hard link), so a file
+/// created in between fails that export rather than being overwritten.
+fn unused_export_destination(parent: &Path, file_name: &str) -> Result<PathBuf, DesktopStateError> {
+    let is_free = |path: &Path| std::fs::symlink_metadata(path).is_err();
+    let candidate = parent.join(file_name);
+    if is_free(&candidate) {
+        return Ok(candidate);
+    }
+    let (stem, extension) = split_file_name(file_name);
+    for attempt in 1..=SCOPED_ATTACHMENT_EXPORT_NAME_ATTEMPTS {
+        let suffix = format!(" ({attempt})");
+        let numbered = match extension {
+            Some(extension) => format!(
+                "{}{suffix}.{extension}",
+                truncate_stem(stem, suffix.len() + extension.len() + 1)
+            ),
+            None => format!("{}{suffix}", truncate_stem(stem, suffix.len())),
+        };
+        let candidate = parent.join(numbered);
+        if is_free(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(scoped_invalid_input())
+}
+
+/// The media type an outgoing attachment claims, from its extension. Only
+/// well-known types are named, and never one a receiver might render as
+/// active content (no SVG, no HTML); a receiver still treats the claim as
+/// untrusted, since any member can author any payload.
+fn scoped_attachment_media_type(file_name: &str) -> hub_core::wire::ContentType {
+    let extension = split_file_name(file_name).1.map(str::to_ascii_lowercase);
+    let media_type = match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("pdf") => "application/pdf",
+        Some("txt") => "text/plain",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg" | "opus") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("zip") => "application/zip",
+        _ => SCOPED_ATTACHMENT_FALLBACK_MEDIA_TYPE,
+    };
+    hub_core::wire::ContentType::new(media_type.to_owned())
+        .expect("every media type named here is a valid ContentType")
+}
+
+/// Finds `origin_operation_id` among `content`'s own claimed attachments,
+/// requiring it to be locally [`ScopedAttachmentState::Available`] (ADR
+/// 0055 plan slice S7b1c). `content` must already be the resolved content of
+/// the exact message `create_operation_id` names -- see
+/// [`DesktopState::scoped_export_attachment`]'s own message-lookup loop, the
+/// caller this exists for.
+fn scoped_available_attachment_reference(
+    content: ScopedMessageContent,
+    origin_operation_id: RoomOperationId,
+) -> Result<ScopedMessageAttachmentReference, DesktopStateError> {
+    let attachments = match content {
+        ScopedMessageContent::Available { attachments, .. } => attachments,
+        ScopedMessageContent::Deleted
+        | ScopedMessageContent::KeyPending
+        | ScopedMessageContent::ContentPending
+        | ScopedMessageContent::Malformed => {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected));
+        }
+    };
+    let reference = attachments
+        .into_iter()
+        .find(|attachment| attachment.origin_operation_id == origin_operation_id)
+        .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+    match reference.state {
+        ScopedAttachmentState::Available => Ok(reference),
+        ScopedAttachmentState::NotDownloaded
+        | ScopedAttachmentState::Pending
+        | ScopedAttachmentState::Invalid => {
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        }
+    }
+}
+
+impl DesktopState {
+    /// Sends a message with the files a previous `pick_space_attachments`
+    /// call selected (ADR 0055 plan slice S7b1c): acquires the selection
+    /// lease first (before any of the heavier setup below), exactly the
+    /// order legacy's own `send_space_message` already uses, so a stale or
+    /// in-use token fails fast without ever unlocking the device. An empty
+    /// selection or a message with neither text nor files is
+    /// [`scoped_invalid_input`] -- checked again explicitly even though the
+    /// selection registry's own `register` already refuses an empty
+    /// selection at the source, so this stays correct even if that
+    /// invariant ever changes.
+    ///
+    /// `attachment_selection` retains on any failure below (via
+    /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
+    /// the same retry-ability legacy's own `send_space_attachment_message`
+    /// already preserves; it is only ever consumed on a genuine send.
+    pub async fn scoped_send_attachments(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: Option<String>,
+        attachment_selection: ScopedAttachmentSelectionRef,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let text = text.unwrap_or_default();
+        let now = now_ms()?;
+
+        let account_id = self.event_account_id().ok_or_else(scoped_stale_binding)?;
+        let lease = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))?
+            .acquire(
+                &attachment_selection.selection_token,
+                account_id,
+                self.session_id,
+                room_id,
+                channel_id,
+                attachment_selection.generation,
+                now,
+            )
+            .map_err(map_scoped_attachment_selection_error)?;
+
+        let result = self
+            .author_scoped_attachment_message(room_id, channel_id, &text, &lease, now)
+            .await;
+        let retain = result.is_err();
+        self.attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::Internal))?
+            .finish(&lease.token, retain, now_ms().unwrap_or(now));
+        let sent = result?;
+        Ok(ScopedSendAttachmentsResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// The actual authoring half of [`Self::scoped_send_attachments`],
+    /// split out so that method's own `finish`-on-every-path bookkeeping
+    /// has one single `Result` to key off, the same shape legacy's own
+    /// `send_space_message`/`send_space_attachment_message` split already
+    /// uses. Order mirrors `scoped_set_space_avatar`'s own: content-operation
+    /// lease, `blobs` cloned out of `content_blobs` *before* `operations` is
+    /// ever touched (content storage initialization holds `content_blobs`
+    /// while it takes other locks, so this never waits for it while holding
+    /// `operations`), the staging directory, then the usual
+    /// device-unlock/operations-lock/binding-check dance around the actual
+    /// write.
+    async fn author_scoped_attachment_message(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        lease: &AttachmentSelectionLease,
+        now: u64,
+    ) -> Result<ScopedMessageSent, DesktopStateError> {
+        // Lease first, matching `scoped_set_space_avatar`'s own order
+        // exactly (see this method's own doc) -- the "neither text nor
+        // files" shape check comes after, not before.
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        if text.is_empty() && lease.files.is_empty() {
+            return Err(scoped_invalid_input());
+        }
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let staging_directory = self.scoped_content_staging_directory()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let outgoing: Vec<ScopedOutgoingAttachment> = lease
+            .files
+            .iter()
+            .map(|file| ScopedOutgoingAttachment {
+                source_path: file.source_path.clone(),
+                file_name: file.file_name.clone(),
+                media_type: scoped_attachment_media_type(file.file_name.as_str()),
+            })
+            .collect();
+        let scoped = self.app.scoped_rooms();
+        if let Err(error) =
+            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)
+        {
+            device.lock();
+            return Err(map_scoped_room_error(error));
+        }
+        let result = scoped
+            .send_with_attachments(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                text,
+                outgoing,
+                &staging_directory,
+                now,
+            )
+            .await;
+        device.lock();
+        result.map_err(map_scoped_room_error)
+    }
+
+    /// Fetches a scoped attachment's ciphertext from a connected peer (ADR
+    /// 0055 plan slice S7b1c). Never holds `self.operations` across the
+    /// network call, matching `scoped_fetch_space_avatar`. This scoped
+    /// command family carries no room revision to emit (unlike legacy's own
+    /// `fetch_space_attachment`, see this crate's own scoped DTO files'
+    /// shared doc on "no scoped analogue, by design"), and no other
+    /// existing scoped command emits one either -- including
+    /// `scoped_fetch_space_avatar`, the closest network-fetch precedent --
+    /// so this command's own Tauri wrapper does not call `emit_revision`
+    /// either; see this slice's own final report for the full reasoning.
+    ///
+    /// [`ScopedAttachmentFetchError::AlreadyAvailable`] -- this device
+    /// already holds the ciphertext locally -- is folded into an ordinary
+    /// `fetched: true` success rather than surfaced as an error: from the
+    /// caller's own point of view (can `scoped_export_attachment` be called
+    /// now?) the two cases are identical, the same fold
+    /// `scoped_fetch_space_avatar` already applies to its own identical
+    /// `AlreadyAvailable` case.
+    pub async fn scoped_fetch_attachment(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+    ) -> Result<ScopedFetchAttachmentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let result = network
+            .fetch_scoped_attachment(
+                Arc::clone(&self.app),
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+            .await;
+        drop(network);
+        match result {
+            Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
+                fetched: true,
+                content_id: Some(encode_id(outcome.content_id.as_bytes())),
+                ciphertext_blob_hash: Some(encode_id(outcome.ciphertext_blob_hash.as_bytes())),
+                ciphertext_bytes: Some(outcome.ciphertext_bytes),
+                provider_account_id: outcome
+                    .provider_account_id
+                    .map(|account_id| encode_id(account_id.as_bytes())),
+            }),
+            Err(DesktopScopedAttachmentFetchNetworkError::Fetch(
+                ScopedAttachmentFetchError::AlreadyAvailable,
+            )) => Ok(ScopedFetchAttachmentResponse {
+                fetched: true,
+                content_id: None,
+                ciphertext_blob_hash: None,
+                ciphertext_bytes: None,
+                provider_account_id: None,
+            }),
+            Err(other) => Err(map_scoped_attachment_fetch_network_error(other)),
+        }
+    }
+
+    /// Resolves `create_operation_id`'s attachment, sanitizes its
+    /// peer-supplied file name and exports its plaintext into
+    /// `destination_parent` (ADR 0055 plan slice S7b1c). Order mirrors
+    /// `scoped_set_space_avatar`'s own: content-operation lease, `blobs`
+    /// cloned out of `content_blobs` before `operations` is ever touched,
+    /// then the usual device-unlock/operations-lock/binding-check dance
+    /// around the actual work.
+    ///
+    /// Never overwrites an existing file: the name goes through
+    /// [`sanitize_export_file_name`], an occupied name becomes `name (n).ext`
+    /// ([`unused_export_destination`]), and
+    /// `hub_app::ScopedRoomUseCases::export_scoped_attachment` publishes with
+    /// a hard link that fails rather than replace anything created since.
+    pub async fn scoped_export_attachment(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+        destination_parent: PathBuf,
+    ) -> Result<ScopedExportAttachmentResponse, DesktopStateError> {
+        // Lease first, matching `scoped_set_space_avatar`'s own order
+        // exactly (see this method's own doc) -- input parsing comes after,
+        // not before.
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .resolve_and_export_scoped_attachment(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                &destination_parent,
+            )
+            .await;
+        device.lock();
+        let outcome = result?;
+        Ok(ScopedExportAttachmentResponse {
+            destination: outcome.destination.to_string_lossy().into_owned(),
+            file_bytes: outcome.file_bytes,
+        })
+    }
+
+    /// The resolve-then-export half of [`Self::scoped_export_attachment`],
+    /// split out only so that method's own device-unlock/operations-lock
+    /// dance -- identical to every other write in this file's siblings --
+    /// stays visible at a glance. Resolves the one message by its create
+    /// operation id rather than paging the channel for it.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_and_export_scoped_attachment(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        origin_operation_id: RoomOperationId,
+        destination_parent: &Path,
+    ) -> Result<ScopedAttachmentExportOutcome, DesktopStateError> {
+        let scoped = self.app.scoped_rooms();
+        let view = scoped
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
+            .map_err(map_scoped_projection_error)?
+            .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+        let reference = scoped_available_attachment_reference(view.content, origin_operation_id)?;
+        let file_name = sanitize_export_file_name(&reference.file_name);
+        let destination = unused_export_destination(destination_parent, &file_name)?;
+        scoped
+            .export_scoped_attachment(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                origin_operation_id,
+                &destination,
+            )
+            .await
+            .map_err(map_scoped_room_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mirrors `scoped_space_settings.rs`'s own `ready_state` test-harness
+    /// convention: a fresh account, no network, content storage initialized
+    /// (needed for `content_blobs` to resolve at all). The returned
+    /// directory owns the vault/store files and must outlive `state`.
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        state.initialize_content_storage().await.unwrap();
+        (directory, state)
+    }
+
+    /// Registers a selection through the same public
+    /// `register_space_attachment_selection` the legacy `pick_space_attachments`
+    /// command itself calls (ADR 0055 plan slice S7b1c's own brief: "use the
+    /// registry's own register path the legacy tests use"), then reads the
+    /// token/generation back out through `serde_json` -- `PickSpaceAttachmentsResponse`'s
+    /// own fields are private to `state::rooms`, so this is the same
+    /// JSON-value bridge every scoped test in this file's siblings already
+    /// uses for its own DTOs.
+    fn register_selection(
+        state: &DesktopState,
+        space_id: &str,
+        channel_id: &str,
+        path: std::path::PathBuf,
+    ) -> ScopedAttachmentSelectionRef {
+        let picked = state
+            .register_space_attachment_selection(
+                space_id.to_owned(),
+                channel_id.to_owned(),
+                vec![path],
+            )
+            .unwrap();
+        let picked = serde_json::to_value(picked).unwrap();
+        ScopedAttachmentSelectionRef {
+            selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
+            generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn send_export_and_reexport_attachment_round_trips_and_refuses_overwrite() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Attachment Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        let source_directory = tempfile::tempdir().unwrap();
+        let source_path = source_directory.path().join("note.txt");
+        let original_bytes: Vec<u8> = b"hello scoped attachment bytes".to_vec();
+        std::fs::write(&source_path, &original_bytes).unwrap();
+
+        let attachment_selection = register_selection(&state, &space_id, &channel_id, source_path);
+        let sent = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("a caption".to_owned()),
+                attachment_selection,
+            )
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        assert_eq!(sent["messageId"].as_str().unwrap().len(), 64);
+        let create_operation_id = sent["operationId"].as_str().unwrap().to_owned();
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), channel_id.clone(), None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0]["createOperationId"].as_str().unwrap(),
+            create_operation_id
+        );
+        assert_eq!(messages[0]["content"]["kind"], "available");
+        assert_eq!(messages[0]["content"]["text"], "a caption");
+        let attachments = messages[0]["content"]["attachments"].as_array().unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["fileName"], "note.txt");
+        assert_eq!(attachments[0]["state"], "available");
+        let origin_operation_id = attachments[0]["originOperationId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let export_directory = tempfile::tempdir().unwrap();
+        let exported = state
+            .scoped_export_attachment(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+                origin_operation_id.clone(),
+                export_directory.path().to_path_buf(),
+            )
+            .await
+            .unwrap();
+        let exported = serde_json::to_value(exported).unwrap();
+        let destination = exported["destination"].as_str().unwrap().to_owned();
+        assert_eq!(
+            exported["fileBytes"].as_u64().unwrap(),
+            original_bytes.len() as u64
+        );
+        let destination_path = std::path::PathBuf::from(&destination);
+        assert_eq!(std::fs::read(&destination_path).unwrap(), original_bytes);
+
+        // A second export into the same folder never overwrites the first:
+        // it lands beside it as `note (1).txt`, and the first is untouched.
+        let second_export = state
+            .scoped_export_attachment(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                export_directory.path().to_path_buf(),
+            )
+            .await
+            .unwrap();
+        let second_export = serde_json::to_value(second_export).unwrap();
+        let second_destination =
+            std::path::PathBuf::from(second_export["destination"].as_str().unwrap());
+        assert_eq!(
+            second_destination,
+            export_directory.path().join("note (1).txt")
+        );
+        assert_eq!(std::fs::read(&second_destination).unwrap(), original_bytes);
+        assert_eq!(
+            std::fs::read(&destination_path).unwrap(),
+            original_bytes,
+            "the first export's file must be untouched by the second"
+        );
+    }
+
+    #[test]
+    fn export_file_names_cannot_leave_the_folder_or_hide_what_they_are() {
+        assert_eq!(sanitize_export_file_name("report.pdf"), "report.pdf");
+        assert_eq!(
+            sanitize_export_file_name("../../evil.exe"),
+            ".._.._evil.exe"
+        );
+        assert_eq!(
+            sanitize_export_file_name("..\\..\\evil.exe"),
+            ".._.._evil.exe"
+        );
+        assert_eq!(sanitize_export_file_name("C:\\x.txt"), "C__x.txt");
+        assert_eq!(sanitize_export_file_name("a:stream.txt"), "a_stream.txt");
+        assert_eq!(
+            sanitize_export_file_name("what?*<>|\".txt"),
+            "what______.txt"
+        );
+        assert_eq!(
+            sanitize_export_file_name("invoice\u{202E}fdp.exe"),
+            "invoicefdp.exe",
+            "a right-to-left override must not disguise the extension"
+        );
+        assert_eq!(sanitize_export_file_name("con"), "_con");
+        assert_eq!(sanitize_export_file_name("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_export_file_name("nul .txt"), "_nul .txt");
+        assert_eq!(sanitize_export_file_name("com¹.log"), "_com¹.log");
+        assert_eq!(
+            sanitize_export_file_name("con."),
+            "_con",
+            "Windows drops the trailing dot, so the device check sees it without one"
+        );
+        assert_eq!(sanitize_export_file_name("notes.txt. . "), "notes.txt");
+        assert_eq!(sanitize_export_file_name("."), "attachment");
+        assert_eq!(sanitize_export_file_name(".."), "attachment");
+        assert_eq!(sanitize_export_file_name("   "), "attachment");
+        assert_eq!(sanitize_export_file_name(".bashrc"), ".bashrc");
+        assert_eq!(sanitize_export_file_name("console.txt"), "console.txt");
+
+        let long = format!("{}.txt", "é".repeat(200));
+        let sanitized = sanitize_export_file_name(&long);
+        assert!(sanitized.len() <= SCOPED_ATTACHMENT_EXPORT_FILE_NAME_MAX_BYTES);
+        assert!(
+            sanitized.ends_with(".txt"),
+            "the extension survives truncation"
+        );
+    }
+
+    #[test]
+    fn media_type_follows_well_known_extensions_only() {
+        assert_eq!(
+            scoped_attachment_media_type("photo.JPG").as_str(),
+            "image/jpeg"
+        );
+        assert_eq!(
+            scoped_attachment_media_type("clip.webm").as_str(),
+            "video/webm"
+        );
+        assert_eq!(
+            scoped_attachment_media_type("page.svg").as_str(),
+            SCOPED_ATTACHMENT_FALLBACK_MEDIA_TYPE
+        );
+        assert_eq!(
+            scoped_attachment_media_type("README").as_str(),
+            SCOPED_ATTACHMENT_FALLBACK_MEDIA_TYPE
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_selection_token_is_invalid_input() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Bad Selection Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        let bogus = ScopedAttachmentSelectionRef {
+            selection_token: "not-a-real-token".to_owned(),
+            generation: 0,
+        };
+        assert!(matches!(
+            state
+                .scoped_send_attachments(space_id, channel_id, None, bogus)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+}

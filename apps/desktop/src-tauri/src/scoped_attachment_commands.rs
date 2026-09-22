@@ -1,0 +1,114 @@
+//! Scoped-room desktop commands for message attachments (ADR 0055 plan
+//! slice S7b1c): beside `scoped_commands.rs`'s own S7b1a commands and
+//! `scoped_settings_commands.rs`'s own S7b1b commands rather than folding
+//! into either file. Each forwards straight to its `DesktopState` method;
+//! see `state/scoped_attachments.rs` for the guards, DTOs and error
+//! mapping. `scoped_export_attachment` is the one command here that talks
+//! to the OS directly (the native folder picker), mirroring the legacy
+//! `export_space_attachment` command's own desktop-only `cfg` shape exactly.
+
+use tauri::{AppHandle, State};
+
+use crate::commands::CommandError;
+use crate::state::{
+    DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse,
+    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+};
+
+#[tauri::command]
+pub async fn scoped_send_attachments(
+    space_id: String,
+    channel_id: String,
+    text: Option<String>,
+    attachment_selection: ScopedAttachmentSelectionRef,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSendAttachmentsResponse, CommandError> {
+    state
+        .scoped_send_attachments(space_id, channel_id, text, attachment_selection)
+        .await
+        .map_err(Into::into)
+}
+
+/// No revision to emit: the scoped protocol carries no room-wide revision
+/// at all (see `state/scoped_spaces.rs`'s own doc), and no other scoped
+/// command -- including `scoped_fetch_space_avatar`, the closest
+/// network-fetch precedent -- calls `emit_revision` either. See
+/// `DesktopState::scoped_fetch_attachment`'s own doc and this slice's final
+/// report for the full reasoning.
+#[tauri::command]
+pub async fn scoped_fetch_attachment(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    origin_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedFetchAttachmentResponse, CommandError> {
+    state
+        .scoped_fetch_attachment(
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+/// Opens the native folder picker and exports the resolved attachment into
+/// it, mirroring legacy `export_space_attachment`'s own desktop-only `cfg`
+/// shape exactly (down to reusing that command's own
+/// `SpaceAttachmentPickerUnavailable`/`SpaceAttachmentSourceUnavailable`
+/// error codes for a failed or unavailable picker -- this slice's own brief
+/// calls for "the same error legacy returns" here, not a new scoped-shaped
+/// one). `Ok(None)` means the user cancelled the picker.
+#[tauri::command]
+pub async fn scoped_export_attachment(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    origin_operation_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Option<ScopedExportAttachmentResponse>, CommandError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let selected =
+            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+                .await
+                .map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
+                })?;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let destination_parent = selected
+            .into_path()
+            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
+        return state
+            .scoped_export_attachment(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                destination_parent,
+            )
+            .await
+            .map(Some)
+            .map_err(Into::into);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+            app,
+            state,
+        );
+        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
+    }
+}

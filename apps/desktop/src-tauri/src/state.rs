@@ -80,6 +80,7 @@ pub use device::DeviceRevokeResponse;
 mod device_unlock;
 mod profile;
 mod rooms;
+mod scoped_attachments;
 mod scoped_space_settings;
 mod scoped_spaces;
 mod space_projection_diagnostic;
@@ -96,6 +97,10 @@ pub use rooms::{
     SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
     SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
     SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+};
+pub use scoped_attachments::{
+    ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
+    ScopedSendAttachmentsResponse,
 };
 pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,

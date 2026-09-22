@@ -5,6 +5,7 @@ mod commands;
 mod invalidation;
 mod network;
 mod projection;
+mod scoped_attachment_commands;
 mod scoped_commands;
 mod scoped_settings_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -176,7 +177,10 @@ pub fn run() {
             scoped_settings_commands::scoped_redeem_join_link,
             scoped_settings_commands::scoped_pending_join_requests,
             scoped_settings_commands::scoped_approve_join_request,
-            scoped_settings_commands::scoped_deny_join_request
+            scoped_settings_commands::scoped_deny_join_request,
+            scoped_attachment_commands::scoped_send_attachments,
+            scoped_attachment_commands::scoped_fetch_attachment,
+            scoped_attachment_commands::scoped_export_attachment
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -462,6 +466,28 @@ mod tests {
             "scoped_settings_commands::scoped_pending_join_requests",
             "scoped_settings_commands::scoped_approve_join_request",
             "scoped_settings_commands::scoped_deny_join_request",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// ADR 0055 plan slice S7b1c: sending, fetching and exporting scoped
+    /// attachments, registered beside the other scoped commands.
+    #[test]
+    fn run_registers_every_scoped_attachment_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_attachment_commands::scoped_send_attachments",
+            "scoped_attachment_commands::scoped_fetch_attachment",
+            "scoped_attachment_commands::scoped_export_attachment",
         ] {
             assert!(
                 handler.contains(command),

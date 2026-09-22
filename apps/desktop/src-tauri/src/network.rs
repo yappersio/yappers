@@ -26,10 +26,12 @@ use hub_net::{EndpointMode, FilesystemBlobStore};
 use hub_store::LocalIdentity;
 
 mod scoped;
+mod scoped_attachment;
 pub use scoped::{
     DesktopScopedJoinLinkCreateNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
     DesktopScopedSpaceAvatarFetchNetworkError,
 };
+pub use scoped_attachment::DesktopScopedAttachmentFetchNetworkError;
 
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
