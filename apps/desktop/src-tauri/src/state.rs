@@ -80,6 +80,7 @@ pub use device::DeviceRevokeResponse;
 mod device_unlock;
 mod profile;
 mod rooms;
+mod scoped_spaces;
 mod space_projection_diagnostic;
 pub use rooms::{
     AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
@@ -94,6 +95,13 @@ pub use rooms::{
     SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
     SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
     SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+};
+pub(crate) use scoped_spaces::ScopedErrorKind;
+pub use scoped_spaces::{
+    ScopedCancelInviteResponse, ScopedCreateChannelResponse, ScopedCreateSpaceResponse,
+    ScopedDeleteMessageResponse, ScopedInviteLinkResponse, ScopedMarkChannelReadResponse,
+    ScopedMessagePageResponse, ScopedMessageSentResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
 };
 #[cfg(test)]
 pub(crate) use space_projection_diagnostic::SpaceProjectionFailureCount;
@@ -631,6 +639,7 @@ pub enum DesktopStateError {
     SpaceAttachmentDestinationInvalid,
     SpaceAttachmentStagingUnavailable,
     SpaceAttachmentOpen,
+    Scoped(ScopedErrorKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

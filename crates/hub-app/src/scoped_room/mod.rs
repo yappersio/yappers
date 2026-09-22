@@ -39,6 +39,9 @@ mod attachment_permit;
 #[cfg(test)]
 mod attachment_tests;
 mod authoring;
+// ADR 0055 plan slice S7b1a: opening a new channel to every current member,
+// which `create_channel` itself leaves to its caller.
+mod channel_members;
 #[cfg(test)]
 mod end_to_end_tests;
 mod join;

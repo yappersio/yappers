@@ -38,8 +38,8 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 use super::{
     ScopedChannelNeighbors, ScopedRoomError, authoring,
     projection::{
-        MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessagePageRequest,
-        ScopedProjectionError,
+        MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessageCursor,
+        ScopedMessagePageRequest, ScopedProjectionError,
     },
     read_marker::ScopedReadMarkerError,
 };
@@ -2285,4 +2285,70 @@ fn attachment_origin_is_excluded_from_the_message_list() {
         summary.unread_count, 2,
         "channel_unread_count must not badge the attachment origin as an unread message"
     );
+}
+
+/// ADR 0055 plan slice S7b1a: a message cursor survives the byte form the
+/// desktop carries across IPC, and nothing but that exact length decodes.
+#[test]
+fn message_cursor_bytes_round_trip_and_reject_other_lengths() {
+    let cursor = ScopedMessageCursor::new(
+        0x0102_0304_0506_0708,
+        RoomOperationId::from_bytes([0xab; 32]),
+    );
+    let encoded = cursor.encode();
+    assert_eq!(encoded.len(), ScopedMessageCursor::ENCODED_BYTES);
+    assert_eq!(encoded[..8], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(ScopedMessageCursor::decode(&encoded), Some(cursor));
+    assert_eq!(ScopedMessageCursor::decode(&encoded[1..]), None);
+    let mut longer = encoded.to_vec();
+    longer.push(0);
+    assert_eq!(ScopedMessageCursor::decode(&longer), None);
+}
+
+/// ADR 0055 plan slice S7b1a: `create_channel` grants only its own author,
+/// so a channel created after a member joined reaches that member through
+/// `grant_channel_access_to_members` -- exactly once, however often the
+/// owner calls it.
+#[test]
+fn channel_created_after_a_join_is_granted_to_every_member_once() {
+    let owner = TestAccount::create("s7b1a-owner");
+    let member = TestAccount::create("s7b1a-member");
+    let (room_id, _membership_operation_id) = setup_space_membership(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "later", 1_100)
+        .unwrap();
+    let member_grant = || {
+        authoring::fetch_state(
+            owner.app.store(),
+            room_id,
+            &[
+                authoring::space_scope(room_id),
+                authoring::channel_scope(room_id, channel_id),
+            ],
+        )
+        .unwrap()
+        .channel_access_grant(channel_id, member.account_id())
+    };
+    assert_eq!(
+        member_grant(),
+        None,
+        "create_channel grants only its author"
+    );
+
+    let granted = owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access_to_members(owner.device(), room_id, channel_id, 1_200)
+        .unwrap();
+    assert_eq!(granted.len(), 1, "exactly the one member lacked access");
+    assert_eq!(member_grant(), Some(granted[0]));
+
+    let again = owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access_to_members(owner.device(), room_id, channel_id, 1_300)
+        .unwrap();
+    assert!(again.is_empty(), "a second call finds every member granted");
 }

@@ -13,7 +13,8 @@ use hub_app::{
     RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
     RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomLifecycleRecoveryCommandError,
     RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome,
-    RoomShareLinkWriteOutcome, SpaceAttachmentFetchOutcome,
+    RoomShareLinkWriteOutcome, ScopedInviteRedemptionError, ScopedInviteTicket,
+    SpaceAttachmentFetchOutcome,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -1000,6 +1001,24 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    /// Redeems an out-of-band scoped-room invite link (ADR 0055 plan slice
+    /// S7b1a): dials the ticket's issuer and runs the join exchange,
+    /// returning the joined Space's room id.
+    pub async fn redeem_scoped_invite(
+        &mut self,
+        app: Arc<HubApp>,
+        ticket: ScopedInviteTicket,
+    ) -> Result<RoomId, DesktopScopedInviteRedemptionNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopScopedInviteRedemptionNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopScopedInviteRedemptionNetworkError::Unconfigured)?
+            .redeem_scoped_invite(ticket)
+            .await?
+            .map_err(Into::into)
+    }
+
     pub async fn export_open_space_link(
         &mut self,
         app: Arc<HubApp>,
@@ -1481,6 +1500,17 @@ pub enum DesktopPacketNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Packet(#[from] AccountPacketError),
+}
+
+/// ADR 0055 plan slice S7b1a.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopScopedInviteRedemptionNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Redemption(#[from] ScopedInviteRedemptionError),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1,0 +1,1202 @@
+//! Scoped-room desktop commands' state methods (ADR 0055 plan slice S7b1a):
+//! their own DTOs and error mapping, beside the legacy `Space` methods in
+//! `rooms.rs` rather than replacing them. The scoped protocol has no
+//! room-wide revision (see the plan doc's "no scoped analogue, by design"),
+//! so these responses never carry one.
+
+use std::sync::Arc;
+
+use hub_app::{
+    ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedInviteLink,
+    ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedProjectionError, ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember,
+    ScopedSpaceSummary,
+};
+use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
+use serde::Serialize;
+
+use crate::network::DesktopScopedInviteRedemptionNetworkError;
+
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+
+/// Stable error-code buckets for every scoped-room failure the desktop
+/// surfaces (ADR 0055 plan slice S7b1a). `DesktopStateError::Scoped` wraps
+/// this instead of adding one `DesktopStateError` variant per scoped failure
+/// shape, so the exhaustive `code` match in `commands.rs` gains exactly one
+/// new arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScopedErrorKind {
+    InvalidInput,
+    NotMember,
+    NoChannelAccess,
+    NotFound,
+    Rejected,
+    NetworkUnavailable,
+    StorageUnavailable,
+    Internal,
+}
+
+impl ScopedErrorKind {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidInput => "scoped_invalid_input",
+            Self::NotMember => "scoped_not_member",
+            Self::NoChannelAccess => "scoped_no_channel_access",
+            Self::NotFound => "scoped_not_found",
+            Self::Rejected => "scoped_rejected",
+            Self::NetworkUnavailable => "scoped_network_unavailable",
+            Self::StorageUnavailable => "scoped_storage_unavailable",
+            Self::Internal => "scoped_internal",
+        }
+    }
+}
+
+// -- Response DTOs --
+//
+// Flat and explicit (no legacy fields, no room revision). Nested DTOs and
+// their conversion functions stay private to `state` -- the message DTO,
+// the id parsers and the error mapping are shared with the other scoped
+// state files -- and only the top-level response types a
+// `#[tauri::command]` wrapper names need to be `pub`.
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceListResponse {
+    spaces: Vec<ScopedSpaceSummaryDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCreateSpaceResponse {
+    space_id: String,
+    genesis_operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceChannelsResponse {
+    channels: Vec<ScopedChannelSummaryDto>,
+    categories: Vec<ScopedCategorySummaryDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCreateChannelResponse {
+    channel_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMessagePageResponse {
+    messages: Vec<ScopedMessageDto>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMessageSentResponse {
+    message_id: String,
+    operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedDeleteMessageResponse {
+    operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMarkChannelReadResponse {
+    space_id: String,
+    channel_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceMembersResponse {
+    members: Vec<ScopedSpaceMemberDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedInviteLinkResponse {
+    link_text: String,
+    invite_operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedCancelInviteResponse {
+    cancellation_operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedRedeemInviteLinkResponse {
+    space_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSpaceSummaryDto {
+    space_id: String,
+    name: String,
+    owner_account_id: Option<String>,
+    is_owner: bool,
+    is_member: bool,
+    channel_count: u32,
+    avatar: Option<ScopedSpaceAvatarSummaryDto>,
+}
+
+/// `available` says whether this device already holds the avatar's
+/// ciphertext; when it does not, the frontend fetches it before asking for
+/// the image.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSpaceAvatarSummaryDto {
+    operation_id: String,
+    media_type: String,
+    pixel_width: u16,
+    pixel_height: u16,
+    encoded_bytes: u32,
+    available: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedChannelSummaryDto {
+    channel_id: String,
+    name: String,
+    has_access: bool,
+    unread_count: u32,
+    category_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedCategorySummaryDto {
+    category_id: String,
+    name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSpaceMemberDto {
+    account_id: String,
+    is_owner: bool,
+    is_local: bool,
+    membership_operation_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScopedMessageDto {
+    message_id: String,
+    create_operation_id: String,
+    author_account_id: String,
+    author_device_id: String,
+    created_at_ms: u64,
+    edited: bool,
+    content: ScopedMessageContentDto,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ScopedMessageContentDto {
+    Available {
+        text: Option<String>,
+        attachments: Vec<ScopedMessageAttachmentDto>,
+    },
+    KeyPending,
+    ContentPending,
+    Deleted,
+    Malformed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedMessageAttachmentDto {
+    origin_operation_id: String,
+    file_name: String,
+    media_type: String,
+    ciphertext_bytes: u64,
+    plaintext_bytes: u64,
+    state: ScopedAttachmentStateDto,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedAttachmentStateDto {
+    Available,
+    NotDownloaded,
+    Pending,
+    Invalid,
+}
+
+fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDto {
+    ScopedSpaceSummaryDto {
+        space_id: encode_id(summary.room_id.as_bytes()),
+        name: summary.name.as_str().to_owned(),
+        owner_account_id: summary.owner_account_id.map(|id| encode_id(id.as_bytes())),
+        is_owner: summary.is_owner,
+        is_member: summary.is_member,
+        channel_count: u32::try_from(summary.channel_count).unwrap_or(u32::MAX),
+        avatar: summary.avatar.map(|avatar| ScopedSpaceAvatarSummaryDto {
+            operation_id: encode_id(avatar.operation_id.as_bytes()),
+            media_type: avatar.media_type,
+            pixel_width: avatar.pixel_width,
+            pixel_height: avatar.pixel_height,
+            encoded_bytes: avatar.encoded_bytes,
+            available: avatar.available,
+        }),
+    }
+}
+
+fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSummaryDto {
+    ScopedChannelSummaryDto {
+        channel_id: encode_id(summary.channel_id.as_bytes()),
+        name: summary.name.as_str().to_owned(),
+        has_access: summary.has_access,
+        unread_count: summary.unread_count,
+        category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
+    }
+}
+
+fn scoped_category_summary_dto(summary: ScopedCategorySummary) -> ScopedCategorySummaryDto {
+    ScopedCategorySummaryDto {
+        category_id: encode_id(summary.category_id.as_bytes()),
+        name: summary.name.as_str().to_owned(),
+    }
+}
+
+fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
+    ScopedSpaceMemberDto {
+        account_id: encode_id(member.account_id.as_bytes()),
+        is_owner: member.is_owner,
+        is_local: member.is_local,
+        membership_operation_id: encode_id(member.membership_operation_id.as_bytes()),
+    }
+}
+
+pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
+    ScopedMessageDto {
+        message_id: encode_id(view.message_id.as_bytes()),
+        create_operation_id: encode_id(view.create_operation_id.as_bytes()),
+        author_account_id: encode_id(view.author_account_id.as_bytes()),
+        author_device_id: encode_id(view.author_device_id.as_bytes()),
+        created_at_ms: view.created_at_ms,
+        edited: view.edited,
+        content: scoped_message_content_dto(view.content),
+    }
+}
+
+fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageContentDto {
+    match content {
+        ScopedMessageContent::Available { text, attachments } => {
+            ScopedMessageContentDto::Available {
+                text,
+                attachments: attachments
+                    .into_iter()
+                    .map(scoped_message_attachment_dto)
+                    .collect(),
+            }
+        }
+        ScopedMessageContent::KeyPending => ScopedMessageContentDto::KeyPending,
+        ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
+        ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
+        ScopedMessageContent::Malformed => ScopedMessageContentDto::Malformed,
+    }
+}
+
+fn scoped_message_attachment_dto(
+    attachment: ScopedMessageAttachmentReference,
+) -> ScopedMessageAttachmentDto {
+    ScopedMessageAttachmentDto {
+        origin_operation_id: encode_id(attachment.origin_operation_id.as_bytes()),
+        file_name: attachment.file_name,
+        media_type: attachment.media_type,
+        ciphertext_bytes: attachment.ciphertext_bytes,
+        plaintext_bytes: attachment.plaintext_bytes,
+        state: scoped_attachment_state_dto(attachment.state),
+    }
+}
+
+const fn scoped_attachment_state_dto(state: ScopedAttachmentState) -> ScopedAttachmentStateDto {
+    match state {
+        ScopedAttachmentState::Available => ScopedAttachmentStateDto::Available,
+        ScopedAttachmentState::NotDownloaded => ScopedAttachmentStateDto::NotDownloaded,
+        ScopedAttachmentState::Pending => ScopedAttachmentStateDto::Pending,
+        ScopedAttachmentState::Invalid => ScopedAttachmentStateDto::Invalid,
+    }
+}
+
+// -- Id parsing --
+//
+// `rooms.rs`'s own `parse_room_id`/`decode_hex_32` are private (`parse_room_id`
+// is `pub(super)`, reachable, but its own `decode_hex_32` helper is not), and
+// scoped ids must fail closed with `scoped_invalid_input` rather than a
+// legacy `invalid_space_id`-style code, so this defines its own equivalents
+// on the same lowercase-hex, 32-byte encoding `encode_id` already writes.
+
+pub(super) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 {
+        return None;
+    }
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// A message page's `nextCursor` is `ScopedMessageCursor::encode`'s bytes in
+/// the same lowercase hex `encode_id` writes; the frontend hands it back
+/// unchanged as the next request's `before`.
+fn encode_scoped_message_cursor(cursor: ScopedMessageCursor) -> String {
+    encode_id(&cursor.encode())
+}
+
+fn parse_scoped_message_cursor(value: &str) -> Result<ScopedMessageCursor, DesktopStateError> {
+    if value.len() != 2 * ScopedMessageCursor::ENCODED_BYTES {
+        return Err(scoped_invalid_input());
+    }
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|bytes| ScopedMessageCursor::decode(&bytes))
+        .ok_or_else(scoped_invalid_input)
+}
+
+pub(super) fn scoped_invalid_input() -> DesktopStateError {
+    DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+}
+
+/// A device-unlock binding stopped being current between capture and use
+/// (session switch, account change, or shutdown raced a platform unlock
+/// prompt) - the same race `SpaceAuthorityUnavailable` guards on the legacy
+/// path. Never a client-input problem, so it is not `InvalidInput`.
+pub(super) fn scoped_stale_binding() -> DesktopStateError {
+    DesktopStateError::Scoped(ScopedErrorKind::Internal)
+}
+
+pub(super) fn parse_scoped_room_id(value: &str) -> Result<RoomId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(RoomId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
+pub(super) fn parse_scoped_channel_id(value: &str) -> Result<RoomChannelId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(RoomChannelId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
+pub(super) fn parse_scoped_operation_id(value: &str) -> Result<RoomOperationId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(RoomOperationId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
+pub(super) fn parse_scoped_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(AccountId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
+// -- Error mapping --
+
+pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError {
+    DesktopStateError::Scoped(scoped_room_error_kind(&error))
+}
+
+pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind {
+    use ScopedRoomError as E;
+    match error {
+        E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
+        E::SpaceNotFound { .. }
+        | E::InviteNotFound { .. }
+        | E::MessageNotFound { .. }
+        | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
+        E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
+        E::NoChannelAccess { .. } => ScopedErrorKind::NoChannelAccess,
+        E::RoomLockUnavailable
+        | E::AuthorSequenceExhausted
+        | E::GrantSequenceExhausted
+        | E::NoChannelKeyEpoch { .. }
+        | E::ChannelEpochKeyUnavailable { .. }
+        | E::InviteExpiryOverflow
+        | E::OrderKeyBoundReached { .. }
+        | E::UnknownChannelNeighbor { .. }
+        | E::ChannelNeighborWrongBucket { .. }
+        | E::PendingBufferOverflow { .. }
+        | E::Publication(_)
+        | E::Canonical(_)
+        | E::Frontier(_)
+        | E::Crypto(_)
+        | E::ChannelObjectCrypto(_)
+        | E::Entropy(_)
+        | E::Io(_)
+        | E::Join(_)
+        | E::SpaceAvatarCrypto(_)
+        | E::SpaceAvatarNotDownloaded { .. } => ScopedErrorKind::Internal,
+        E::Pending { .. } | E::Rejected(_) => ScopedErrorKind::Rejected,
+        E::Store(_)
+        | E::PeerGovernance(_)
+        | E::Manifest(_)
+        | E::Admission(_)
+        | E::Durable(_)
+        | E::ReadMarker(_)
+        | E::Governance(_)
+        | E::RoomAccountAuthority(_)
+        | E::ScopedSpace(_)
+        | E::BlobStore(_)
+        | E::PhysicalBlob(_)
+        | E::AttachmentPermit(_)
+        | E::ContentStaging(_) => ScopedErrorKind::StorageUnavailable,
+        E::Limit(_)
+        | E::TooManyAttachments { .. }
+        | E::AttachmentFileSizeInvalid { .. }
+        | E::AttachmentExportDestinationInvalid { .. }
+        | E::SpaceAvatarImage(_) => ScopedErrorKind::InvalidInput,
+    }
+}
+
+pub(super) fn map_scoped_projection_error(error: ScopedProjectionError) -> DesktopStateError {
+    let kind = match &error {
+        ScopedProjectionError::Room(inner) => scoped_room_error_kind(inner),
+        ScopedProjectionError::Publication(_) | ScopedProjectionError::MissingMessageIdentity => {
+            ScopedErrorKind::Internal
+        }
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+fn map_scoped_read_marker_error(error: ScopedReadMarkerError) -> DesktopStateError {
+    let kind = match &error {
+        ScopedReadMarkerError::Room(inner) => scoped_room_error_kind(inner),
+        ScopedReadMarkerError::Store(_) => ScopedErrorKind::StorageUnavailable,
+        ScopedReadMarkerError::MessageNotFound { .. } => ScopedErrorKind::NotFound,
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// Every [`ScopedInviteLinkError`] variant is a malformed-text shape (wrong
+/// prefix, bad encoding, checksum mismatch, ...): all nine fold to the same
+/// bucket rather than needing a per-variant match.
+fn map_scoped_invite_link_error(_error: ScopedInviteLinkError) -> DesktopStateError {
+    DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+}
+
+fn map_scoped_invite_redemption_network_error(
+    error: DesktopScopedInviteRedemptionNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedInviteRedemptionNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
+        E::Redemption(inner) => scoped_invite_redemption_error_kind(inner),
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> ScopedErrorKind {
+    use ScopedInviteRedemptionError as E;
+    match error {
+        E::NoEndpointHint
+        | E::Busy
+        | E::DialFailed(_)
+        | E::HandshakeFailed(_)
+        | E::TimedOut
+        | E::RuntimeShuttingDown => ScopedErrorKind::NetworkUnavailable,
+        E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
+        E::IssuerMismatch | E::JoinRefused(_) => ScopedErrorKind::Rejected,
+        E::ClockUnavailable => ScopedErrorKind::Internal,
+    }
+}
+
+impl DesktopState {
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let spaces = self
+            .app
+            .scoped_rooms()
+            .list_spaces()
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceListResponse {
+            spaces: spaces.into_iter().map(scoped_space_summary_dto).collect(),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_create_space(
+        &self,
+        name: String,
+    ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .create_space(device.signing_device(), &name, now);
+        device.lock();
+        let created = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedCreateSpaceResponse {
+            space_id: encode_id(created.room_id.as_bytes()),
+            genesis_operation_id: encode_id(created.genesis_operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_space_channels(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceChannelsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let scoped = self.app.scoped_rooms();
+        let channels = scoped
+            .channels(room_id)
+            .map_err(map_scoped_projection_error)?;
+        let categories = scoped
+            .categories(room_id)
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceChannelsResponse {
+            channels: channels
+                .into_iter()
+                .map(scoped_channel_summary_dto)
+                .collect(),
+            categories: categories
+                .into_iter()
+                .map(scoped_category_summary_dto)
+                .collect(),
+        })
+    }
+
+    /// Creates the channel, opens it to every current member (every channel
+    /// is open to every member in the MVP, and `create_channel` itself
+    /// grants only its author), and opens this device's writer lane so it
+    /// can post at once (ADR 0055 plan slice S7b1a).
+    pub async fn scoped_create_channel(
+        &self,
+        space_id: String,
+        name: String,
+    ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = (|| -> Result<RoomChannelId, ScopedRoomError> {
+            let scoped = self.app.scoped_rooms();
+            let channel_id = scoped.create_channel(device.signing_device(), room_id, &name, now)?;
+            scoped.grant_channel_access_to_members(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                now,
+            )?;
+            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)?;
+            Ok(channel_id)
+        })();
+        device.lock();
+        let channel_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedCreateChannelResponse {
+            channel_id: encode_id(channel_id.as_bytes()),
+        })
+    }
+
+    /// Reads decrypt with this device's key material, so this also unlocks
+    /// the device (ADR 0055 plan slice S7b1a).
+    pub async fn scoped_channel_messages(
+        &self,
+        space_id: String,
+        channel_id: String,
+        before: Option<String>,
+        limit: usize,
+    ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let before = before
+            .as_deref()
+            .map(parse_scoped_message_cursor)
+            .transpose()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().messages(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest { before, limit },
+        );
+        device.lock();
+        let page = result.map_err(map_scoped_projection_error)?;
+        Ok(ScopedMessagePageResponse {
+            messages: page.messages.into_iter().map(scoped_message_dto).collect(),
+            next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+        })
+    }
+
+    /// Ensures the writer lane first (ADR 0055 plan slice S7b1a).
+    pub async fn scoped_send_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: String,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = (|| {
+            let scoped = self.app.scoped_rooms();
+            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)?;
+            scoped.send_text(device.signing_device(), room_id, channel_id, &text, now)
+        })();
+        device.lock();
+        let sent = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_edit_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        text: String,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().edit_text(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            create_operation_id,
+            &text,
+            now,
+        );
+        device.lock();
+        let sent = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMessageSentResponse {
+            message_id: encode_id(sent.message_id.as_bytes()),
+            operation_id: encode_id(sent.operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_delete_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+    ) -> Result<ScopedDeleteMessageResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().delete_message(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            create_operation_id,
+            now,
+        );
+        device.lock();
+        let tombstone_operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedDeleteMessageResponse {
+            operation_id: encode_id(tombstone_operation_id.as_bytes()),
+        })
+    }
+
+    /// The local read marker is per-device and unsigned, so this never
+    /// unlocks the device (ADR 0055 plan slice S7b1a).
+    pub async fn scoped_mark_channel_read(
+        &self,
+        space_id: String,
+        channel_id: String,
+        operation_id: String,
+    ) -> Result<ScopedMarkChannelReadResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let operation_id = parse_scoped_operation_id(&operation_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .mark_channel_read(room_id, channel_id, operation_id)
+            .map_err(map_scoped_read_marker_error)?;
+        Ok(ScopedMarkChannelReadResponse {
+            space_id: encode_id(room_id.as_bytes()),
+            channel_id: encode_id(channel_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_space_members(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceMembersResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let members = self
+            .app
+            .scoped_rooms()
+            .space_members(room_id)
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceMembersResponse {
+            members: members.into_iter().map(scoped_space_member_dto).collect(),
+        })
+    }
+
+    /// The S17 link text plus the invite operation id; `invite` itself
+    /// already embeds this device's endpoint id as the ticket's hint, read
+    /// from the local identity `HubApp::store()` already holds (ADR 0055
+    /// plan slice S7b1a).
+    pub async fn scoped_create_invite_link(
+        &self,
+        space_id: String,
+        target_account_id: String,
+    ) -> Result<ScopedInviteLinkResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let target_account_id = parse_scoped_account_id(&target_account_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().invite(
+            device.signing_device(),
+            room_id,
+            target_account_id,
+            now,
+        );
+        device.lock();
+        let ticket = result.map_err(map_scoped_room_error)?;
+        let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
+        let link_text = ScopedInviteLink::from_ticket(ticket)
+            .and_then(ScopedInviteLink::into_text)
+            .map_err(map_scoped_invite_link_error)?;
+        Ok(ScopedInviteLinkResponse {
+            link_text,
+            invite_operation_id: encode_id(invite_operation_id.as_bytes()),
+        })
+    }
+
+    /// ADR 0055 plan slice S7b1a.
+    pub async fn scoped_cancel_invite(
+        &self,
+        space_id: String,
+        invite_operation_id: String,
+    ) -> Result<ScopedCancelInviteResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let invite_operation_id = parse_scoped_operation_id(&invite_operation_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().cancel_invite(
+            device.signing_device(),
+            room_id,
+            invite_operation_id,
+            now,
+        );
+        device.lock();
+        let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedCancelInviteResponse {
+            cancellation_operation_id: encode_id(cancellation_operation_id.as_bytes()),
+        })
+    }
+
+    /// Redeems an out-of-band scoped invite link over the network, returning
+    /// the joined Space's id (ADR 0055 plan slice S7b1a). Never holds
+    /// `self.operations` across the network call.
+    pub async fn scoped_redeem_invite_link(
+        &self,
+        link_text: String,
+    ) -> Result<ScopedRedeemInviteLinkResponse, DesktopStateError> {
+        let ticket = ScopedInviteLink::parse(&link_text)
+            .map(ScopedInviteLink::into_ticket)
+            .map_err(map_scoped_invite_link_error)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let room_id = network
+            .redeem_scoped_invite(Arc::clone(&self.app), ticket)
+            .await
+            .map_err(map_scoped_invite_redemption_network_error)?;
+        drop(network);
+        Ok(ScopedRedeemInviteLinkResponse {
+            space_id: encode_id(room_id.as_bytes()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mirrors the established `state/*` test-harness convention (see e.g.
+    /// `state/device_unlock_lock_tests.rs`'s own `ready_state`): a fresh
+    /// account, no network. The returned directory owns the vault/store
+    /// files and must outlive `state`.
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        (directory, state)
+    }
+
+    #[tokio::test]
+    async fn space_channel_and_message_lifecycle() {
+        let (_directory, state) = ready_state().await;
+
+        let created = state
+            .scoped_create_space("Test Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        assert_eq!(created["genesisOperationId"].as_str().unwrap().len(), 64);
+
+        let listed = state.scoped_list_spaces().await.unwrap();
+        let listed = serde_json::to_value(listed).unwrap();
+        let spaces = listed["spaces"].as_array().unwrap();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0]["spaceId"].as_str().unwrap(), space_id);
+        assert_eq!(spaces[0]["name"], "Test Space");
+        assert_eq!(spaces[0]["isOwner"], true);
+        assert_eq!(spaces[0]["isMember"], true);
+        assert_eq!(spaces[0]["channelCount"], 0);
+        assert!(spaces[0]["avatar"].is_null());
+
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert!(channels["categories"].as_array().unwrap().is_empty());
+        let channel_list = channels["channels"].as_array().unwrap();
+        assert_eq!(channel_list.len(), 1);
+        assert_eq!(channel_list[0]["channelId"].as_str().unwrap(), channel_id);
+        assert_eq!(channel_list[0]["name"], "general");
+        assert_eq!(channel_list[0]["hasAccess"], true);
+        assert_eq!(channel_list[0]["unreadCount"], 0);
+        assert!(channel_list[0]["categoryId"].is_null());
+
+        let sent = state
+            .scoped_send_message(
+                space_id.clone(),
+                channel_id.clone(),
+                "hello scoped".to_owned(),
+            )
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        let create_operation_id = sent["operationId"].as_str().unwrap().to_owned();
+        assert_eq!(sent["messageId"].as_str().unwrap().len(), 64);
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), channel_id.clone(), None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert!(page["nextCursor"].is_null());
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0]["createOperationId"].as_str().unwrap(),
+            create_operation_id
+        );
+        assert_eq!(messages[0]["edited"], false);
+        assert_eq!(messages[0]["content"]["kind"], "available");
+        assert_eq!(messages[0]["content"]["text"], "hello scoped");
+        assert!(
+            messages[0]["content"]["attachments"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let channels_after_send = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels_after_send = serde_json::to_value(channels_after_send).unwrap();
+        assert!(
+            channels_after_send["channels"][0]["unreadCount"]
+                .as_u64()
+                .unwrap()
+                > 0,
+            "an unmarked-read message must count as unread"
+        );
+
+        let mark_read = state
+            .scoped_mark_channel_read(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+            )
+            .await
+            .unwrap();
+        let mark_read = serde_json::to_value(mark_read).unwrap();
+        assert_eq!(mark_read["spaceId"].as_str().unwrap(), space_id);
+        assert_eq!(mark_read["channelId"].as_str().unwrap(), channel_id);
+
+        let channels_after_read = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels_after_read = serde_json::to_value(channels_after_read).unwrap();
+        assert_eq!(channels_after_read["channels"][0]["unreadCount"], 0);
+
+        let edited = state
+            .scoped_edit_message(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+                "hello scoped, edited".to_owned(),
+            )
+            .await
+            .unwrap();
+        let edited = serde_json::to_value(edited).unwrap();
+        assert_eq!(edited["messageId"], sent["messageId"]);
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), channel_id.clone(), None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"][0]["edited"], true);
+        assert_eq!(
+            page["messages"][0]["content"]["text"],
+            "hello scoped, edited"
+        );
+
+        let deleted = state
+            .scoped_delete_message(space_id.clone(), channel_id.clone(), create_operation_id)
+            .await
+            .unwrap();
+        let deleted = serde_json::to_value(deleted).unwrap();
+        assert_eq!(deleted["operationId"].as_str().unwrap().len(), 64);
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), channel_id, None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"][0]["content"]["kind"], "deleted");
+
+        let members = state.scoped_space_members(space_id).await.unwrap();
+        let members = serde_json::to_value(members).unwrap();
+        let member_list = members["members"].as_array().unwrap();
+        assert_eq!(member_list.len(), 1);
+        assert_eq!(member_list[0]["isOwner"], true);
+        assert_eq!(member_list[0]["isLocal"], true);
+    }
+
+    #[tokio::test]
+    async fn invite_link_round_trips_as_an_s17_link_for_the_target_account() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_invitee_directory, invitee) = ready_state().await;
+
+        let invitee_snapshot = serde_json::to_value(invitee.snapshot().unwrap()).unwrap();
+        let invitee_account_id = invitee_snapshot["account"]["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let created = owner
+            .scoped_create_space("Invite Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let invite = owner
+            .scoped_create_invite_link(space_id.clone(), invitee_account_id)
+            .await
+            .unwrap();
+        let invite = serde_json::to_value(invite).unwrap();
+        let link_text = invite["linkText"].as_str().unwrap().to_owned();
+        assert_eq!(invite["inviteOperationId"].as_str().unwrap().len(), 64);
+        assert!(link_text.starts_with(hub_app::SCOPED_INVITE_LINK_PREFIX));
+
+        let parsed = ScopedInviteLink::parse(&link_text).expect("S17 link parses back");
+        assert_eq!(encode_id(parsed.room_id().as_bytes()), space_id);
+
+        let cancel = owner
+            .scoped_cancel_invite(
+                space_id,
+                invite["inviteOperationId"].as_str().unwrap().to_owned(),
+            )
+            .await
+            .unwrap();
+        let cancel = serde_json::to_value(cancel).unwrap();
+        assert_eq!(
+            cancel["cancellationOperationId"].as_str().unwrap().len(),
+            64
+        );
+    }
+
+    #[tokio::test]
+    async fn message_pages_follow_the_next_cursor_to_the_oldest_message() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Paging Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+        for text in ["first", "second", "third"] {
+            state
+                .scoped_send_message(space_id.clone(), channel_id.clone(), text.to_owned())
+                .await
+                .unwrap();
+        }
+
+        let mut texts = Vec::new();
+        let mut before = None;
+        loop {
+            let page = state
+                .scoped_channel_messages(space_id.clone(), channel_id.clone(), before, 2)
+                .await
+                .unwrap();
+            let page = serde_json::to_value(page).unwrap();
+            for message in page["messages"].as_array().unwrap() {
+                texts.push(message["content"]["text"].as_str().unwrap().to_owned());
+            }
+            let Some(cursor) = page["nextCursor"].as_str() else {
+                break;
+            };
+            assert_eq!(cursor.len(), 2 * ScopedMessageCursor::ENCODED_BYTES);
+            before = Some(cursor.to_owned());
+        }
+        // Sends inside one millisecond tie on `created_at_ms` and then order
+        // by operation id, so only the set is fixed: every message exactly
+        // once across the pages.
+        texts.sort_unstable();
+        assert_eq!(texts, ["first", "second", "third"]);
+    }
+
+    #[tokio::test]
+    async fn bad_ids_and_cursor_are_rejected_as_invalid_input() {
+        let (_directory, state) = ready_state().await;
+
+        assert!(matches!(
+            state
+                .scoped_space_channels("not-a-valid-id".to_owned())
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert!(matches!(
+            state.scoped_space_members("short".to_owned()).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+
+        let created = state
+            .scoped_create_space("Bad Cursor Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        assert!(matches!(
+            state
+                .scoped_channel_messages(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    Some("not-a-real-cursor".to_owned()),
+                    16,
+                )
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert!(matches!(
+            state
+                .scoped_edit_message(
+                    space_id,
+                    channel_id,
+                    "bad-operation-id".to_owned(),
+                    "x".to_owned()
+                )
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+}

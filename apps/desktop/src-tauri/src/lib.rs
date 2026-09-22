@@ -5,6 +5,7 @@ mod commands;
 mod invalidation;
 mod network;
 mod projection;
+mod scoped_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
@@ -145,7 +146,20 @@ pub fn run() {
             commands::revoke_device,
             commands::ignore_contact,
             commands::block_contact,
-            commands::update_profile
+            commands::update_profile,
+            scoped_commands::scoped_list_spaces,
+            scoped_commands::scoped_create_space,
+            scoped_commands::scoped_space_channels,
+            scoped_commands::scoped_create_channel,
+            scoped_commands::scoped_channel_messages,
+            scoped_commands::scoped_send_message,
+            scoped_commands::scoped_edit_message,
+            scoped_commands::scoped_delete_message,
+            scoped_commands::scoped_mark_channel_read,
+            scoped_commands::scoped_space_members,
+            scoped_commands::scoped_create_invite_link,
+            scoped_commands::scoped_cancel_invite,
+            scoped_commands::scoped_redeem_invite_link
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -364,6 +378,38 @@ mod tests {
             "commands::export_space_attachment",
             "commands::send_space_message",
             "commands::apply_space_message_action",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// ADR 0055 plan slice S7b1a: the scoped protocol's own commands,
+    /// registered beside `run_registers_every_space_command`'s legacy ones.
+    #[test]
+    fn run_registers_every_scoped_room_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_commands::scoped_list_spaces",
+            "scoped_commands::scoped_create_space",
+            "scoped_commands::scoped_space_channels",
+            "scoped_commands::scoped_create_channel",
+            "scoped_commands::scoped_channel_messages",
+            "scoped_commands::scoped_send_message",
+            "scoped_commands::scoped_edit_message",
+            "scoped_commands::scoped_delete_message",
+            "scoped_commands::scoped_mark_channel_read",
+            "scoped_commands::scoped_space_members",
+            "scoped_commands::scoped_create_invite_link",
+            "scoped_commands::scoped_cancel_invite",
+            "scoped_commands::scoped_redeem_invite_link",
         ] {
             assert!(
                 handler.contains(command),

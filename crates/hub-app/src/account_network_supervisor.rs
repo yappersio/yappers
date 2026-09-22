@@ -604,6 +604,101 @@ impl AccountNetworkSupervisor {
             .await
             .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))
     }
+
+    // -- Scoped-room network forwarders (ADR 0055 plan slice S7b1a) --
+    //
+    // Thin forwarders to the running `AccountNetworkRuntime`'s own scoped-room
+    // methods. The outer `Result` is `AccountNetworkSupervisorError` (no
+    // runtime is currently running, mirroring `active_runtime`'s own error);
+    // the inner `Result` is the call's own typed outcome, returned unmapped.
+    // Nested rather than flattened into one new enum per call: every
+    // `crate::Scoped*Error` here is already re-exported at this crate's root
+    // (`lib.rs`'s `pub use scoped_room::{...}` /
+    // `pub use scoped_attachment_fetch::{...}`), so a caller outside this
+    // crate - the desktop app - can already name and match every inner error
+    // exactly; a new wrapper enum would have to live in this private module
+    // and so could not itself be named from there without also adding a
+    // `lib.rs` re-export.
+
+    /// Redeems an out-of-band scoped-room invite ticket (ADR 0055 plan slice
+    /// S15): dials the ticket's issuer and runs the join exchange. See
+    /// [`AccountNetworkRuntime::redeem_scoped_invite`].
+    pub async fn redeem_scoped_invite(
+        &self,
+        ticket: crate::ScopedInviteTicket,
+    ) -> Result<
+        Result<hub_core::ids::RoomId, crate::ScopedInviteRedemptionError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime.redeem_scoped_invite(ticket).await)
+    }
+
+    /// Redeems a scoped-room approval join link (ADR 0055 plan slice S25b2).
+    /// See [`AccountNetworkRuntime::redeem_scoped_join_link`].
+    pub async fn redeem_scoped_join_link(
+        &self,
+        link: crate::ScopedJoinLink,
+        display_name: Option<String>,
+    ) -> Result<
+        Result<crate::ScopedJoinLinkRedemption, crate::ScopedJoinLinkRedemptionError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime.redeem_scoped_join_link(link, display_name).await)
+    }
+
+    /// Creates a scoped-room approval join link naming this device as its
+    /// dial hint (ADR 0055 plan slice S25b1). See
+    /// [`AccountNetworkRuntime::create_scoped_join_link`].
+    pub fn create_scoped_join_link(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<
+        Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime.create_scoped_join_link(room_id))
+    }
+
+    /// Fetches a scoped channel message attachment's ciphertext from a
+    /// connected peer (ADR 0055 plan slice S23). See
+    /// [`AccountNetworkRuntime::fetch_scoped_attachment`].
+    pub async fn fetch_scoped_attachment(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        create_operation_id: hub_core::ids::RoomOperationId,
+        origin_operation_id: hub_core::ids::RoomOperationId,
+    ) -> Result<
+        Result<crate::ScopedAttachmentFetchOutcome, crate::ScopedAttachmentFetchError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime
+            .fetch_scoped_attachment(
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+            .await)
+    }
+
+    /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
+    /// plan slice S24b). See
+    /// [`AccountNetworkRuntime::fetch_scoped_space_avatar`].
+    pub async fn fetch_scoped_space_avatar(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<
+        Result<crate::ScopedSpaceAvatarFetchOutcome, crate::ScopedSpaceAvatarFetchError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime.fetch_scoped_space_avatar(room_id).await)
+    }
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]

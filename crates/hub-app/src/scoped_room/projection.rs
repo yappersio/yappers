@@ -277,8 +277,10 @@ struct ChannelSortKey {
 /// `(created_at_ms, operation_id)` key (G9) of the oldest message already
 /// delivered. Round-trip only for an external caller -- construct nothing
 /// directly; pass back exactly what a previous
-/// [`ScopedMessagePage::next_cursor`] returned. This same coordinate is
-/// ADR 0055 plan slice S7a's local read-marker position (see
+/// [`ScopedMessagePage::next_cursor`] returned, either as the value itself
+/// or, across a process boundary such as the desktop's IPC, as the bytes
+/// [`Self::encode`] wrote and [`Self::decode`] reads back. This same
+/// coordinate is ADR 0055 plan slice S7a's local read-marker position (see
 /// [`super::read_marker`]): a marker is "the cursor of the last message
 /// marked read", so this one type serves both a message page's resume
 /// point and a channel's read marker rather than the crate inventing two
@@ -289,7 +291,46 @@ pub struct ScopedMessageCursor {
     operation_id: RoomOperationId,
 }
 
+/// Length of [`ScopedMessageCursor::encode`]'s output: `created_at_ms` as
+/// eight big-endian bytes, then the 32-byte operation id.
+const SCOPED_MESSAGE_CURSOR_BYTES: usize = 8 + 32;
+
 impl ScopedMessageCursor {
+    /// Length of [`Self::encode`]'s output, for a caller that checks a
+    /// carried token's size before decoding it.
+    pub const ENCODED_BYTES: usize = SCOPED_MESSAGE_CURSOR_BYTES;
+
+    /// This cursor's fixed-size byte form (ADR 0055 plan slice S7b1a), for a
+    /// caller that has to carry it across a process boundary and hand it
+    /// back unchanged -- the desktop's IPC -- the same shape
+    /// [`crate::rooms::RoomMemberCursor::encode`] already gives a legacy
+    /// cursor. Still opaque to that caller: only [`Self::decode`] reads it.
+    #[must_use]
+    pub fn encode(self) -> [u8; SCOPED_MESSAGE_CURSOR_BYTES] {
+        let mut encoded = [0; SCOPED_MESSAGE_CURSOR_BYTES];
+        encoded[..8].copy_from_slice(&self.created_at_ms.to_be_bytes());
+        encoded[8..].copy_from_slice(self.operation_id.as_bytes());
+        encoded
+    }
+
+    /// Reads back [`Self::encode`]'s output; `None` for any other length.
+    /// Every value of the right length decodes: a cursor is only a G9
+    /// position to page before, never a capability, so a forged one pages
+    /// from a made-up position and grants nothing
+    /// [`ScopedRoomUseCases::messages`]'s own channel-access gate would not.
+    #[must_use]
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let encoded: &[u8; SCOPED_MESSAGE_CURSOR_BYTES] = encoded.try_into().ok()?;
+        let mut created_at_ms = [0; 8];
+        created_at_ms.copy_from_slice(&encoded[..8]);
+        let mut operation_id = [0; 32];
+        operation_id.copy_from_slice(&encoded[8..]);
+        Some(Self::new(
+            u64::from_be_bytes(created_at_ms),
+            RoomOperationId::from_bytes(operation_id),
+        ))
+    }
+
     /// Builds a cursor from its raw `(created_at_ms, operation_id)`
     /// position (G9). `pub(super)`, not `pub`: an external caller still
     /// only ever round-trips a cursor this crate already handed it (see

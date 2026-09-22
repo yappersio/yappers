@@ -654,6 +654,7 @@ impl From<DesktopStateError> for CommandError {
                 "space_attachment_staging_unavailable"
             }
             DesktopStateError::SpaceAttachmentOpen => "space_attachment_open_failed",
+            DesktopStateError::Scoped(kind) => kind.code(),
         };
         Self { code, diagnostic }
     }
@@ -4120,6 +4121,38 @@ mod tests {
                 serde_json::json!({ "code": code })
             );
         }
+    }
+
+    /// ADR 0055 plan slice S7b1a: every `scoped_`-prefixed error code is
+    /// distinct and carries the shared prefix.
+    #[test]
+    fn scoped_error_codes_are_distinct_and_prefixed() {
+        use crate::state::ScopedErrorKind;
+
+        let codes = [
+            ScopedErrorKind::InvalidInput.code(),
+            ScopedErrorKind::NotMember.code(),
+            ScopedErrorKind::NoChannelAccess.code(),
+            ScopedErrorKind::NotFound.code(),
+            ScopedErrorKind::Rejected.code(),
+            ScopedErrorKind::NetworkUnavailable.code(),
+            ScopedErrorKind::StorageUnavailable.code(),
+            ScopedErrorKind::Internal.code(),
+        ];
+        for code in codes {
+            assert!(
+                code.starts_with("scoped_"),
+                "scoped error code must be scoped_-prefixed: {code}"
+            );
+        }
+        let mut sorted = codes.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            codes.len(),
+            "scoped error codes must be pairwise distinct"
+        );
     }
 
     #[test]
