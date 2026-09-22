@@ -1,4 +1,4 @@
-import { Hash, Lock, Plus } from "lucide-react";
+import { Hash, Lock, Plus, Settings, UsersRound } from "lucide-react";
 import { useState } from "react";
 import { NavLink } from "react-router";
 
@@ -12,6 +12,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
+import { ScopedChannelMoveControls } from "./ScopedChannelMoveControls";
 import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -21,19 +22,25 @@ import {
   scopedUnreadDisplay,
 } from "./scopedSpaceViewModel";
 
-/** Channels grouped under their categories (uncategorised first), unread badges, unavailable rows for channels the account cannot open, and a create-channel trigger for the Space owner (ADR 0055 plan slice S7b2b, brief item 4). */
+/** Channels grouped under their categories (uncategorised first), unread badges, unavailable rows for channels the account cannot open, a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. */
 export function ScopedChannelSidebar({
   accountId,
   spaceId,
   isOwner,
   entry,
   activeChannelId,
+  activeSidePanel,
+  onOpenMembers,
+  onOpenSettings,
 }: {
   accountId: string;
   spaceId: string;
   isOwner: boolean;
   entry: ScopedQueryEntry | null;
   activeChannelId: string | null;
+  activeSidePanel: "members" | "settings" | null;
+  onOpenMembers(): void;
+  onOpenSettings(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -41,6 +48,7 @@ export function ScopedChannelSidebar({
   const channels = data?.channels ?? [];
   const categories = data?.categories ?? [];
   const phase = scopedListPhase(entry, channels.length);
+  const groups = groupScopedChannels(channels, categories);
 
   return (
     <SolidSurface
@@ -48,8 +56,30 @@ export function ScopedChannelSidebar({
       className="scoped-channel-sidebar"
       aria-label={messages.scopedSpaces.sidebarLabel}
     >
-      {isOwner && (
-        <header className="scoped-channel-sidebar-header">
+      <header className="scoped-channel-sidebar-header">
+        <HubButton
+          type="button"
+          variant="quiet"
+          size="compact"
+          onClick={onOpenMembers}
+          aria-pressed={activeSidePanel === "members"}
+        >
+          <UsersRound aria-hidden="true" size={15} />
+          {messages.scopedSpaces.members}
+        </HubButton>
+        {isOwner && (
+          <HubButton
+            type="button"
+            variant="quiet"
+            size="compact"
+            onClick={onOpenSettings}
+            aria-pressed={activeSidePanel === "settings"}
+          >
+            <Settings aria-hidden="true" size={15} />
+            {messages.scopedSpaces.spaceSettings}
+          </HubButton>
+        )}
+        {isOwner && (
           <HubButton
             type="button"
             variant="quiet"
@@ -60,8 +90,8 @@ export function ScopedChannelSidebar({
             <Plus aria-hidden="true" size={15} />
             {messages.scopedSpaces.createChannel}
           </HubButton>
-        </header>
-      )}
+        )}
+      </header>
 
       {phase === "loading" && (
         <div
@@ -100,7 +130,7 @@ export function ScopedChannelSidebar({
               {messages.scopedSpaces.errorMessage(entry.errorCode)}
             </div>
           )}
-          {groupScopedChannels(channels, categories).map((group) => (
+          {groups.map((group) => (
             <div
               key={group.category?.categoryId ?? "uncategorised"}
               className="scoped-channel-group"
@@ -150,6 +180,14 @@ export function ScopedChannelSidebar({
                             {messages.scopedSpaces.channelUnavailable}
                           </span>
                         </span>
+                      )}
+                      {isOwner && (
+                        <ScopedChannelMoveControls
+                          spaceId={spaceId}
+                          channel={channel}
+                          categories={categories}
+                          groups={groups}
+                        />
                       )}
                     </li>
                   );

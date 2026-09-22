@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { scopedSpacesRoutePaths } from "../../app/router/routeDescriptors";
@@ -7,17 +7,23 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
 import { ScopedChannelView } from "./ScopedChannelView";
+import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedSpaceRail } from "./ScopedSpaceRail";
+import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
-import { fetchScopedSpaceList } from "./scopedSpaceQueries";
+import { fetchScopedJoinRequests, fetchScopedSpaceList, fetchScopedSpaceMembers } from "./scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelMessagesKey,
   scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
+
+type ScopedSidePanel = "members" | "settings" | null;
 
 /**
  * The scoped Space shell (ADR 0055 plan slice S7b2b): the Space rail,
@@ -64,8 +70,33 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
   );
 
   const activeSpace = spaces.find((space) => space.spaceId === activeSpaceId) ?? null;
+  const ownedActiveSpace = activeSpace !== null && activeSpace.isOwner ? activeSpace : null;
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
+  const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : [];
   const activeChannel = channels.find((channel) => channel.channelId === activeChannelId) ?? null;
+
+  // The Members/Space settings side panel (ADR 0055 plan slice S7b2c, brief
+  // items 1 and 3-5): a route-owned toggle, retargeted or closed -- never
+  // stacked -- the same "at most one inspector" exclusivity
+  // `.archive/frontend/05-utility-layer.md` describes, kept local to this
+  // feature rather than the global Utility Layer (see `ScopedNameDialog.tsx`'s
+  // own doc for why this feature stays self-contained for now).
+  const [sidePanel, setSidePanel] = useState<ScopedSidePanel>(null);
+  useEffect(() => {
+    setSidePanel(null);
+  }, [activeSpaceId]);
+
+  const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(activeSpaceId ?? ""));
+  const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(activeSpaceId ?? ""));
+
+  useEffect(() => {
+    if (activeSpaceId === null) return;
+    if (sidePanel === "members") {
+      void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
+    } else if (sidePanel === "settings") {
+      void fetchScopedJoinRequests(scopedSpaceQueryStore, activeSpaceId);
+    }
+  }, [activeSpaceId, sidePanel]);
 
   if (selection.kind === "invalid") {
     return (
@@ -88,6 +119,7 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
     <div
       className="scoped-spaces-route"
       data-sidebar-visible={activeSpaceId !== null ? "true" : "false"}
+      data-side-panel-visible={activeSpaceId !== null && sidePanel !== null ? "true" : "false"}
     >
       <ScopedSpaceRail
         accountId={accountId}
@@ -102,6 +134,9 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
           isOwner={activeSpace?.isOwner ?? false}
           entry={channelsEntry}
           activeChannelId={activeChannelId}
+          activeSidePanel={sidePanel}
+          onOpenMembers={() => setSidePanel((current) => (current === "members" ? null : "members"))}
+          onOpenSettings={() => setSidePanel((current) => (current === "settings" ? null : "settings"))}
         />
       )}
       <section className="scoped-spaces-main" aria-label={messages.scopedSpaces.mainLabel}>
@@ -121,6 +156,25 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
           </p>
         )}
       </section>
+      {activeSpaceId !== null && sidePanel === "members" && (
+        <ScopedMemberPanel
+          spaceId={activeSpaceId}
+          isOwner={activeSpace?.isOwner ?? false}
+          entry={membersEntry}
+          onClose={() => setSidePanel(null)}
+        />
+      )}
+      {activeSpaceId !== null && sidePanel === "settings" && ownedActiveSpace !== null && (
+        <ScopedSpaceSettingsPanel
+          spaceId={activeSpaceId}
+          spaceName={ownedActiveSpace.name}
+          avatar={ownedActiveSpace.avatar}
+          channels={channels}
+          categories={categories}
+          requestsEntry={requestsEntry}
+          onClose={() => setSidePanel(null)}
+        />
+      )}
     </div>
   );
 }

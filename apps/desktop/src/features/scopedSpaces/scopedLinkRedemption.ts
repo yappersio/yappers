@@ -1,0 +1,65 @@
+// Routes pasted link text to the right scoped redeem command and normalizes
+// both outcomes into one result shape (ADR 0055 plan slice S7b2c, brief item
+// 2's "for anyone" join-with-a-link flow). An invite link
+// (`scopedRedeemInviteLink`) always joins outright; a join link
+// (`scopedRedeemJoinLink`) either joins outright or leaves a pending request
+// under an approval policy -- `ScopedRedeemJoinLinkResponse`'s own two
+// outcomes, folded here into the same `"joined" | "requestPending"` shape an
+// invite redemption also produces, so the one dialog that calls this can
+// render both link kinds identically.
+//
+// `SCOPED_INVITE_LINK_PREFIX`/`SCOPED_JOIN_LINK_PREFIX` duplicate
+// `scopedInvitesBridge.ts`'s/`scopedJoinBridge.ts`'s own private (unexported)
+// constants of the same name: this module cannot import them (the brief
+// forbids editing `src/bridge/` to export them), and each already documents
+// itself as `hub_app`'s own wire prefix, so re-stating the literal here is
+// the same small, cited duplication those two bridge modules already accept
+// for each other's prefix in their own top-of-file doc comments.
+//
+// Unrecognized text never reaches either bridge call -- the brief's "Link
+// text is hostile input: validate with the bridge's validators before
+// invoking" means picking the right validator, not skipping validation, so
+// this classifies by prefix first and only then lets that command's own
+// `assertPrefixedLinkText` run its full shape check.
+
+import { scopedRedeemInviteLink } from "../../bridge/scopedInvitesBridge";
+import { scopedRedeemJoinLink } from "../../bridge/scopedJoinBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+
+/** `hub_app::SCOPED_INVITE_LINK_PREFIX` -- see this file's own top doc. */
+const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+/** `hub_app::SCOPED_JOIN_LINK_PREFIX` -- see this file's own top doc. */
+const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
+
+export type ScopedLinkRedemptionResult =
+  | { outcome: "joined"; spaceId: string }
+  | { outcome: "requestPending"; spaceId: string }
+  | { outcome: "error"; errorCode: string };
+
+/**
+ * Redeems either link kind, chosen by its own prefix; `displayName` is only
+ * meaningful for a join-link redemption (an approval request's own
+ * requester-visible name) and is ignored for an invite link, matching
+ * `scopedRedeemInviteLink`'s own single-argument signature.
+ */
+export async function redeemScopedLinkText(
+  linkText: string,
+  displayName: string | null,
+): Promise<ScopedLinkRedemptionResult> {
+  const trimmed = linkText.trim();
+  try {
+    if (trimmed.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
+      const response = await scopedRedeemInviteLink(trimmed);
+      return { outcome: "joined", spaceId: response.spaceId };
+    }
+    if (trimmed.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
+      const response = await scopedRedeemJoinLink(trimmed, displayName);
+      return response.outcome === "joined"
+        ? { outcome: "joined", spaceId: response.spaceId }
+        : { outcome: "requestPending", spaceId: response.spaceId };
+    }
+    return { outcome: "error", errorCode: "scoped_invalid_input" };
+  } catch (error) {
+    return { outcome: "error", errorCode: commandErrorCode(error) };
+  }
+}

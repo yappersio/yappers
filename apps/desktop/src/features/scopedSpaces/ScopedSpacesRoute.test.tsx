@@ -164,6 +164,9 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             isOwner={false}
             entry={entry}
             activeChannelId="ch-in-cat"
+            activeSidePanel={null}
+            onOpenMembers={() => {}}
+            onOpenSettings={() => {}}
           />
         </I18nProvider>
       </MemoryRouter>,
@@ -180,11 +183,16 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(html).not.toContain('href="/scoped-spaces/space-owned/channels/ch-locked"');
     expect(html).toContain('href="/scoped-spaces/space-owned/channels/ch-in-cat"');
     expect(html).toContain('data-active="true"');
-    // Not the Space owner: no create-channel trigger.
+    // Not the Space owner: no create-channel trigger, no Space settings
+    // trigger, and no per-channel reorder controls.
     expect(html).not.toContain("Create channel");
+    expect(html).not.toContain("Space settings");
+    expect(html).not.toContain("Move channel up");
+    // Members remains visible to every member, owner or not.
+    expect(html).toContain("Members");
   });
 
-  it("shows the create-channel trigger only for the Space owner", () => {
+  it("shows the create-channel trigger, Space settings and per-channel reorder controls only for the Space owner", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider locale="en">
@@ -194,10 +202,17 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             isOwner={true}
             entry={entry}
             activeChannelId={null}
+            activeSidePanel={null}
+            onOpenMembers={() => {}}
+            onOpenSettings={() => {}}
           />
         </I18nProvider>
       </MemoryRouter>,
     );
     expect(html).toContain("Create channel");
+    expect(html).toContain("Space settings");
+    expect(html).toContain("Move channel up");
+    expect(html).toContain("Move channel down");
+    expect(html).toContain("Move to category");
   });
 });
