@@ -42,6 +42,11 @@ mod authoring;
 #[cfg(test)]
 mod end_to_end_tests;
 mod join;
+// ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
+// device-local join request book's use cases.
+mod join_request;
+#[cfg(test)]
+mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
 mod projection;
@@ -99,6 +104,9 @@ pub use attachment_export::ScopedAttachmentExportOutcome;
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
+};
+pub use join_request::{
+    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,

@@ -44,6 +44,10 @@ pub(crate) const ROOM_SCOPED_ADMISSION_EPOCH_ANNOUNCEMENTS: TableDefinition<&[u8
     TableDefinition::new("room_scoped_admission_epoch_announcements");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
+// ADR 0055 plan slice S25b1, owner decision 23: the device-local pending
+// join-request book (schema 58).
+pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_join_requests");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -385,7 +389,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 41] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 178] = [
+pub(crate) const TABLE_NAMES: [&str; 179] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -408,6 +412,7 @@ pub(crate) const TABLE_NAMES: [&str; 178] = [
     "room_scoped_admission_epoch_keys",
     "room_scoped_admission_epoch_announcements",
     "room_scoped_read_markers",
+    "room_scoped_join_requests",
     "meta",
     "local_source_log",
     "local_source_heads",

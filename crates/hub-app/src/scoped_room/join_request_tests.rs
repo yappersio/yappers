@@ -1,0 +1,506 @@
+//! In-process tests for ADR 0055 plan slice S25b1 (approval joins, local
+//! half): setting a Space's join policy, the device-local pending-request
+//! book, and the owner/invite-holder's approve/deny actions over it. No
+//! network session is started anywhere in this file -- exactly
+//! `projection_tests.rs`'s own posture, whose `TestAccount`/
+//! `setup_space_membership` helpers this file copies rather than shares,
+//! per that module's own doc comment about sibling test modules keeping
+//! their own copies. A requester account id never needs to actually connect
+//! here: a second `TestAccount`'s id (or, where no real account is needed at
+//! all, a bare synthetic [`AccountId`]) is enough, since
+//! `ScopedRoomUseCases::record_join_request` only ever reads local Space
+//! state, never the network.
+
+use std::sync::Arc;
+
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomScopedJoinPolicy, decode_room_scoped_control_action,
+    },
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_room::ScopedRejectReason;
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedRoomError, authoring};
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`. Copied from `projection_tests.rs`'s own `TestAccount`.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Creates a Space as `owner` and admits `member` as a full member through
+/// the real S6/S11b2 invite-and-accept sequence, entirely in-process (no
+/// network). Copied and trimmed from `projection_tests.rs`'s own
+/// `setup_space_membership`. Consumes `base_ms .. base_ms + 30`; callers
+/// pick their own `now_ms` values above that.
+fn setup_space_membership(
+    owner: &TestAccount,
+    member: &TestAccount,
+    base_ms: u64,
+) -> (RoomId, RoomOperationId) {
+    let member_account = member.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 10)
+        .unwrap();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .unwrap(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "space import rejected: {report:?}"
+    );
+
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 20)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 30)
+        .unwrap();
+
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+    (room_id, accept_op.unsigned.operation_id)
+}
+
+#[test]
+fn fresh_space_reads_invite_only_then_owner_opens_it_through_approval_to_open() {
+    let owner = TestAccount::create("s25b1-owner-1");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    assert_eq!(
+        owner.app.scoped_rooms().join_policy(room_id).unwrap(),
+        RoomScopedJoinPolicy::INVITE_ONLY
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            1_010,
+        )
+        .unwrap();
+    assert_eq!(
+        owner.app.scoped_rooms().join_policy(room_id).unwrap(),
+        RoomScopedJoinPolicy::APPROVAL
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 1_020)
+        .unwrap();
+    assert_eq!(
+        owner.app.scoped_rooms().join_policy(room_id).unwrap(),
+        RoomScopedJoinPolicy::OPEN
+    );
+}
+
+#[test]
+fn member_without_manage_space_cannot_set_join_policy() {
+    let owner = TestAccount::create("s25b1-owner-2");
+    let member = TestAccount::create("s25b1-member-2");
+    let (room_id, _accept_operation_id) = setup_space_membership(&owner, &member, 2_000);
+
+    let result = member.app.scoped_rooms().set_join_policy(
+        member.device(),
+        room_id,
+        RoomScopedJoinPolicy::APPROVAL,
+        2_100,
+    );
+    assert!(matches!(
+        result,
+        Err(ScopedJoinRequestError::Room(ScopedRoomError::Rejected(
+            ScopedRejectReason::SpaceJoinPolicyPermissionDenied
+        )))
+    ));
+}
+
+#[test]
+fn record_join_request_is_refused_under_invite_only() {
+    let owner = TestAccount::create("s25b1-owner-3");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 3_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let requester_account_id = AccountId::from_bytes([0x30; 32]);
+
+    let result =
+        owner
+            .app
+            .scoped_rooms()
+            .record_join_request(room_id, requester_account_id, None, 3_010);
+    assert!(matches!(
+        result,
+        Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id: refused })
+            if refused == room_id
+    ));
+}
+
+#[test]
+fn record_join_request_stores_under_approval_and_a_repeat_refreshes_one_row() {
+    let owner = TestAccount::create("s25b1-owner-4");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 4_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            4_010,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0x40; 32]);
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, Some("Ada"), 4_020)
+        .unwrap();
+    assert_eq!(first, ScopedJoinRequestRecorded::Stored);
+    let second = owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, Some("Ada Lovelace"), 4_030)
+        .unwrap();
+    assert_eq!(second, ScopedJoinRequestRecorded::Stored);
+
+    let pending = owner
+        .app
+        .scoped_rooms()
+        .pending_join_requests(room_id)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].requester_account_id, requester_account_id);
+    assert_eq!(pending[0].display_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(pending[0].requested_at_ms, 4_030);
+}
+
+#[test]
+fn record_join_request_under_open_approves_now_and_stores_nothing() {
+    let owner = TestAccount::create("s25b1-owner-5");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 5_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, 5_010)
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0x50; 32]);
+
+    let outcome = owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, None, 5_020)
+        .unwrap();
+    assert_eq!(outcome, ScopedJoinRequestRecorded::ApproveNow);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room_id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn record_join_request_refuses_an_existing_member() {
+    let owner = TestAccount::create("s25b1-owner-6");
+    let member = TestAccount::create("s25b1-member-6");
+    let (room_id, _accept_operation_id) = setup_space_membership(&owner, &member, 6_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            6_100,
+        )
+        .unwrap();
+
+    let member_account_id = member.account_id();
+    let result =
+        owner
+            .app
+            .scoped_rooms()
+            .record_join_request(room_id, member_account_id, None, 6_110);
+    assert!(matches!(
+        result,
+        Err(ScopedJoinRequestError::AlreadyMember { room_id: refused, account_id })
+            if refused == room_id && account_id == member_account_id
+    ));
+}
+
+#[test]
+fn owner_lists_pending_requests_and_member_without_invite_is_refused() {
+    let owner = TestAccount::create("s25b1-owner-7");
+    let member = TestAccount::create("s25b1-member-7");
+    let (room_id, _accept_operation_id) = setup_space_membership(&owner, &member, 7_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            7_100,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0x70; 32]);
+    owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, Some("Grace"), 7_110)
+        .unwrap();
+
+    let pending = owner
+        .app
+        .scoped_rooms()
+        .pending_join_requests(room_id)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].requester_account_id, requester_account_id);
+    assert_eq!(pending[0].display_name.as_deref(), Some("Grace"));
+    assert_eq!(pending[0].requested_at_ms, 7_110);
+
+    let member_account_id = member.account_id();
+    let result = member.app.scoped_rooms().pending_join_requests(room_id);
+    assert!(matches!(
+        result,
+        Err(ScopedJoinRequestError::InvitePermissionDenied { room_id: refused, account_id })
+            if refused == room_id && account_id == member_account_id
+    ));
+}
+
+#[test]
+fn approving_creates_targeted_invite_for_requester_and_removes_the_request() {
+    let owner = TestAccount::create("s25b1-owner-8");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 8_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            8_010,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0x80; 32]);
+    owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, None, 8_020)
+        .unwrap();
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .approve_join_request(owner.device(), room_id, requester_account_id, 8_030)
+        .unwrap();
+    assert_eq!(ticket.room_id, room_id);
+    match decode_room_scoped_control_action(&ticket.invite_operation).unwrap() {
+        DecodedRoomScopedControlAction::TargetInviteCreated(action) => {
+            assert_eq!(action.target_account_id, requester_account_id);
+        }
+        other => panic!("expected TargetInviteCreated, got {other:?}"),
+    }
+
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room_id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn approving_unknown_request_under_approval_is_refused() {
+    let owner = TestAccount::create("s25b1-owner-9");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 9_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            9_010,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0x90; 32]);
+
+    let result = owner.app.scoped_rooms().approve_join_request(
+        owner.device(),
+        room_id,
+        requester_account_id,
+        9_020,
+    );
+    assert!(matches!(
+        result,
+        Err(ScopedJoinRequestError::RequestNotFound { room_id: refused, account_id })
+            if refused == room_id && account_id == requester_account_id
+    ));
+}
+
+#[test]
+fn denying_removes_request_and_a_second_deny_returns_false() {
+    let owner = TestAccount::create("s25b1-owner-10");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 10_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            10_010,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0xA0; 32]);
+    owner
+        .app
+        .scoped_rooms()
+        .record_join_request(room_id, requester_account_id, None, 10_020)
+        .unwrap();
+
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .deny_join_request(room_id, requester_account_id)
+            .unwrap()
+    );
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .pending_join_requests(room_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !owner
+            .app
+            .scoped_rooms()
+            .deny_join_request(room_id, requester_account_id)
+            .unwrap()
+    );
+}

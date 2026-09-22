@@ -50,6 +50,11 @@ pub use room_scoped_admission::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+mod room_scoped_join_request;
+pub use room_scoped_join_request::{
+    MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
+    RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
+};
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,

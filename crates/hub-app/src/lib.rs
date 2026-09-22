@@ -115,6 +115,7 @@ mod scoped_attachment_fetch;
 #[cfg(all(test, windows))]
 mod scoped_attachment_fetch_tests;
 mod scoped_invite_link;
+mod scoped_join_link;
 mod scoped_room;
 mod search;
 #[cfg(test)]
@@ -567,6 +568,7 @@ pub use scoped_attachment_fetch::{
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome,
 };
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
+pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
 pub use scoped_room::{
     EstablishedScopedSession, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, SCOPED_ATTACHMENT_MAX_FILE_BYTES,
@@ -577,13 +579,14 @@ pub use scoped_room::{
     ScopedAttachmentExportOutcome, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
     ScopedImportRejection, ScopedImportReport, ScopedInviteEndpointHint,
-    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageSearchCursor, ScopedMessageSearchError,
-    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
-    ScopedProjectionError, ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
-    ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle,
+    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinRequestError,
+    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedMessageSearchPage,
+    ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment, ScopedProjectionError,
+    ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceCreated,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncError, ScopedSyncHandle,
     establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
     spawn_scoped_sync,
 };
