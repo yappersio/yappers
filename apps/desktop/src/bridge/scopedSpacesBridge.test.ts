@@ -1,0 +1,188 @@
+import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  scopedCreateChannel,
+  scopedCreateSpace,
+  scopedListSpaces,
+  scopedSpaceChannels,
+  scopedSpaceMembers,
+} from "./scopedSpacesBridge";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const SPACE_ID = "1".repeat(64);
+const CHANNEL_ID = "2".repeat(64);
+const CATEGORY_ID = "3".repeat(64);
+const OWNER_ACCOUNT_ID = "4".repeat(64);
+const AVATAR_OPERATION_ID = "5".repeat(64);
+const MEMBER_ACCOUNT_ID = "6".repeat(64);
+const MEMBERSHIP_OPERATION_ID = "7".repeat(64);
+const GENESIS_OPERATION_ID = "8".repeat(64);
+
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+});
+
+describe("scopedListSpaces", () => {
+  const spaceWithAvatar = {
+    spaceId: SPACE_ID,
+    name: "Design",
+    ownerAccountId: OWNER_ACCOUNT_ID,
+    isOwner: true,
+    isMember: true,
+    channelCount: 3,
+    avatar: {
+      operationId: AVATAR_OPERATION_ID,
+      mediaType: "image/png",
+      pixelWidth: 256,
+      pixelHeight: 256,
+      encodedBytes: 4_096,
+      available: true,
+    },
+  };
+  const spaceWithoutAvatar = {
+    spaceId: "9".repeat(64),
+    name: "Empty",
+    ownerAccountId: null,
+    isOwner: false,
+    isMember: true,
+    channelCount: 0,
+    avatar: null,
+  };
+
+  it("calls the command with no arguments and returns the parsed list", async () => {
+    vi.mocked(invoke).mockResolvedValue({ spaces: [spaceWithAvatar, spaceWithoutAvatar] });
+    const response = await scopedListSpaces();
+    expect(invoke).toHaveBeenCalledWith("scoped_list_spaces");
+    expect(response.spaces).toEqual([spaceWithAvatar, spaceWithoutAvatar]);
+  });
+
+  it.each([
+    ["extra top-level key", { spaces: [], extra: true }],
+    ["extra space key", { spaces: [{ ...spaceWithoutAvatar, extra: true }] }],
+    [
+      "missing space key",
+      {
+        spaces: [
+          {
+            spaceId: spaceWithoutAvatar.spaceId,
+            ownerAccountId: null,
+            isOwner: false,
+            isMember: true,
+            channelCount: 0,
+            avatar: null,
+          },
+        ],
+      },
+    ],
+    ["bad spaceId", { spaces: [{ ...spaceWithoutAvatar, spaceId: "short" }] }],
+    ["extra avatar key", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, extra: 1 } }] }],
+    ["avatar pixelWidth out of u16 range", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, pixelWidth: 70_000 } }] }],
+  ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedListSpaces()).rejects.toThrow();
+  });
+});
+
+describe("scopedCreateSpace", () => {
+  it("passes the name and returns the parsed ids", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      spaceId: SPACE_ID,
+      genesisOperationId: GENESIS_OPERATION_ID,
+    });
+    const response = await scopedCreateSpace("Design");
+    expect(invoke).toHaveBeenCalledWith("scoped_create_space", { name: "Design" });
+    expect(response).toEqual({ spaceId: SPACE_ID, genesisOperationId: GENESIS_OPERATION_ID });
+  });
+
+  it("rejects a response with a malformed genesisOperationId", async () => {
+    vi.mocked(invoke).mockResolvedValue({ spaceId: SPACE_ID, genesisOperationId: "short" });
+    await expect(scopedCreateSpace("Design")).rejects.toThrow();
+  });
+});
+
+describe("scopedSpaceChannels", () => {
+  const channel = {
+    channelId: CHANNEL_ID,
+    name: "general",
+    hasAccess: true,
+    unreadCount: 2,
+    categoryId: CATEGORY_ID,
+  };
+  const category = { categoryId: CATEGORY_ID, name: "Topics" };
+
+  it("pre-validates spaceId before invoking", async () => {
+    await expect(scopedSpaceChannels("not-a-valid-id")).rejects.toThrow("spaceId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("returns parsed channels and categories", async () => {
+    vi.mocked(invoke).mockResolvedValue({ channels: [channel], categories: [category] });
+    const response = await scopedSpaceChannels(SPACE_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_space_channels", { spaceId: SPACE_ID });
+    expect(response).toEqual({ channels: [channel], categories: [category] });
+  });
+
+  it("accepts a channel with no category", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      channels: [{ ...channel, categoryId: null }],
+      categories: [],
+    });
+    await expect(scopedSpaceChannels(SPACE_ID)).resolves.toBeTruthy();
+  });
+
+  it.each([
+    ["extra channel key", { channels: [{ ...channel, extra: true }], categories: [] }],
+    ["unread count not an integer", { channels: [{ ...channel, unreadCount: 1.5 }], categories: [] }],
+    ["extra category key", { channels: [], categories: [{ ...category, extra: true }] }],
+    ["missing top-level key", { channels: [] }],
+  ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedSpaceChannels(SPACE_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedCreateChannel", () => {
+  it("pre-validates spaceId and passes name through", async () => {
+    await expect(scopedCreateChannel("bad", "general")).rejects.toThrow("spaceId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValue({ channelId: CHANNEL_ID });
+    const response = await scopedCreateChannel(SPACE_ID, "general");
+    expect(invoke).toHaveBeenCalledWith("scoped_create_channel", {
+      spaceId: SPACE_ID,
+      name: "general",
+    });
+    expect(response).toEqual({ channelId: CHANNEL_ID });
+  });
+});
+
+describe("scopedSpaceMembers", () => {
+  const member = {
+    accountId: MEMBER_ACCOUNT_ID,
+    isOwner: true,
+    isLocal: true,
+    membershipOperationId: MEMBERSHIP_OPERATION_ID,
+  };
+
+  it("pre-validates spaceId and returns parsed members", async () => {
+    await expect(scopedSpaceMembers("bad")).rejects.toThrow("spaceId is invalid");
+
+    vi.mocked(invoke).mockResolvedValue({ members: [member] });
+    const response = await scopedSpaceMembers(SPACE_ID);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_space_members", { spaceId: SPACE_ID });
+    expect(response).toEqual({ members: [member] });
+  });
+
+  it.each([
+    ["extra member key", { members: [{ ...member, extra: true }] }],
+    ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }] }],
+    ["non-boolean isOwner", { members: [{ ...member, isOwner: 1 }] }],
+  ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedSpaceMembers(SPACE_ID)).rejects.toThrow();
+  });
+});

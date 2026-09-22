@@ -1,0 +1,147 @@
+import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  scopedChannelMessages,
+  scopedDeleteMessage,
+  scopedEditMessage,
+  scopedMarkChannelRead,
+  scopedSendMessage,
+} from "./scopedMessagesBridge";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const SPACE_ID = "1".repeat(64);
+const CHANNEL_ID = "2".repeat(64);
+const OPERATION_ID = "3".repeat(64);
+const MESSAGE_ID = "4".repeat(64);
+const CURSOR = "ab".repeat(20);
+
+const message = {
+  messageId: MESSAGE_ID,
+  createOperationId: OPERATION_ID,
+  authorAccountId: "5".repeat(64),
+  authorDeviceId: "6".repeat(64),
+  createdAtMs: 1_737_000_000_000,
+  edited: false,
+  content: { kind: "deleted" as const },
+};
+
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+});
+
+describe("scopedChannelMessages", () => {
+  it("pre-validates spaceId, channelId, and a non-null before cursor", async () => {
+    await expect(scopedChannelMessages("bad", CHANNEL_ID, null, 16)).rejects.toThrow(
+      "spaceId is invalid",
+    );
+    await expect(scopedChannelMessages(SPACE_ID, "bad", null, 16)).rejects.toThrow(
+      "channelId is invalid",
+    );
+    await expect(scopedChannelMessages(SPACE_ID, CHANNEL_ID, "not-hex", 16)).rejects.toThrow(
+      "before is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("passes before/limit through and returns the parsed page", async () => {
+    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: CURSOR });
+    const response = await scopedChannelMessages(SPACE_ID, CHANNEL_ID, CURSOR, 16);
+    expect(invoke).toHaveBeenCalledWith("scoped_channel_messages", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      before: CURSOR,
+      limit: 16,
+    });
+    expect(response).toEqual({ messages: [message], nextCursor: CURSOR });
+  });
+
+  it("accepts a null before and a null nextCursor (the last page)", async () => {
+    vi.mocked(invoke).mockResolvedValue({ messages: [message], nextCursor: null });
+    const response = await scopedChannelMessages(SPACE_ID, CHANNEL_ID, null, 16);
+    expect(invoke).toHaveBeenCalledWith("scoped_channel_messages", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      before: null,
+      limit: 16,
+    });
+    expect(response.nextCursor).toBeNull();
+  });
+
+  it.each([
+    ["extra top-level key", { messages: [], nextCursor: null, extra: true }],
+    ["malformed nextCursor", { messages: [], nextCursor: "not-hex" }],
+    ["malformed message in page", { messages: [{ ...message, messageId: "short" }], nextCursor: null }],
+  ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedChannelMessages(SPACE_ID, CHANNEL_ID, null, 16)).rejects.toThrow();
+  });
+});
+
+describe("scopedSendMessage/scopedEditMessage/scopedDeleteMessage", () => {
+  it("scopedSendMessage passes text through and returns the sent ids", async () => {
+    vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
+    const response = await scopedSendMessage(SPACE_ID, CHANNEL_ID, "hello");
+    expect(invoke).toHaveBeenCalledWith("scoped_send_message", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      text: "hello",
+    });
+    expect(response).toEqual({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
+  });
+
+  it("scopedEditMessage pre-validates createOperationId and passes text through", async () => {
+    await expect(
+      scopedEditMessage(SPACE_ID, CHANNEL_ID, "bad-operation-id", "x"),
+    ).rejects.toThrow("createOperationId is invalid");
+
+    vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
+    await scopedEditMessage(SPACE_ID, CHANNEL_ID, OPERATION_ID, "edited");
+    expect(invoke).toHaveBeenLastCalledWith("scoped_edit_message", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      createOperationId: OPERATION_ID,
+      text: "edited",
+    });
+  });
+
+  it("scopedDeleteMessage returns the tombstone operation id", async () => {
+    const tombstoneId = "7".repeat(64);
+    vi.mocked(invoke).mockResolvedValue({ operationId: tombstoneId });
+    const response = await scopedDeleteMessage(SPACE_ID, CHANNEL_ID, OPERATION_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_delete_message", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      createOperationId: OPERATION_ID,
+    });
+    expect(response).toEqual({ operationId: tombstoneId });
+  });
+
+  it("rejects a malformed messageId/operationId in the sent response", async () => {
+    vi.mocked(invoke).mockResolvedValue({ messageId: "short", operationId: OPERATION_ID });
+    await expect(scopedSendMessage(SPACE_ID, CHANNEL_ID, "hello")).rejects.toThrow();
+  });
+});
+
+describe("scopedMarkChannelRead", () => {
+  it("passes operationId through and echoes the ids back", async () => {
+    vi.mocked(invoke).mockResolvedValue({ spaceId: SPACE_ID, channelId: CHANNEL_ID });
+    const response = await scopedMarkChannelRead(SPACE_ID, CHANNEL_ID, OPERATION_ID);
+    expect(invoke).toHaveBeenCalledWith("scoped_mark_channel_read", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      operationId: OPERATION_ID,
+    });
+    expect(response).toEqual({ spaceId: SPACE_ID, channelId: CHANNEL_ID });
+  });
+
+  it("pre-validates operationId before invoking", async () => {
+    await expect(scopedMarkChannelRead(SPACE_ID, CHANNEL_ID, "bad")).rejects.toThrow(
+      "operationId is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});

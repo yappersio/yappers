@@ -1,0 +1,100 @@
+// Maps an `app-state-changed` event's own invalidation scopes onto a
+// refetch of whichever cached scoped entries that scope's own data could
+// have changed (ADR 0055 plan slice S7b2a). A pure dispatcher, not a
+// listener: nothing here calls `listenForInvalidations`
+// (`src/bridge/stateEvents.ts`) itself, since no component or route exists
+// yet to own that subscription's mount/unmount lifecycle (AGENTS.md: "Clean
+// up listeners ... and Tauri unlisteners"). A future UI slice calls this
+// from its own effect, passing the event's `scopes` and `full` straight
+// through.
+//
+// Only entries this store already has cached are refetched: an entry
+// nothing has fetched yet has nothing stale to refresh, and will read
+// current data the first time something does fetch it -- the same
+// "retained, visible, or mounted" principle
+// `.archive/implementation/frontend-backend-integration.md` already states
+// for the legacy path.
+
+import type { InvalidationScope } from "../../bridge/stateEvents";
+
+import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import {
+  fetchScopedJoinRequests,
+  fetchScopedSpaceChannels,
+  fetchScopedSpaceList,
+  fetchScopedSpaceMembers,
+} from "./scopedSpaceQueries";
+import {
+  scopedChannelMessagesKey,
+  scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
+  SCOPED_SPACE_LIST_KEY,
+} from "./scopedSpaceQueryRuntime";
+import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
+  const entry = store.getState().entries[key];
+  if (entry === undefined) return;
+  switch (entry.kind) {
+    case "spaceList":
+      void fetchScopedSpaceList(store);
+      return;
+    case "channels":
+      void fetchScopedSpaceChannels(store, entry.spaceId);
+      return;
+    case "members":
+      void fetchScopedSpaceMembers(store, entry.spaceId);
+      return;
+    case "joinRequests":
+      void fetchScopedJoinRequests(store, entry.spaceId);
+      return;
+    case "messages":
+      void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
+  }
+}
+
+/**
+ * `scopes` is the event's own `InvalidationScope[]`; `full` is its own
+ * `full` flag (a dropped/coalesced event, or the very first one), which
+ * refetches every currently cached entry regardless of `scopes` -- mirroring
+ * how a full snapshot event refreshes every mounted query on the legacy
+ * path. `space {spaceId}` refetches both the channels/categories entry and
+ * the members entry for that Space: every scoped mutation that changes
+ * either (channel/category authoring, membership) publishes the Space's own
+ * general scope, and the wire protocol has no separate member-list scope
+ * (see `src-tauri/src/invalidation.rs`'s `map_scope` -- every
+ * `StateInvalidationScope` variant a membership or channel/category change
+ * can produce folds to `InvalidationScope::Space`).
+ */
+export function applyScopedInvalidation(
+  store: ScopedSpaceQueryStore,
+  scopes: readonly InvalidationScope[],
+  full = false,
+): void {
+  if (full) {
+    for (const key of Object.keys(store.getState().entries)) {
+      refetchCachedEntry(store, key);
+    }
+    return;
+  }
+  for (const scope of scopes) {
+    switch (scope.kind) {
+      case "spaceList":
+        refetchCachedEntry(store, SCOPED_SPACE_LIST_KEY);
+        break;
+      case "space":
+        refetchCachedEntry(store, scopedChannelsKey(scope.spaceId));
+        refetchCachedEntry(store, scopedMembersKey(scope.spaceId));
+        break;
+      case "spaceChannel":
+        refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));
+        break;
+      case "spaceJoinRequests":
+        refetchCachedEntry(store, scopedJoinRequestsKey(scope.spaceId));
+        break;
+      default:
+        break;
+    }
+  }
+}

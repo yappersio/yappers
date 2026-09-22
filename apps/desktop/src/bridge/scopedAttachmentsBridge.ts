@@ -1,0 +1,219 @@
+// Scoped-protocol bridge: message attachments (ADR 0055 plan slice S7b2a).
+// Mirrors the three `scoped_*` Tauri commands registered from
+// `src-tauri/src/scoped_attachment_commands.rs` whose own state methods
+// live in `src-tauri/src/state/scoped_attachments.rs` (S7b1c):
+// `scoped_send_attachments`, `scoped_fetch_attachment`,
+// `scoped_export_attachment`. Attachment *selection* itself is not part of
+// this file: it reuses the desktop's existing, protocol-agnostic
+// `pickSpaceAttachments`/`discardSpaceAttachmentSelection`/
+// `removeSpaceAttachmentSelectionFile` wrappers already exported from
+// `./backend` (`state/attachment_selections.rs`'s own registry binds a
+// selection to a room/channel id pair, and scoped ids use the exact same
+// 32-byte hex encoding a legacy Space/channel id already does -- see
+// `state/scoped_attachments.rs`'s own module doc, "The selection registry is
+// reused, not reinvented"). Build a `ScopedAttachmentSelectionRef` from
+// whatever `SpaceAttachmentSelection` that legacy `pickSpaceAttachments` call
+// returned (its own `selectionToken`/`generation` fields) and pass it to
+// `scopedSendAttachments` below.
+//
+// Every response is flat and carries no room revision -- the scoped
+// protocol has none, see `state/scoped_spaces.rs`'s own doc.
+
+import { invoke } from "@tauri-apps/api/core";
+
+import {
+  assertBoolean,
+  assertNonEmptyString,
+  assertOptionalScopedId,
+  assertSafeCount,
+  assertScopedId,
+  exactKeys,
+  record,
+  U32_MAX,
+} from "./scopedValidation";
+
+/**
+ * Mirrors `ScopedAttachmentSelectionRef` (Deserialize, camelCase,
+ * `deny_unknown_fields`) in `src-tauri/src/state/scoped_attachments.rs`
+ * exactly: `selectionToken`/`generation`, and nothing else -- the Rust type
+ * is a from-scratch sibling of legacy's own `SpaceAttachmentSelectionRefInput`
+ * rather than a shared type (see that Rust file's own module doc,
+ * "`SpaceAttachmentSelectionRefInput` is not reachable here"), so this
+ * mirrors it the same way rather than importing `backend.ts`'s
+ * `SpaceAttachmentSelectionRef`. Build one from a `SpaceAttachmentSelection`
+ * (`pickSpaceAttachments`'s own return value) by picking exactly these two
+ * fields back out.
+ */
+export interface ScopedAttachmentSelectionRef {
+  selectionToken: string;
+  generation: number;
+}
+
+/** Distinct from `ScopedMessageSentResponse` even though the shape is identical -- the Rust response type is its own from-scratch struct, not a reuse of that sibling type (see `state/scoped_attachments.rs`'s own module doc), so this mirrors that choice rather than importing across bridge modules. */
+export interface ScopedSendAttachmentsResponse {
+  messageId: string;
+  operationId: string;
+}
+
+/**
+ * `fetched` is `true` both when this call actually downloaded the
+ * attachment's ciphertext and when this device already held it locally --
+ * the same "already have it" fold `scopedFetchSpaceAvatar` already applies.
+ * The remaining fields are `null` exactly when this call folded an
+ * "already available" refusal into success rather than completing a fresh
+ * fetch: there is then no freshly-resolved ciphertext identity or provider
+ * to report.
+ */
+export interface ScopedFetchAttachmentResponse {
+  fetched: boolean;
+  contentId: string | null;
+  ciphertextBlobHash: string | null;
+  ciphertextBytes: number | null;
+  providerAccountId: string | null;
+}
+
+export interface ScopedExportAttachmentResponse {
+  destination: string;
+  fileBytes: number;
+}
+
+const CANONICAL_BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+/**
+ * Copied from `backend.ts`'s own `parseCanonicalBase64UrlBytes`/
+ * `assertSpaceAttachmentSelectionToken` (both private to that module, so
+ * not importable) rather than duplicated in full: a selection token is
+ * always 32 canonical, non-all-zero base64url bytes, the shape
+ * `AttachmentSelectionRegistry` (`state/attachment_selections.rs`) itself
+ * generates for both the legacy and the scoped path alike. Trimmed to just
+ * the shape check this file needs -- it never has to recover the raw bytes
+ * the way `backend.ts`'s own copy does for other callers.
+ */
+function assertScopedAttachmentSelectionToken(value: unknown, field: string): asserts value is string {
+  const expectedEncodedLength = Math.ceil((32 * 8) / 6);
+  if (
+    typeof value !== "string" ||
+    value.length !== expectedEncodedLength ||
+    !CANONICAL_BASE64URL_PATTERN.test(value)
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+  const padding = "=".repeat((4 - (value.length % 4)) % 4);
+  let binary: string;
+  try {
+    binary = atob(value.replace(/-/gu, "+").replace(/_/gu, "/") + padding);
+  } catch {
+    throw new Error(`${field} is invalid`);
+  }
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (bytes.length !== 32 || bytes.every((byte) => byte === 0)) {
+    throw new Error(`${field} is invalid`);
+  }
+  const canonical = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/gu, "-")
+    .replace(/\//gu, "_")
+    .replace(/=+$/u, "");
+  if (canonical !== value) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertScopedAttachmentSelectionRef(
+  value: ScopedAttachmentSelectionRef,
+): void {
+  assertScopedAttachmentSelectionToken(value.selectionToken, "selectionToken");
+  assertSafeCount(value.generation, "generation", U32_MAX);
+}
+
+function parseScopedSendAttachmentsResponse(value: unknown): ScopedSendAttachmentsResponse {
+  const response = record(value, "Scoped send attachments response");
+  exactKeys(response, ["messageId", "operationId"], "Scoped send attachments response");
+  assertScopedId(response.messageId, "messageId");
+  assertScopedId(response.operationId, "operationId");
+  return { messageId: response.messageId, operationId: response.operationId };
+}
+
+function parseScopedFetchAttachmentResponse(value: unknown): ScopedFetchAttachmentResponse {
+  const response = record(value, "Scoped fetch attachment response");
+  exactKeys(
+    response,
+    ["fetched", "contentId", "ciphertextBlobHash", "ciphertextBytes", "providerAccountId"],
+    "Scoped fetch attachment response",
+  );
+  assertBoolean(response.fetched, "Scoped fetch attachment response fetched");
+  assertOptionalScopedId(response.contentId, "contentId");
+  assertOptionalScopedId(response.ciphertextBlobHash, "ciphertextBlobHash");
+  if (response.ciphertextBytes !== null) {
+    assertSafeCount(response.ciphertextBytes, "ciphertextBytes");
+  }
+  assertOptionalScopedId(response.providerAccountId, "providerAccountId");
+  return {
+    fetched: response.fetched,
+    contentId: response.contentId,
+    ciphertextBlobHash: response.ciphertextBlobHash,
+    ciphertextBytes: response.ciphertextBytes as number | null,
+    providerAccountId: response.providerAccountId,
+  };
+}
+
+function parseScopedExportAttachmentResponse(value: unknown): ScopedExportAttachmentResponse {
+  const response = record(value, "Scoped export attachment response");
+  exactKeys(response, ["destination", "fileBytes"], "Scoped export attachment response");
+  assertNonEmptyString(response.destination, "Scoped export attachment response destination");
+  assertSafeCount(response.fileBytes, "Scoped export attachment response fileBytes");
+  return { destination: response.destination, fileBytes: response.fileBytes };
+}
+
+export async function scopedSendAttachments(
+  spaceId: string,
+  channelId: string,
+  text: string | null,
+  attachmentSelection: ScopedAttachmentSelectionRef,
+): Promise<ScopedSendAttachmentsResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedAttachmentSelectionRef(attachmentSelection);
+  return invoke<unknown>("scoped_send_attachments", {
+    spaceId,
+    channelId,
+    text,
+    attachmentSelection,
+  }).then(parseScopedSendAttachmentsResponse);
+}
+
+export async function scopedFetchAttachment(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  originOperationId: string,
+): Promise<ScopedFetchAttachmentResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(createOperationId, "createOperationId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_fetch_attachment", {
+    spaceId,
+    channelId,
+    createOperationId,
+    originOperationId,
+  }).then(parseScopedFetchAttachmentResponse);
+}
+
+/** `null` means the user cancelled the native folder picker -- mirroring legacy `exportSpaceAttachment`'s own `cancelled` flag, but as `Option<T>` on the Rust side here instead of a boolean field (see `scoped_export_attachment`'s own Tauri wrapper doc in `scoped_attachment_commands.rs`). */
+export async function scopedExportAttachment(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  originOperationId: string,
+): Promise<ScopedExportAttachmentResponse | null> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(createOperationId, "createOperationId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_export_attachment", {
+    spaceId,
+    channelId,
+    createOperationId,
+    originOperationId,
+  }).then((value) => (value === null ? null : parseScopedExportAttachmentResponse(value)));
+}

@@ -1,0 +1,196 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
+import {
+  scopedListSpaces,
+  scopedSpaceChannels,
+  scopedSpaceMembers,
+} from "../../bridge/scopedSpacesBridge";
+
+import {
+  fetchScopedJoinRequests,
+  fetchScopedSpaceChannels,
+  fetchScopedSpaceList,
+  fetchScopedSpaceMembers,
+} from "./scopedSpaceQueries";
+import { scopedChannelsKey, scopedJoinRequestsKey, scopedMembersKey, SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+vi.mock("../../bridge/scopedSpacesBridge", () => ({
+  scopedListSpaces: vi.fn(),
+  scopedSpaceChannels: vi.fn(),
+  scopedSpaceMembers: vi.fn(),
+}));
+vi.mock("../../bridge/scopedJoinBridge", () => ({
+  scopedPendingJoinRequests: vi.fn(),
+}));
+
+const SPACE_ID = "a".repeat(64);
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+beforeEach(() => {
+  vi.mocked(scopedListSpaces).mockReset();
+  vi.mocked(scopedSpaceChannels).mockReset();
+  vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedPendingJoinRequests).mockReset();
+});
+
+describe("fetchScopedSpaceList", () => {
+  it("writes a ready entry with the resolved spaces", async () => {
+    const store = createScopedSpaceQueryStore();
+    const space = {
+      spaceId: SPACE_ID,
+      name: "Design",
+      ownerAccountId: null,
+      isOwner: true,
+      isMember: true,
+      channelCount: 0,
+      avatar: null,
+    };
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space] });
+    await fetchScopedSpaceList(store);
+    const entry = store.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(entry).toMatchObject({ kind: "spaceList", status: "ready", spaces: [space] });
+  });
+
+  it("writes an error entry, keeping prior data, on rejection", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedListSpaces).mockRejectedValue({ code: "scoped_network_unavailable" });
+    await fetchScopedSpaceList(store);
+    const entry = store.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(entry).toMatchObject({
+      kind: "spaceList",
+      status: "error",
+      spaces: [],
+      errorCode: "scoped_network_unavailable",
+    });
+  });
+
+  it("discards a late response: an earlier-dispatched fetch that resolves after a newer one must not overwrite it", async () => {
+    const store = createScopedSpaceQueryStore();
+    const first = deferred<{ spaces: never[] }>();
+    const second = deferred<{ spaces: never[] }>();
+    vi.mocked(scopedListSpaces).mockReturnValueOnce(first.promise as never);
+    vi.mocked(scopedListSpaces).mockReturnValueOnce(second.promise as never);
+
+    const firstCall = fetchScopedSpaceList(store);
+    const secondCall = fetchScopedSpaceList(store);
+
+    // The second (newer) fetch resolves first...
+    second.resolve({ spaces: [] });
+    await secondCall;
+    const afterSecond = store.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(afterSecond?.requestGeneration).toBeDefined();
+
+    // ...then the first (now stale) fetch resolves. Its result must be
+    // dropped rather than clobbering the newer entry.
+    first.resolve({ spaces: [] });
+    await firstCall;
+    const afterFirst = store.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(afterFirst?.requestGeneration).toBe(afterSecond?.requestGeneration);
+  });
+});
+
+describe("fetchScopedSpaceChannels", () => {
+  it("writes channels and categories keyed by spaceId", async () => {
+    const store = createScopedSpaceQueryStore();
+    const channel = {
+      channelId: "b".repeat(64),
+      name: "general",
+      hasAccess: true,
+      unreadCount: 0,
+      categoryId: null,
+    };
+    const category = { categoryId: "c".repeat(64), name: "Topics" };
+    vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [channel], categories: [category] });
+    await fetchScopedSpaceChannels(store, SPACE_ID);
+    expect(store.getState().entries[scopedChannelsKey(SPACE_ID)]).toMatchObject({
+      kind: "channels",
+      spaceId: SPACE_ID,
+      status: "ready",
+      channels: [channel],
+      categories: [category],
+    });
+  });
+
+  it("ignores a late response for a channels fetch the same way the space list does", async () => {
+    const store = createScopedSpaceQueryStore();
+    const stale = deferred<{ channels: never[]; categories: never[] }>();
+    const fresh = deferred<{ channels: never[]; categories: never[] }>();
+    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(stale.promise as never);
+    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(fresh.promise as never);
+
+    const staleCall = fetchScopedSpaceChannels(store, SPACE_ID);
+    const freshCall = fetchScopedSpaceChannels(store, SPACE_ID);
+    fresh.resolve({ channels: [], categories: [] });
+    await freshCall;
+    const generationAfterFresh = store.getState().entries[scopedChannelsKey(SPACE_ID)]?.requestGeneration;
+
+    stale.resolve({ channels: [], categories: [] });
+    await staleCall;
+    expect(store.getState().entries[scopedChannelsKey(SPACE_ID)]?.requestGeneration).toBe(
+      generationAfterFresh,
+    );
+  });
+});
+
+describe("fetchScopedSpaceMembers", () => {
+  it("writes members keyed by spaceId and surfaces an error code on rejection", async () => {
+    const store = createScopedSpaceQueryStore();
+    const member = {
+      accountId: "d".repeat(64),
+      isOwner: true,
+      isLocal: true,
+      membershipOperationId: "e".repeat(64),
+    };
+    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [member] });
+    await fetchScopedSpaceMembers(store, SPACE_ID);
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      kind: "members",
+      members: [member],
+      status: "ready",
+    });
+
+    vi.mocked(scopedSpaceMembers).mockRejectedValue({ code: "scoped_not_member" });
+    await fetchScopedSpaceMembers(store, SPACE_ID);
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      status: "error",
+      errorCode: "scoped_not_member",
+      // Prior data is retained rather than wiped on a refresh failure.
+      members: [member],
+    });
+  });
+});
+
+describe("fetchScopedJoinRequests", () => {
+  it("writes pending requests keyed by spaceId", async () => {
+    const store = createScopedSpaceQueryStore();
+    const request = {
+      requesterAccountId: "f".repeat(64),
+      displayName: null,
+      requestedAtMs: 1_737_000_000_000,
+    };
+    vi.mocked(scopedPendingJoinRequests).mockResolvedValue({ requests: [request] });
+    await fetchScopedJoinRequests(store, SPACE_ID);
+    expect(store.getState().entries[scopedJoinRequestsKey(SPACE_ID)]).toMatchObject({
+      kind: "joinRequests",
+      requests: [request],
+      status: "ready",
+    });
+  });
+});

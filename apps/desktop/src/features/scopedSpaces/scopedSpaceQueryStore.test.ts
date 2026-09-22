@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  createScopedSpaceQueryStore,
+  MAX_SCOPED_QUERY_ENTRIES,
+  type ScopedSpaceListEntry,
+} from "./scopedSpaceQueryStore";
+
+function readyList(spaces: ScopedSpaceListEntry["spaces"] = []): ScopedSpaceListEntry {
+  return { kind: "spaceList", status: "ready", spaces, requestGeneration: 1, errorCode: null };
+}
+
+describe("createScopedSpaceQueryStore", () => {
+  it("starts empty", () => {
+    const store = createScopedSpaceQueryStore();
+    expect(store.getState()).toMatchObject({ accountId: null, entries: {}, order: [] });
+  });
+
+  it("replace writes an entry and appends its key to order", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    expect(store.getState().entries.spaceList).toEqual(readyList());
+    expect(store.getState().order).toEqual(["spaceList"]);
+  });
+
+  it("replace moves an already-present key to the end of order rather than duplicating it", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("a", readyList());
+    store.getState().replace("b", readyList());
+    store.getState().replace("a", readyList());
+    expect(store.getState().order).toEqual(["b", "a"]);
+  });
+
+  it("remove deletes the entry and its order slot, and is a no-op for an unknown key", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("a", readyList());
+    store.getState().remove("a");
+    expect(store.getState().entries).toEqual({});
+    expect(store.getState().order).toEqual([]);
+
+    const before = store.getState();
+    store.getState().remove("missing");
+    expect(store.getState()).toBe(before);
+  });
+
+  it("activateAccount resets entries on a real switch and is a no-op for the same account", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    store.getState().replace("spaceList", readyList());
+    store.getState().activateAccount("account-a");
+    expect(store.getState().entries.spaceList).toBeDefined();
+
+    store.getState().activateAccount("account-b");
+    expect(store.getState().entries).toEqual({});
+    expect(store.getState().accountId).toBe("account-b");
+  });
+
+  it("reset clears the account and every entry", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    store.getState().replace("spaceList", readyList());
+    store.getState().reset();
+    expect(store.getState()).toMatchObject({ accountId: null, entries: {}, order: [] });
+  });
+
+  it("bounds total entries, evicting the least-recently-replaced key first", () => {
+    const store = createScopedSpaceQueryStore();
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES + 1; index += 1) {
+      store.getState().replace(`key-${index}`, readyList());
+    }
+    expect(Object.keys(store.getState().entries)).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+    expect(store.getState().entries["key-0"]).toBeUndefined();
+    expect(store.getState().entries[`key-${MAX_SCOPED_QUERY_ENTRIES}`]).toBeDefined();
+    expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+  });
+
+  it("touching an existing key does not count twice against the bound", () => {
+    const store = createScopedSpaceQueryStore();
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES; index += 1) {
+      store.getState().replace(`key-${index}`, readyList());
+    }
+    store.getState().replace("key-0", readyList([]));
+    expect(Object.keys(store.getState().entries)).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+    expect(store.getState().entries["key-0"]).toBeDefined();
+  });
+});

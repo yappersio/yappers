@@ -1,0 +1,179 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { InvalidationScope } from "../../bridge/stateEvents";
+
+import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import {
+  fetchScopedJoinRequests,
+  fetchScopedSpaceChannels,
+  fetchScopedSpaceList,
+  fetchScopedSpaceMembers,
+} from "./scopedSpaceQueries";
+import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
+import {
+  scopedChannelMessagesKey,
+  scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
+  SCOPED_SPACE_LIST_KEY,
+} from "./scopedSpaceQueryRuntime";
+import { createScopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
+
+vi.mock("./scopedSpaceQueries", () => ({
+  fetchScopedSpaceList: vi.fn(),
+  fetchScopedSpaceChannels: vi.fn(),
+  fetchScopedSpaceMembers: vi.fn(),
+  fetchScopedJoinRequests: vi.fn(),
+}));
+vi.mock("./scopedChannelMessagesQuery", () => ({
+  loadScopedChannelMessages: vi.fn(),
+}));
+
+const SPACE_ID = "a".repeat(64);
+const CHANNEL_ID = "b".repeat(64);
+
+const readyList: ScopedQueryEntry = {
+  kind: "spaceList",
+  status: "ready",
+  spaces: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
+const readyChannels: ScopedQueryEntry = {
+  kind: "channels",
+  spaceId: SPACE_ID,
+  status: "ready",
+  channels: [],
+  categories: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
+const readyMembers: ScopedQueryEntry = {
+  kind: "members",
+  spaceId: SPACE_ID,
+  status: "ready",
+  members: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
+const readyJoinRequests: ScopedQueryEntry = {
+  kind: "joinRequests",
+  spaceId: SPACE_ID,
+  status: "ready",
+  requests: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
+const readyMessages: ScopedQueryEntry = {
+  kind: "messages",
+  spaceId: SPACE_ID,
+  channelId: CHANNEL_ID,
+  status: "ready",
+  messages: [],
+  nextCursor: null,
+  requestGeneration: 1,
+  errorCode: null,
+};
+
+beforeEach(() => {
+  vi.mocked(fetchScopedSpaceList).mockReset();
+  vi.mocked(fetchScopedSpaceChannels).mockReset();
+  vi.mocked(fetchScopedSpaceMembers).mockReset();
+  vi.mocked(fetchScopedJoinRequests).mockReset();
+  vi.mocked(loadScopedChannelMessages).mockReset();
+});
+
+describe("applyScopedInvalidation: per-scope refetch, cached entries only", () => {
+  it("spaceList refetches the space list only when it is cached", () => {
+    const store = createScopedSpaceQueryStore();
+    applyScopedInvalidation(store, [{ kind: "spaceList" }]);
+    expect(fetchScopedSpaceList).not.toHaveBeenCalled();
+
+    store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
+    applyScopedInvalidation(store, [{ kind: "spaceList" }]);
+    expect(fetchScopedSpaceList).toHaveBeenCalledWith(store);
+  });
+
+  it("space refetches both channels and members, each only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "space", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
+  });
+
+  it("spaceChannel refetches that channel's message page only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(loadScopedChannelMessages).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    applyScopedInvalidation(store, [scope]);
+    expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
+  it("spaceJoinRequests refetches pending requests only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "spaceJoinRequests", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
+  });
+
+  it("ignores scope kinds this store caches no data for", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
+    const nonScopedScopes: InvalidationScope[] = [
+      { kind: "account" },
+      { kind: "activity" },
+      { kind: "conversation", peerAccountId: SPACE_ID },
+      { kind: "delivery", peerAccountId: SPACE_ID, deliveryId: CHANNEL_ID },
+      { kind: "spaceLifecycle", spaceId: SPACE_ID },
+      { kind: "spaceRuntime", spaceId: SPACE_ID },
+    ];
+    applyScopedInvalidation(store, nonScopedScopes);
+    expect(fetchScopedSpaceList).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
+    expect(loadScopedChannelMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe("applyScopedInvalidation: full refresh", () => {
+  it("refetches every cached entry regardless of kind, ignoring scopes", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
+    store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
+    store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
+    store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
+    store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+
+    applyScopedInvalidation(store, [], true);
+
+    expect(fetchScopedSpaceList).toHaveBeenCalledWith(store);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
+  it("does nothing when nothing is cached", () => {
+    const store = createScopedSpaceQueryStore();
+    applyScopedInvalidation(store, [{ kind: "spaceList" }], true);
+    expect(fetchScopedSpaceList).not.toHaveBeenCalled();
+  });
+});

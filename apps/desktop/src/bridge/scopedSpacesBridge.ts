@@ -1,0 +1,259 @@
+// Scoped-protocol bridge: spaces, channels/categories and members (ADR 0055
+// plan slice S7b2a). Mirrors the five `scoped_*` Tauri commands registered
+// from `src-tauri/src/scoped_commands.rs` whose own state methods live in
+// `src-tauri/src/state/scoped_spaces.rs` (S7b1a): `scoped_list_spaces`,
+// `scoped_create_space`, `scoped_space_channels`, `scoped_create_channel`,
+// `scoped_space_members`. Message and invite commands from that same Rust
+// file are their own sibling bridge modules
+// (`scopedMessagesBridge.ts`/`scopedInvitesBridge.ts`), matching this file's
+// own narrower scope.
+//
+// Every response is flat and carries no room revision -- the scoped
+// protocol has none, see `state/scoped_spaces.rs`'s own doc.
+
+import { invoke } from "@tauri-apps/api/core";
+
+import {
+  array,
+  assertBoolean,
+  assertNonEmptyString,
+  assertOptionalScopedId,
+  assertSafeCount,
+  assertScopedId,
+  exactKeys,
+  record,
+  U16_MAX,
+  U32_MAX,
+} from "./scopedValidation";
+
+export interface ScopedSpaceAvatarSummary {
+  operationId: string;
+  mediaType: string;
+  pixelWidth: number;
+  pixelHeight: number;
+  encodedBytes: number;
+  available: boolean;
+}
+
+export interface ScopedSpaceSummary {
+  spaceId: string;
+  name: string;
+  ownerAccountId: string | null;
+  isOwner: boolean;
+  isMember: boolean;
+  channelCount: number;
+  avatar: ScopedSpaceAvatarSummary | null;
+}
+
+export interface ScopedSpaceListResponse {
+  spaces: ScopedSpaceSummary[];
+}
+
+export interface ScopedCreateSpaceResponse {
+  spaceId: string;
+  genesisOperationId: string;
+}
+
+export interface ScopedChannelSummary {
+  channelId: string;
+  name: string;
+  hasAccess: boolean;
+  unreadCount: number;
+  categoryId: string | null;
+}
+
+export interface ScopedCategorySummary {
+  categoryId: string;
+  name: string;
+}
+
+export interface ScopedSpaceChannelsResponse {
+  channels: ScopedChannelSummary[];
+  categories: ScopedCategorySummary[];
+}
+
+export interface ScopedCreateChannelResponse {
+  channelId: string;
+}
+
+export interface ScopedSpaceMember {
+  accountId: string;
+  isOwner: boolean;
+  isLocal: boolean;
+  membershipOperationId: string;
+}
+
+export interface ScopedSpaceMembersResponse {
+  members: ScopedSpaceMember[];
+}
+
+function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary {
+  const avatar = record(value, "Scoped space avatar summary");
+  exactKeys(
+    avatar,
+    ["operationId", "mediaType", "pixelWidth", "pixelHeight", "encodedBytes", "available"],
+    "Scoped space avatar summary",
+  );
+  assertScopedId(avatar.operationId, "operationId");
+  assertNonEmptyString(avatar.mediaType, "Scoped space avatar summary mediaType");
+  assertSafeCount(avatar.pixelWidth, "Scoped space avatar summary pixelWidth", U16_MAX);
+  assertSafeCount(avatar.pixelHeight, "Scoped space avatar summary pixelHeight", U16_MAX);
+  assertSafeCount(avatar.encodedBytes, "Scoped space avatar summary encodedBytes", U32_MAX);
+  assertBoolean(avatar.available, "Scoped space avatar summary available");
+  return {
+    operationId: avatar.operationId,
+    mediaType: avatar.mediaType,
+    pixelWidth: avatar.pixelWidth,
+    pixelHeight: avatar.pixelHeight,
+    encodedBytes: avatar.encodedBytes,
+    available: avatar.available,
+  };
+}
+
+function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
+  const summary = record(value, "Scoped space summary");
+  exactKeys(
+    summary,
+    ["spaceId", "name", "ownerAccountId", "isOwner", "isMember", "channelCount", "avatar"],
+    "Scoped space summary",
+  );
+  assertScopedId(summary.spaceId, "spaceId");
+  assertNonEmptyString(summary.name, "Scoped space summary name");
+  assertOptionalScopedId(summary.ownerAccountId, "ownerAccountId");
+  assertBoolean(summary.isOwner, "Scoped space summary isOwner");
+  assertBoolean(summary.isMember, "Scoped space summary isMember");
+  assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
+  const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
+  return {
+    spaceId: summary.spaceId,
+    name: summary.name,
+    ownerAccountId: summary.ownerAccountId,
+    isOwner: summary.isOwner,
+    isMember: summary.isMember,
+    channelCount: summary.channelCount,
+    avatar,
+  };
+}
+
+function parseScopedSpaceListResponse(value: unknown): ScopedSpaceListResponse {
+  const response = record(value, "Scoped space list response");
+  exactKeys(response, ["spaces"], "Scoped space list response");
+  const spaces = array(response.spaces, "Scoped space list spaces").map(parseScopedSpaceSummary);
+  return { spaces };
+}
+
+function parseScopedCreateSpaceResponse(value: unknown): ScopedCreateSpaceResponse {
+  const response = record(value, "Scoped create space response");
+  exactKeys(response, ["spaceId", "genesisOperationId"], "Scoped create space response");
+  assertScopedId(response.spaceId, "spaceId");
+  assertScopedId(response.genesisOperationId, "genesisOperationId");
+  return { spaceId: response.spaceId, genesisOperationId: response.genesisOperationId };
+}
+
+function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
+  const channel = record(value, "Scoped channel summary");
+  exactKeys(
+    channel,
+    ["channelId", "name", "hasAccess", "unreadCount", "categoryId"],
+    "Scoped channel summary",
+  );
+  assertScopedId(channel.channelId, "channelId");
+  assertNonEmptyString(channel.name, "Scoped channel summary name");
+  assertBoolean(channel.hasAccess, "Scoped channel summary hasAccess");
+  assertSafeCount(channel.unreadCount, "Scoped channel summary unreadCount", U32_MAX);
+  assertOptionalScopedId(channel.categoryId, "categoryId");
+  return {
+    channelId: channel.channelId,
+    name: channel.name,
+    hasAccess: channel.hasAccess,
+    unreadCount: channel.unreadCount,
+    categoryId: channel.categoryId,
+  };
+}
+
+function parseScopedCategorySummary(value: unknown): ScopedCategorySummary {
+  const category = record(value, "Scoped category summary");
+  exactKeys(category, ["categoryId", "name"], "Scoped category summary");
+  assertScopedId(category.categoryId, "categoryId");
+  assertNonEmptyString(category.name, "Scoped category summary name");
+  return { categoryId: category.categoryId, name: category.name };
+}
+
+function parseScopedSpaceChannelsResponse(value: unknown): ScopedSpaceChannelsResponse {
+  const response = record(value, "Scoped space channels response");
+  exactKeys(response, ["channels", "categories"], "Scoped space channels response");
+  const channels = array(response.channels, "Scoped space channels channels").map(
+    parseScopedChannelSummary,
+  );
+  const categories = array(response.categories, "Scoped space channels categories").map(
+    parseScopedCategorySummary,
+  );
+  return { channels, categories };
+}
+
+function parseScopedCreateChannelResponse(value: unknown): ScopedCreateChannelResponse {
+  const response = record(value, "Scoped create channel response");
+  exactKeys(response, ["channelId"], "Scoped create channel response");
+  assertScopedId(response.channelId, "channelId");
+  return { channelId: response.channelId };
+}
+
+function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
+  const member = record(value, "Scoped space member");
+  exactKeys(
+    member,
+    ["accountId", "isOwner", "isLocal", "membershipOperationId"],
+    "Scoped space member",
+  );
+  assertScopedId(member.accountId, "accountId");
+  assertBoolean(member.isOwner, "Scoped space member isOwner");
+  assertBoolean(member.isLocal, "Scoped space member isLocal");
+  assertScopedId(member.membershipOperationId, "membershipOperationId");
+  return {
+    accountId: member.accountId,
+    isOwner: member.isOwner,
+    isLocal: member.isLocal,
+    membershipOperationId: member.membershipOperationId,
+  };
+}
+
+function parseScopedSpaceMembersResponse(value: unknown): ScopedSpaceMembersResponse {
+  const response = record(value, "Scoped space members response");
+  exactKeys(response, ["members"], "Scoped space members response");
+  const members = array(response.members, "Scoped space members members").map(
+    parseScopedSpaceMember,
+  );
+  return { members };
+}
+
+export async function scopedListSpaces(): Promise<ScopedSpaceListResponse> {
+  return invoke<unknown>("scoped_list_spaces").then(parseScopedSpaceListResponse);
+}
+
+export async function scopedCreateSpace(name: string): Promise<ScopedCreateSpaceResponse> {
+  return invoke<unknown>("scoped_create_space", { name }).then(parseScopedCreateSpaceResponse);
+}
+
+export async function scopedSpaceChannels(spaceId: string): Promise<ScopedSpaceChannelsResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_space_channels", { spaceId }).then(
+    parseScopedSpaceChannelsResponse,
+  );
+}
+
+export async function scopedCreateChannel(
+  spaceId: string,
+  name: string,
+): Promise<ScopedCreateChannelResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_create_channel", { spaceId, name }).then(
+    parseScopedCreateChannelResponse,
+  );
+}
+
+export async function scopedSpaceMembers(spaceId: string): Promise<ScopedSpaceMembersResponse> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_space_members", { spaceId }).then(
+    parseScopedSpaceMembersResponse,
+  );
+}

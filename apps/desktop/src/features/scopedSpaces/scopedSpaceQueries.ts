@@ -1,0 +1,188 @@
+// Fetch actions for the four non-paginated scoped query-store resources
+// (ADR 0055 plan slice S7b2a): the Space list, one Space's channels and
+// categories, one Space's members, and one Space's pending join requests.
+// Message pages are `scopedChannelMessagesQuery.ts`'s own concern (they
+// paginate; these four never do -- none of their backing commands takes a
+// cursor).
+//
+// Each action follows the same shape: capture a request generation, write
+// an in-flight marker synchronously, await the bridge call, then write the
+// result only if nothing newer has since claimed the same entry key (see
+// `scopedSpaceQueryRuntime.ts`'s own doc for why this is not written as one
+// shared generic helper).
+
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
+import {
+  scopedListSpaces,
+  scopedSpaceChannels,
+  scopedSpaceMembers,
+} from "../../bridge/scopedSpacesBridge";
+
+import {
+  isLatestGeneration,
+  nextRequestGeneration,
+  SCOPED_SPACE_LIST_KEY,
+  scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
+} from "./scopedSpaceQueryRuntime";
+import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promise<void> {
+  const key = SCOPED_SPACE_LIST_KEY;
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const spaces = current?.kind === "spaceList" ? current.spaces : [];
+  store.getState().replace(key, {
+    kind: "spaceList",
+    status: spaces.length > 0 ? "refreshing" : "loading",
+    spaces,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedListSpaces();
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "spaceList",
+      status: "ready",
+      spaces: response.spaces,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "spaceList",
+      status: "error",
+      spaces,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedSpaceChannels(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const key = scopedChannelsKey(spaceId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const channels = current?.kind === "channels" ? current.channels : [];
+  const categories = current?.kind === "channels" ? current.categories : [];
+  store.getState().replace(key, {
+    kind: "channels",
+    spaceId,
+    status: channels.length > 0 ? "refreshing" : "loading",
+    channels,
+    categories,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedSpaceChannels(spaceId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "channels",
+      spaceId,
+      status: "ready",
+      channels: response.channels,
+      categories: response.categories,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "channels",
+      spaceId,
+      status: "error",
+      channels,
+      categories,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedSpaceMembers(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const key = scopedMembersKey(spaceId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const members = current?.kind === "members" ? current.members : [];
+  store.getState().replace(key, {
+    kind: "members",
+    spaceId,
+    status: members.length > 0 ? "refreshing" : "loading",
+    members,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedSpaceMembers(spaceId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "members",
+      spaceId,
+      status: "ready",
+      members: response.members,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "members",
+      spaceId,
+      status: "error",
+      members,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedJoinRequests(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const key = scopedJoinRequestsKey(spaceId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const requests = current?.kind === "joinRequests" ? current.requests : [];
+  store.getState().replace(key, {
+    kind: "joinRequests",
+    spaceId,
+    status: requests.length > 0 ? "refreshing" : "loading",
+    requests,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedPendingJoinRequests(spaceId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "joinRequests",
+      spaceId,
+      status: "ready",
+      requests: response.requests,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "joinRequests",
+      spaceId,
+      status: "error",
+      requests,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
