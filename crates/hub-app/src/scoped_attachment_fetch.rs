@@ -323,6 +323,149 @@ pub enum ScopedAttachmentTransferError {
     Blob(#[from] BlobStoreError),
 }
 
+/// The Space-avatar counterpart of [`ScopedAttachmentFetchOutcome`] (ADR
+/// 0055 plan slice S24b, owner decision 22): the avatar has no channel or
+/// referencing message, so this carries `avatar_operation_id` -- the exact
+/// `SPACE_AVATAR_SET` operation this fetch downloaded against -- in place of
+/// `channel_id`/`origin_operation_id`'s pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceAvatarFetchOutcome {
+    pub room_id: RoomId,
+    pub avatar_operation_id: RoomOperationId,
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub provider_account_id: Option<AccountId>,
+}
+
+/// Every way [`fetch_scoped_space_avatar_ciphertext`] can end without a
+/// verified, custodied avatar ciphertext -- the Space-avatar counterpart of
+/// [`ScopedAttachmentFetchError`], deliberately its own smaller type rather
+/// than that one reused: an avatar has no referencing message, so it has no
+/// [`ScopedAttachmentFetchError::MessageDeleted`]/`MessageNotFound`/
+/// `ReferenceUnresolved`/`AttachmentNotReferenced`/`AttachmentPending`/
+/// `AttachmentInvalid` equivalent, and a caller of this function should
+/// never have to match a variant that can never actually occur here.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedSpaceAvatarFetchError {
+    /// This account's content runtime is not active (`AccountNetworkRuntime`
+    /// was started with no [`crate::AccountContentRuntimeConfig`]), so it
+    /// holds no blob store to fetch into at all.
+    #[error("this account's content runtime is not active")]
+    ContentUnavailable,
+    /// Wraps [`crate::ScopedRoomError`] -- in particular
+    /// [`crate::ScopedRoomError::NotSpaceMember`] for a local account that is
+    /// not (or is no longer) a member of this Space, and any store fault
+    /// resolving [`crate::scoped_room::ScopedRoomUseCases::current_space_avatar_reference`].
+    #[error(transparent)]
+    Room(#[from] crate::ScopedRoomError),
+    /// `room_id`'s Space currently has no avatar set at all.
+    #[error("room {0:?} has no space avatar set")]
+    NoAvatar(RoomId),
+    /// This device already holds the current avatar's ciphertext locally.
+    /// Not an error a caller should ever normally hit -- the projection
+    /// already reports this (`ScopedSpaceAvatarSummary::available`) -- but
+    /// resolved fresh rather than trusted from an earlier read, matching
+    /// [`ScopedAttachmentFetchError::AlreadyAvailable`]'s own reasoning.
+    #[error("this space's avatar is already available locally")]
+    AlreadyAvailable,
+    /// This account holds no live scoped session with any peer in this room
+    /// at all, and the ciphertext was not already locally complete either.
+    #[error("this account holds no live scoped session with any peer in this room")]
+    NoConnectedPeer,
+    /// Every connected peer was tried and none ever granted a redeemable
+    /// permit -- see [`ScopedAttachmentFetchError::EveryPeerRefused`]'s own
+    /// doc for the identical shape.
+    #[error("every connected peer's attachment permit request failed: {0}")]
+    EveryPeerRefused(ScopedAttachmentPermitRequestError),
+    /// At least one connected peer granted a permit, but every resulting
+    /// transfer attempt failed -- see
+    /// [`ScopedAttachmentFetchError::EveryTransferFailed`]'s own doc for the
+    /// identical shape.
+    #[error("every peer that granted a permit failed to deliver a verified transfer: {0}")]
+    EveryTransferFailed(ScopedAttachmentTransferError),
+    #[error(transparent)]
+    BlobStore(#[from] BlobStoreError),
+    #[error(transparent)]
+    PhysicalBlob(#[from] PhysicalBlobStoreError),
+    /// The local system clock is unavailable or out of range, needed only
+    /// to timestamp the durable custody row this fetch installs.
+    #[error("the local system clock is unavailable")]
+    ClockUnavailable,
+}
+
+/// Shared by [`fetch_scoped_attachment_ciphertext`] and
+/// [`fetch_scoped_space_avatar_ciphertext`]: every way the machinery both
+/// entry points reuse -- trying every connected peer
+/// ([`fetch_from_a_connected_peer`]) and installing custody for whatever
+/// ciphertext that (or an already-local blob) produced
+/// ([`install_scoped_attachment_custody`]) -- can fail once each function's
+/// own resolution-against-local-state has already succeeded. Not itself
+/// returned by either public entry point: each converts it into its own
+/// honest variant set (`From` below) at its own call sites, so a caller of
+/// either public function only ever sees that function's own error type.
+#[derive(Debug, thiserror::Error)]
+enum ScopedCiphertextFetchError {
+    #[error("this account holds no live scoped session with any peer in this room")]
+    NoConnectedPeer,
+    #[error("every connected peer's attachment permit request failed: {0}")]
+    EveryPeerRefused(ScopedAttachmentPermitRequestError),
+    #[error("every peer that granted a permit failed to deliver a verified transfer: {0}")]
+    EveryTransferFailed(ScopedAttachmentTransferError),
+    #[error(transparent)]
+    BlobStore(#[from] BlobStoreError),
+    #[error(transparent)]
+    PhysicalBlob(#[from] PhysicalBlobStoreError),
+    #[error("the local system clock is unavailable")]
+    ClockUnavailable,
+}
+
+impl From<ScopedCiphertextFetchError> for ScopedAttachmentFetchError {
+    fn from(error: ScopedCiphertextFetchError) -> Self {
+        match error {
+            ScopedCiphertextFetchError::NoConnectedPeer => Self::NoConnectedPeer,
+            ScopedCiphertextFetchError::EveryPeerRefused(inner) => Self::EveryPeerRefused(inner),
+            ScopedCiphertextFetchError::EveryTransferFailed(inner) => {
+                Self::EveryTransferFailed(inner)
+            }
+            ScopedCiphertextFetchError::BlobStore(inner) => Self::BlobStore(inner),
+            ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
+            ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
+        }
+    }
+}
+
+impl From<ScopedCiphertextFetchError> for ScopedSpaceAvatarFetchError {
+    fn from(error: ScopedCiphertextFetchError) -> Self {
+        match error {
+            ScopedCiphertextFetchError::NoConnectedPeer => Self::NoConnectedPeer,
+            ScopedCiphertextFetchError::EveryPeerRefused(inner) => Self::EveryPeerRefused(inner),
+            ScopedCiphertextFetchError::EveryTransferFailed(inner) => {
+                Self::EveryTransferFailed(inner)
+            }
+            ScopedCiphertextFetchError::BlobStore(inner) => Self::BlobStore(inner),
+            ScopedCiphertextFetchError::PhysicalBlob(inner) => Self::PhysicalBlob(inner),
+            ScopedCiphertextFetchError::ClockUnavailable => Self::ClockUnavailable,
+        }
+    }
+}
+
+/// The ciphertext identity [`fetch_from_a_connected_peer`]/
+/// [`attempt_scoped_attachment_transfer`]/[`grant_matches_expected`] download
+/// and verify against -- shared by the attachment and Space-avatar fetch
+/// entry points (ADR 0055 plan slice S24b), since neither the per-peer loop
+/// nor the transfer itself cares whether this identity came from a message's
+/// own attachment reference or from the Space's own current avatar. Built by
+/// each entry point from its own, differently-shaped local resolution
+/// ([`ScopedMessageAttachmentReference`] for an attachment,
+/// [`crate::scoped_room::ScopedSpaceAvatarReference`] for the avatar) right
+/// before calling into this shared machinery.
+struct ExpectedScopedCiphertext {
+    content_id: ContentId,
+    ciphertext_blob_hash: CiphertextBlobHash,
+    ciphertext_bytes: u64,
+}
+
 /// ADR 0055 plan slice S23c2b: per-[`ContentId`] in-process mutual exclusion
 /// for [`fetch_scoped_attachment_ciphertext`]. Two concurrent fetches for
 /// the *same* attachment would otherwise both try to import, pin and own
@@ -458,8 +601,13 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         origin_operation_id,
     )?;
 
+    let expected = ExpectedScopedCiphertext {
+        content_id,
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
+        ciphertext_bytes: reference.ciphertext_bytes,
+    };
     let prepared = blobs
-        .prepare_space_blob_fetch(reference.ciphertext_blob_hash, reference.ciphertext_bytes)
+        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
         .await?;
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
@@ -470,7 +618,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
                 scoped_room_sessions,
                 room_id,
                 origin_operation_id,
-                &reference,
+                &expected,
             )
             .await?
         }
@@ -480,8 +628,8 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         &app,
         blobs,
         content_id,
-        reference.ciphertext_blob_hash,
-        reference.ciphertext_bytes,
+        expected.ciphertext_blob_hash,
+        expected.ciphertext_bytes,
         &verified,
     )
     .await?;
@@ -538,18 +686,117 @@ fn resolve_not_downloaded_reference(
     }
 }
 
-/// See this module's own "Trying every connected peer" doc.
+/// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
+/// current Space avatar ciphertext, the same shape
+/// [`fetch_scoped_attachment_ciphertext`] already uses -- per-content-id
+/// guard, "try every connected peer", the GET itself, custody install -- but
+/// resolving the ciphertext identity to fetch from
+/// [`crate::scoped_room::ScopedRoomUseCases::current_space_avatar_reference`]
+/// (the avatar's own local-authority resolution, no referencing message to
+/// decrypt) rather than a message's own attachment reference. `pub(crate)`
+/// for the identical reason [`fetch_scoped_attachment_ciphertext`] is: only
+/// [`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`] shares
+/// `guards` correctly across every fetch this account ever runs.
+pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    guards: &ScopedAttachmentFetchGuards,
+    room_id: RoomId,
+) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
+    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+    let content_id = reference.content_id;
+    let _guard = guards.acquire(content_id).await;
+    // Re-resolve after the wait: see `ScopedAttachmentFetchGuards`'s own
+    // doc -- a sibling fetch for this exact content id may have already
+    // finished, successfully or not, while this call was waiting for it.
+    let reference = resolve_undownloaded_space_avatar(&app, room_id)?;
+
+    let expected = ExpectedScopedCiphertext {
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
+        ciphertext_bytes: reference.ciphertext_bytes,
+    };
+    let prepared = blobs
+        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
+        .await?;
+    let (verified, provider_account_id) = match prepared {
+        SpaceBlobFetchPreparation::Local(verified) => (verified, None),
+        SpaceBlobFetchPreparation::Remote(_) => {
+            fetch_from_a_connected_peer(
+                endpoint,
+                blobs,
+                scoped_room_sessions,
+                room_id,
+                reference.avatar_operation_id,
+                &expected,
+            )
+            .await?
+        }
+    };
+
+    install_scoped_attachment_custody(
+        &app,
+        blobs,
+        content_id,
+        expected.ciphertext_blob_hash,
+        expected.ciphertext_bytes,
+        &verified,
+    )
+    .await?;
+
+    wake_space_projection(&app, room_id);
+
+    Ok(ScopedSpaceAvatarFetchOutcome {
+        room_id,
+        avatar_operation_id: reference.avatar_operation_id,
+        content_id,
+        ciphertext_blob_hash: expected.ciphertext_blob_hash,
+        ciphertext_bytes: expected.ciphertext_bytes,
+        provider_account_id,
+    })
+}
+
+/// The avatar counterpart of [`resolve_not_downloaded_reference`]: resolves
+/// `room_id`'s current avatar from local state alone (never the network)
+/// through
+/// [`crate::scoped_room::ScopedRoomUseCases::current_space_avatar_reference`],
+/// and requires it to exist and be not-yet-downloaded -- the same "local
+/// state is the authority" discipline, and the same "resolve fresh on every
+/// call, including after the concurrency guard" pattern
+/// [`fetch_scoped_space_avatar_ciphertext`] uses it for.
+fn resolve_undownloaded_space_avatar(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+) -> Result<crate::scoped_room::ScopedSpaceAvatarReference, ScopedSpaceAvatarFetchError> {
+    let reference = app
+        .scoped_rooms()
+        .current_space_avatar_reference(room_id)?
+        .ok_or(ScopedSpaceAvatarFetchError::NoAvatar(room_id))?;
+    if reference.available {
+        return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
+}
+
+/// See this module's own "Trying every connected peer" doc. Shared by the
+/// attachment and Space-avatar fetch entry points (ADR 0055 plan slice
+/// S24b): `expected` is the local authority either resolved for itself
+/// before calling in, never a peer's own claim (see this module's own "The
+/// reference is the authority, not the peer" doc, which applies identically
+/// to an avatar's own resolved ciphertext identity).
 async fn fetch_from_a_connected_peer(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
     scoped_room_sessions: &ScopedRoomSessionRuntime,
     room_id: RoomId,
     origin_operation_id: RoomOperationId,
-    reference: &ScopedMessageAttachmentReference,
-) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedAttachmentFetchError> {
+    expected: &ExpectedScopedCiphertext,
+) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
     let peers = scoped_room_sessions.connected_peers(room_id).await;
     if peers.is_empty() {
-        return Err(ScopedAttachmentFetchError::NoConnectedPeer);
+        return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
 
     let mut any_grant = false;
@@ -567,7 +814,7 @@ async fn fetch_from_a_connected_peer(
             }
         };
         any_grant = true;
-        if !grant_matches_reference(&grant, reference) {
+        if !grant_matches_expected(&grant, expected) {
             last_transfer_error = Some(ScopedAttachmentTransferError::GrantMismatch);
             continue;
         }
@@ -575,7 +822,7 @@ async fn fetch_from_a_connected_peer(
             endpoint,
             blobs,
             grant.provider_endpoint_id,
-            reference,
+            expected,
         )
         .await
         {
@@ -587,28 +834,28 @@ async fn fetch_from_a_connected_peer(
     }
 
     if any_grant {
-        Err(ScopedAttachmentFetchError::EveryTransferFailed(
+        Err(ScopedCiphertextFetchError::EveryTransferFailed(
             last_transfer_error.expect("any_grant implies at least one transfer was attempted"),
         ))
     } else {
-        Err(ScopedAttachmentFetchError::EveryPeerRefused(
+        Err(ScopedCiphertextFetchError::EveryPeerRefused(
             last_permit_error
                 .expect("no grant implies every peer's request produced a local error"),
         ))
     }
 }
 
-/// Whether `grant`'s own claims agree with `reference` -- the local
-/// authority -- on every field that matters: content id, ciphertext hash
-/// and ciphertext byte count. See this module's own "The reference is the
+/// Whether `grant`'s own claims agree with `expected` -- the local authority
+/// -- on every field that matters: content id, ciphertext hash and
+/// ciphertext byte count. See this module's own "The reference is the
 /// authority, not the peer" doc.
-fn grant_matches_reference(
+fn grant_matches_expected(
     grant: &ScopedAttachmentPermitGrant,
-    reference: &ScopedMessageAttachmentReference,
+    expected: &ExpectedScopedCiphertext,
 ) -> bool {
-    grant.grant.content_id == reference.content_id
-        && grant.grant.ciphertext_blob_hash == reference.ciphertext_blob_hash
-        && grant.grant.ciphertext_bytes == reference.ciphertext_bytes
+    grant.grant.content_id == expected.content_id
+        && grant.grant.ciphertext_blob_hash == expected.ciphertext_blob_hash
+        && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
 }
 
 /// One provider's own transfer attempt: plan the fetch (a fresh
@@ -623,10 +870,10 @@ async fn attempt_scoped_attachment_transfer(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
     provider_endpoint_id: IrohEndpointId,
-    reference: &ScopedMessageAttachmentReference,
+    expected: &ExpectedScopedCiphertext,
 ) -> Result<VerifiedSpaceBlobDownload, ScopedAttachmentTransferError> {
     let prepared = blobs
-        .prepare_space_blob_fetch(reference.ciphertext_blob_hash, reference.ciphertext_bytes)
+        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
         .await?;
     let prepared = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => return Ok(verified),
@@ -640,7 +887,10 @@ async fn attempt_scoped_attachment_transfer(
     Ok(blobs.execute_space_blob_fetch(connection, prepared).await?)
 }
 
-/// See this module's own "Custody: install, then own" doc.
+/// See this module's own "Custody: install, then own" doc. Shared by the
+/// attachment and Space-avatar fetch entry points (ADR 0055 plan slice
+/// S24b): custody is keyed by `content_id` alone, so installing it is
+/// identical machinery either way.
 async fn install_scoped_attachment_custody(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
@@ -648,7 +898,7 @@ async fn install_scoped_attachment_custody(
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
-) -> Result<(), ScopedAttachmentFetchError> {
+) -> Result<(), ScopedCiphertextFetchError> {
     let pin = ScopedAttachmentPin {
         content_id,
         hash: ciphertext_blob_hash,
@@ -690,10 +940,22 @@ fn wake_projection(app: &Arc<HubApp>, room_id: RoomId, channel_id: RoomChannelId
     }
 }
 
-fn system_now_ms() -> Result<u64, ScopedAttachmentFetchError> {
+/// The avatar counterpart of [`wake_projection`] (ADR 0055 plan slice S24b):
+/// publishes only [`StateInvalidationScope::Space`], since the avatar has no
+/// channel of its own to wake.
+fn wake_space_projection(app: &Arc<HubApp>, room_id: RoomId) {
+    if let Ok(Some(identity)) = app.store().local_identity() {
+        let _ = app.publish_state_invalidation(
+            identity.account_id(),
+            [StateInvalidationScope::Space { room_id }],
+        );
+    }
+}
+
+fn system_now_ms() -> Result<u64, ScopedCiphertextFetchError> {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ScopedAttachmentFetchError::ClockUnavailable)?
+        .map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)?
         .as_millis();
-    u64::try_from(millis).map_err(|_| ScopedAttachmentFetchError::ClockUnavailable)
+    u64::try_from(millis).map_err(|_| ScopedCiphertextFetchError::ClockUnavailable)
 }

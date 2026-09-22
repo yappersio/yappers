@@ -137,7 +137,10 @@ pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGE
 /// owner (when the genesis is admitted), and whether the local account is
 /// the owner or a member. `channel_count` counts only channels the reducer's
 /// own fold could confirm exist, never the raw count of known
-/// `CHANNEL_AUTHORITY` scopes discovery found.
+/// `CHANNEL_AUTHORITY` scopes discovery found. `avatar` is `None` for both
+/// "never set" and "explicitly cleared", the same contract
+/// `hub_room::ScopedSpaceState::space_avatar` itself already has (ADR 0055
+/// plan slice S24b, owner decision 22).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceSummary {
     pub room_id: RoomId,
@@ -146,6 +149,26 @@ pub struct ScopedSpaceSummary {
     pub is_owner: bool,
     pub is_member: bool,
     pub channel_count: usize,
+    pub avatar: Option<ScopedSpaceAvatarSummary>,
+}
+
+/// The Space's current avatar, summarised for a Space list/detail view (ADR
+/// 0055 plan slice S24b, owner decision 22). `media_type`/`pixel_width`/
+/// `pixel_height`/`encoded_bytes` mirror the admitted image reference's own
+/// plaintext facts (never the ciphertext's); `available` is the same custody
+/// check [`ScopedAttachmentState::Available`]/`NotDownloaded` uses for an
+/// attachment, folded to a plain `bool` here because an avatar has no
+/// `Pending`/`Invalid` case to distinguish -- unlike an attachment
+/// reference, its own admission *is* its liveness (see
+/// [`hub_room::ScopedSpaceState::space_avatar`]'s own doc).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceAvatarSummary {
+    pub operation_id: RoomOperationId,
+    pub media_type: String,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+    pub encoded_bytes: u32,
+    pub available: bool,
 }
 
 /// One member of a locally known Space, for a member-list view (ADR 0055
@@ -579,6 +602,21 @@ impl ScopedRoomUseCases {
                 .iter()
                 .filter(|channel_id| state.channel(**channel_id).is_some())
                 .count();
+            let avatar = match state.space_avatar() {
+                Some(current) => Some(ScopedSpaceAvatarSummary {
+                    operation_id: current.operation_id,
+                    media_type: super::space_avatar::space_avatar_media_type_string(
+                        current.avatar.image.media_type,
+                    )
+                    .to_owned(),
+                    pixel_width: current.avatar.image.pixel_width,
+                    pixel_height: current.avatar.image.pixel_height,
+                    encoded_bytes: current.avatar.image.encoded_bytes,
+                    available: self
+                        .scoped_attachment_blob_is_local(current.avatar.ciphertext_blob_hash)?,
+                }),
+                None => None,
+            };
             summaries.push(ScopedSpaceSummary {
                 room_id,
                 name: name.clone(),
@@ -586,6 +624,7 @@ impl ScopedRoomUseCases {
                 is_owner: owner_account_id == Some(local_account_id),
                 is_member: true,
                 channel_count,
+                avatar,
             });
         }
         Ok(summaries)

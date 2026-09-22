@@ -74,6 +74,14 @@ mod session_runtime;
 mod session_runtime_tests;
 #[cfg(test)]
 mod session_tests;
+// ADR 0055 plan slice S24b, owner decision 22: the members-only Space
+// avatar's authoring, local custody and read -- its own sibling of
+// `attachment_authoring`/`attachment_export`/`attachment_permit`/`read_marker`
+// for the same reason those already are: a distinct concern riding the same
+// attachment content path (see this module's own doc).
+mod space_avatar;
+#[cfg(test)]
+mod space_avatar_tests;
 mod sync;
 #[cfg(test)]
 mod sync_tests;
@@ -96,7 +104,8 @@ pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
     ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageView, ScopedProjectionError, ScopedSpaceMember, ScopedSpaceSummary,
+    ScopedMessageView, ScopedProjectionError, ScopedSpaceAvatarSummary, ScopedSpaceMember,
+    ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use search::{
@@ -108,6 +117,13 @@ pub use session::{
     SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
+pub use space_avatar::ScopedSpaceAvatarImage;
+// `pub(crate)`: the avatar-fetch counterpart of `projection::scoped_message_view`
+// -- `crate::scoped_attachment_fetch` (outside `scoped_room`) resolves the
+// Space's current avatar ciphertext identity through this, never through its
+// own copy of `authoring`/`hub_room::reduce_scoped_space`; not part of this
+// crate's own public API.
+pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // `pub(crate)`: `crate::account_network_runtime` (outside this module)
 // names this per-account runtime directly in its own struct definition and
 // starts/stops it the same way it already does for every other background
@@ -552,6 +568,25 @@ pub enum ScopedRoomError {
     /// from the file's own metadata before any encryption work begins.
     #[error("attachment file size {actual} is empty or exceeds the container's bound of {max}")]
     AttachmentFileSizeInvalid { max: u64, actual: u64 },
+    /// ADR 0055 plan slice S24b, owner decision 22:
+    /// [`space_avatar::ScopedRoomUseCases::set_space_avatar`]'s own image
+    /// validation failure (`hub_net::validate_room_avatar`) -- format, size,
+    /// dimensions or trailing-data violations, checked before any blob work.
+    #[error(transparent)]
+    SpaceAvatarImage(#[from] hub_net::RoomAvatarValidationError),
+    /// ADR 0055 plan slice S24b, owner decision 22: a fault encrypting or
+    /// opening a Space avatar's ciphertext
+    /// ([`hub_crypto::encrypt_space_avatar`]/[`hub_crypto::open_space_avatar`]).
+    #[error(transparent)]
+    SpaceAvatarCrypto(#[from] hub_crypto::SpaceAvatarCryptoError),
+    /// ADR 0055 plan slice S24b, owner decision 22:
+    /// [`space_avatar::ScopedRoomUseCases::space_avatar_image`]'s own typed
+    /// refusal when `room_id`'s Space has a current avatar but this device
+    /// has not fetched its ciphertext yet -- the avatar counterpart of
+    /// [`ScopedAttachmentState::NotDownloaded`]. Fetch it first with
+    /// `crate::AccountNetworkRuntime::fetch_scoped_space_avatar`.
+    #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
+    SpaceAvatarNotDownloaded { room_id: RoomId },
 }
 
 /// Scoped-room use cases (ADR 0055 plan slice S6). Construct through

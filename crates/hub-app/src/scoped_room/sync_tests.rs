@@ -56,8 +56,8 @@ use crate::{HubApp, InitialVaultProtector};
 use super::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentPermitRequestError,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedMessageSent, ScopedOutgoingAttachment, authoring, scoped_session_accept,
-    scoped_session_initiate, sync,
+    ScopedMessageSent, ScopedOutgoingAttachment, attachment_permit::ScopedAttachmentPermitOutcome,
+    authoring, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -2873,4 +2873,296 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
 
     let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S24b, owner decision 22: the Space-avatar counterpart
+// of the scoped attachment permit tests above
+// (`attachment_permit::ScopedRoomUseCases::resolve_scoped_attachment_permit`'s
+// own avatar branch), reached once `origin_operation_id` fails to resolve to
+// an admitted `ATTACHMENT` origin. No channel exists in any test below: the
+// avatar lives in `SPACE_GOVERNANCE` alone, so `join_space`'s own Space-only
+// bootstrap is every test's entire setup, and delivering the avatar
+// operation to the member needs only a direct `import_operations` of the
+// current Space scope (no writer lane involved, unlike an attachment's own
+// origin), the same way `join_space` itself delivers the invite.
+// ---------------------------------------------------------------------------
+
+/// A deterministic 2x3 RGBA8 PNG, distinct per `marker`. Copied from
+/// `scoped_room::space_avatar_tests`'s own identically-named helper.
+fn space_avatar_png(marker: u8) -> Vec<u8> {
+    use image::ImageEncoder;
+
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded)
+        .write_image(&[marker; 24], 2, 3, image::ExtendedColorType::Rgba8)
+        .expect("encode deterministic avatar png");
+    encoded
+}
+
+#[tokio::test(start_paused = true)]
+async fn space_avatar_permit_grants_member_with_no_channel() {
+    let owner = TestAccount::create("s24b-owner-1").await;
+    let member = TestAccount::create("s24b-member-1").await;
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let avatar_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &blobs,
+            room_id,
+            space_avatar_png(1),
+            staging_dir.path(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the space avatar");
+    let avatar_reference = owner
+        .app
+        .scoped_rooms()
+        .current_space_avatar_reference(room_id)
+        .expect("resolve owner's own current avatar reference")
+        .expect("space has a current avatar");
+
+    // Deliver the avatar operation to the member exactly the way
+    // `join_space` delivers everything before it: a direct import of the
+    // current Space-governance scope, no network round needed for it.
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("member imports the avatar operation");
+    assert!(report.admitted.contains(&avatar_operation_id), "{report:?}");
+
+    // Unit-level: the internal resolution names no channel for the avatar.
+    let outcome = owner
+        .app
+        .scoped_rooms()
+        .resolve_scoped_attachment_permit(room_id, member.account_id(), avatar_operation_id, None)
+        .expect("resolve the avatar permit locally");
+    let ScopedAttachmentPermitOutcome::Granted {
+        channel_id,
+        content_id,
+        ciphertext_blob_hash,
+        ciphertext_bytes,
+    } = outcome
+    else {
+        panic!("expected a grant, got {outcome:?}");
+    };
+    assert!(channel_id.is_none(), "{outcome:?}");
+    assert_eq!(content_id, avatar_reference.content_id);
+    assert_eq!(ciphertext_blob_hash, avatar_reference.ciphertext_blob_hash);
+    assert_eq!(ciphertext_bytes, avatar_reference.ciphertext_bytes);
+
+    // Wire-level: the owner grants a real permit over a real scoped session.
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 160, 161).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let (mut send, mut recv, _permit) =
+        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+            .await
+            .expect("member establishes its own stream");
+
+    let nonce = RoomScopedAttachmentPermitNonce::from_bytes([20; 32]);
+    let result = request_attachment_permit(&mut send, &mut recv, avatar_operation_id, nonce).await;
+    match result {
+        RoomScopedAttachmentPermitResult::Granted(grant) => {
+            assert_eq!(grant.content_id, avatar_reference.content_id);
+            assert_eq!(
+                grant.ciphertext_blob_hash,
+                avatar_reference.ciphertext_blob_hash
+            );
+            assert_eq!(grant.ciphertext_bytes, avatar_reference.ciphertext_bytes);
+        }
+        other => panic!("expected a grant, got {other:?}"),
+    }
+
+    drop(send);
+    drop(recv);
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn space_avatar_permit_refuses_not_live_after_replace() {
+    let owner = TestAccount::create("s24b-owner-2").await;
+    let member = TestAccount::create("s24b-member-2").await;
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let first_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &blobs,
+            room_id,
+            space_avatar_png(2),
+            staging_dir.path(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the first avatar");
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &blobs,
+            room_id,
+            space_avatar_png(3),
+            staging_dir.path(),
+            1_200,
+        )
+        .await
+        .expect("owner replaces it with a second avatar");
+
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("member imports both avatar operations");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 162, 163).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let (mut send, mut recv, _permit) =
+        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+            .await
+            .expect("member establishes its own stream");
+
+    let nonce = RoomScopedAttachmentPermitNonce::from_bytes([21; 32]);
+    let result = request_attachment_permit(&mut send, &mut recv, first_operation_id, nonce).await;
+    assert_eq!(
+        result,
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE)
+    );
+
+    drop(send);
+    drop(recv);
+    let _ = owner_handle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn space_avatar_permit_refuses_when_not_custodied() {
+    let owner = TestAccount::create("s24b-owner-3").await;
+    let member = TestAccount::create("s24b-member-3").await;
+    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+
+    let owner_blobs_dir = tempfile::tempdir().unwrap();
+    let owner_blobs = FilesystemBlobStore::load(owner_blobs_dir.path())
+        .await
+        .unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let avatar_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner_blobs,
+            room_id,
+            space_avatar_png(4),
+            staging_dir.path(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the space avatar");
+
+    // `member` admits the avatar operation the same way every test above
+    // does, but never calls `set_space_avatar` itself, so it never custodies
+    // the ciphertext -- exactly the state any non-authoring member is in
+    // immediately after sync (mirrors `attachment_permit_refuses_when_not_custodied`'s
+    // own reasoning for an attachment origin).
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("member imports the avatar operation");
+
+    // Roles reversed: `member` is now the provider under test (it holds the
+    // admitted operation but no custody), `owner` the (manual) requester.
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 164, 165).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &owner.app,
+            dialer_link.clone(),
+            room_id,
+            owner.device(),
+            2_000
+        ),
+        scoped_session_accept(&member.app, acceptor_link.clone(), member.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        acceptor_link,
+        acc.expect("member accepts"),
+        member.device_arc(),
+    );
+    let (mut send, mut recv, _permit) =
+        sync::establish_sync_stream(&owner.app, &dialer_link, &init.expect("owner initiates"))
+            .await
+            .expect("owner establishes its own stream");
+
+    let nonce = RoomScopedAttachmentPermitNonce::from_bytes([22; 32]);
+    let result = request_attachment_permit(&mut send, &mut recv, avatar_operation_id, nonce).await;
+    assert_eq!(
+        result,
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED)
+    );
+
+    drop(send);
+    drop(recv);
+    let _ = member_handle.stop().await;
 }

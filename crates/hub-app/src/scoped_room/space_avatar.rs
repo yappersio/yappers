@@ -1,0 +1,463 @@
+//! Authors, custodies and reads the members-only Space avatar (ADR 0055
+//! plan slice S24b, owner decision 22 -- read `docs/adr/0055-public-mvp-protocol.md`,
+//! "Owner decisions", item 22). The avatar rides S23's attachment content
+//! path unchanged: the same local ciphertext custody
+//! (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`, keyed by
+//! [`hub_crypto::derive_space_avatar_content_id`]) and the same session
+//! permit machinery (`super::attachment_permit`), with its own
+//! Space-governance action (`SPACE_AVATAR_SET`,
+//! `hub_room::scoped_space::authorize_space_avatar_set`) in place of a
+//! message.
+//!
+//! [`ScopedRoomUseCases::set_space_avatar`]/[`ScopedRoomUseCases::clear_space_avatar`]
+//! mirror [`super::ScopedRoomUseCases::rename_category`]/`archive_category`'s
+//! own single-governance-operation shape (`mod.rs`); `set_space_avatar`
+//! additionally encrypts and imports the ciphertext first, off the room
+//! lock, the same order
+//! [`super::attachment_authoring::ScopedRoomUseCases::send_with_attachments`]
+//! already uses and for the same reason (see that module's own "Order and
+//! failure" doc). [`ScopedRoomUseCases::space_avatar_image`] is this
+//! slice's own read, returning only bytes [`hub_crypto::open_space_avatar`]
+//! has fully verified -- never unverified bytes.
+
+use std::{collections::BTreeMap, path::Path, sync::PoisonError};
+
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::encode_canonical_body,
+    ids::{CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
+    room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scoped_control::{RoomScopedControlAction, RoomSpaceAvatarSetAction},
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{
+    DeviceKeyBundle, EncryptedSpaceAvatar, OsEntropy, derive_space_avatar_content_id,
+    encrypt_space_avatar, open_space_avatar,
+};
+use hub_net::FilesystemBlobStore;
+use hub_room::ScopedRejectReason;
+use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
+use tokio::io::AsyncReadExt;
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
+use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
+
+/// One Space avatar's decrypted, verified image (ADR 0055 plan slice S24b,
+/// owner decision 22), returned only once every check
+/// [`hub_crypto::open_space_avatar`] performs has passed --
+/// [`ScopedRoomUseCases::space_avatar_image`] never returns unverified
+/// bytes. `media_type` is a MIME string (`"image/png"`/`"image/jpeg"`,
+/// [`space_avatar_media_type_string`]), matching how
+/// `super::projection::ScopedMessageAttachmentReference::media_type` already
+/// exposes one as a plain `String` rather than the wire's own closed code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceAvatarImage {
+    pub media_type: String,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+    pub encoded: Vec<u8>,
+}
+
+/// The Space's current avatar ciphertext identity, resolved from locally
+/// admitted state alone (ADR 0055 plan slice S24b, owner decision 22) --
+/// enough for
+/// [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
+/// to download and verify it without that module (outside `scoped_room`)
+/// needing to fold Space state or decode a governance action itself, the
+/// same bridge role [`super::projection::ScopedRoomUseCases::scoped_message_view`]
+/// already plays for an attachment reference. `pub(crate)`: not part of
+/// this crate's own public surface, matching that method's own visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScopedSpaceAvatarReference {
+    pub avatar_operation_id: RoomOperationId,
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    /// Whether this device currently custodies the ciphertext -- the same
+    /// physical-blob-ledger check
+    /// `super::projection::ScopedRoomUseCases::scoped_attachment_blob_is_local`
+    /// uses for an attachment reference's own availability, inlined here
+    /// (a two-line lookup) rather than reused across that private method's
+    /// own module boundary.
+    pub available: bool,
+}
+
+/// A MIME string for `media_type`, shared by [`ScopedSpaceAvatarImage::media_type`]
+/// and [`super::projection::ScopedSpaceAvatarSummary::media_type`]. Every
+/// avatar this device itself sets is PNG or JPEG (`hub_net::validate_room_avatar`
+/// accepts nothing else), but `RoomAvatarContentRef::validate_shape` does not
+/// itself reject the third closed wire code (`WEBP`) on an operation admitted
+/// from a peer, so this stays total -- a generic fallback, never a panic --
+/// rather than assuming every admitted avatar was produced by this device's
+/// own validation.
+pub(super) fn space_avatar_media_type_string(media_type: RoomAvatarMediaType) -> &'static str {
+    if media_type == RoomAvatarMediaType::PNG {
+        "image/png"
+    } else if media_type == RoomAvatarMediaType::JPEG {
+        "image/jpeg"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// Sets `room_id`'s members-only Space avatar (`SPACE_AVATAR_SET`, ADR
+    /// 0055 plan slice S24b, owner decision 22): validates `encoded`,
+    /// encrypts it under a fresh content key, imports and durably owns the
+    /// ciphertext exactly like an attachment's own
+    /// (`super::attachment_authoring::ScopedRoomUseCases::send_with_attachments`),
+    /// then authors one Space-governance operation carrying the image
+    /// reference, content key and ciphertext binding.
+    ///
+    /// Refuses with `ScopedRejectReason::SpaceAvatarPermissionDenied`
+    /// (surfaced as [`ScopedRoomError::Rejected`]) before any blob work at
+    /// all if the local account does not currently hold `manage_space`
+    /// (`hub_room::ScopedSpaceState::permission_of`) -- the same rule
+    /// `hub_room::scoped_space::authorize_space_avatar_set` itself enforces
+    /// at admission, checked here first so a member's refused attempt
+    /// leaves no orphaned ciphertext behind.
+    ///
+    /// `staging_directory` holds the ciphertext only for the short window
+    /// between encrypting it and handing it to `blobs` for import -- see
+    /// `send_with_attachments`'s own "Blocking work off the executor" doc
+    /// for why encryption itself runs on a blocking thread rather than
+    /// inline, never read back from afterward.
+    ///
+    /// Known limit, recorded not fixed: replacing an existing avatar leaves
+    /// the previous ciphertext's own custody row and pin exactly as they
+    /// were -- see [`Self::clear_space_avatar`]'s own doc for the identical
+    /// gap on the clear side, and why (no GC exists yet for either).
+    pub async fn set_space_avatar(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        encoded: Vec<u8>,
+        staging_directory: &Path,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+        let space = authoring::space_scope(room_id);
+
+        let precheck_state = authoring::fetch_state(store, room_id, &[space])?;
+        match precheck_state.permission_of(account_id) {
+            Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {}
+            _ => {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::SpaceAvatarPermissionDenied,
+                ));
+            }
+        }
+
+        let validated = hub_net::validate_room_avatar(encoded)?;
+        let (image, encoded) = validated.into_parts();
+
+        let staging_directory = staging_directory.to_path_buf();
+        let image_for_task = image.clone();
+        let task: BlockingContentTask<PreparedSpaceAvatar, ScopedRoomError> =
+            BlockingContentTask::spawn(move |_cancelled| {
+                encrypt_space_avatar_to_staging(
+                    room_id,
+                    &image_for_task,
+                    &encoded,
+                    &staging_directory,
+                )
+            });
+        let PreparedSpaceAvatar { staging, encrypted } =
+            task.wait().await.map_err(ScopedRoomError::from)??;
+
+        let content_id = derive_space_avatar_content_id(room_id, image.branding_id);
+        blobs
+            .import_pinned_scoped_attachment_ciphertext(
+                staging.path(),
+                content_id,
+                encrypted.avatar.ciphertext_blob_hash,
+                encrypted.avatar.ciphertext_bytes,
+            )
+            .await?;
+        self.app.store().physical_blobs().add_owner(
+            PhysicalBlobKey::from_bytes(*encrypted.avatar.ciphertext_blob_hash.as_bytes()),
+            encrypted.avatar.ciphertext_bytes,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+            },
+            now_ms,
+        )?;
+        // The blob store took its own copy on import (`add_path` uses
+        // `ImportMode::Copy`), the same reasoning `send_with_attachments`'s
+        // own identical `drop(staging)` comment explains.
+        drop(staging);
+
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+
+        let action = RoomSpaceAvatarSetAction {
+            version: WireVersion::new(),
+            avatar: Some(encrypted.avatar),
+        };
+        let control = RoomScopedControlAction::space_avatar_set(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // ADR 0055 plan slice S18: same reasoning as `rename_category`'s own
+        // commit comment -- a new avatar changes this Space's own summary.
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(operation_id)
+    }
+
+    /// Clears `room_id`'s Space avatar (`SPACE_AVATAR_SET { avatar: None }`,
+    /// ADR 0055 plan slice S24b, owner decision 22): an ordinary overwrite to
+    /// "no avatar" (see `hub_room::ScopedSpaceAvatarState`'s own doc), not a
+    /// distinct carrier -- same permission rule as [`Self::set_space_avatar`],
+    /// left to [`require_admit`] to surface since there is no blob work here
+    /// to protect against an orphan. The previous ciphertext, if any, stays
+    /// pinned: a known, recorded leak (no GC exists yet for a replaced or
+    /// cleared avatar, matching an orphaned attachment origin's own gap --
+    /// see `super::attachment_authoring`'s own "Order and failure" doc).
+    pub fn clear_space_avatar(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let (author_seq, previous) = authoring::next_author_step(
+            store,
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
+
+        let action = RoomSpaceAvatarSetAction {
+            version: WireVersion::new(),
+            avatar: None,
+        };
+        let control = RoomScopedControlAction::space_avatar_set(&action)?;
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&state, &signed)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        self.commit_one(
+            room_id,
+            signed,
+            Vec::new(),
+            Vec::new(),
+            &authorities,
+            vec![StateInvalidationScope::Space { room_id }],
+        )?;
+
+        Ok(operation_id)
+    }
+
+    /// Reads and verifies `room_id`'s current Space avatar image (ADR 0055
+    /// plan slice S24b, owner decision 22): `Ok(None)` when the Space has no
+    /// avatar set, [`ScopedRoomError::SpaceAvatarNotDownloaded`] when one is
+    /// set but this device has not fetched its ciphertext yet
+    /// (`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`), else the
+    /// exact bytes [`hub_crypto::open_space_avatar`] verifies. Refuses with
+    /// [`ScopedRoomError::NotSpaceMember`] for a local account that is not
+    /// (or is no longer) a Space member, the same standing check
+    /// [`super::ScopedRoomUseCases::space_members`] already uses.
+    pub async fn space_avatar_image(
+        &self,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+    ) -> Result<Option<ScopedSpaceAvatarImage>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let store = self.app.store();
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            });
+        }
+        let Some(current) = state.space_avatar() else {
+            return Ok(None);
+        };
+        let avatar = &current.avatar;
+
+        let key = PhysicalBlobKey::from_bytes(*avatar.ciphertext_blob_hash.as_bytes());
+        if self.app.store().physical_blobs().get(key)?.is_none() {
+            return Err(ScopedRoomError::SpaceAvatarNotDownloaded { room_id });
+        }
+
+        let (stored, reader) = blobs
+            .open_verified_ciphertext(avatar.ciphertext_blob_hash)
+            .await?;
+        if stored.hash != avatar.ciphertext_blob_hash
+            || stored.ciphertext_size != avatar.ciphertext_bytes
+        {
+            return Err(ScopedRoomError::SpaceAvatarNotDownloaded { room_id });
+        }
+        // Bounded read: `avatar.ciphertext_bytes` is this device's own
+        // recorded expectation (from the admitted `SPACE_AVATAR_SET`, itself
+        // bounded by `RoomScopedSpaceAvatar::validate_shape`, well under a
+        // megabyte); `+ 1` lets a too-long stream be detected as a length
+        // mismatch below rather than silently truncated, matching
+        // `crate::room_avatar_asset::resolve_room_avatar_asset`'s own
+        // identical idiom for the legacy public avatar blob.
+        let limit = avatar.ciphertext_bytes + 1;
+        let mut ciphertext = Vec::with_capacity(avatar.ciphertext_bytes as usize);
+        reader.take(limit).read_to_end(&mut ciphertext).await?;
+        if ciphertext.len() as u64 != avatar.ciphertext_bytes {
+            return Err(ScopedRoomError::SpaceAvatarNotDownloaded { room_id });
+        }
+
+        let plaintext = open_space_avatar(room_id, avatar, &ciphertext)?;
+        Ok(Some(ScopedSpaceAvatarImage {
+            media_type: space_avatar_media_type_string(avatar.image.media_type).to_owned(),
+            pixel_width: avatar.image.pixel_width,
+            pixel_height: avatar.image.pixel_height,
+            encoded: plaintext,
+        }))
+    }
+
+    /// The Space's current avatar ciphertext identity (ADR 0055 plan slice
+    /// S24b, owner decision 22) -- see [`ScopedSpaceAvatarReference`]'s own
+    /// doc for exactly what this resolves and why it exists. `Ok(None)`
+    /// covers "no avatar currently set", never an error; the local account
+    /// not being (or no longer being) a Space member is still refused with
+    /// [`ScopedRoomError::NotSpaceMember`], the same standing check
+    /// [`Self::space_avatar_image`] uses.
+    pub(crate) fn current_space_avatar_reference(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Option<ScopedSpaceAvatarReference>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let store = self.app.store();
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(store, room_id, &[space])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            });
+        }
+        let Some(current) = state.space_avatar() else {
+            return Ok(None);
+        };
+        let content_id = derive_space_avatar_content_id(room_id, current.avatar.image.branding_id);
+        let key = PhysicalBlobKey::from_bytes(*current.avatar.ciphertext_blob_hash.as_bytes());
+        let available = self.app.store().physical_blobs().get(key)?.is_some();
+        Ok(Some(ScopedSpaceAvatarReference {
+            avatar_operation_id: current.operation_id,
+            content_id,
+            ciphertext_blob_hash: current.avatar.ciphertext_blob_hash,
+            ciphertext_bytes: current.avatar.ciphertext_bytes,
+            available,
+        }))
+    }
+}
+
+/// [`ScopedRoomUseCases::set_space_avatar`]'s off-executor encryption
+/// result: the staged ciphertext file plus the encrypted avatar carrier
+/// ready to embed in a `SPACE_AVATAR_SET` action. Mirrors
+/// `super::attachment_authoring`'s own `PreparedEncryption`.
+struct PreparedSpaceAvatar {
+    staging: tempfile::NamedTempFile,
+    encrypted: EncryptedSpaceAvatar,
+}
+
+/// Runs entirely on a blocking thread (see `super::attachment_authoring`'s
+/// own "Blocking work off the executor" doc for why): encrypts `encoded`
+/// under a fresh random content key and writes the ciphertext to a fresh
+/// [`tempfile::NamedTempFile`] inside `staging_directory`, ready to hand to
+/// [`hub_net::FilesystemBlobStore::import_pinned_scoped_attachment_ciphertext`]
+/// without ever reading it back into memory.
+fn encrypt_space_avatar_to_staging(
+    room_id: RoomId,
+    image: &RoomAvatarContentRef,
+    encoded: &[u8],
+    staging_directory: &Path,
+) -> Result<PreparedSpaceAvatar, ScopedRoomError> {
+    let mut entropy = OsEntropy;
+    let encrypted = encrypt_space_avatar(room_id, image, encoded, &mut entropy)?;
+    let mut staging = tempfile::NamedTempFile::new_in(staging_directory)?;
+    std::io::Write::write_all(staging.as_file_mut(), &encrypted.ciphertext)?;
+    staging.as_file().sync_all()?;
+    Ok(PreparedSpaceAvatar { staging, encrypted })
+}

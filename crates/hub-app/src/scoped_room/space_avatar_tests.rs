@@ -1,0 +1,426 @@
+//! In-process tests for ADR 0055 plan slice S24b, owner decision 22: the
+//! members-only Space avatar's local path -- authoring, local custody and
+//! projection -- exercised purely through [`super::ScopedRoomUseCases`] and
+//! a real [`FilesystemBlobStore`] on a temp directory, the same way
+//! [`super::attachment_tests`] builds one. No network session anywhere in
+//! this file.
+//!
+//! `TestAccount`/`setup_space`/`setup_space_membership` are trimmed,
+//! independent copies of `attachment_tests`'s/`projection_tests`'s own
+//! same-named helpers -- see `attachment_tests`'s own doc comment for why
+//! sibling test modules in this crate each keep their own copy.
+
+use std::sync::Arc;
+
+use hub_core::ids::{AccountId, RoomId};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::FilesystemBlobStore;
+use hub_room::ScopedRejectReason;
+use hub_store::LocalIdentity;
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{ScopedRoomError, authoring};
+
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    _staging_dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    /// Backs `Self::account_id`, needed by the two-account tests to name
+    /// the member being invited/checked.
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+    blobs: FilesystemBlobStore,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let blobs = FilesystemBlobStore::load(dir.path().join("blobs"))
+            .await
+            .expect("load blob store");
+        let staging_dir = tempfile::tempdir().expect("create staging directory");
+        Self {
+            _dir: dir,
+            _staging_dir: staging_dir,
+            app,
+            identity,
+            unlocked,
+            blobs,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn staging_dir(&self) -> &std::path::Path {
+        self._staging_dir.path()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Creates a Space as `owner` alone. Consumes `base_ms`.
+fn setup_space(owner: &TestAccount, base_ms: u64) -> RoomId {
+    owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .unwrap()
+        .room_id
+}
+
+/// [`setup_space`], plus admits `member`'s accepted join -- the minimal
+/// setup a member-visibility test needs, mirroring
+/// `super::projection_tests::setup_space_membership`. Consumes
+/// `base_ms .. base_ms + 30`.
+fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u64) -> RoomId {
+    let member_account = member.account_id();
+    let room_id = setup_space(owner, base_ms);
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 10)
+        .unwrap();
+    sync_space_scope(owner, member, room_id);
+
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 20)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 30)
+        .unwrap();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+    room_id
+}
+
+/// Syncs `room_id`'s current Space-governance operations from `from` into
+/// `into`'s own store -- the manual re-sync a member needs after the owner
+/// authors something new post-membership (no network session exists in this
+/// file to deliver it live).
+fn sync_space_scope(from: &TestAccount, into: &TestAccount, room_id: RoomId) {
+    let report = into
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(from.app.store(), authoring::space_scope(room_id))
+                .unwrap(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        report.rejected.is_empty(),
+        "space sync rejected: {report:?}"
+    );
+}
+
+/// A deterministic 2x3 RGBA8 PNG, distinct per `marker` -- the same shape
+/// `super::attachment_tests`'s sibling files and
+/// `crate::account_room_join_tests::autonomous_avatar_png` already use.
+fn avatar_png(marker: u8) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    PngEncoder::new(&mut encoded)
+        .write_image(&[marker; 24], 2, 3, ExtendedColorType::Rgba8)
+        .expect("encode deterministic avatar png");
+    encoded
+}
+
+#[tokio::test]
+async fn owner_sets_avatar_and_sees_it_available() {
+    let owner = TestAccount::create("s24b-owner-1").await;
+    let room_id = setup_space(&owner, 1_000);
+    let source = avatar_png(7);
+
+    let operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            source.clone(),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the space avatar");
+
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    let avatar = summary.avatar.as_ref().expect("avatar summary present");
+    assert_eq!(avatar.operation_id, operation_id);
+    assert!(avatar.available, "{avatar:?}");
+    assert_eq!(avatar.media_type, "image/png");
+    assert_eq!(avatar.pixel_width, 2);
+    assert_eq!(avatar.pixel_height, 3);
+    assert_eq!(avatar.encoded_bytes, source.len() as u32);
+
+    let image = owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap()
+        .expect("avatar image present");
+    assert_eq!(image.encoded, source);
+    assert_eq!(image.media_type, "image/png");
+    assert_eq!(image.pixel_width, 2);
+    assert_eq!(image.pixel_height, 3);
+}
+
+#[tokio::test]
+async fn member_sees_avatar_not_available_until_fetched() {
+    let owner = TestAccount::create("s24b-owner-2").await;
+    let member = TestAccount::create("s24b-member-2").await;
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            avatar_png(9),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the space avatar");
+    sync_space_scope(&owner, &member, room_id);
+
+    let spaces = member.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    let avatar = summary.avatar.as_ref().expect("avatar summary present");
+    assert!(!avatar.available, "{avatar:?}");
+
+    let result = member
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&member.blobs, room_id)
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::SpaceAvatarNotDownloaded { room_id: reported })
+                if reported == room_id
+        ),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn member_without_manage_space_is_refused_before_any_blob_work() {
+    let owner = TestAccount::create("s24b-owner-3").await;
+    let member = TestAccount::create("s24b-member-3").await;
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+
+    let hashes_before = member.blobs.list_ciphertext_hashes().await.unwrap();
+
+    let result = member
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            member.device(),
+            &member.blobs,
+            room_id,
+            avatar_png(3),
+            member.staging_dir(),
+            1_100,
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::SpaceAvatarPermissionDenied
+            ))
+        ),
+        "{result:?}"
+    );
+
+    // No blob work at all: a refused permission check leaves no orphaned
+    // ciphertext behind, not even a durable owner row for one.
+    let hashes_after = member.blobs.list_ciphertext_hashes().await.unwrap();
+    assert_eq!(
+        hashes_before, hashes_after,
+        "a refused set_space_avatar must import no ciphertext"
+    );
+
+    let spaces = member.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    assert!(summary.avatar.is_none());
+}
+
+#[tokio::test]
+async fn invalid_image_bytes_are_refused() {
+    let owner = TestAccount::create("s24b-owner-4").await;
+    let room_id = setup_space(&owner, 1_000);
+
+    let result = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            b"not an image".to_vec(),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ScopedRoomError::SpaceAvatarImage(_))),
+        "{result:?}"
+    );
+
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    assert!(summary.avatar.is_none());
+}
+
+#[tokio::test]
+async fn clear_space_avatar_removes_it() {
+    let owner = TestAccount::create("s24b-owner-5").await;
+    let room_id = setup_space(&owner, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            avatar_png(1),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the space avatar");
+
+    owner
+        .app
+        .scoped_rooms()
+        .clear_space_avatar(owner.device(), room_id, 1_200)
+        .expect("owner clears the space avatar");
+
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    assert!(summary.avatar.is_none());
+
+    let image = owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap();
+    assert!(image.is_none());
+}
+
+#[tokio::test]
+async fn replacing_the_avatar_shows_the_new_one() {
+    let owner = TestAccount::create("s24b-owner-6").await;
+    let room_id = setup_space(&owner, 1_000);
+    let first = avatar_png(2);
+    let second = avatar_png(4);
+
+    let first_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            first,
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("owner sets the first avatar");
+    let second_operation_id = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            second.clone(),
+            owner.staging_dir(),
+            1_200,
+        )
+        .await
+        .expect("owner replaces it with a second avatar");
+    assert_ne!(first_operation_id, second_operation_id);
+
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    let avatar = summary.avatar.as_ref().expect("avatar summary present");
+    assert_eq!(avatar.operation_id, second_operation_id);
+
+    let image = owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap()
+        .expect("avatar image present");
+    assert_eq!(image.encoded, second);
+}

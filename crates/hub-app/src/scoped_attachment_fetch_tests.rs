@@ -6,25 +6,31 @@
 //! start; `ScopedRoomSessionRuntime`'s own inbound admission reads the real
 //! clock directly). Gated `#[cfg(all(test, windows))]` at this file's own
 //! `mod` declaration in `lib.rs`, matching every other real-iroh test in
-//! this crate, all of which are windows-only.
+//! this crate, all of which are windows-only. ADR 0055 plan slice S24b,
+//! owner decision 22 adds a second, sibling test for the members-only Space
+//! avatar, sharing this file's own owner/member/session setup
+//! ([`RealIrohOwner`]/[`RealIrohMember`]/[`bootstrap_mutual_membership`]/
+//! [`establish_real_scoped_session`]) rather than repeating it.
 //!
 //! ## Two different transports for two different roles
 //!
-//! The **owner** (the attachment's provider) runs a real
+//! The **owner** (the attachment's/avatar's provider) runs a real
 //! [`AccountProtocolServer`] with content configured
 //! (`start_with_mailbox_route_and_content`), so [`crate::content_serve`]'s
 //! own serve interception -- the scoped-attachment permit-consuming Blob
 //! GET branch -- is genuinely exercised, not stubbed. The **member** (the
-//! fetcher) never serves anything in this test, so it needs no content
+//! fetcher) never serves anything in either test, so it needs no content
 //! server of its own; it runs a raw bound endpoint driving its own real
 //! [`crate::scoped_room::ScopedRoomSessionRuntime`] directly -- the exact
-//! layer [`crate::AccountNetworkRuntime::fetch_scoped_attachment`] depends
-//! on in production, reached here without paying for every other
-//! background runtime `AccountNetworkRuntime` also owns (mailbox polling,
-//! delivery retry, route publication, ...), none of which this slice's own
-//! fetch use case touches. [`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`]
-//! -- the free function that method forwards to -- is called directly for
-//! exactly that reason.
+//! layer [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]/
+//! [`crate::AccountNetworkRuntime::fetch_scoped_space_avatar`] depend on in
+//! production, reached here without paying for every other background
+//! runtime `AccountNetworkRuntime` also owns (mailbox polling, delivery
+//! retry, route publication, ...), none of which either fetch use case
+//! touches. [`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`]/
+//! [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
+//! -- the free functions those methods forward to -- are called directly
+//! for exactly that reason.
 //!
 //! ## Why the owner dials the member, not the other way around
 //!
@@ -32,36 +38,38 @@
 //! a bare endpoint id in `EndpointMode::LocalOnly` -- that mode binds no
 //! discovery service at all, per `real_iroh_tests`'s own module doc, and
 //! `ScopedRoomSessionRuntime`'s outbound attempt always dials a bare id
-//! (`endpoint_addr_from_device_route(endpoint_id, None)`). This test
-//! sidesteps that the same way `real_iroh_tests` does: it drives one side's
-//! dial manually, with an address it already holds directly (the member's
-//! own `endpoint.addr()`, obtained in-process, never resolved over the
-//! network) -- here, the owner, driven through `scoped_session_initiate`/
-//! `establish_and_join_scoped_session` exactly as `real_iroh_tests` drives
-//! both of its own sides. The member's side of the *same* link is picked
-//! up entirely by its own `ScopedRoomSessionRuntime`'s ordinary inbound
-//! accept loop -- no bypass, no second code path, just the production
-//! runtime doing what it already does for a real inbound link.
+//! (`endpoint_addr_from_device_route(endpoint_id, None)`). Both tests
+//! sidestep that the same way `real_iroh_tests` does: [`establish_real_scoped_session`]
+//! drives one side's dial manually, with an address it already holds
+//! directly (the member's own `endpoint.addr()`, obtained in-process, never
+//! resolved over the network) -- here, the owner, driven through
+//! `scoped_session_initiate`/`establish_and_join_scoped_session` exactly as
+//! `real_iroh_tests` drives both of its own sides. The member's side of the
+//! *same* link is picked up entirely by its own `ScopedRoomSessionRuntime`'s
+//! ordinary inbound accept loop -- no bypass, no second code path, just the
+//! production runtime doing what it already does for a real inbound link.
 //!
-//! Membership itself is bootstrapped locally (register mutual authorities,
-//! invite, request/accept join, import the acceptance) rather than over the
+//! Membership itself is bootstrapped locally
+//! ([`bootstrap_mutual_membership`]: register mutual authorities, invite,
+//! request/accept join, import the acceptance) rather than over the
 //! network -- `account_protocol_server::sibling_protocol_tests`'s own
-//! `scoped_alpn_accepts_a_local_only_session` shape. This test's own focus
-//! is the attachment transfer; ADR 0055 plan slice S14's real-iroh test
-//! already proves the S11b2 join exchange end to end, and re-driving it here
-//! would prove nothing new while adding real network time to every run.
-//! Once both sides already show mutual membership, `establish_and_join_scoped_session`
+//! `scoped_alpn_accepts_a_local_only_session` shape. Neither test's own
+//! focus is the S11b2 join exchange; ADR 0055 plan slice S14's real-iroh
+//! test already proves that end to end, and re-driving it here would prove
+//! nothing new while adding real network time to every run. Once both sides
+//! already show mutual membership, `establish_and_join_scoped_session`
 //! classifies both peers as `Member` and starts the ordinary sync loop
-//! directly -- the exact real anti-entropy pass that then delivers the
-//! channel, its writer lane, the channel epoch key grant and the message to
-//! the member, proving genuine sync (not a manual import) is what leaves it
-//! in [`ScopedAttachmentState::NotDownloaded`] for its one attachment.
+//! directly -- the exact real anti-entropy pass that then delivers whatever
+//! each test's own scope needs to the member, proving genuine sync (not a
+//! manual import) is what leaves it in `NotDownloaded`/unavailable for its
+//! one attachment or avatar.
 //!
-//! ## What this test proves, and what it does not
+//! ## What the attachment test proves, and what it does not
 //!
 //! Proves: an owner posts a message with a real attachment; a member with
 //! channel access, having received that message over a real sync session,
-//! fetches the attachment through [`fetch_scoped_attachment_ciphertext`]
+//! fetches the attachment through
+//! [`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`]
 //! from the owner over a real Blob GET; the member's own projection flips to
 //! `Available`; exporting it on the member's device reproduces the owner's
 //! exact source bytes. Then, delete-wins end to end: once the owner deletes
@@ -80,6 +88,23 @@
 //! paths in memory); or GC actually reclaiming a deleted attachment's now-
 //! unreferenced blob (a known, separately-tracked gap, same as the
 //! authoring side's own equivalent leak).
+//!
+//! ## What the Space-avatar test proves, and what it does not (ADR 0055
+//! plan slice S24b, owner decision 22)
+//!
+//! Proves: an owner sets a real PNG Space avatar; a member, having received
+//! the `SPACE_AVATAR_SET` governance operation over the same real sync
+//! session (Space membership alone, no channel involved), fetches its
+//! ciphertext through [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
+//! over a real Blob GET; the member's own `space_avatar_image` then
+//! decrypts and verifies the exact bytes the owner set.
+//!
+//! Does not prove: `AccountNetworkRuntime::fetch_scoped_space_avatar` itself
+//! (the same kind of thin forwarder the attachment test's own "does not
+//! prove" section already excludes, for the same reason); a replaced or
+//! cleared avatar's stale operation being refused `NOT_LIVE` over a real
+//! session (`scoped_room::sync_tests`'s own in-memory permit tests already
+//! cover every refusal reason, including that one).
 
 use std::{sync::Arc, time::Duration};
 
@@ -87,22 +112,27 @@ use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     content::ContentFileName,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_scoped_operation::SignedRoomScopedOperation,
     wire::ContentType,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointConfig, EndpointMode, FilesystemBlobStore, IrohScopedDialer, IrohScopedListener,
-    ScopedDialer, ScopedListener,
+    EndpointConfig, EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohScopedDialer,
+    IrohScopedListener, ScopedDialer, ScopedListener,
 };
 use iroh::SecretKey;
 
 use crate::{
     AccountContentRuntimeConfig, AccountProtocolServer, ContentResourceCondition,
-    ContentResourceSignals, DefaultMailboxRoute, HubApp, InitialVaultProtector,
-    ScopedAttachmentFetchError, ScopedAttachmentState, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
-    ScopedSessionVisibility, establish_and_join_scoped_session,
-    scoped_attachment_fetch::{ScopedAttachmentFetchGuards, fetch_scoped_attachment_ciphertext},
+    ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, HubApp,
+    InitialVaultProtector, ScopedAttachmentFetchError, ScopedAttachmentState,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedOutgoingAttachment, ScopedSessionVisibility, ScopedSyncHandle,
+    establish_and_join_scoped_session,
+    scoped_attachment_fetch::{
+        ScopedAttachmentFetchGuards, fetch_scoped_attachment_ciphertext,
+        fetch_scoped_space_avatar_ciphertext,
+    },
     scoped_room::{ScopedRoomSessionRuntime, test_support::space_scope_operations_for_tests},
     scoped_session_initiate,
 };
@@ -174,10 +204,10 @@ async fn wait_for_connected_peer(
 }
 
 /// Binds a throwaway `LocalOnly` endpoint purely to derive a
-/// [`DefaultMailboxRoute`] from its own address -- this test never actually
-/// exercises mailbox delivery, matching `account_network_runtime::publication_tests`'s
-/// own `mailbox` helper.
-async fn mailbox_route(marker: u8) -> (hub_net::IrohEndpoint, DefaultMailboxRoute) {
+/// [`DefaultMailboxRoute`] from its own address -- neither test in this file
+/// actually exercises mailbox delivery, matching
+/// `account_network_runtime::publication_tests`'s own `mailbox` helper.
+async fn mailbox_route(marker: u8) -> (IrohEndpoint, DefaultMailboxRoute) {
     let endpoint = EndpointConfig::new(
         SecretKey::from_bytes(&[marker; 32]),
         EndpointMode::LocalOnly,
@@ -188,6 +218,239 @@ async fn mailbox_route(marker: u8) -> (hub_net::IrohEndpoint, DefaultMailboxRout
     let route = DefaultMailboxRoute::from_endpoint_addr(endpoint.addr())
         .expect("build a mailbox route from the throwaway endpoint's own address");
     (endpoint, route)
+}
+
+/// One real, network-bound Space owner: a real account-identity endpoint,
+/// router and content-serve interception, so the provider half of whatever
+/// this test transfers is genuinely exercised end to end, never stubbed.
+/// Shared by every real-iroh test in this file (ADR 0055 plan slices S23c2b
+/// and S24b) -- see this module's own "Two different transports" doc.
+/// `_dir`/`_blobs_dir` are held only to keep their temp directories alive
+/// for this value's own lifetime; neither is read back from directly.
+struct RealIrohOwner {
+    _dir: tempfile::TempDir,
+    _blobs_dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    server: AccountProtocolServer,
+    content_runtime: ContentServePolicyRuntime,
+    device: Arc<DeviceKeyBundle>,
+    account_id: AccountId,
+    blobs: FilesystemBlobStore,
+    staging_dir: tempfile::TempDir,
+    mailbox_endpoint: IrohEndpoint,
+}
+
+/// Binds a throwaway mailbox endpoint, then a real account-identity
+/// endpoint/router/content-serve. `mailbox_marker` seeds the throwaway
+/// mailbox endpoint's own secret key -- distinct per test so two tests in
+/// this file never collide on identity, matching how this file's own
+/// `dial_pair`-style seeds already stay distinct per call site elsewhere in
+/// this crate's sibling test modules.
+async fn spawn_real_iroh_owner(mailbox_marker: u8) -> RealIrohOwner {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let (mailbox_endpoint, mailbox_route) = with_timeout(mailbox_route(mailbox_marker)).await;
+    let allowed_signals = ContentResourceSignals {
+        network: ContentResourceCondition::Allowed,
+        battery: ContentResourceCondition::Allowed,
+    };
+    let (_signals, signals_rx) = tokio::sync::watch::channel(allowed_signals);
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let content = AccountContentRuntimeConfig::new(blobs.clone(), signals_rx);
+    let (server, content_runtime) =
+        with_timeout(AccountProtocolServer::start_with_mailbox_route_and_content(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+            &content,
+        ))
+        .await
+        .expect("start the owner's real account protocol server with content");
+    let device = server.shared_signing_device();
+    let account_id = server.identity().account_id();
+    let staging_dir = tempfile::tempdir().unwrap();
+    RealIrohOwner {
+        _dir: dir,
+        _blobs_dir: blobs_dir,
+        app,
+        server,
+        content_runtime,
+        device,
+        account_id,
+        blobs,
+        staging_dir,
+        mailbox_endpoint,
+    }
+}
+
+/// One real, network-bound fetcher: a raw bound endpoint driving its own
+/// real [`ScopedRoomSessionRuntime`] directly -- see this module's own "Two
+/// different transports" doc for why this side needs no content server or
+/// account protocol server of its own. `_dir`/`_blobs_dir` are held only to
+/// keep their temp directories alive for this value's own lifetime.
+struct RealIrohMember {
+    _dir: tempfile::TempDir,
+    _blobs_dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    account_id: AccountId,
+    endpoint: IrohEndpoint,
+    blobs: FilesystemBlobStore,
+    sessions: ScopedRoomSessionRuntime,
+}
+
+/// Creates the member's account and binds its own real `LocalOnly` endpoint,
+/// then spawns its own [`ScopedRoomSessionRuntime`] listening on it --
+/// ready to accept the owner's inbound dial in [`establish_real_scoped_session`].
+async fn spawn_real_iroh_member(password: &str) -> RealIrohMember {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+    let vault_password = VaultPassword::new(password);
+    app.create_account(InitialVaultProtector::Password(&vault_password))
+        .unwrap();
+    let unlocked = app
+        .unlock_local_device_password(&vault_password, 1)
+        .unwrap();
+    let node = with_timeout(unlocked.bind(EndpointMode::LocalOnly))
+        .await
+        .expect("bind the member's real endpoint");
+    let (identity, device, endpoint) = node.into_runtime_parts();
+    let account_id = identity.account_id();
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+
+    let dialer = Arc::new(IrohScopedDialer::new(endpoint.clone())) as Arc<dyn ScopedDialer>;
+    let listener = Arc::new(IrohScopedListener::bind(
+        endpoint.clone(),
+        ALPN_ROOM_SCOPED_SESSION,
+    )) as Arc<dyn ScopedListener>;
+    let sessions = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&app),
+        identity,
+        Arc::clone(&device),
+        dialer,
+        listener,
+    );
+
+    RealIrohMember {
+        _dir: dir,
+        _blobs_dir: blobs_dir,
+        app,
+        device,
+        account_id,
+        endpoint,
+        blobs,
+        sessions,
+    }
+}
+
+/// Mutual membership only -- no channel: registers each side's account
+/// authority with the other, then invites and admits `member` into
+/// `room_id`'s Space, entirely locally (see this module's own "Why the
+/// owner dials the member" doc for why no network round is used here).
+/// `owner` must already have authored `room_id`'s own `SPACE_CREATED`.
+/// Returns `member`'s own signed `TARGET_INVITE_ACCEPTED` operation -- a
+/// channel-access test needs its operation id; the avatar test needs
+/// nothing further from it.
+fn bootstrap_mutual_membership(
+    owner: &RealIrohOwner,
+    member: &RealIrohMember,
+    room_id: RoomId,
+    base_ms: u64,
+) -> SignedRoomScopedOperation {
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, member.account_id, base_ms + 40)
+        .unwrap();
+    let space_ops = space_scope_operations_for_tests(owner.app.store(), room_id).unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+        .unwrap();
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(&member.device, &ticket, base_ms + 50)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(&member.device, &ticket, request, base_ms + 50)
+        .unwrap();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+    accept_op
+}
+
+/// Owner dials member's real endpoint and completes the S11a handshake as
+/// initiator; member's side is picked up by its own `ScopedRoomSessionRuntime`'s
+/// ordinary inbound accept loop -- see this module's own "Why the owner
+/// dials the member" doc. Waits until the member's own runtime reports the
+/// resulting session live before returning the owner's handle, so a caller
+/// can rely on real anti-entropy already being underway the moment this
+/// returns.
+async fn establish_real_scoped_session(
+    owner: &RealIrohOwner,
+    member: &RealIrohMember,
+    room_id: RoomId,
+    handshake_now_ms: u64,
+) -> ScopedSyncHandle {
+    let member_addr = member.endpoint.addr();
+    let owner_dialer = IrohScopedDialer::new(owner.server.endpoint().clone());
+    let link = with_timeout(owner_dialer.dial(member_addr, ALPN_ROOM_SCOPED_SESSION))
+        .await
+        .expect("owner dials the member's real endpoint");
+    let session = with_timeout(scoped_session_initiate(
+        &owner.app,
+        link.clone(),
+        room_id,
+        &owner.device,
+        handshake_now_ms,
+    ))
+    .await
+    .expect("owner completes the S11a handshake as initiator");
+    assert_eq!(session.visibility, ScopedSessionVisibility::Member);
+    let owner_handle = with_timeout(establish_and_join_scoped_session(
+        Arc::clone(&owner.app),
+        link,
+        session,
+        Arc::clone(&owner.device),
+        None,
+        handshake_now_ms,
+    ))
+    .await
+    .expect("owner's ordinary sync loop starts (both sides already members)");
+
+    with_timeout(wait_for_connected_peer(
+        &member.sessions,
+        room_id,
+        owner.account_id,
+    ))
+    .await;
+    owner_handle
 }
 
 fn write_source_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -209,6 +472,18 @@ fn outgoing_attachment(
         file_name: ContentFileName::new(name.to_owned()).unwrap(),
         media_type: ContentType::new(media_type.to_owned()).unwrap(),
     }
+}
+
+/// A deterministic 2x3 RGBA8 PNG, distinct per `marker`. Copied from
+/// `scoped_room::space_avatar_tests`'s own identically-named helper.
+fn avatar_png(marker: u8) -> Vec<u8> {
+    use image::ImageEncoder;
+
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded)
+        .write_image(&[marker; 24], 2, 3, image::ExtendedColorType::Rgba8)
+        .expect("encode deterministic avatar png");
+    encoded
 }
 
 /// `create_operation_id`'s current first attachment reference, as `app`'s
@@ -276,80 +551,33 @@ fn message_is_deleted(
 /// already gated `#[cfg(all(test, windows))]` at its own `mod` declaration
 /// in `lib.rs` (matching `account_network_runtime::publication_tests`'s own
 /// gate for the identical reason: everything in this file exists only for
-/// this one real-network test), so no further per-item `#[cfg(windows)]` is
-/// needed here.
+/// these two real-network tests), so no further per-item `#[cfg(windows)]`
+/// is needed here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     let base_ms = test_now_ms();
 
-    // ---- Owner: a real account-identity endpoint, router and
-    // content-serve interception, so the provider half of this transfer is
-    // genuinely exercised end to end.
-    let owner_dir = tempfile::tempdir().unwrap();
-    let owner_app = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
-    owner_app
-        .create_account(InitialVaultProtector::WindowsUser)
-        .unwrap();
-    let (owner_mailbox_endpoint, owner_mailbox_route) = with_timeout(mailbox_route(0xC3)).await;
-    let allowed_signals = ContentResourceSignals {
-        network: ContentResourceCondition::Allowed,
-        battery: ContentResourceCondition::Allowed,
-    };
-    let (_owner_signals, owner_signals_rx) = tokio::sync::watch::channel(allowed_signals);
-    let owner_blobs_dir = tempfile::tempdir().unwrap();
-    let owner_blobs = FilesystemBlobStore::load(owner_blobs_dir.path())
-        .await
-        .unwrap();
-    let owner_content = AccountContentRuntimeConfig::new(owner_blobs.clone(), owner_signals_rx);
-    let (owner_server, owner_content_runtime) =
-        with_timeout(AccountProtocolServer::start_with_mailbox_route_and_content(
-            Arc::clone(&owner_app),
-            EndpointMode::LocalOnly,
-            &owner_mailbox_route,
-            &owner_content,
-        ))
-        .await
-        .expect("start the owner's real account protocol server with content");
-    let owner_device = owner_server.shared_signing_device();
-    let owner_account_id = owner_server.identity().account_id();
-    let owner_staging_dir = tempfile::tempdir().unwrap();
-
-    // ---- Member: a raw bound endpoint driving its own real
-    // `ScopedRoomSessionRuntime` -- see this module's own doc for why.
-    let member_dir = tempfile::tempdir().unwrap();
-    let member_app = Arc::new(HubApp::open(Some(member_dir.path())).unwrap());
-    let member_vault_password = VaultPassword::new("s23c2b-member");
-    member_app
-        .create_account(InitialVaultProtector::Password(&member_vault_password))
-        .unwrap();
-    let member_unlocked = member_app
-        .unlock_local_device_password(&member_vault_password, 1)
-        .unwrap();
-    let member_node = with_timeout(member_unlocked.bind(EndpointMode::LocalOnly))
-        .await
-        .expect("bind the member's real endpoint");
-    let (member_identity, member_device, member_endpoint) = member_node.into_runtime_parts();
-    let member_account_id = member_identity.account_id();
-    let member_blobs_dir = tempfile::tempdir().unwrap();
-    let member_blobs = FilesystemBlobStore::load(member_blobs_dir.path())
-        .await
-        .unwrap();
+    let owner = with_timeout(spawn_real_iroh_owner(0xC3)).await;
+    let member = with_timeout(spawn_real_iroh_member("s23c2b-member")).await;
 
     // ---- Owner authors a Space, a channel, its own writer lane, and one
     // message carrying one real attachment -- entirely locally, before any
     // network session exists.
-    let space = owner_app
+    let space = owner
+        .app
         .scoped_rooms()
-        .create_space(&owner_device, "S23c2b Space", base_ms)
+        .create_space(&owner.device, "S23c2b Space", base_ms)
         .unwrap();
     let room_id = space.room_id;
-    let channel_id = owner_app
+    let channel_id = owner
+        .app
         .scoped_rooms()
-        .create_channel(&owner_device, room_id, "general", base_ms + 10)
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
         .unwrap();
-    owner_app
+    owner
+        .app
         .scoped_rooms()
-        .ensure_writer_lane(&owner_device, room_id, channel_id, base_ms + 20)
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
         .unwrap();
 
     let source_dir = tempfile::tempdir().unwrap();
@@ -360,21 +588,21 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
         "application/octet-stream",
         &source_bytes,
     );
-    let sent = with_timeout(owner_app.scoped_rooms().send_with_attachments(
-        &owner_device,
-        &owner_blobs,
+    let sent = with_timeout(owner.app.scoped_rooms().send_with_attachments(
+        &owner.device,
+        &owner.blobs,
         room_id,
         channel_id,
         "here is the file",
         vec![attachment],
-        owner_staging_dir.path(),
+        owner.staging_dir.path(),
         base_ms + 30,
     ))
     .await
     .expect("owner authors a message with one attachment");
     let owner_reference = message_attachment(
-        &owner_app,
-        &owner_device,
+        &owner.app,
+        &owner.device,
         room_id,
         channel_id,
         sent.operation_id,
@@ -385,40 +613,7 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
 
     // ---- Bootstrap genuine mutual membership entirely locally -- see this
     // module's own doc for why.
-    owner_app.scoped_rooms().register_account_authority(
-        member_app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-    member_app.scoped_rooms().register_account_authority(
-        owner_app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-    let ticket = owner_app
-        .scoped_rooms()
-        .invite(&owner_device, room_id, member_account_id, base_ms + 40)
-        .unwrap();
-    let space_ops = space_scope_operations_for_tests(owner_app.store(), room_id).unwrap();
-    member_app
-        .scoped_rooms()
-        .import_operations(room_id, space_ops, Vec::new(), Vec::new())
-        .unwrap();
-    let request = member_app
-        .scoped_rooms()
-        .request_join(&member_device, &ticket, base_ms + 50)
-        .unwrap();
-    let accept_op = member_app
-        .scoped_rooms()
-        .accept_join(&member_device, &ticket, request, base_ms + 50)
-        .unwrap();
-    let report = owner_app
-        .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
-        .unwrap();
-    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+    let accept_op = bootstrap_mutual_membership(&owner, &member, room_id, base_ms);
 
     // Space membership alone grants no channel visibility -- the owner
     // must separately grant the member access to `channel_id` (ADR 0055
@@ -426,78 +621,33 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     // member's device in this same call, `include_history: true` so it
     // covers the message already sent above), or neither real sync nor
     // `messages()` would ever show the member anything in this channel.
-    owner_app
+    owner
+        .app
         .scoped_rooms()
         .grant_channel_access(
-            &owner_device,
+            &owner.device,
             room_id,
             channel_id,
-            member_account_id,
+            member.account_id,
             accept_op.unsigned.operation_id,
             true,
             base_ms + 60,
         )
         .unwrap();
 
-    // ---- The member's own `ScopedRoomSessionRuntime`, listening for real;
-    // the owner dials it explicitly -- see this module's own doc for why
-    // neither side's reconciliation loop can perform this first dial on its
-    // own in `EndpointMode::LocalOnly`.
-    let member_addr = member_endpoint.addr();
-    let member_dialer =
-        Arc::new(IrohScopedDialer::new(member_endpoint.clone())) as Arc<dyn ScopedDialer>;
-    let member_listener = Arc::new(IrohScopedListener::bind(
-        member_endpoint.clone(),
-        ALPN_ROOM_SCOPED_SESSION,
-    )) as Arc<dyn ScopedListener>;
-    let member_sessions = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&member_app),
-        member_identity,
-        Arc::clone(&member_device),
-        member_dialer,
-        member_listener,
-    );
-
-    let owner_dialer = IrohScopedDialer::new(owner_server.endpoint().clone());
-    let link = with_timeout(owner_dialer.dial(member_addr, ALPN_ROOM_SCOPED_SESSION))
-        .await
-        .expect("owner dials the member's real endpoint");
+    // ---- Establish the real scoped session -- see this module's own "Why
+    // the owner dials the member" doc.
     let handshake_now_ms = base_ms + 1_000;
-    let session = with_timeout(scoped_session_initiate(
-        &owner_app,
-        link.clone(),
-        room_id,
-        &owner_device,
-        handshake_now_ms,
-    ))
-    .await
-    .expect("owner completes the S11a handshake as initiator");
-    assert_eq!(session.visibility, ScopedSessionVisibility::Member);
-    let owner_handle = with_timeout(establish_and_join_scoped_session(
-        Arc::clone(&owner_app),
-        link,
-        session,
-        Arc::clone(&owner_device),
-        None,
-        handshake_now_ms,
-    ))
-    .await
-    .expect("owner's ordinary sync loop starts (both sides already members)");
-
-    with_timeout(wait_for_connected_peer(
-        &member_sessions,
-        room_id,
-        owner_account_id,
-    ))
-    .await;
+    let owner_handle =
+        establish_real_scoped_session(&owner, &member, room_id, handshake_now_ms).await;
 
     // ---- Real anti-entropy sync delivers the channel, its writer lane,
     // the channel epoch key grant and the message -- proving genuine sync,
     // not a manual import, is what leaves the member in `NotDownloaded`.
     with_timeout(wait_for(|| {
         message_attachment(
-            &member_app,
-            &member_device,
+            &member.app,
+            &member.device,
             room_id,
             channel_id,
             sent.operation_id,
@@ -510,12 +660,12 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     // function -- see this module's own doc for why.
     let member_fetch_guards = ScopedAttachmentFetchGuards::default();
     let outcome = with_timeout(fetch_scoped_attachment_ciphertext(
-        Arc::clone(&member_app),
-        &member_endpoint,
-        &member_blobs,
-        &member_sessions,
+        Arc::clone(&member.app),
+        &member.endpoint,
+        &member.blobs,
+        &member.sessions,
         &member_fetch_guards,
-        &member_device,
+        &member.device,
         room_id,
         channel_id,
         sent.operation_id,
@@ -523,7 +673,7 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     ))
     .await
     .expect("member fetches the attachment from the owner over real iroh");
-    assert_eq!(outcome.provider_account_id, Some(owner_account_id));
+    assert_eq!(outcome.provider_account_id, Some(owner.account_id));
     assert_eq!(outcome.content_id, owner_reference.content_id);
     assert_eq!(
         outcome.ciphertext_blob_hash,
@@ -532,8 +682,8 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     assert_eq!(outcome.ciphertext_bytes, owner_reference.ciphertext_bytes);
 
     let member_reference_after_fetch = message_attachment(
-        &member_app,
-        &member_device,
+        &member.app,
+        &member.device,
         room_id,
         channel_id,
         sent.operation_id,
@@ -548,9 +698,9 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     // exact source bytes.
     let export_dir = tempfile::tempdir().unwrap();
     let destination = export_dir.path().join("exported.bin");
-    let export_outcome = with_timeout(member_app.scoped_rooms().export_scoped_attachment(
-        &member_device,
-        &member_blobs,
+    let export_outcome = with_timeout(member.app.scoped_rooms().export_scoped_attachment(
+        &member.device,
+        &member.blobs,
         room_id,
         channel_id,
         origin_operation_id,
@@ -566,10 +716,11 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     // for the identical reference -- even on this same member, which
     // already holds the bytes -- is refused, never silently treated as
     // "already available".
-    owner_app
+    owner
+        .app
         .scoped_rooms()
         .delete_message(
-            &owner_device,
+            &owner.device,
             room_id,
             channel_id,
             sent.operation_id,
@@ -578,8 +729,8 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
         .unwrap();
     with_timeout(wait_for(|| {
         message_is_deleted(
-            &member_app,
-            &member_device,
+            &member.app,
+            &member.device,
             room_id,
             channel_id,
             sent.operation_id,
@@ -588,12 +739,12 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     .await;
 
     let second_attempt = with_timeout(fetch_scoped_attachment_ciphertext(
-        Arc::clone(&member_app),
-        &member_endpoint,
-        &member_blobs,
-        &member_sessions,
+        Arc::clone(&member.app),
+        &member.endpoint,
+        &member.blobs,
+        &member.sessions,
         &member_fetch_guards,
-        &member_device,
+        &member.device,
         room_id,
         channel_id,
         sent.operation_id,
@@ -610,9 +761,115 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
 
     // ---- Cleanup.
     let _ = owner_handle.stop().await;
-    let _ = member_sessions.shutdown().await;
-    owner_content_runtime.shutdown().await;
-    owner_server.shutdown().await.unwrap();
-    with_timeout(member_endpoint.close()).await;
-    with_timeout(owner_mailbox_endpoint.close()).await;
+    let _ = member.sessions.shutdown().await;
+    owner.content_runtime.shutdown().await;
+    owner.server.shutdown().await.unwrap();
+    with_timeout(member.endpoint.close()).await;
+    with_timeout(owner.mailbox_endpoint.close()).await;
+}
+
+/// ADR 0055 plan slice S24b, owner decision 22. See this module's own doc
+/// for the full shape and exactly what this does and does not cover.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_fetches_owner_space_avatar_over_real_iroh() {
+    let base_ms = test_now_ms();
+
+    let owner = with_timeout(spawn_real_iroh_owner(0xC4)).await;
+    let member = with_timeout(spawn_real_iroh_member("s24b-member")).await;
+
+    // ---- Owner authors a Space and sets a real PNG avatar -- entirely
+    // locally, before any network session exists. No channel: the avatar
+    // lives in `SPACE_GOVERNANCE` alone.
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "S24b Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+    let source_bytes = avatar_png(0x5A);
+    let avatar_operation_id = with_timeout(owner.app.scoped_rooms().set_space_avatar(
+        &owner.device,
+        &owner.blobs,
+        room_id,
+        source_bytes.clone(),
+        owner.staging_dir.path(),
+        base_ms + 30,
+    ))
+    .await
+    .expect("owner sets a real PNG space avatar");
+
+    // ---- Bootstrap genuine mutual membership entirely locally, then
+    // establish the real scoped session -- see this module's own docs for
+    // why. No channel access to grant: Space membership alone is enough to
+    // see the avatar.
+    bootstrap_mutual_membership(&owner, &member, room_id, base_ms);
+    let handshake_now_ms = base_ms + 1_000;
+    let owner_handle =
+        establish_real_scoped_session(&owner, &member, room_id, handshake_now_ms).await;
+
+    // ---- Real anti-entropy sync delivers the `SPACE_AVATAR_SET` operation
+    // -- proving genuine sync, not a manual import, is what leaves the
+    // member's own avatar reference not yet available.
+    with_timeout(wait_for(|| {
+        member
+            .app
+            .scoped_rooms()
+            .current_space_avatar_reference(room_id)
+            .ok()
+            .flatten()
+            .is_some_and(|reference| {
+                reference.avatar_operation_id == avatar_operation_id && !reference.available
+            })
+    }))
+    .await;
+    let spaces = member.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("member's own space list already shows the synced space");
+    let avatar_summary = summary
+        .avatar
+        .as_ref()
+        .expect("member's own projection already shows the synced avatar");
+    assert!(!avatar_summary.available, "{avatar_summary:?}");
+
+    // ---- The fetch use case itself, driven directly through its own free
+    // function -- see this module's own doc for why.
+    let member_fetch_guards = ScopedAttachmentFetchGuards::default();
+    let outcome = with_timeout(fetch_scoped_space_avatar_ciphertext(
+        Arc::clone(&member.app),
+        &member.endpoint,
+        &member.blobs,
+        &member.sessions,
+        &member_fetch_guards,
+        room_id,
+    ))
+    .await
+    .expect("member fetches the space avatar from the owner over real iroh");
+    assert_eq!(outcome.avatar_operation_id, avatar_operation_id);
+    assert_eq!(outcome.provider_account_id, Some(owner.account_id));
+
+    // ---- The member's own `space_avatar_image` decrypts and verifies the
+    // owner's exact source bytes.
+    let image = with_timeout(
+        member
+            .app
+            .scoped_rooms()
+            .space_avatar_image(&member.blobs, room_id),
+    )
+    .await
+    .expect("member reads the fetched space avatar")
+    .expect("member's space now has a current avatar");
+    assert_eq!(image.encoded, source_bytes);
+    assert_eq!(image.media_type, "image/png");
+    assert_eq!(image.pixel_width, 2);
+    assert_eq!(image.pixel_height, 3);
+
+    // ---- Cleanup.
+    let _ = owner_handle.stop().await;
+    let _ = member.sessions.shutdown().await;
+    owner.content_runtime.shutdown().await;
+    owner.server.shutdown().await.unwrap();
+    with_timeout(member.endpoint.close()).await;
+    with_timeout(owner.mailbox_endpoint.close()).await;
 }

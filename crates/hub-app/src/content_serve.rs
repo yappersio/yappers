@@ -1578,7 +1578,7 @@ mod tests {
             requester_account_id: fixture.account_id,
             requester_endpoint_id: endpoint_id,
             room_id: fixture.room_id,
-            channel_id: fixture.channel_id,
+            channel_id: Some(fixture.channel_id),
             origin_operation_id: fixture.reference.origin_operation_id,
             content_id: fixture.reference.content_id,
             ciphertext_blob_hash: fixture.reference.ciphertext_blob_hash,

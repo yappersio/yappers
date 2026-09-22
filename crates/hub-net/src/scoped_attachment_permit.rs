@@ -72,7 +72,11 @@ pub struct ScopedAttachmentPermitAuthority {
     pub requester_account_id: AccountId,
     pub requester_endpoint_id: IrohEndpointId,
     pub room_id: RoomId,
-    pub channel_id: RoomChannelId,
+    /// The origin's own channel, or `None` for the members-only Space
+    /// avatar (ADR 0055 plan slice S24b, owner decision 22): the avatar's
+    /// own `SPACE_AVATAR_SET` operation lives in `SPACE_GOVERNANCE`, not any
+    /// channel's writer scope, so it has no channel to name here.
+    pub channel_id: Option<RoomChannelId>,
     pub origin_operation_id: RoomOperationId,
     pub content_id: ContentId,
     pub ciphertext_blob_hash: CiphertextBlobHash,
@@ -84,7 +88,9 @@ impl ScopedAttachmentPermitAuthority {
         if self.requester_account_id.as_bytes() == &[0; 32]
             || self.requester_endpoint_id.as_bytes() == &[0; 32]
             || self.room_id.as_bytes() == &[0; 32]
-            || self.channel_id.as_bytes() == &[0; 32]
+            || self
+                .channel_id
+                .is_some_and(|channel_id| channel_id.as_bytes() == &[0; 32])
             || self.origin_operation_id.as_bytes() == &[0; 32]
             || self.content_id.as_bytes() == &[0; 32]
             || self.ciphertext_bytes == 0
@@ -389,7 +395,7 @@ mod tests {
             requester_account_id: AccountId::from_bytes([marker; 32]),
             requester_endpoint_id: endpoint_id,
             room_id: RoomId::from_bytes([marker + 1; 32]),
-            channel_id: RoomChannelId::from_bytes([marker + 2; 32]),
+            channel_id: Some(RoomChannelId::from_bytes([marker + 2; 32])),
             origin_operation_id: RoomOperationId::from_bytes([marker + 3; 32]),
             content_id: ContentId::from_bytes([marker + 4; 32]),
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([marker; 32]),

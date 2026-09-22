@@ -67,13 +67,14 @@ use hub_core::{
         AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
         RoomOperationId,
     },
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_session::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult,
     },
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobGetIntentV1},
 };
-use hub_crypto::DeviceKeyBundle;
+use hub_crypto::{DeviceKeyBundle, derive_space_avatar_content_id};
 use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
@@ -88,7 +89,11 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring, sync};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopedAttachmentPermitOutcome {
     Granted {
-        channel_id: RoomChannelId,
+        /// The origin's own channel, or `None` for the members-only Space
+        /// avatar (ADR 0055 plan slice S24b, owner decision 22) -- see
+        /// [`ScopedRoomUseCases::resolve_scoped_space_avatar_permit`]'s own
+        /// doc.
+        channel_id: Option<RoomChannelId>,
         content_id: ContentId,
         ciphertext_blob_hash: CiphertextBlobHash,
         ciphertext_bytes: u64,
@@ -131,9 +136,16 @@ impl ScopedRoomUseCases {
         let state = authoring::fetch_state(store, room_id, &scopes)?;
 
         let Some(origin) = state.attachment_origin(origin_operation_id) else {
-            return Ok(ScopedAttachmentPermitOutcome::Refused(
-                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
-            ));
+            // ADR 0055 plan slice S24b, owner decision 22: not an admitted
+            // attachment origin at all -- try the Space avatar before
+            // falling back to `NOT_AN_ATTACHMENT`.
+            return self.resolve_scoped_space_avatar_permit(
+                room_id,
+                peer_account_id,
+                origin_operation_id,
+                space_scope,
+                &state,
+            );
         };
         let writer_scope = authoring::writer_scope(
             room_id,
@@ -210,10 +222,102 @@ impl ScopedRoomUseCases {
         }
 
         Ok(ScopedAttachmentPermitOutcome::Granted {
-            channel_id: origin.channel_id,
+            channel_id: Some(origin.channel_id),
             content_id: binding.content_id,
             ciphertext_blob_hash: binding.ciphertext_blob_hash,
             ciphertext_bytes: binding.ciphertext_bytes,
+        })
+    }
+
+    /// ADR 0055 plan slice S24b, owner decision 22: the Space-avatar
+    /// counterpart of steps 1-3 above, reached only once `origin_operation_id`
+    /// has already failed to resolve to an admitted `ATTACHMENT` origin
+    /// (step 1). The avatar has no writer scope, channel or liveness
+    /// condition of its own -- it is never referenced by any message; its
+    /// own admission into `SPACE_GOVERNANCE` *is* its liveness -- so this
+    /// checks only visibility and custody, exactly owner decision 22's own
+    /// text: "The provider checks that the peer sees the Space scope, that
+    /// it holds the ciphertext and that the avatar is still current".
+    ///
+    /// - Not the Space's *current* avatar (cleared, replaced by a later
+    ///   `SPACE_AVATAR_SET`, or `origin_operation_id` names no admitted
+    ///   `SPACE_AVATAR_SET` at all): distinguishes a once-live, now-stale
+    ///   avatar operation this device still knows about
+    ///   ([`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]) from an
+    ///   `origin_operation_id` that was never an avatar operation to begin
+    ///   with ([`RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT`]),
+    ///   the same distinction `resolve_scoped_attachment_permit`'s own step
+    ///   1 draws for an unresolved attachment origin.
+    /// - Visible: `peer_account_id` must currently see `SPACE_GOVERNANCE`
+    ///   itself (`sync::visible_scopes_for_peer`), the same scope every
+    ///   current member and unresolved invitee already sees the avatar's own
+    ///   content key through.
+    /// - Custodied: this device must hold a
+    ///   `hub_store::PhysicalBlobOwnerKind::ScopedAttachment` owner for the
+    ///   avatar's own derived content id, exactly the attachment path's own
+    ///   step 3.
+    fn resolve_scoped_space_avatar_permit(
+        &self,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        origin_operation_id: RoomOperationId,
+        space_scope: hub_core::room_scope::RoomScopeIdBody,
+        state: &hub_room::ScopedSpaceState,
+    ) -> Result<ScopedAttachmentPermitOutcome, ScopedRoomError> {
+        let Some(current) = state
+            .space_avatar()
+            .filter(|current| current.operation_id == origin_operation_id)
+        else {
+            let stored = authoring::find_scope_operation(
+                self.app.store(),
+                space_scope,
+                origin_operation_id,
+            )?;
+            let was_ever_an_avatar_set = stored
+                .and_then(|operation| decode_room_scoped_control_action(&operation).ok())
+                .is_some_and(|decoded| {
+                    matches!(decoded, DecodedRoomScopedControlAction::SpaceAvatarSet(_))
+                });
+            let refusal = if was_ever_an_avatar_set {
+                RoomScopedAttachmentPermitRefusal::NOT_LIVE
+            } else {
+                RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT
+            };
+            return Ok(ScopedAttachmentPermitOutcome::Refused(refusal));
+        };
+
+        let visible = sync::visible_scopes_for_peer(self.app.store(), room_id, peer_account_id)?;
+        if !visible.contains(&space_scope) {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
+            ));
+        }
+
+        let content_id = derive_space_avatar_content_id(room_id, current.avatar.image.branding_id);
+        let key = PhysicalBlobKey::from_bytes(*current.avatar.ciphertext_blob_hash.as_bytes());
+        let owners = self
+            .app
+            .store()
+            .physical_blobs()
+            .owners(key, MAX_PHYSICAL_BLOB_OWNERS)?;
+        let custodied = owners.into_iter().any(|owner| {
+            matches!(
+                owner.kind,
+                PhysicalBlobOwnerKind::ScopedAttachment(owned_content_id)
+                    if owned_content_id == content_id
+            )
+        });
+        if !custodied {
+            return Ok(ScopedAttachmentPermitOutcome::Refused(
+                RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED,
+            ));
+        }
+
+        Ok(ScopedAttachmentPermitOutcome::Granted {
+            channel_id: None,
+            content_id,
+            ciphertext_blob_hash: current.avatar.ciphertext_blob_hash,
+            ciphertext_bytes: current.avatar.ciphertext_bytes,
         })
     }
 

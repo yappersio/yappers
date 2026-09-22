@@ -37,7 +37,8 @@ use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
-    fetch_scoped_attachment_ciphertext,
+    ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
+    fetch_scoped_space_avatar_ciphertext,
 };
 use crate::scoped_room::ScopedRoomSessionRuntime;
 use crate::sync::{
@@ -1075,6 +1076,37 @@ impl AccountNetworkRuntime {
             channel_id,
             create_operation_id,
             origin_operation_id,
+        )
+        .await
+    }
+
+    /// ADR 0055 plan slice S24b, owner decision 22: downloads `room_id`'s
+    /// current members-only Space avatar ciphertext -- the avatar
+    /// counterpart of [`Self::fetch_scoped_attachment`], turning its
+    /// projection from unavailable to available
+    /// (`crate::ScopedSpaceAvatarSummary::available`) on success. See
+    /// [`crate::scoped_attachment_fetch`]'s own module doc for the shared
+    /// machinery this reuses (the reference/avatar is the sole local
+    /// authority for what is fetched, every connected peer in `room_id` is
+    /// tried in turn). Resolves this account's own content blob store the
+    /// same way [`Self::fetch_scoped_attachment`] does; unlike that method,
+    /// no signing device is needed -- resolving the avatar's own current
+    /// ciphertext identity needs only this device's already-admitted local
+    /// state, never a channel epoch key.
+    pub async fn fetch_scoped_space_avatar(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<ScopedSpaceAvatarFetchOutcome, ScopedSpaceAvatarFetchError> {
+        let blobs = self
+            .content_blobs()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        fetch_scoped_space_avatar_ciphertext(
+            Arc::clone(&self.app),
+            self.server.endpoint(),
+            blobs,
+            &self.scoped_room_sessions,
+            &self.scoped_attachment_fetch_guards,
+            room_id,
         )
         .await
     }
