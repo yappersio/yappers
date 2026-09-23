@@ -11,7 +11,9 @@ use hub_core::{
 };
 use hub_crypto::EntropySource;
 use hub_net::{IrohEndpointAddr, endpoint_addr_from_device_route};
-use hub_store::{PeerSyncKey, RelationshipDocumentDescriptor};
+use hub_store::{
+    DeviceRouteSelector, DeviceRouteStoreError, PeerSyncKey, RelationshipDocumentDescriptor,
+};
 
 use crate::{
     DeviceCatalogError, HubAccountRebuildError, HubApp, LocalAccountActivationError,
@@ -157,14 +159,13 @@ impl AccountSyncUseCases {
             .activate_local_account()?
             .ok_or(AccountSyncError::AccountNotInitialized)?;
         let governance = load_current_governance(self.app.store(), identity.account_id())?;
-        let manifest = hub_viewbase::validate_complete_governance(
+        let authority = hub_viewbase::validate_complete_governance(
             identity.account_id(),
             governance.operations(),
         )?
-        .authority_snapshot()?
-        .manifest()
-        .clone();
-        let peer = manifest
+        .authority_snapshot()?;
+        let peer = authority
+            .manifest()
             .id_body
             .active_devices
             .as_slice()
@@ -176,7 +177,25 @@ impl AccountSyncUseCases {
                         || peer.device_generation != identity.device_generation())
             })
             .ok_or(AccountSyncError::PeerNotActive)?;
-        endpoint_addr_from_device_route(peer.iroh_endpoint_id, None).map_err(AccountSyncError::from)
+        let route = match self.app.store().device_routes().selected_for_dial(
+            &authority,
+            DeviceRouteSelector {
+                account_id: identity.account_id(),
+                device_id: peer.device_id,
+                device_generation: peer.device_generation,
+            },
+            observed_now_ms()?,
+        ) {
+            Ok(selected) => Some(selected.route().clone()),
+            Err(
+                DeviceRouteStoreError::RouteUnavailable
+                | DeviceRouteStoreError::RouteExpired { .. }
+                | DeviceRouteStoreError::RouteGenerationConflicted { .. },
+            ) => None,
+            Err(error) => return Err(error.into()),
+        };
+        endpoint_addr_from_device_route(peer.iroh_endpoint_id, route.as_ref())
+            .map_err(AccountSyncError::from)
     }
 
     pub async fn sync_peer<E: EntropySource>(
@@ -552,13 +571,7 @@ impl AccountSyncUseCases {
             .iter()
             .map(|summary| (summary.peer_account, summary))
             .collect::<BTreeMap<_, _>>();
-        let observed_now_ms = u64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| AccountSyncError::ClockUnavailable)?
-                .as_millis(),
-        )
-        .map_err(|_| AccountSyncError::ClockUnavailable)?;
+        let observed_now_ms = observed_now_ms()?;
         let mut route_changed = false;
         for card in fetched.hub_cards() {
             let peer_account = card.unsigned.account_id;
@@ -746,6 +759,16 @@ impl AccountSyncUseCases {
         }
         Err(AccountSyncError::InvalidCatalogEntry)
     }
+}
+
+fn observed_now_ms() -> Result<u64, AccountSyncError> {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AccountSyncError::ClockUnavailable)?
+            .as_millis(),
+    )
+    .map_err(|_| AccountSyncError::ClockUnavailable)
 }
 
 fn background_sync_plan(
@@ -1034,6 +1057,8 @@ pub enum AccountSyncError {
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     EndpointHint(#[from] hub_net::EndpointHintError),
+    #[error(transparent)]
+    DeviceRoute(#[from] DeviceRouteStoreError),
     #[error(transparent)]
     Catalog(Box<DeviceCatalogError>),
     #[error(transparent)]

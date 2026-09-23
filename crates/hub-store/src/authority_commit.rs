@@ -20,7 +20,10 @@ use crate::{
     documents::{
         load_relationship_document_in_write, replace_relationship_document_in_transaction,
     },
-    governance::{append_in_write, append_room_freeze_in_write, assert_frontier_in_write},
+    governance::{
+        append_in_write, append_room_freeze_in_write, assert_frontier_in_write,
+        merge_closure_in_write,
+    },
     manifest::{apply_prepared_trusted_in_write, prepare_trusted_in_read},
     relationship::{
         apply_document_usage, keys, persist_usage, quarantine, read_account_usage,
@@ -86,6 +89,33 @@ impl Store {
         write.commit().map_err(StoreError::from)?;
         Ok(GovernanceManifestCommit {
             frontier,
+            manifest: manifest_outcome,
+        })
+    }
+
+    pub fn merge_governance_with_manifest(
+        &self,
+        operations: &[RootGovernanceEnvelope],
+        manifest: &ValidatedManifest,
+    ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
+        let value = manifest.manifest();
+        let account_id = operations
+            .first()
+            .map(|operation| operation.unsigned.id_body.account_id);
+        if account_id != Some(value.id_body.account_id) {
+            return Err(GovernanceManifestCommitError::AuthorityMismatch);
+        }
+        let frontier = value.id_body.governance_heads.as_slice();
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        drop(read);
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_write(&mut write)?;
+        merge_closure_in_write(&write, operations, frontier)?;
+        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(GovernanceManifestCommit {
+            frontier: frontier.to_vec(),
             manifest: manifest_outcome,
         })
     }

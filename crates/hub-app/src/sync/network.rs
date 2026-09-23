@@ -591,9 +591,11 @@ async fn run_initiator(
         report,
     )
     .await?;
-    let remote_open = read_record(&mut stream, limits, report)
-        .await?
-        .decode_sync_open()?;
+    let record = read_record(&mut stream, limits, report).await?;
+    if record.record_kind == DeviceSyncRecordKind::SESSION_ERROR {
+        return Err(remote_session_error(&record));
+    }
+    let remote_open = record.decode_sync_open()?;
     if remote_open.account_id != descriptor.account_id()
         || remote_open.document_id != descriptor.document_id()
         || remote_open.document != descriptor.wire_descriptor()
@@ -753,15 +755,21 @@ async fn receive_turn(
         return Ok(true);
     }
     if record.record_kind == DeviceSyncRecordKind::SESSION_ERROR {
-        let error = record.decode_session_error()?;
-        return Err(DeviceSyncNetworkError::RemoteError {
-            code: error.error_code,
-            detail: DeviceSyncErrorDetail::from_wire(error.detail.as_str()),
-        });
+        return Err(remote_session_error(&record));
     }
     Err(DeviceSyncNetworkError::UnexpectedRecordKind(
         record.record_kind,
     ))
+}
+
+fn remote_session_error(record: &DeviceSyncRecord) -> DeviceSyncNetworkError {
+    match record.decode_session_error() {
+        Ok(error) => DeviceSyncNetworkError::RemoteError {
+            code: error.error_code,
+            detail: DeviceSyncErrorDetail::from_wire(error.detail.as_str()),
+        },
+        Err(error) => error.into(),
+    }
 }
 
 async fn read_record(

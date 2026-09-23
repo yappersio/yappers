@@ -558,6 +558,7 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         | AccountSyncError::AcceptedCatalogAdoption(_)
         | AccountSyncError::PeerNotActive
         | AccountSyncError::EndpointHint(_)
+        | AccountSyncError::DeviceRoute(_)
         | AccountSyncError::Catalog(_)
         | AccountSyncError::PeerGovernance(_)
         | AccountSyncError::DeviceSync(_)
@@ -720,7 +721,9 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::Rebuild(_)
         | AccountSyncError::RebuildView(_)
         | AccountSyncError::ActivityRetention(_) => AccountSyncFailureClass::LocalState,
-        AccountSyncError::EndpointHint(_) | AccountSyncError::AcceptedCatalogRouteUnavailable => {
+        AccountSyncError::EndpointHint(_)
+        | AccountSyncError::DeviceRoute(_)
+        | AccountSyncError::AcceptedCatalogRouteUnavailable => {
             AccountSyncFailureClass::RouteUnavailable
         }
         AccountSyncError::PeerNotActive => AccountSyncFailureClass::PeerAuthority,

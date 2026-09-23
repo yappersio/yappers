@@ -361,9 +361,13 @@ fn merge_claim(
     {
         return Err(AccountRecoveryError::AuthorizationRejected);
     }
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations)?;
+    let validated = catalog
+        .validated_manifest(manifest.manifest_id)
+        .ok_or(AccountRecoveryError::AuthorizationRejected)?;
     app.store()
-        .governance()
-        .merge_closure(&operations, &complete.reduction().governance_heads)?;
+        .merge_governance_with_manifest(&operations, &validated)?;
     app.rebuild_current_account_authority(context.account_id)?;
     app.rebuild_account_view(context.account_id)?;
     app.notify_account_state_changed(context.account_id);
@@ -425,7 +429,7 @@ pub enum AccountRecoveryError {
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
-    GovernanceStore(#[from] hub_store::GovernanceStoreError),
+    GovernanceCommit(#[from] hub_store::GovernanceManifestCommitError),
     #[error(transparent)]
     CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
     #[error(transparent)]
@@ -436,6 +440,8 @@ pub enum AccountRecoveryError {
     GovernanceValidation(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
     Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    ManifestCatalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     Connect(#[from] hub_net::HubConnectError),
     #[error(transparent)]
@@ -453,9 +459,72 @@ mod tests {
     use hub_net::EndpointMode;
 
     use super::*;
-    use crate::{AccountProtocolServer, InitialVaultProtector};
+    use crate::{AccountProtocolServer, DefaultMailboxRoute, InitialVaultProtector};
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[tokio::test]
+    async fn merged_recovery_claim_keeps_the_local_hub_card_after_relaunch() {
+        let first_directory = tempfile::tempdir().unwrap();
+        let second_directory = tempfile::tempdir().unwrap();
+        let material = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_recovery_material()
+            .unwrap();
+        let account_id = {
+            let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
+            let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
+            first
+                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let second_identity = second
+                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap()
+                .account()
+                .identity();
+            let first_context = AccountRecoveryContext::load(&first, material).unwrap();
+            let second_context = AccountRecoveryContext::load(&second, material).unwrap();
+            let claim = second_context
+                .claim(
+                    RecoveryClaimKind::Response,
+                    second_identity.iroh_endpoint_id(),
+                    [9; 32],
+                )
+                .unwrap();
+            merge_claim(&first, &first_context, &claim).unwrap();
+            first_context.account_id
+        };
+
+        let relaunched = HubApp::open(Some(first_directory.path())).unwrap();
+        let manifest = load_current_governance(relaunched.store(), account_id)
+            .unwrap()
+            .complete()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        assert_eq!(manifest.id_body.active_devices.len(), 2);
+        let node = relaunched
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let mailbox_address = IrohEndpointAddr::new(node.endpoint().id());
+        let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_address).unwrap();
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let prepared = node
+            .prepare_local_hub_card(&relaunched, &mailbox, now_ms)
+            .unwrap();
+        assert_eq!(prepared.card().unsigned.manifest_id, manifest.manifest_id);
+        node.shutdown().await;
+    }
 
     #[tokio::test]
     async fn independent_seed_devices_join_once_then_ignore_repeat_recovery() {

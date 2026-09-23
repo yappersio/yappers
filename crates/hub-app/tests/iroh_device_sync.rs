@@ -863,7 +863,11 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
     .await
     .expect("responder rejection timeout")
     .expect_err("B must reject A's mismatched authenticated endpoint");
-    assert!(!matches!(error, DeviceSyncNetworkError::Authority(_)));
+    assert!(matches!(
+        &error,
+        DeviceSyncNetworkError::RemoteError { code, .. }
+            if *code == DeviceSyncErrorCode::UNAUTHORIZED
+    ));
     assert_eq!(
         document_snapshot(&fixture.app_b, &fixture.descriptor),
         before_document
@@ -906,7 +910,7 @@ async fn responder_rejects_wrong_remote_endpoint_before_local_open_or_commit() {
     assert_eq!(outbound.len(), 1);
     assert_eq!(
         outbound[0].observation.outcome,
-        LocalDiagnosticOutcome::TransportError
+        LocalDiagnosticOutcome::Rejected
     );
     assert!(outbound[0].observation.byte_count > 0);
 }

@@ -198,11 +198,12 @@ impl SignedOpDocument {
         } else {
             let dependencies = initial_key_dependencies(&mut self.document, key.as_str())?
                 .ok_or_else(|| DocumentError::MissingInitialKeyEvidence { key: key.clone() })?;
+            // The branch keeps the fresh actor fork_at assigns: the device actor may already
+            // own the next sequence number after these dependencies.
             let mut branch = self
                 .document
                 .fork_at(&dependencies)
                 .map_err(DocumentError::Automerge)?;
-            branch.set_actor(self.actor.automerge_id(&self.descriptor));
             branch
                 .put(ROOT, key, ScalarValue::Bytes(bytes))
                 .map_err(DocumentError::Automerge)?;

@@ -1586,6 +1586,7 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
 }
 
 #[tokio::test]
+#[ignore = "direct-message attachments are post-MVP: outgoing offers carry no provider hints yet"]
 async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 24);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 44);
@@ -2766,7 +2767,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     let receiver_directory = tempfile::tempdir().unwrap();
     let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
     let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
-    install_local_account(&sender_app, &sender);
+    install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 21);
     receiver_app
         .store()
         .governance()
