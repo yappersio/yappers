@@ -1120,6 +1120,29 @@ async fn b1_delivery_latency_by_member_count() {
             assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
         }
 
+        // A real joiner redeems its invite over a session with the issuer
+        // (exempt from decision 24's inbound cap) and syncs the Space there,
+        // and later members reach it through sync. Start the runtimes from
+        // that steady state: every member holds the whole Space scope, so no
+        // member begins knowing only the owner, whose inbound sessions fill
+        // first. Otherwise the first member joins knowing the owner alone,
+        // every other member is unknown to it and refused, and once the
+        // owner is full it never meets anyone.
+        let all_space_ops =
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .expect("read owner's space scope operations");
+        for member in &members {
+            let report = member
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, all_space_ops.clone(), Vec::new())
+                .expect("member imports the whole space scope");
+            assert!(
+                report.rejected.is_empty(),
+                "space import rejected: {report:?}"
+            );
+        }
+
         let channel_id = owner
             .app
             .scoped_rooms()
