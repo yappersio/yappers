@@ -92,7 +92,7 @@ impl DesktopState {
     /// with no lock held, mapping an unlock failure via `map_device_unlock_error`.
     ///
     /// Callers must reacquire the lock that will commit the mutation
-    /// (`self.operations` directly, or via `acquire_room_mutation` for room
+    /// (`self.operations` directly, or the room write guard for room
     /// writes), call `device_binding_is_current` to revalidate, and on a
     /// mismatch call `device.lock()` before returning a typed error. Every
     /// path after a successful unlock - current or stale - must eventually

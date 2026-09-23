@@ -12,29 +12,7 @@ async fn missing_attachment_keeps_content_runtime_and_repair_clears_degradation(
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
     state.create_account().await.unwrap();
-    let space = serde_json::to_value(
-        state
-            .create_space(
-                "attachment recovery".to_owned(),
-                SpaceVisibility::Unlisted,
-                SpaceJoinPolicy::Open,
-            )
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let space_id = space["spaceId"].as_str().unwrap().to_owned();
-    let channel = serde_json::to_value(
-        state
-            .create_space_channel(space_id.clone(), "general".to_owned(), None, 0)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let room_id = hub_core::ids::RoomId::from_bytes(decode_test_id(&space_id));
-    let channel_id = hub_core::ids::RoomChannelId::from_bytes(decode_test_id(
-        channel["channel"]["channelId"].as_str().unwrap(),
-    ));
+    let (room_id, channel_id, _) = state.create_test_space_channel("attachment recovery").await;
     let files = tempfile::tempdir().unwrap();
     let source_path = files.path().join("recover.txt");
     std::fs::write(&source_path, b"recover attachment bytes").unwrap();
@@ -152,62 +130,6 @@ use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublication
 
 #[cfg(windows)]
 #[tokio::test]
-async fn product_space_channel_creation_opens_active_segment() {
-    let directory = tempfile::tempdir().unwrap();
-    let state = DesktopState::open(Some(directory.path())).unwrap();
-    state.create_account().await.unwrap();
-    let space = serde_json::to_value(
-        state
-            .create_space(
-                "product-ready channel".to_owned(),
-                SpaceVisibility::Unlisted,
-                SpaceJoinPolicy::Open,
-            )
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let space_id = space["spaceId"].as_str().unwrap().to_owned();
-    let channel = serde_json::to_value(
-        state
-            .create_space_channel(space_id.clone(), "general".to_owned(), None, 0)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    let channel_id = channel["channel"]["channelId"].as_str().unwrap();
-    let room_id = hub_core::ids::RoomId::from_bytes(decode_test_id(&space_id));
-    let channel_id = hub_core::ids::RoomChannelId::from_bytes(decode_test_id(channel_id));
-    let account_id = state
-        .app
-        .store()
-        .local_identity()
-        .unwrap()
-        .unwrap()
-        .account_id();
-    let history = state
-        .app
-        .rooms()
-        .messages(account_id, room_id, channel_id, None, 1)
-        .unwrap();
-    assert_eq!(
-        channel["roomRevision"].as_str().unwrap(),
-        history.room_revision.to_string()
-    );
-}
-
-#[cfg(windows)]
-fn decode_test_id(value: &str) -> [u8; 32] {
-    assert_eq!(value.len(), 64);
-    let mut bytes = [0_u8; 32];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap();
-    }
-    bytes
-}
-
-#[cfg(windows)]
-#[tokio::test]
 async fn stalled_friend_invite_publication_does_not_block_text_message_persistence() {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
@@ -234,25 +156,10 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
     state.create_account().await.unwrap();
     state.start_network().await.unwrap();
 
-    let created = state
-        .create_space(
-            "friend invite lock regression".to_owned(),
-            SpaceVisibility::Unlisted,
-            SpaceJoinPolicy::ApprovalRequired,
-        )
-        .await
-        .unwrap();
-    let created = serde_json::to_value(created).unwrap();
-    let space_id = created["spaceId"].as_str().unwrap().to_owned();
-    state
-        .create_space_channel(
-            space_id.clone(),
-            "general".to_owned(),
-            Some("friend invite lock regression".to_owned()),
-            0,
-        )
-        .await
-        .unwrap();
+    let (room_id, _, _) = state
+        .create_test_space_channel("friend invite lock regression")
+        .await;
+    let space_id = encode_id(room_id.as_bytes());
     let detail = serde_json::to_value(state.space_detail(space_id.clone()).await.unwrap()).unwrap();
     let channel_id = detail["space"]["channels"][0]["channelId"]
         .as_str()
@@ -624,30 +531,6 @@ fn pairing_network_failure_preserves_nested_refresh_cause() {
         pairing_network_failure(Some(&error)),
         Some(hub_app::AccountNetworkFailureClass::RestartCounterExhausted)
     );
-}
-
-#[test]
-fn runtime_network_failure_overrides_running_and_success_clears_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let state = DesktopState::open(Some(directory.path())).unwrap();
-
-    state.set_runtime_network_status(
-        true,
-        true,
-        Some(hub_app::AccountNetworkFailureClass::MailboxRoute),
-    );
-    assert_eq!(state.network_failure_code(), Some("mailbox_route"));
-    assert!(matches!(
-        state.snapshot().unwrap().backend.network,
-        NetworkSnapshot::Error
-    ));
-
-    state.set_runtime_network_status(true, true, None);
-    assert_eq!(state.network_failure_code(), None);
-    assert!(matches!(
-        state.snapshot().unwrap().backend.network,
-        NetworkSnapshot::Ready
-    ));
 }
 
 #[test]
@@ -1666,7 +1549,12 @@ fn shutdown_outcome_consumer_preserves_recorded_failure_and_marks_missing_outcom
     let timeout = DesktopState::open(Some(timeout_directory.path())).unwrap();
     timeout.shutting_down.store(true, Ordering::Release);
     assert!(!timeout.consume_shutdown_outcome(None));
-    timeout.set_runtime_network_status(true, true, None);
+    timeout.set_runtime_network_status_for_generation(
+        timeout.network_generation_value.load(Ordering::Acquire),
+        true,
+        true,
+        None,
+    );
     assert!(timeout.snapshot().unwrap().backend.content_storage_degraded);
     assert_eq!(timeout.network_failure_code(), Some("shutdown_interrupted"));
     assert!(matches!(

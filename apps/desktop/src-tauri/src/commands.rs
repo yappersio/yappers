@@ -1,33 +1,20 @@
 use serde::Serialize;
-use std::{future::Future, path::PathBuf, pin::Pin};
+use std::{future::Future, pin::Pin};
 use tauri::{AppHandle, Manager, State};
 
-use hub_app::{
-    RoomApprovalJoinDecisionOutcome, RoomApprovalJoinDecisionWrite, RoomApprovalJoinDenialOutcome,
-    RoomApprovalJoinDenialWrite, RoomApprovalJoinRequestAction, RoomApprovalJoinRequestQueryRecord,
-};
+use hub_app::{RoomApprovalJoinRequestAction, RoomApprovalJoinRequestQueryRecord};
 use hub_core::ids::{AccountId, RoomId};
 
 use crate::state::{
-    AcceptSpaceInviteResponse, AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse,
-    AppSnapshot, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
+    AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
-    ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
-    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
-    FetchSpaceAttachmentResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
-    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
-    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
+    ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
+    DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
+    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAction,
+    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
     PickSpaceAttachmentsResponse, RecentActivityResponse, SendSpaceMessageResponse,
-    SpaceAttachmentSelectionRefInput, SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
-    SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
-    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
-    SpaceGovernanceMutationResponse, SpaceJoinLinkResponse, SpaceJoinPolicy,
-    SpaceJoinRequestsPageResponse, SpaceJoinResumeResponse, SpaceLinkExportResponse,
-    SpaceLinkRevokeResponse, SpaceLinkWriteResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
-    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
-    encode_id,
+    SpaceAttachmentSelectionRefInput, SpaceDetailResponse, SpaceMembersPageResponse,
+    SpaceMessagesPageResponse, SpacesPageResponse, StartedJoinerPairing, encode_id,
 };
 
 #[derive(Debug, Serialize)]
@@ -73,27 +60,6 @@ struct SpaceApprovalJoinRequest {
 enum SpaceApprovalJoinRequestAction {
     Accept,
     Deny,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpaceApprovalJoinRequestMutationResponse {
-    space_id: String,
-    request_digest: String,
-    action: SpaceApprovalJoinRequestAction,
-    room_revision: String,
-    write: SpaceApprovalJoinRequestWrite,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SpaceApprovalJoinRequestWrite {
-    Inserted,
-    AlreadyAccepted,
-    Denied,
-    AlreadyDenied,
-    CanonicalDenialReplaced,
-    NonCanonicalIgnored,
 }
 
 impl
@@ -159,46 +125,6 @@ impl From<RoomApprovalJoinRequestAction> for SpaceApprovalJoinRequestAction {
         match action {
             RoomApprovalJoinRequestAction::Accept => Self::Accept,
             RoomApprovalJoinRequestAction::Deny => Self::Deny,
-        }
-    }
-}
-
-impl From<(RoomId, RoomApprovalJoinDecisionOutcome)> for SpaceApprovalJoinRequestMutationResponse {
-    fn from((room_id, outcome): (RoomId, RoomApprovalJoinDecisionOutcome)) -> Self {
-        Self {
-            space_id: encode_id(room_id.as_bytes()),
-            request_digest: encode_id(outcome.request_digest.as_bytes()),
-            action: SpaceApprovalJoinRequestAction::Accept,
-            room_revision: outcome.room_revision.to_string(),
-            write: match outcome.write {
-                RoomApprovalJoinDecisionWrite::Inserted => SpaceApprovalJoinRequestWrite::Inserted,
-                RoomApprovalJoinDecisionWrite::AlreadyAccepted => {
-                    SpaceApprovalJoinRequestWrite::AlreadyAccepted
-                }
-            },
-        }
-    }
-}
-
-impl From<(RoomId, RoomApprovalJoinDenialOutcome)> for SpaceApprovalJoinRequestMutationResponse {
-    fn from((room_id, outcome): (RoomId, RoomApprovalJoinDenialOutcome)) -> Self {
-        Self {
-            space_id: encode_id(room_id.as_bytes()),
-            request_digest: encode_id(outcome.request_digest.as_bytes()),
-            action: SpaceApprovalJoinRequestAction::Deny,
-            room_revision: outcome.room_revision.to_string(),
-            write: match outcome.write {
-                RoomApprovalJoinDenialWrite::Denied => SpaceApprovalJoinRequestWrite::Denied,
-                RoomApprovalJoinDenialWrite::AlreadyDenied => {
-                    SpaceApprovalJoinRequestWrite::AlreadyDenied
-                }
-                RoomApprovalJoinDenialWrite::CanonicalDenialReplaced => {
-                    SpaceApprovalJoinRequestWrite::CanonicalDenialReplaced
-                }
-                RoomApprovalJoinDenialWrite::NonCanonicalIgnored => {
-                    SpaceApprovalJoinRequestWrite::NonCanonicalIgnored
-                }
-            },
         }
     }
 }
@@ -325,69 +251,6 @@ fn message_durable_mismatch_diagnostic(
     }
 }
 
-fn space_governance_diagnostic(error: &hub_app::RoomGovernanceAuthoringError) -> &'static str {
-    use hub_app::RoomGovernanceAuthoringError as Error;
-    match error {
-        Error::AccountNotInitialized => "account_not_initialized",
-        Error::AccountAuthorityUnavailable => "account_authority_unavailable",
-        Error::LocalDeviceMismatch => "local_device_mismatch",
-        Error::LocalDeviceInactive => "local_device_inactive",
-        Error::AccessDenied => "access_denied",
-        Error::StaleRevision { .. } => "stale_revision",
-        Error::InvalidTarget => "invalid_target",
-        Error::InvalidTrustedState => "invalid_trusted_state",
-        Error::AuthorSequenceExhausted => "author_sequence_exhausted",
-        Error::Unavailable => "unavailable",
-        Error::Store(_) => "store",
-        Error::Limit(_) => "limit",
-        Error::Canonical(_) => "canonical",
-        Error::Crypto(_) => "crypto",
-        Error::Cutoff(_) => "cutoff",
-        Error::Staging(_) => "staging",
-        Error::Admission(_) => "admission",
-        Error::Authority(_) => "authority",
-        Error::InviteDelivery(_) => "invite_delivery",
-        Error::PeerGovernance(_) => "peer_governance",
-        Error::RoomAccountAuthority(_) => "room_account_authority",
-        Error::RoomDeviceRoute(error) => room_device_route_diagnostic(error),
-        Error::TerminalGovernance(_) => "terminal_governance",
-        Error::TerminalWitness(_) => "terminal_witness",
-    }
-}
-
-fn room_device_route_diagnostic(error: &hub_store::RoomDeviceRouteStoreError) -> &'static str {
-    use hub_store::RoomDeviceRouteStoreError as Error;
-    match error {
-        Error::Store(_) => "room_device_route_store",
-        Error::Canonical(_) => "room_device_route_canonical",
-        Error::Crypto(_) => "room_device_route_crypto",
-        Error::RoomCore(_) => "room_device_route_room_core",
-        Error::RoomAuthority(_) => "room_device_route_room_authority",
-        Error::DeviceRoute(_) => "room_device_route_canonical_intersection",
-        Error::InvalidSelector => "room_device_route_invalid_selector",
-        Error::InvalidObservedTime => "room_device_route_invalid_observed_time",
-        Error::InvalidRoute => "room_device_route_invalid_route",
-        Error::AuthorityMismatch => "room_device_route_authority_mismatch",
-        Error::CurrentCandidateScopeMismatch => "room_device_route_candidate_scope_mismatch",
-        Error::CurrentCandidatePersistedMismatch => {
-            "room_device_route_candidate_persisted_mismatch"
-        }
-        Error::CurrentCandidateMembershipUnavailable => {
-            "room_device_route_candidate_membership_unavailable"
-        }
-        Error::DeviceNotActive => "room_device_route_device_not_active",
-        Error::RoomUnavailable => "room_device_route_room_unavailable",
-        Error::RoomRevisionChanged => "room_device_route_room_revision_changed",
-        Error::IssuedTooFarInFuture { .. } => "room_device_route_issued_too_far_in_future",
-        Error::RouteGenerationRollback { .. } => "room_device_route_generation_rollback",
-        Error::RouteGenerationConflicted { .. } => "room_device_route_generation_conflicted",
-        Error::RouteExpired { .. } => "room_device_route_expired",
-        Error::RouteChanged => "room_device_route_changed",
-        Error::QuotaExceeded => "room_device_route_quota_exceeded",
-        Error::Corrupt(_) => "room_device_route_corrupt",
-    }
-}
-
 fn room_message_admission_diagnostic(
     error: &hub_app::sync::RoomDocumentAdmissionError,
 ) -> &'static str {
@@ -453,8 +316,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageDurableMismatch(state) => {
                 Some(message_durable_mismatch_diagnostic(*state))
             }
-            DesktopStateError::SpaceGovernance(error) => Some(space_governance_diagnostic(error)),
-            _ => error.create_space_diagnostic(),
+            _ => None,
         };
         if let Some(diagnostic) = error.account_projection_diagnostic() {
             eprintln!(
@@ -534,17 +396,11 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
-            DesktopStateError::InvalidSpaceCategoryId => "invalid_space_category_id",
             DesktopStateError::InvalidSpaceCursor => "invalid_space_cursor",
-            DesktopStateError::InvalidSpaceMutation => "space_invalid",
-            DesktopStateError::InvalidSpaceChannelMutation => "space_channel_invalid",
-            DesktopStateError::InvalidSpaceCategoryMutation => "space_category_invalid",
             DesktopStateError::SpacePageLimitInvalid => "space_page_limit_invalid",
             DesktopStateError::SpaceNotFound => "space_not_found",
             DesktopStateError::SpaceChannelNotFound => "space_channel_not_found",
             DesktopStateError::SpaceChannelArchived => "space_channel_archived",
-            DesktopStateError::SpaceCategoryNotFound => "space_category_not_found",
-            DesktopStateError::SpaceCategoryArchived => "space_category_archived",
             DesktopStateError::SpaceHistoryUnavailable => "space_history_unavailable",
             DesktopStateError::SpaceAccessDenied => "space_access_denied",
             DesktopStateError::SpaceAdminRequired => "space_admin_required",
@@ -554,38 +410,18 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceMessageAuthority(_) => "space_authority_unavailable",
             DesktopStateError::SpaceMessageDurableMismatch(_) => "space_authority_unavailable",
-            DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
-            DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
-            DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
             DesktopStateError::SpaceProjection
             | DesktopStateError::SpaceDetailProjection(_)
             | DesktopStateError::SpaceListProjection(_)
-            | DesktopStateError::SpaceCreate(_)
-            | DesktopStateError::SpaceGovernance(_)
             | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
             DesktopStateError::SpaceIdempotencyEntropyUnavailable => {
                 "space_idempotency_entropy_unavailable"
             }
-            DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
-            DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
-            DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
-            DesktopStateError::InvalidSpaceJoinLink => "space_join_link_invalid",
-            DesktopStateError::InvalidSpaceJoinResumeRef => "space_join_resume_ref_invalid",
-            DesktopStateError::SpaceJoinNetworkUnavailable => "space_join_network_unavailable",
-            DesktopStateError::SpaceJoinResponseInvalid => "space_join_response_invalid",
-            DesktopStateError::SpaceJoinStorage => "space_join_storage_failed",
-            DesktopStateError::SpaceJoinStatusUnavailable => "space_join_status_unavailable",
             DesktopStateError::SpaceJoinPolicyMismatch => "space_join_policy_mismatch",
-            DesktopStateError::SpaceShareLinkState => "space_share_link_state_invalid",
             DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
             DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
-            DesktopStateError::InvalidSpaceSearchQuery => "space_search_query_invalid",
             DesktopStateError::SpaceMessageDeleted => "space_message_deleted",
             DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
-            DesktopStateError::SpaceSearchProjectionChanged => "space_search_projection_changed",
-            DesktopStateError::SpaceSearchReductionLimit => "space_search_reduction_limit",
-            DesktopStateError::SpaceFreshnessUnavailable => "space_freshness_unavailable",
-            DesktopStateError::SpaceFreshnessAccessDenied => "space_freshness_access_denied",
             DesktopStateError::SpaceAttachmentSelectionInvalid => {
                 "space_attachment_selection_invalid"
             }
@@ -610,50 +446,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentRecoveryRequired => {
                 "space_attachment_recovery_required"
             }
-            DesktopStateError::InvalidSpaceAttachmentId => "invalid_space_attachment_id",
-            DesktopStateError::SpaceAttachmentNetworkUnavailable => {
-                "space_attachment_network_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentAuthorityUnavailable => {
-                "space_attachment_authority_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentState => "space_attachment_state_failed",
-            DesktopStateError::SpaceAttachmentInputInvalid => "space_attachment_input_invalid",
-            DesktopStateError::SpaceAttachmentUnavailable => "space_attachment_unavailable",
-            DesktopStateError::SpaceAttachmentProviderUnavailable => {
-                "space_attachment_provider_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentStaleAuthority => "space_attachment_stale_authority",
-            DesktopStateError::SpaceAttachmentFetch => "space_attachment_fetch_failed",
-            DesktopStateError::SpaceAttachmentVerification => {
-                "space_attachment_verification_failed"
-            }
-            DesktopStateError::SpaceAttachmentCustody => "space_attachment_custody_failed",
-            DesktopStateError::SpaceAttachmentRequestLimit => "space_attachment_request_limit",
-            DesktopStateError::SpaceAttachmentEntropyUnavailable => {
-                "space_attachment_entropy_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentTimeUnavailable => {
-                "space_attachment_time_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentDenied => "space_attachment_denied",
-            DesktopStateError::SpaceAttachmentKeyGrantUnavailable => {
-                "space_attachment_key_grant_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentKeyGrantFailed => "space_attachment_key_grant_failed",
-            DesktopStateError::SpaceAttachmentCiphertextUnavailable => {
-                "space_attachment_ciphertext_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentCiphertextMismatch => {
-                "space_attachment_ciphertext_mismatch"
-            }
-            DesktopStateError::SpaceAttachmentDestinationInvalid => {
-                "space_attachment_destination_invalid"
-            }
-            DesktopStateError::SpaceAttachmentStagingUnavailable => {
-                "space_attachment_staging_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentOpen => "space_attachment_open_failed",
             DesktopStateError::Scoped(kind) => kind.code(),
         };
         Self { code, diagnostic }
@@ -770,85 +562,6 @@ pub struct SpaceNetworkDiagnostic {
     sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FirstMessageCorrelationBeginDiagnostic {
-    status: &'static str,
-    run_ordinal: String,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FirstMessageCorrelationDiagnostic {
-    active: bool,
-    sealed: bool,
-    run_ordinal: String,
-    operation_capacity: u16,
-    participant_capacity: u16,
-    document_capacity: u16,
-    local_participant_pseudonym: Option<String>,
-    terminal: Option<&'static str>,
-    operations: Vec<FirstMessageOperationDiagnostic>,
-    documents: Vec<FirstMessageDocumentDiagnostic>,
-    durable: FirstMessageDurableDiagnostic,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FirstMessageOperationDiagnostic {
-    operation_pseudonym: String,
-    author_pseudonym: Option<String>,
-    document_pseudonym: Option<String>,
-    topology_document_pseudonyms: Vec<String>,
-    required_head_pseudonyms: Vec<String>,
-    events: Vec<FirstMessageEventDiagnostic>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FirstMessageDocumentDiagnostic {
-    document_pseudonym: String,
-    required_head_pseudonyms: Vec<String>,
-    events: Vec<FirstMessageEventDiagnostic>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FirstMessageEventDiagnostic {
-    participant_pseudonym: String,
-    stage: &'static str,
-    status: &'static str,
-    scope: &'static str,
-    first_failure: Option<&'static str>,
-    provider_role: &'static str,
-    work_pseudonym: Option<String>,
-    session_pseudonym: Option<String>,
-    required_heads_included: Option<bool>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FirstMessageDurableDiagnostic {
-    status: &'static str,
-    reason: Option<&'static str>,
-    room_revision: Option<String>,
-    operations: Vec<FirstMessageDurableOperationDiagnostic>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FirstMessageDurableOperationDiagnostic {
-    durable_present: bool,
-    outbox_state: &'static str,
 }
 
 #[derive(serde::Serialize)]
@@ -1125,108 +838,6 @@ fn encode_metadata_pseudonym(
 
 fn encode_optional_u64(value: Option<u64>) -> Option<String> {
     value.map(|value| value.to_string())
-}
-
-#[cfg(debug_assertions)]
-fn first_message_correlation_diagnostic(
-    trace: hub_app::FirstMessageCorrelationSnapshot,
-    durable: Result<hub_app::FirstMessageDurableSnapshot, &'static str>,
-) -> FirstMessageCorrelationDiagnostic {
-    FirstMessageCorrelationDiagnostic {
-        active: trace.active,
-        sealed: trace.sealed,
-        run_ordinal: trace.run_ordinal.to_string(),
-        operation_capacity: trace.operation_capacity,
-        participant_capacity: trace.participant_capacity,
-        document_capacity: trace.document_capacity,
-        local_participant_pseudonym: encode_metadata_pseudonym(trace.local_participant_token),
-        terminal: trace
-            .terminal
-            .map(hub_app::FirstMessageCorrelationTerminal::code),
-        operations: trace
-            .operations
-            .into_iter()
-            .map(|operation| FirstMessageOperationDiagnostic {
-                operation_pseudonym: data_encoding::HEXLOWER
-                    .encode(&operation.operation_token.as_bytes()),
-                author_pseudonym: encode_metadata_pseudonym(operation.author_token),
-                document_pseudonym: encode_metadata_pseudonym(operation.document_token),
-                topology_document_pseudonyms: operation
-                    .topology_document_tokens
-                    .into_iter()
-                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
-                    .collect(),
-                required_head_pseudonyms: operation
-                    .required_head_tokens
-                    .into_iter()
-                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
-                    .collect(),
-                events: operation
-                    .events
-                    .into_iter()
-                    .map(first_message_event_diagnostic)
-                    .collect(),
-            })
-            .collect(),
-        documents: trace
-            .documents
-            .into_iter()
-            .map(|document| FirstMessageDocumentDiagnostic {
-                document_pseudonym: data_encoding::HEXLOWER
-                    .encode(&document.document_token.as_bytes()),
-                required_head_pseudonyms: document
-                    .required_head_tokens
-                    .into_iter()
-                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
-                    .collect(),
-                events: document
-                    .events
-                    .into_iter()
-                    .map(first_message_event_diagnostic)
-                    .collect(),
-            })
-            .collect(),
-        durable: match durable {
-            Ok(durable) => FirstMessageDurableDiagnostic {
-                status: "available",
-                reason: None,
-                room_revision: Some(durable.room_revision.to_string()),
-                operations: durable
-                    .operations
-                    .into_iter()
-                    .map(|operation| FirstMessageDurableOperationDiagnostic {
-                        durable_present: operation.durable_present,
-                        outbox_state: operation.outbox_state.code(),
-                    })
-                    .collect(),
-            },
-            Err(reason) => FirstMessageDurableDiagnostic {
-                status: "unavailable",
-                reason: Some(reason),
-                room_revision: None,
-                operations: Vec::new(),
-            },
-        },
-    }
-}
-
-#[cfg(debug_assertions)]
-fn first_message_event_diagnostic(
-    event: hub_app::FirstMessageCorrelationEventSnapshot,
-) -> FirstMessageEventDiagnostic {
-    FirstMessageEventDiagnostic {
-        participant_pseudonym: data_encoding::HEXLOWER.encode(&event.participant_token.as_bytes()),
-        stage: event.stage.code(),
-        status: event.current_status.code(),
-        scope: event.scope.code(),
-        first_failure: event
-            .first_failure
-            .map(hub_app::FirstMessageCorrelationFailure::code),
-        provider_role: event.provider_role.code(),
-        work_pseudonym: encode_metadata_pseudonym(event.work_token),
-        session_pseudonym: encode_metadata_pseudonym(event.session_token),
-        required_heads_included: event.required_heads_included,
-    }
 }
 
 #[derive(serde::Serialize)]
@@ -1836,75 +1447,6 @@ pub async fn get_space_network_diagnostic(
     })
 }
 
-#[cfg(debug_assertions)]
-fn first_message_correlation_enabled() -> bool {
-    std::env::var("HUB_SPACES_FIRST_MESSAGE_ONLY").as_deref() == Ok("1")
-        || std::env::var("HUB_SPACES_FIRST_MESSAGE_CORRELATION").as_deref() == Ok("1")
-}
-
-#[cfg(debug_assertions)]
-fn first_message_command_error(diagnostic: &'static str) -> CommandError {
-    CommandError {
-        code: "first_message_correlation_unavailable",
-        diagnostic: Some(diagnostic),
-    }
-}
-
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub fn begin_space_first_message_correlation(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<FirstMessageCorrelationBeginDiagnostic, CommandError> {
-    if !first_message_correlation_enabled() {
-        return Err(first_message_command_error("mode_disabled"));
-    }
-    let run_ordinal = state
-        .begin_first_message_correlation(space_id)
-        .map_err(first_message_command_error)?;
-    Ok(FirstMessageCorrelationBeginDiagnostic {
-        status: "ready",
-        run_ordinal: run_ordinal.to_string(),
-    })
-}
-
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub fn bind_space_first_message_operations(
-    space_id: String,
-    operation_ids: Vec<String>,
-    state: State<'_, DesktopState>,
-) -> Result<FirstMessageCorrelationBeginDiagnostic, CommandError> {
-    if !first_message_correlation_enabled() {
-        return Err(first_message_command_error("mode_disabled"));
-    }
-    state
-        .bind_first_message_operations(space_id, operation_ids)
-        .map_err(first_message_command_error)?;
-    Ok(FirstMessageCorrelationBeginDiagnostic {
-        status: "bound",
-        run_ordinal: "1".to_owned(),
-    })
-}
-
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub fn capture_space_first_message_correlation(
-    space_id: String,
-    channel_id: String,
-    operation_ids: Vec<String>,
-    seal: bool,
-    state: State<'_, DesktopState>,
-) -> Result<FirstMessageCorrelationDiagnostic, CommandError> {
-    if !first_message_correlation_enabled() {
-        return Err(first_message_command_error("mode_disabled"));
-    }
-    let (trace, durable) = state
-        .capture_first_message_correlation(space_id, channel_id, operation_ids, seal)
-        .map_err(first_message_command_error)?;
-    Ok(first_message_correlation_diagnostic(trace, durable))
-}
-
 const fn friend_packet_failure_family(
     failure: hub_app::LocalDiagnosticFriendPacketFailure,
 ) -> &'static str {
@@ -2395,221 +1937,6 @@ pub async fn get_recent_activity(
 }
 
 #[tauri::command]
-pub async fn export_open_space_link(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceLinkExportResponse, CommandError> {
-    state
-        .export_open_space_link(space_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn create_approval_space_link(
-    space_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceLinkWriteResponse, CommandError> {
-    state
-        .create_approval_space_link(space_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn rotate_approval_space_link(
-    space_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceLinkWriteResponse, CommandError> {
-    state
-        .rotate_approval_space_link(space_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn revoke_approval_space_link(
-    space_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceLinkRevokeResponse, CommandError> {
-    state
-        .revoke_approval_space_link(space_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn join_space_link(
-    link_text: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceJoinLinkResponse, CommandError> {
-    state.join_space_link(link_text).await.map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn resume_space_approval_join(
-    resume_ref: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceJoinResumeResponse, CommandError> {
-    state
-        .resume_space_approval_join(resume_ref)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn create_space(
-    name: String,
-    visibility: SpaceVisibility,
-    join_policy: SpaceJoinPolicy,
-    state: State<'_, DesktopState>,
-) -> Result<CreateSpaceResponse, CommandError> {
-    state
-        .create_space(name, visibility, join_policy)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn create_space_channel(
-    space_id: String,
-    name: String,
-    topic: Option<String>,
-    position: u32,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceChannelMutationResponse, CommandError> {
-    state
-        .create_space_channel(space_id, name, topic, position)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn update_space_channel(
-    space_id: String,
-    channel_id: String,
-    expected_room_revision: String,
-    name: Option<String>,
-    topic: SpaceChannelTopicChangeInput,
-    position: Option<u32>,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceChannelMutationResponse, CommandError> {
-    state
-        .update_space_channel(
-            space_id,
-            channel_id,
-            expected_room_revision,
-            name,
-            topic,
-            position,
-        )
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn archive_space_channel(
-    space_id: String,
-    channel_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceChannelMutationResponse, CommandError> {
-    state
-        .archive_space_channel(space_id, channel_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn create_space_category(
-    space_id: String,
-    name: String,
-    position: u32,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceCategoryMutationResponse, CommandError> {
-    state
-        .create_space_category(space_id, name, position)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn update_space_category(
-    space_id: String,
-    category_id: String,
-    expected_room_revision: String,
-    name: Option<String>,
-    position: Option<u32>,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceCategoryMutationResponse, CommandError> {
-    state
-        .update_space_category(
-            space_id,
-            category_id,
-            expected_room_revision,
-            name,
-            position,
-        )
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn archive_space_category(
-    space_id: String,
-    category_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceCategoryMutationResponse, CommandError> {
-    state
-        .archive_space_category(space_id, category_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn assign_space_channel_category(
-    space_id: String,
-    channel_id: String,
-    assignment: SpaceChannelCategoryAssignmentInput,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceChannelMutationResponse, CommandError> {
-    state
-        .assign_space_channel_category(space_id, channel_id, assignment, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn set_space_avatar(
-    space_id: String,
-    expected_room_revision: String,
-    avatar_base64: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceMetadataMutationResponse, CommandError> {
-    state
-        .set_space_avatar(space_id, expected_room_revision, avatar_base64)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn remove_space_avatar(
-    space_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceMetadataMutationResponse, CommandError> {
-    state
-        .remove_space_avatar(space_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 pub async fn get_spaces_page(
     cursor: Option<String>,
     limit: usize,
@@ -2627,28 +1954,6 @@ pub async fn get_space_detail(
 }
 
 #[tauri::command]
-pub async fn get_space_freshness_diagnostic(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<crate::state::SpaceFreshnessDiagnosticResponse, CommandError> {
-    state
-        .space_freshness_diagnostic(space_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn retry_space_freshness(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<crate::state::RetrySpaceFreshnessResponse, CommandError> {
-    state
-        .retry_space_freshness(space_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 pub async fn get_space_messages(
     space_id: String,
     channel_id: String,
@@ -2663,35 +1968,6 @@ pub async fn get_space_messages(
 }
 
 #[tauri::command]
-pub async fn search_space_messages(
-    space_id: String,
-    channel_id: String,
-    query: String,
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceMessageSearchPageResponse, CommandError> {
-    state
-        .search_space_messages(space_id, channel_id, query, cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn mark_space_channel_read(
-    space_id: String,
-    channel_id: String,
-    message_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<MarkSpaceChannelReadResponse, CommandError> {
-    state
-        .mark_space_channel_read(space_id, channel_id, message_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 pub async fn get_incoming_space_invites_page(
     cursor: Option<String>,
     limit: usize,
@@ -2699,31 +1975,6 @@ pub async fn get_incoming_space_invites_page(
 ) -> Result<IncomingSpaceInvitesPageResponse, CommandError> {
     state
         .incoming_space_invites_page(cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_outgoing_space_invites_page(
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<OutgoingSpaceInvitesPageResponse, CommandError> {
-    state
-        .outgoing_space_invites_page(cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_join_requests(
-    space_id: String,
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceJoinRequestsPageResponse, CommandError> {
-    state
-        .space_join_requests(space_id, cursor, limit)
         .await
         .map_err(Into::into)
 }
@@ -2751,104 +2002,6 @@ pub async fn get_space_members(
 ) -> Result<SpaceMembersPageResponse, CommandError> {
     state
         .space_members(space_id, cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn invite_space_member(
-    space_id: String,
-    target_account_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceGovernanceMutationResponse, CommandError> {
-    state
-        .invite_space_member(space_id, target_account_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn revoke_space_invite(
-    space_id: String,
-    target_account_id: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceGovernanceMutationResponse, CommandError> {
-    state
-        .revoke_space_invite(space_id, target_account_id, expected_room_revision)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn accept_space_invite(
-    space_id: String,
-    invite_operation_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<AcceptSpaceInviteResponse, CommandError> {
-    state
-        .accept_space_invite(space_id, invite_operation_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn approve_space_join_request(
-    space_id: String,
-    requester_account_id: String,
-    request_nonce: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<ApproveSpaceJoinRequestResponse, CommandError> {
-    state
-        .approve_space_join_request(
-            space_id,
-            requester_account_id,
-            request_nonce,
-            expected_room_revision,
-        )
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn accept_space_approval_join_request(
-    space_id: String,
-    request_digest: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceApprovalJoinRequestMutationResponse, CommandError> {
-    state
-        .accept_space_approval_join_request(space_id, request_digest, expected_room_revision)
-        .await
-        .map(Into::into)
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn deny_space_approval_join_request(
-    space_id: String,
-    request_digest: String,
-    expected_room_revision: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceApprovalJoinRequestMutationResponse, CommandError> {
-    state
-        .deny_space_approval_join_request(space_id, request_digest, expected_room_revision)
-        .await
-        .map(Into::into)
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn change_space_governance(
-    space_id: String,
-    expected_room_revision: String,
-    change: SpaceGovernanceChangeInput,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceGovernanceMutationResponse, CommandError> {
-    state
-        .change_space_governance(space_id, expected_room_revision, change)
         .await
         .map_err(Into::into)
 }
@@ -2947,113 +2100,6 @@ pub fn remove_space_attachment_selection_file(
             expected_selection_generation,
         )
         .map(|selection| RemoveSpaceAttachmentSelectionFileResponse { selection })
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_attachment_state(
-    room_id: String,
-    attachment_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceAttachmentStateResponse, CommandError> {
-    state
-        .space_attachment_state(room_id, attachment_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn fetch_space_attachment(
-    room_id: String,
-    attachment_id: String,
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<FetchSpaceAttachmentResponse, CommandError> {
-    let result = state.fetch_space_attachment(room_id, attachment_id).await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, state.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn export_space_attachment(
-    room_id: String,
-    attachment_id: String,
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-) -> Result<ExportSpaceAttachmentResponse, CommandError> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        use tauri_plugin_dialog::DialogExt;
-
-        let selected =
-            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-                .await
-                .map_err(|_| {
-                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
-                })?;
-        let destination_parent = selected
-            .map(|selected| {
-                selected.into_path().map_err(|_| {
-                    CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable)
-                })
-            })
-            .transpose()?;
-        return export_selected_space_attachment(destination_parent, |destination_parent| async {
-            state
-                .export_space_attachment(room_id, attachment_id, destination_parent)
-                .await
-                .map_err(Into::into)
-        })
-        .await;
-    }
-
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = (room_id, attachment_id, app, state);
-        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
-    }
-}
-
-async fn export_selected_space_attachment<F, W>(
-    destination_parent: Option<PathBuf>,
-    export: F,
-) -> Result<ExportSpaceAttachmentResponse, CommandError>
-where
-    F: FnOnce(PathBuf) -> W,
-    W: Future<Output = Result<ExportSpaceAttachmentResponse, CommandError>>,
-{
-    let Some(destination_parent) = destination_parent else {
-        return Ok(ExportSpaceAttachmentResponse::cancelled());
-    };
-    export(destination_parent).await
-}
-
-#[tauri::command]
-pub async fn apply_space_message_action(
-    space_id: String,
-    channel_id: String,
-    message_id: String,
-    expected_room_revision: String,
-    action: SpaceMessageActionInput,
-    state: State<'_, DesktopState>,
-) -> Result<ApplySpaceMessageActionResponse, CommandError> {
-    state
-        .apply_space_message_action(
-            space_id,
-            channel_id,
-            message_id,
-            expected_room_revision,
-            action,
-        )
-        .await
         .map_err(Into::into)
 }
 
@@ -3232,22 +2278,14 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 #[cfg(test)]
 mod tests {
     use hub_core::ids::AccountId;
-    use std::{
-        num::NonZeroU16,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
+    use std::num::NonZeroU16;
 
     use super::{
-        CommandError, DesktopStateError, ExportSpaceAttachmentResponse,
-        FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest, SpaceApprovalJoinRequestAction,
-        SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
-        SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
-        export_selected_space_attachment, first_message_correlation_diagnostic,
-        get_desktop_build_provenance, network_route_diagnostic, room_device_route_diagnostic,
-        terminal_governance_diagnostic, terminal_governance_retained_driver_diagnostic,
+        CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest,
+        SpaceApprovalJoinRequestAction, SpaceApprovalJoinRequestsPageResponse,
+        SpaceNetworkDiagnostic, delivery_retry_diagnostic, get_desktop_build_provenance,
+        network_route_diagnostic, terminal_governance_diagnostic,
+        terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
 
@@ -3289,96 +2327,6 @@ mod tests {
         RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
         RoomTerminalGovernanceRetryTrigger,
     };
-
-    #[test]
-    fn first_message_correlation_serializes_closed_redacted_shape() {
-        use hub_app::{
-            FirstMessageCorrelationEventSnapshot, FirstMessageCorrelationScope,
-            FirstMessageCorrelationSnapshot, FirstMessageCorrelationStage,
-            FirstMessageCorrelationStatus, FirstMessageDocumentSnapshot,
-            FirstMessageDurableOperationSnapshot, FirstMessageDurableOutboxState,
-            FirstMessageDurableSnapshot, FirstMessageOperationSnapshot, FirstMessageOperationToken,
-            FirstMessageProviderRole, MetadataCorrelationPseudonym,
-        };
-        use hub_core::ids::RoomOperationId;
-
-        let participant = MetadataCorrelationPseudonym::from_local_value("participant", &[1; 32]);
-        let document = MetadataCorrelationPseudonym::from_local_value("document", &[2; 32]);
-        let head = MetadataCorrelationPseudonym::from_local_value("head", &[3; 32]);
-        let event = FirstMessageCorrelationEventSnapshot {
-            participant_token: participant,
-            stage: FirstMessageCorrelationStage::RemoteDocumentCommitted,
-            current_status: FirstMessageCorrelationStatus::Positive,
-            scope: FirstMessageCorrelationScope::Operation,
-            first_failure: None,
-            provider_role: FirstMessageProviderRole::RemoteSource,
-            work_token: None,
-            session_token: None,
-            required_heads_included: Some(true),
-        };
-        let trace = FirstMessageCorrelationSnapshot {
-            active: false,
-            sealed: true,
-            run_ordinal: 1,
-            operation_capacity: 3,
-            participant_capacity: 4,
-            document_capacity: 6,
-            local_participant_token: Some(participant),
-            terminal: None,
-            operations: vec![FirstMessageOperationSnapshot {
-                operation_token: FirstMessageOperationToken::from_operation_id(
-                    RoomOperationId::from_bytes([9; 32]),
-                ),
-                author_token: Some(participant),
-                document_token: Some(document),
-                topology_document_tokens: vec![document],
-                required_head_tokens: vec![head],
-                events: vec![event.clone()],
-            }],
-            documents: vec![FirstMessageDocumentSnapshot {
-                document_token: document,
-                required_head_tokens: vec![head],
-                events: vec![event],
-            }],
-        };
-        let durable = FirstMessageDurableSnapshot {
-            room_revision: 7,
-            operations: vec![FirstMessageDurableOperationSnapshot {
-                durable_present: true,
-                outbox_state: FirstMessageDurableOutboxState::Pending,
-            }],
-        };
-        let unavailable_trace = trace.clone();
-        let value =
-            serde_json::to_value(first_message_correlation_diagnostic(trace, Ok(durable))).unwrap();
-        assert_eq!(value["operationCapacity"], 3);
-        assert_eq!(value["participantCapacity"], 4);
-        assert_eq!(value["documentCapacity"], 6);
-        assert_eq!(
-            value["operations"][0]["events"][0]["stage"],
-            "remote_document_committed"
-        );
-        assert_eq!(value["durable"]["status"], "available");
-        assert_eq!(value["durable"]["operations"][0]["outboxState"], "pending");
-        let serialized = value.to_string();
-        assert!(!serialized.contains(&"09".repeat(32)));
-        assert!(!serialized.contains("messageId"));
-        assert!(!serialized.contains("operationId"));
-        let unavailable = serde_json::to_value(first_message_correlation_diagnostic(
-            unavailable_trace,
-            Err("store_unavailable"),
-        ))
-        .unwrap();
-        assert_eq!(unavailable["sealed"], true);
-        assert_eq!(unavailable["durable"]["status"], "unavailable");
-        assert_eq!(unavailable["durable"]["reason"], "store_unavailable");
-        assert!(
-            unavailable["durable"]["operations"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-    }
 
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {
@@ -3978,21 +2926,8 @@ mod tests {
                 "invalid_space_channel_id",
             ),
             (
-                DesktopStateError::InvalidSpaceCategoryId,
-                "invalid_space_category_id",
-            ),
-            (
                 DesktopStateError::InvalidSpaceCursor,
                 "invalid_space_cursor",
-            ),
-            (DesktopStateError::InvalidSpaceMutation, "space_invalid"),
-            (
-                DesktopStateError::InvalidSpaceChannelMutation,
-                "space_channel_invalid",
-            ),
-            (
-                DesktopStateError::InvalidSpaceCategoryMutation,
-                "space_category_invalid",
             ),
             (
                 DesktopStateError::SpacePageLimitInvalid,
@@ -4006,14 +2941,6 @@ mod tests {
             (
                 DesktopStateError::SpaceChannelArchived,
                 "space_channel_archived",
-            ),
-            (
-                DesktopStateError::SpaceCategoryNotFound,
-                "space_category_not_found",
-            ),
-            (
-                DesktopStateError::SpaceCategoryArchived,
-                "space_category_archived",
             ),
             (
                 DesktopStateError::SpaceHistoryUnavailable,
@@ -4038,30 +2965,6 @@ mod tests {
                 "space_authority_unavailable",
             ),
             (
-                DesktopStateError::InvalidSpaceAvatar,
-                "space_avatar_invalid",
-            ),
-            (
-                DesktopStateError::SpaceAvatarStorage,
-                "space_avatar_storage_failed",
-            ),
-            (
-                DesktopStateError::SpaceAvatarSigning,
-                "space_avatar_signing_failed",
-            ),
-            (
-                DesktopStateError::SpaceInviteNotFound,
-                "space_invite_not_found",
-            ),
-            (
-                DesktopStateError::SpaceInviteInactive,
-                "space_invite_inactive",
-            ),
-            (
-                DesktopStateError::SpaceJoinRequestNotFound,
-                "space_join_request_not_found",
-            ),
-            (
                 DesktopStateError::InvalidSpaceMessageId,
                 "invalid_space_message_id",
             ),
@@ -4070,32 +2973,12 @@ mod tests {
                 "space_message_invalid",
             ),
             (
-                DesktopStateError::InvalidSpaceSearchQuery,
-                "space_search_query_invalid",
-            ),
-            (
                 DesktopStateError::SpaceMessageDeleted,
                 "space_message_deleted",
             ),
             (
                 DesktopStateError::SpaceMessageDeliveryFailed,
                 "space_message_delivery_failed",
-            ),
-            (
-                DesktopStateError::SpaceSearchProjectionChanged,
-                "space_search_projection_changed",
-            ),
-            (
-                DesktopStateError::SpaceSearchReductionLimit,
-                "space_search_reduction_limit",
-            ),
-            (
-                DesktopStateError::SpaceFreshnessUnavailable,
-                "space_freshness_unavailable",
-            ),
-            (
-                DesktopStateError::SpaceFreshnessAccessDenied,
-                "space_freshness_access_denied",
             ),
             (
                 DesktopStateError::SpaceAttachmentSelectionInUse,
@@ -4292,66 +3175,6 @@ mod tests {
     }
 
     #[test]
-    fn create_space_error_serializes_only_whitelisted_diagnostic() {
-        for (error, diagnostic) in [
-            (
-                hub_app::RoomCreationError::CreatorMembership(Box::new(
-                    hub_app::RoomMembershipAuthoringError::ConcurrentSourceUpdates,
-                )),
-                "creator_membership_concurrent_source",
-            ),
-            (
-                hub_app::RoomCreationError::CreatorMembership(Box::new(
-                    hub_app::RoomMembershipAuthoringError::Recovery(
-                        hub_app::AccountCoreRecoveryError::RecoveryDidNotAdvance,
-                    ),
-                )),
-                "creator_membership_account_core_did_not_advance",
-            ),
-            (
-                hub_app::RoomCreationError::CreatorMembership(Box::new(
-                    hub_app::RoomMembershipAuthoringError::Rebuild(
-                        hub_app::RebuildAccountViewError::Prepare(Box::new(
-                            hub_app::AccountViewPublicationError::EvidenceMismatch,
-                        )),
-                    ),
-                )),
-                "creator_membership_account_view_evidence_mismatch",
-            ),
-            (
-                hub_app::RoomCreationError::CreatorMembership(Box::new(
-                    hub_app::RoomMembershipAuthoringError::Rebuild(
-                        hub_app::RebuildAccountViewError::Store(
-                            hub_store::AccountViewCheckpointStoreError::CandidateChanged,
-                        ),
-                    ),
-                )),
-                "creator_membership_account_view_candidate_changed",
-            ),
-            (
-                hub_app::RoomCreationError::InvalidTrustedState,
-                "trusted_state",
-            ),
-            (hub_app::RoomCreationError::Unavailable, "unavailable"),
-        ] {
-            assert_eq!(
-                serde_json::to_value(CommandError::from(DesktopStateError::SpaceCreate(
-                    Box::new(error),
-                )))
-                .unwrap(),
-                serde_json::json!({
-                    "code": "backend_unavailable",
-                    "diagnostic": diagnostic,
-                })
-            );
-        }
-        assert_eq!(
-            serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
-            serde_json::json!({ "code": "backend_unavailable" })
-        );
-    }
-
-    #[test]
     fn space_projection_public_error_shape_is_unchanged() {
         assert_eq!(
             serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
@@ -4373,48 +3196,6 @@ mod tests {
                 "diagnostic": "room_query_runtime",
             })
         );
-    }
-
-    #[test]
-    fn space_governance_error_serializes_closed_diagnostic() {
-        assert_eq!(
-            serde_json::to_value(CommandError::from(DesktopStateError::SpaceGovernance(
-                Box::new(hub_app::RoomGovernanceAuthoringError::InvalidTrustedState),
-            )))
-            .unwrap(),
-            serde_json::json!({
-                "code": "backend_unavailable",
-                "diagnostic": "invalid_trusted_state",
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(CommandError::from(DesktopStateError::SpaceGovernance(
-                Box::new(hub_app::RoomGovernanceAuthoringError::RoomDeviceRoute(
-                    hub_store::RoomDeviceRouteStoreError::RoomRevisionChanged,
-                )),
-            )))
-            .unwrap(),
-            serde_json::json!({
-                "code": "backend_unavailable",
-                "diagnostic": "room_device_route_room_revision_changed",
-            })
-        );
-        for (error, expected) in [
-            (
-                hub_store::RoomDeviceRouteStoreError::CurrentCandidateScopeMismatch,
-                "room_device_route_candidate_scope_mismatch",
-            ),
-            (
-                hub_store::RoomDeviceRouteStoreError::CurrentCandidatePersistedMismatch,
-                "room_device_route_candidate_persisted_mismatch",
-            ),
-            (
-                hub_store::RoomDeviceRouteStoreError::CurrentCandidateMembershipUnavailable,
-                "room_device_route_candidate_membership_unavailable",
-            ),
-        ] {
-            assert_eq!(room_device_route_diagnostic(&error), expected);
-        }
     }
 
     #[test]
@@ -4473,45 +3254,6 @@ mod tests {
         }
     }
 
-    fn approval_join_mutation(
-        action: SpaceApprovalJoinRequestAction,
-        write: SpaceApprovalJoinRequestWrite,
-    ) -> SpaceApprovalJoinRequestMutationResponse {
-        SpaceApprovalJoinRequestMutationResponse {
-            space_id: "22".repeat(32),
-            request_digest: "33".repeat(32),
-            action,
-            room_revision: "9007199254740997".into(),
-            write,
-        }
-    }
-
-    #[test]
-    fn approval_join_request_accept_dto_serializes_exact_action_and_write() {
-        let value = serde_json::to_value(approval_join_mutation(
-            SpaceApprovalJoinRequestAction::Accept,
-            SpaceApprovalJoinRequestWrite::AlreadyAccepted,
-        ))
-        .unwrap();
-        assert_eq!(value["action"], "accept");
-        assert_eq!(value["write"], "already_accepted");
-        assert_eq!(value["roomRevision"], "9007199254740997");
-        assert_eq!(value.as_object().unwrap().len(), 5);
-    }
-
-    #[test]
-    fn approval_join_request_deny_dto_serializes_exact_action_and_write() {
-        let value = serde_json::to_value(approval_join_mutation(
-            SpaceApprovalJoinRequestAction::Deny,
-            SpaceApprovalJoinRequestWrite::CanonicalDenialReplaced,
-        ))
-        .unwrap();
-        assert_eq!(value["action"], "deny");
-        assert_eq!(value["write"], "canonical_denial_replaced");
-        assert_eq!(value["roomRevision"], "9007199254740997");
-        assert_eq!(value.as_object().unwrap().len(), 5);
-    }
-
     #[test]
     fn account_projection_error_keeps_safe_cause_and_stable_public_code() {
         let error = DesktopStateError::AccountProjection(Box::new(
@@ -4524,24 +3266,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandError::from(error)).unwrap(),
             serde_json::json!({ "code": "account_projection_failed" })
-        );
-    }
-
-    #[tokio::test]
-    async fn cancelled_export_picker_skips_attachment_export() {
-        let called = Arc::new(AtomicBool::new(false));
-        let observed = Arc::clone(&called);
-        let response = export_selected_space_attachment(None, move |_| async move {
-            observed.store(true, Ordering::Release);
-            Ok(ExportSpaceAttachmentResponse::cancelled())
-        })
-        .await
-        .unwrap();
-
-        assert!(!called.load(Ordering::Acquire));
-        assert_eq!(
-            serde_json::to_value(response).unwrap()["cancelled"],
-            serde_json::json!(true)
         );
     }
 }

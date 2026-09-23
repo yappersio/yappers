@@ -15,7 +15,7 @@ use hub_app::{
     AccountProjectionError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
     FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
-    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, RoomCreationError,
+    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
     SpaceAttachmentReconciliationReport, StateInvalidation, collect_next_content_gc,
     reconcile_content_pins, reconcile_space_attachment_storage, recover_content_gc_claims,
 };
@@ -85,18 +85,9 @@ mod scoped_space_settings;
 mod scoped_spaces;
 mod space_projection_diagnostic;
 pub use rooms::{
-    AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
-    CreateSpaceResponse, DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
-    FetchSpaceAttachmentResponse, IncomingSpaceInvitesPageResponse, MarkSpaceChannelReadResponse,
-    OutgoingSpaceInvitesPageResponse, PickSpaceAttachmentsResponse, RetrySpaceFreshnessResponse,
-    SendSpaceMessageResponse, SpaceAttachmentSelectionRefInput, SpaceAttachmentStateResponse,
-    SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
-    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceFreshnessDiagnosticResponse, SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse,
-    SpaceJoinLinkResponse, SpaceJoinPolicy, SpaceJoinRequestsPageResponse, SpaceJoinResumeResponse,
-    SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
-    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
-    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    DiscardSpaceAttachmentSelectionResponse, IncomingSpaceInvitesPageResponse,
+    PickSpaceAttachmentsResponse, SendSpaceMessageResponse, SpaceAttachmentSelectionRefInput,
+    SpaceDetailResponse, SpaceMembersPageResponse, SpaceMessagesPageResponse, SpacesPageResponse,
 };
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
@@ -569,17 +560,11 @@ pub enum DesktopStateError {
     ProfileRefreshPending,
     InvalidSpaceId,
     InvalidSpaceChannelId,
-    InvalidSpaceCategoryId,
     InvalidSpaceCursor,
-    InvalidSpaceMutation,
-    InvalidSpaceChannelMutation,
-    InvalidSpaceCategoryMutation,
     SpacePageLimitInvalid,
     SpaceNotFound,
     SpaceChannelNotFound,
     SpaceChannelArchived,
-    SpaceCategoryNotFound,
-    SpaceCategoryArchived,
     SpaceHistoryUnavailable,
     SpaceAccessDenied,
     SpaceAdminRequired,
@@ -589,36 +574,16 @@ pub enum DesktopStateError {
     SpaceAuthorityUnavailable,
     SpaceMessageAuthority(Box<hub_app::sync::RoomAuthorityRegistryError>),
     SpaceMessageDurableMismatch(SpaceMessageDurableMismatchState),
-    InvalidSpaceAvatar,
-    SpaceAvatarStorage,
-    SpaceAvatarSigning,
     SpaceProjection,
     SpaceDetailProjection(SpaceProjectionProvenance),
     SpaceListProjection(SpaceProjectionProvenance),
-    SpaceGovernance(Box<hub_app::RoomGovernanceAuthoringError>),
     SpaceIdempotencyEntropyUnavailable,
-    SpaceCreate(Box<RoomCreationError>),
-    SpaceInviteNotFound,
-    SpaceInviteInactive,
-    SpaceJoinRequestNotFound,
-    InvalidSpaceJoinLink,
-    InvalidSpaceJoinResumeRef,
-    SpaceJoinNetworkUnavailable,
-    SpaceJoinResponseInvalid,
-    SpaceJoinStorage,
-    SpaceJoinStatusUnavailable,
     SpaceJoinPolicyMismatch,
-    SpaceShareLinkState,
     InvalidSpaceMessageId,
     InvalidSpaceMessage,
-    InvalidSpaceSearchQuery,
     SpaceMessageDeleted,
     SpaceMessageDeliveryFailed,
     SpaceMessageAuthoring(Box<hub_app::RoomMessageAuthoringError>),
-    SpaceSearchProjectionChanged,
-    SpaceSearchReductionLimit,
-    SpaceFreshnessUnavailable,
-    SpaceFreshnessAccessDenied,
     SpaceAttachmentSelectionInvalid,
     SpaceAttachmentSelectionExpired,
     SpaceAttachmentSelectionInUse,
@@ -629,28 +594,6 @@ pub enum DesktopStateError {
     SpaceAttachmentPreparation,
     SpaceAttachmentRetryPending,
     SpaceAttachmentRecoveryRequired,
-    InvalidSpaceAttachmentId,
-    SpaceAttachmentNetworkUnavailable,
-    SpaceAttachmentAuthorityUnavailable,
-    SpaceAttachmentState,
-    SpaceAttachmentInputInvalid,
-    SpaceAttachmentUnavailable,
-    SpaceAttachmentProviderUnavailable,
-    SpaceAttachmentStaleAuthority,
-    SpaceAttachmentFetch,
-    SpaceAttachmentVerification,
-    SpaceAttachmentCustody,
-    SpaceAttachmentRequestLimit,
-    SpaceAttachmentEntropyUnavailable,
-    SpaceAttachmentTimeUnavailable,
-    SpaceAttachmentDenied,
-    SpaceAttachmentKeyGrantUnavailable,
-    SpaceAttachmentKeyGrantFailed,
-    SpaceAttachmentCiphertextUnavailable,
-    SpaceAttachmentCiphertextMismatch,
-    SpaceAttachmentDestinationInvalid,
-    SpaceAttachmentStagingUnavailable,
-    SpaceAttachmentOpen,
     Scoped(ScopedErrorKind),
 }
 
@@ -697,218 +640,6 @@ impl AccountProjectionDiagnostic {
 }
 
 impl DesktopStateError {
-    pub(crate) fn create_space_diagnostic(&self) -> Option<&'static str> {
-        let Self::SpaceCreate(error) = self else {
-            return None;
-        };
-        Some(match error.as_ref() {
-            RoomCreationError::InvalidInput
-            | RoomCreationError::IdempotencyConflict
-            | RoomCreationError::Limit(_)
-            | RoomCreationError::Canonical(_)
-            | RoomCreationError::Crypto(_) => "validation",
-            RoomCreationError::AccountAuthorityUnavailable | RoomCreationError::Authority(_) => {
-                "authority"
-            }
-            RoomCreationError::InvalidTrustedState => "trusted_state",
-            RoomCreationError::SourceSequenceExhausted
-            | RoomCreationError::ConcurrentSourceUpdates => "concurrent_source",
-            RoomCreationError::Unavailable => "unavailable",
-            RoomCreationError::Store(_)
-            | RoomCreationError::RoomCoreStore(_)
-            | RoomCreationError::Source(_) => "store",
-            RoomCreationError::Document(_) => "document",
-            RoomCreationError::Publication(_) => "publication",
-            RoomCreationError::CreatorMembership(error) => match error.as_ref() {
-                hub_app::RoomMembershipAuthoringError::ConcurrentSourceUpdates => {
-                    "creator_membership_concurrent_source"
-                }
-                hub_app::RoomMembershipAuthoringError::CommittedProjectionPending { .. } => {
-                    "creator_membership_committed_projection"
-                }
-                hub_app::RoomMembershipAuthoringError::CommittedRecoveryPending { .. } => {
-                    "creator_membership_committed_recovery"
-                }
-                hub_app::RoomMembershipAuthoringError::Publication(_) => {
-                    "creator_membership_publication"
-                }
-                hub_app::RoomMembershipAuthoringError::Store(_)
-                | hub_app::RoomMembershipAuthoringError::Source(_) => "creator_membership_store",
-                hub_app::RoomMembershipAuthoringError::AccountNotInitialized
-                | hub_app::RoomMembershipAuthoringError::LocalDeviceMismatch
-                | hub_app::RoomMembershipAuthoringError::LocalDeviceInactive
-                | hub_app::RoomMembershipAuthoringError::LocalAccountNotMember
-                | hub_app::RoomMembershipAuthoringError::Room(_) => "creator_membership_authority",
-                hub_app::RoomMembershipAuthoringError::Recovery(error) => match error {
-                    hub_app::AccountCoreRecoveryError::LocalIdentityMismatch => {
-                        "creator_membership_account_core_identity"
-                    }
-                    hub_app::AccountCoreRecoveryError::SourceSequenceExhausted => {
-                        "creator_membership_account_core_source_sequence"
-                    }
-                    hub_app::AccountCoreRecoveryError::RecoveryDidNotAdvance => {
-                        "creator_membership_account_core_did_not_advance"
-                    }
-                    hub_app::AccountCoreRecoveryError::WatermarkAheadOfSource => {
-                        "creator_membership_account_core_watermark"
-                    }
-                    hub_app::AccountCoreRecoveryError::ValidationStateUnavailable => {
-                        "creator_membership_account_core_validation_state"
-                    }
-                    hub_app::AccountCoreRecoveryError::Store(_) => {
-                        "creator_membership_account_core_store"
-                    }
-                    hub_app::AccountCoreRecoveryError::Source(_) => {
-                        "creator_membership_account_core_source"
-                    }
-                    hub_app::AccountCoreRecoveryError::Document(_) => {
-                        "creator_membership_account_core_document"
-                    }
-                    hub_app::AccountCoreRecoveryError::Cursor(_) => {
-                        "creator_membership_account_core_cursor"
-                    }
-                    hub_app::AccountCoreRecoveryError::Publication(_) => {
-                        "creator_membership_account_core_publication"
-                    }
-                },
-                hub_app::RoomMembershipAuthoringError::Rebuild(error) => match error {
-                    hub_app::RebuildAccountViewError::Store(error) => match error {
-                        hub_store::AccountViewCheckpointStoreError::Store(_) => {
-                            "creator_membership_account_view_checkpoint_store"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::Governance(_) => {
-                            "creator_membership_account_view_governance"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::Source(_) => {
-                            "creator_membership_account_view_source"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::Manifest(_) => {
-                            "creator_membership_account_view_manifest"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::Document(_) => {
-                            "creator_membership_account_view_document"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::Relationship(_) => {
-                            "creator_membership_account_view_relationship"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::PairingCatchUp(_) => {
-                            "creator_membership_account_view_pairing_catch_up"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::CandidateChanged => {
-                            "creator_membership_account_view_candidate_changed"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::CandidateMismatch => {
-                            "creator_membership_account_view_candidate_mismatch"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint => {
-                            "creator_membership_account_view_invalid_checkpoint"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::InvalidPublication => {
-                            "creator_membership_account_view_invalid_publication"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::UsageMismatch => {
-                            "creator_membership_account_view_usage_mismatch"
-                        }
-                        hub_store::AccountViewCheckpointStoreError::PeerGovernance => {
-                            "creator_membership_account_view_peer_governance"
-                        }
-                    },
-                    hub_app::RebuildAccountViewError::Authority(_) => {
-                        "creator_membership_account_view_authority"
-                    }
-                    hub_app::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
-                        hub_app::AccountViewPublicationError::Store(_) => {
-                            "creator_membership_account_view_store"
-                        }
-                        hub_app::AccountViewPublicationError::GovernanceStore(_) => {
-                            "creator_membership_account_view_governance_store"
-                        }
-                        hub_app::AccountViewPublicationError::Governance(_) => {
-                            "creator_membership_account_view_governance"
-                        }
-                        hub_app::AccountViewPublicationError::Manifest(_) => {
-                            "creator_membership_account_view_manifest"
-                        }
-                        hub_app::AccountViewPublicationError::DocumentCatalog(_) => {
-                            "creator_membership_account_view_document_catalog"
-                        }
-                        hub_app::AccountViewPublicationError::Source(_) => {
-                            "creator_membership_account_view_source"
-                        }
-                        hub_app::AccountViewPublicationError::Account(_) => {
-                            "creator_membership_account_view_account"
-                        }
-                        hub_app::AccountViewPublicationError::Document(_) => {
-                            "creator_membership_account_view_document"
-                        }
-                        hub_app::AccountViewPublicationError::RelationshipDocument(_) => {
-                            "creator_membership_account_view_relationship_document"
-                        }
-                        hub_app::AccountViewPublicationError::View(_) => {
-                            "creator_membership_account_view_view"
-                        }
-                        hub_app::AccountViewPublicationError::Canonical(_) => {
-                            "creator_membership_account_view_canonical"
-                        }
-                        hub_app::AccountViewPublicationError::Limit(_) => {
-                            "creator_membership_account_view_limit"
-                        }
-                        hub_app::AccountViewPublicationError::PeerGovernance(_) => {
-                            "creator_membership_account_view_peer_governance"
-                        }
-                        hub_app::AccountViewPublicationError::RelationshipStoreShape(_) => {
-                            "creator_membership_account_view_relationship_store_shape"
-                        }
-                        hub_app::AccountViewPublicationError::RelationshipStoreBuild(_) => {
-                            "creator_membership_account_view_relationship_store_build"
-                        }
-                        hub_app::AccountViewPublicationError::RelationshipPolicy(_) => {
-                            "creator_membership_account_view_relationship_policy"
-                        }
-                        hub_app::AccountViewPublicationError::Lane(_) => {
-                            "creator_membership_account_view_lane"
-                        }
-                        hub_app::AccountViewPublicationError::Direction(_) => {
-                            "creator_membership_account_view_direction"
-                        }
-                        hub_app::AccountViewPublicationError::Pair(_) => {
-                            "creator_membership_account_view_pair"
-                        }
-                        hub_app::AccountViewPublicationError::Private(_) => {
-                            "creator_membership_account_view_private"
-                        }
-                        hub_app::AccountViewPublicationError::EvidenceMismatch => {
-                            "creator_membership_account_view_evidence_mismatch"
-                        }
-                        hub_app::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
-                            "creator_membership_account_view_synced_descriptor_mismatch"
-                        }
-                        hub_app::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
-                            "creator_membership_account_view_synced_governance_mismatch"
-                        }
-                        hub_app::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
-                            "creator_membership_account_view_synced_peer_authority_missing"
-                        }
-                    },
-                },
-                hub_app::RoomMembershipAuthoringError::Document(_) => "creator_membership_document",
-                hub_app::RoomMembershipAuthoringError::InvalidMemberGrant
-                | hub_app::RoomMembershipAuthoringError::InvalidProvider
-                | hub_app::RoomMembershipAuthoringError::InvalidCreatorGenesis
-                | hub_app::RoomMembershipAuthoringError::MembershipEpochExhausted
-                | hub_app::RoomMembershipAuthoringError::SourceSequenceExhausted
-                | hub_app::RoomMembershipAuthoringError::OperationRejected
-                | hub_app::RoomMembershipAuthoringError::Canonical(_)
-                | hub_app::RoomMembershipAuthoringError::Limit(_)
-                | hub_app::RoomMembershipAuthoringError::Crypto(_) => {
-                    "creator_membership_validation"
-                }
-            },
-            RoomCreationError::Recovery(_) => "recovery",
-            RoomCreationError::Admission(_) => "admission",
-        })
-    }
-
     pub(crate) fn account_projection_diagnostic(&self) -> Option<AccountProjectionDiagnostic> {
         let Self::AccountProjection(error) = self else {
             return None;
@@ -2843,32 +2574,6 @@ impl DesktopState {
             value if value == MailboxStatus::Stopped as u8 => MailboxStatus::Stopped,
             _ => MailboxStatus::Degraded,
         }
-    }
-
-    fn set_runtime_network_status(
-        &self,
-        configured: bool,
-        running: bool,
-        failure: Option<AccountNetworkFailureClass>,
-    ) {
-        let Ok(mut current) = self.network_condition.lock() else {
-            return;
-        };
-        if self.shutting_down.load(Ordering::Acquire) {
-            return;
-        }
-        let condition = if let Some(failure) = failure {
-            NetworkCondition::failed(DesktopNetworkFailure::Supervisor(failure))
-        } else if !configured {
-            NetworkCondition::healthy(NetworkStatus::Unconfigured)
-        } else if running {
-            NetworkCondition::healthy(NetworkStatus::Ready)
-        } else if current.status == NetworkStatus::Error {
-            *current
-        } else {
-            NetworkCondition::failed(DesktopNetworkFailure::RuntimeUnavailable)
-        };
-        self.commit_network_condition(&mut current, condition);
     }
 
     fn set_runtime_network_status_for_generation(

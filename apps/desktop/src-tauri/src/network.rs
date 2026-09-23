@@ -7,22 +7,19 @@ use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
-    AccountPairingApprovalReport, AccountSpaceAttachmentError, AccountSyncRuntimeSnapshot,
-    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryRuntimeReport,
-    HubApp, RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    AccountPairingApprovalReport, AccountSyncRuntimeSnapshot, CleanupDisposition,
+    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryRuntimeReport, HubApp,
+    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
-    RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomLifecycleRecoveryCommandError,
-    RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome,
-    RoomShareLinkWriteOutcome, ScopedInviteRedemptionError, ScopedInviteTicket,
-    SpaceAttachmentFetchOutcome,
+    ScopedInviteRedemptionError, ScopedInviteTicket,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId, RoomAttachmentId, RoomId},
+    ids::{AccountId, DeliveryId, FriendRequestId, RoomId},
     pairing::PairingQrPayload,
 };
-use hub_net::{EndpointMode, FilesystemBlobStore};
+use hub_net::EndpointMode;
 use hub_store::LocalIdentity;
 
 mod scoped;
@@ -122,34 +119,6 @@ pub struct DesktopNetwork {
     cleanup: CleanupLatch,
     lifecycle_generation: u64,
     full_owner_generation: u64,
-}
-
-pub(crate) struct DesktopSpaceFreshnessCommand {
-    identity: LocalIdentity,
-    room_id: RoomId,
-    lifecycle_generation: u64,
-    full_owner_generation: u64,
-    commands: hub_app::RoomLifecycleCommandHandle,
-}
-
-impl DesktopSpaceFreshnessCommand {
-    pub(crate) async fn inspect(
-        &self,
-    ) -> Result<RoomLifecycleRecoveryDiagnostic, DesktopSpaceFreshnessNetworkError> {
-        self.commands
-            .inspect_room(self.room_id)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub(crate) async fn retry(
-        &self,
-    ) -> Result<RoomLifecycleRecoveryOutcome, DesktopSpaceFreshnessNetworkError> {
-        self.commands
-            .retry_room(self.room_id)
-            .await
-            .map_err(Into::into)
-    }
 }
 
 enum DesktopNetworkOwner {
@@ -642,44 +611,6 @@ impl DesktopNetwork {
         }
     }
 
-    /// Captures commands for the already-owned runtime without changing transport.
-    pub(crate) fn capture_space_freshness(
-        &self,
-        account_id: AccountId,
-        room_id: RoomId,
-    ) -> Result<DesktopSpaceFreshnessCommand, DesktopSpaceFreshnessNetworkError> {
-        let supervisor = self.full_supervisor_for_account(account_id)?;
-        let identity = supervisor
-            .identity()
-            .ok_or(DesktopSpaceFreshnessNetworkError::Unavailable)?;
-        Ok(DesktopSpaceFreshnessCommand {
-            identity,
-            room_id,
-            lifecycle_generation: self.lifecycle_generation,
-            full_owner_generation: self.full_owner_generation,
-            commands: supervisor.joined_space_lifecycle_commands()?,
-        })
-    }
-
-    pub(crate) fn recheck_space_freshness(
-        &self,
-        command: &DesktopSpaceFreshnessCommand,
-    ) -> Result<(), DesktopSpaceFreshnessNetworkError> {
-        let supervisor = self.full_supervisor_for_account(command.identity.account_id())?;
-        if supervisor.identity() != Some(command.identity) {
-            return Err(DesktopSpaceFreshnessNetworkError::AccountMismatch);
-        }
-        if self.lifecycle_generation != command.lifecycle_generation
-            || self.full_owner_generation != command.full_owner_generation
-            || !supervisor
-                .joined_space_lifecycle_commands()?
-                .same_runtime(&command.commands)
-        {
-            return Err(DesktopSpaceFreshnessNetworkError::Unavailable);
-        }
-        Ok(())
-    }
-
     pub async fn ensure_running(
         &mut self,
         app: Arc<HubApp>,
@@ -992,23 +923,6 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
-    pub async fn fetch_space_attachment(
-        &mut self,
-        app: Arc<HubApp>,
-        blobs: &FilesystemBlobStore,
-        room_id: RoomId,
-        attachment_id: RoomAttachmentId,
-    ) -> Result<SpaceAttachmentFetchOutcome, DesktopSpaceAttachmentNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopSpaceAttachmentNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopSpaceAttachmentNetworkError::Unconfigured)?
-            .fetch_space_attachment(blobs, room_id, attachment_id)
-            .await
-            .map_err(Into::into)
-    }
-
     /// Redeems an out-of-band scoped-room invite link (ADR 0055 plan slice
     /// S7b1a): dials the ticket's issuer and runs the join exchange,
     /// returning the joined Space's room id.
@@ -1025,100 +939,6 @@ impl DesktopNetwork {
             .redeem_scoped_invite(ticket)
             .await?
             .map_err(Into::into)
-    }
-
-    pub async fn export_open_space_link(
-        &mut self,
-        app: Arc<HubApp>,
-        room_id: RoomId,
-    ) -> Result<RoomJoinLink, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_share_link_client()?
-            .export_open(room_id)
-            .map_err(Into::into)
-    }
-
-    pub async fn create_approval_space_link(
-        &mut self,
-        app: Arc<HubApp>,
-        room_id: RoomId,
-        expected_room_revision: u64,
-        created_at_ms: u64,
-    ) -> Result<RoomShareLinkWriteOutcome, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_share_link_client()?
-            .create_approval(room_id, expected_room_revision, created_at_ms)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn rotate_approval_space_link(
-        &mut self,
-        app: Arc<HubApp>,
-        room_id: RoomId,
-        expected_room_revision: u64,
-        created_at_ms: u64,
-    ) -> Result<RoomShareLinkWriteOutcome, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_share_link_client()?
-            .rotate_approval(room_id, expected_room_revision, created_at_ms)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn revoke_approval_space_link(
-        &mut self,
-        app: Arc<HubApp>,
-        room_id: RoomId,
-        expected_room_revision: u64,
-        created_at_ms: u64,
-    ) -> Result<RoomShareLinkRevokeOutcome, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_share_link_client()?
-            .revoke_approval(room_id, expected_room_revision, created_at_ms)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn join_space_link(
-        &mut self,
-        app: Arc<HubApp>,
-        link: RoomJoinLink,
-    ) -> Result<RoomJoinOutcome, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_join_client()?
-            .join(link)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn resume_space_approval_join(
-        &mut self,
-        app: Arc<HubApp>,
-        request_digest: hub_core::ids::RoomApprovalJoinRequestDigest,
-    ) -> Result<RoomApprovalJoinProgress, DesktopSpaceJoinNetworkError> {
-        self.require_full_supervisor(app)
-            .await?
-            .room_join_client()?
-            .resume_approval(request_digest)
-            .await
-            .map_err(Into::into)
-    }
-
-    async fn require_full_supervisor(
-        &mut self,
-        app: Arc<HubApp>,
-    ) -> Result<&mut AccountNetworkSupervisor, DesktopSpaceJoinNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopSpaceJoinNetworkError::Unconfigured);
-        }
-        self.full_supervisor_mut()
-            .ok_or(DesktopSpaceJoinNetworkError::Unconfigured)
     }
 
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
@@ -1195,22 +1015,6 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Full(supervisor)) => Some(supervisor),
             _ => None,
         }
-    }
-
-    fn full_supervisor_for_account(
-        &self,
-        account_id: AccountId,
-    ) -> Result<&AccountNetworkSupervisor, DesktopSpaceFreshnessNetworkError> {
-        let supervisor = self
-            .full_supervisor()
-            .ok_or(DesktopSpaceFreshnessNetworkError::Unavailable)?;
-        let identity = supervisor
-            .identity()
-            .ok_or(DesktopSpaceFreshnessNetworkError::Unavailable)?;
-        if identity.account_id() != account_id {
-            return Err(DesktopSpaceFreshnessNetworkError::AccountMismatch);
-        }
-        Ok(supervisor)
     }
 
     fn full_supervisor_mut(&mut self) -> Option<&mut AccountNetworkSupervisor> {
@@ -1521,38 +1325,6 @@ pub enum DesktopScopedInviteRedemptionNetworkError {
     Redemption(#[from] ScopedInviteRedemptionError),
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum DesktopSpaceAttachmentNetworkError {
-    #[error("desktop network is not configured")]
-    Unconfigured,
-    #[error(transparent)]
-    Supervisor(#[from] AccountNetworkSupervisorError),
-    #[error(transparent)]
-    Attachment(#[from] AccountSpaceAttachmentError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum DesktopSpaceJoinNetworkError {
-    #[error("desktop network is not configured")]
-    Unconfigured,
-    #[error(transparent)]
-    Supervisor(#[from] AccountNetworkSupervisorError),
-    #[error(transparent)]
-    Share(#[from] hub_app::RoomShareLinkError),
-    #[error(transparent)]
-    Join(#[from] hub_app::RoomJoinError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum DesktopSpaceFreshnessNetworkError {
-    #[error("desktop account runtime is unavailable")]
-    Unavailable,
-    #[error("desktop account runtime identity changed")]
-    AccountMismatch,
-    #[error(transparent)]
-    Command(#[from] RoomLifecycleRecoveryCommandError),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1576,7 +1348,6 @@ mod tests {
         let mut network = DesktopNetwork::new(Some(DesktopNetworkConfig::local(mailbox)), 0);
         let state_directory = tempfile::tempdir().unwrap();
         let state = crate::state::DesktopState::open(Some(state_directory.path())).unwrap();
-        let room_id = RoomId::from_bytes([32; 32]);
         const LIFECYCLE_BUDGET: usize = 8 * 1024;
         const DESKTOP_BUDGET: usize = 16 * 1024;
         let measurements = [
@@ -1591,36 +1362,9 @@ mod tests {
                 LIFECYCLE_BUDGET,
             ),
             (
-                "require_full_supervisor",
-                future_bytes(|| network.require_full_supervisor(Arc::clone(&app))),
-                LIFECYCLE_BUDGET,
-            ),
-            (
-                "export_open_space_link",
-                future_bytes(|| network.export_open_space_link(Arc::clone(&app), room_id)),
-                LIFECYCLE_BUDGET,
-            ),
-            (
-                "create_approval_space_link",
-                future_bytes(|| {
-                    network.create_approval_space_link(Arc::clone(&app), room_id, 1, 1)
-                }),
-                LIFECYCLE_BUDGET,
-            ),
-            (
                 "refresh_after_mutation",
                 future_bytes(|| network.refresh_after_mutation(Arc::clone(&app))),
                 LIFECYCLE_BUDGET,
-            ),
-            (
-                "state_export_open_space_link",
-                future_bytes(|| state.export_open_space_link(String::new())),
-                DESKTOP_BUDGET,
-            ),
-            (
-                "state_create_approval_space_link",
-                future_bytes(|| state.create_approval_space_link(String::new(), String::new())),
-                DESKTOP_BUDGET,
             ),
             (
                 "state_prepare_friend_invite",
@@ -1630,28 +1374,6 @@ mod tests {
             (
                 "state_start_network",
                 future_bytes(|| state.start_network()),
-                DESKTOP_BUDGET,
-            ),
-            (
-                "command_export_open_space_link",
-                argument_future_bytes(
-                    |state: tauri::State<'static, crate::state::DesktopState>| {
-                        crate::commands::export_open_space_link(String::new(), state)
-                    },
-                ),
-                DESKTOP_BUDGET,
-            ),
-            (
-                "command_create_approval_space_link",
-                argument_future_bytes(
-                    |state: tauri::State<'static, crate::state::DesktopState>| {
-                        crate::commands::create_approval_space_link(
-                            String::new(),
-                            String::new(),
-                            state,
-                        )
-                    },
-                ),
                 DESKTOP_BUDGET,
             ),
             (
@@ -2017,49 +1739,6 @@ mod tests {
 
         assert!(scope.contains("let approval = Box::pin("));
         assert!(scope.contains("let result = approval.await;"));
-    }
-
-    #[test]
-    fn freshness_commands_require_existing_full_owner() {
-        let account_id = AccountId::from_bytes([1; 32]);
-        let room_id = RoomId::from_bytes([2; 32]);
-        let network = DesktopNetwork::new(None, 0);
-        assert!(matches!(
-            network.capture_space_freshness(account_id, room_id),
-            Err(DesktopSpaceFreshnessNetworkError::Unavailable)
-        ));
-    }
-
-    #[test]
-    fn freshness_owner_fence_uses_only_full_supervisor_without_lifecycle_mutation() {
-        let source = include_str!("network.rs");
-        let scope = source
-            .split_once("pub(crate) fn capture_space_freshness(")
-            .and_then(|(_, rest)| rest.split_once("pub async fn ensure_running("))
-            .map(|(scope, _)| scope)
-            .expect("freshness command scope is present");
-        for forbidden in [
-            "ensure_running",
-            "recover()",
-            "start_with_content",
-            "shutdown()",
-            "Endpoint",
-            "Router",
-        ] {
-            assert!(
-                !scope.contains(forbidden),
-                "freshness command must not mutate transport lifecycle: {forbidden}"
-            );
-        }
-        assert!(scope.contains("full_supervisor_for_account(account_id)"));
-        let fence = source
-            .split_once("fn full_supervisor_for_account(")
-            .and_then(|(_, rest)| rest.split_once("fn full_supervisor_mut("))
-            .map(|(fence, _)| fence)
-            .expect("freshness owner fence is present");
-        assert!(fence.contains(".full_supervisor()"));
-        assert!(!fence.contains("DesktopNetworkOwner::Recovery"));
-        assert!(!fence.contains("DesktopNetworkOwner::ShuttingDown"));
     }
 
     #[cfg(windows)]

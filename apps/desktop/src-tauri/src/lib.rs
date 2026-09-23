@@ -74,12 +74,6 @@ pub fn run() {
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
             commands::get_space_network_diagnostic,
-            #[cfg(debug_assertions)]
-            commands::begin_space_first_message_correlation,
-            #[cfg(debug_assertions)]
-            commands::bind_space_first_message_operations,
-            #[cfg(debug_assertions)]
-            commands::capture_space_first_message_correlation,
             commands::create_account,
             commands::resume_account_backup,
             commands::confirm_account_backup,
@@ -93,49 +87,16 @@ pub fn run() {
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
-            commands::export_open_space_link,
-            commands::create_approval_space_link,
-            commands::rotate_approval_space_link,
-            commands::revoke_approval_space_link,
-            commands::join_space_link,
-            commands::resume_space_approval_join,
-            commands::create_space,
-            commands::create_space_channel,
-            commands::update_space_channel,
-            commands::archive_space_channel,
-            commands::create_space_category,
-            commands::update_space_category,
-            commands::archive_space_category,
-            commands::assign_space_channel_category,
-            commands::set_space_avatar,
-            commands::remove_space_avatar,
             commands::get_spaces_page,
             commands::get_space_detail,
-            commands::get_space_freshness_diagnostic,
-            commands::retry_space_freshness,
             commands::get_space_messages,
-            commands::search_space_messages,
-            commands::mark_space_channel_read,
             commands::get_incoming_space_invites_page,
-            commands::get_outgoing_space_invites_page,
-            commands::get_space_join_requests,
             commands::get_space_approval_join_requests,
             commands::get_space_members,
-            commands::invite_space_member,
-            commands::revoke_space_invite,
-            commands::accept_space_invite,
-            commands::approve_space_join_request,
-            commands::accept_space_approval_join_request,
-            commands::deny_space_approval_join_request,
-            commands::change_space_governance,
             commands::pick_space_attachments,
             commands::discard_space_attachment_selection,
             commands::remove_space_attachment_selection_file,
-            commands::get_space_attachment_state,
-            commands::fetch_space_attachment,
-            commands::export_space_attachment,
             commands::send_space_message,
-            commands::apply_space_message_action,
             commands::get_conversation_page,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
@@ -356,49 +317,16 @@ mod tests {
             "desktop build provenance command must be registered exactly once"
         );
         for command in [
-            "commands::export_open_space_link",
-            "commands::create_approval_space_link",
-            "commands::rotate_approval_space_link",
-            "commands::revoke_approval_space_link",
-            "commands::join_space_link",
-            "commands::resume_space_approval_join",
-            "commands::create_space",
-            "commands::create_space_channel",
-            "commands::update_space_channel",
-            "commands::archive_space_channel",
-            "commands::create_space_category",
-            "commands::update_space_category",
-            "commands::archive_space_category",
-            "commands::assign_space_channel_category",
-            "commands::set_space_avatar",
-            "commands::remove_space_avatar",
             "commands::get_spaces_page",
             "commands::get_space_detail",
-            "commands::get_space_freshness_diagnostic",
-            "commands::retry_space_freshness",
             "commands::get_space_messages",
-            "commands::search_space_messages",
-            "commands::mark_space_channel_read",
             "commands::get_incoming_space_invites_page",
-            "commands::get_outgoing_space_invites_page",
-            "commands::get_space_join_requests",
             "commands::get_space_approval_join_requests",
             "commands::get_space_members",
-            "commands::invite_space_member",
-            "commands::revoke_space_invite",
-            "commands::accept_space_invite",
-            "commands::approve_space_join_request",
-            "commands::accept_space_approval_join_request",
-            "commands::deny_space_approval_join_request",
-            "commands::change_space_governance",
             "commands::pick_space_attachments",
             "commands::discard_space_attachment_selection",
             "commands::remove_space_attachment_selection_file",
-            "commands::get_space_attachment_state",
-            "commands::fetch_space_attachment",
-            "commands::export_space_attachment",
             "commands::send_space_message",
-            "commands::apply_space_message_action",
         ] {
             assert!(
                 handler.contains(command),
@@ -494,25 +422,5 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
-    }
-
-    #[test]
-    fn avatar_mutation_takes_physical_permit_before_device_unlock() {
-        let source = include_str!("state/rooms.rs");
-        let method = source
-            .split_once("async fn update_space_avatar(")
-            .and_then(|(_, rest)| rest.split_once("pub async fn spaces_page("))
-            .map(|(method, _)| method)
-            .expect("avatar mutation method is present");
-        let blobs = method
-            .find(".content_blobs")
-            .expect("blob handle is cloned without retaining its mutex");
-        let permit = method
-            .find("acquire_room_mutation().await")
-            .expect("physical blob write permit is acquired");
-        let unlock = method
-            .find("unlock_local_device_platform_user()")
-            .expect("device is unlocked");
-        assert!(blobs < permit && permit < unlock);
     }
 }
