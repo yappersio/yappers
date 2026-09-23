@@ -21,17 +21,20 @@ use crate::{
         RoomOperationId,
     },
     limits::{
-        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_ADMIN_APPOINTED_ACTION_BYTES,
+        ROOM_ADMIN_REMOVED_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
-        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -103,7 +106,18 @@ closed_kind!(
     // instead of riding a detached sync carrier outside it. Lives in the
     // channel's own CHANNEL_AUTHORITY scope beside CHANNEL_KEY_EPOCH, not a
     // scope of its own.
-    CHANNEL_KEY_EPOCH_SEALED = 17
+    CHANNEL_KEY_EPOCH_SEALED = 17,
+    // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
+    // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide
+    // and names no channel, and an Admin reads every channel without any
+    // channel operation saying so.
+    ROLE_DEFINED = 18,
+    ROLE_UPDATED = 19,
+    ROLE_DELETED = 20,
+    ROLE_ASSIGNED = 21,
+    ROLE_UNASSIGNED = 22,
+    ADMIN_APPOINTED = 23,
+    ADMIN_REMOVED = 24
 );
 // ADR 0055 plan slice S25a, owner decision 23: the Space join policy. Closed
 // today at the three values the owner decided on; a future policy (such as a
@@ -774,6 +788,161 @@ impl RoomSpaceJoinPolicySetAction {
     }
 }
 
+/// A role name is a display name bounded like a channel's: nonempty, free of
+/// surrounding whitespace and control characters. Naming a role "Admin"
+/// grants nothing of the system Admin class (ADR 0055 plan section 2.4).
+fn validate_role_name(name: &RoomChannelName) -> Result<(), RoomScopedControlShapeError> {
+    let name = name.as_str();
+    if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        return Err(RoomScopedControlShapeError::InvalidDisplayName);
+    }
+    Ok(())
+}
+
+/// Defines a Space role (ADR 0055 plan slice S33a, owner decision 30): its
+/// display name and the permission mask it gives every holder. The role's
+/// id is this operation's own id, so the payload carries none. The mask is a
+/// [`RoomPermissions`], which has no bit for the owner-only `appoint_admin`
+/// and `transfer_ownership`, so no role can carry them. Whether its author
+/// may put these bits into a role is the reducer's decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoleDefinedAction {
+    pub version: WireVersion,
+    pub name: RoomChannelName,
+    pub permissions: RoomPermissions,
+}
+
+impl RoomRoleDefinedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        validate_role_name(&self.name)
+    }
+}
+
+/// Replaces a role's name and mask (ADR 0055 plan slice S33a, owner
+/// decision 30). An update carries both in full: of two concurrent updates
+/// of one role, neither covering the other, the masks intersect and the name
+/// of the one with the greatest `(created_at_ms, operation_id)` wins, so a
+/// partial update would have no single meaning.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoleUpdatedAction {
+    pub version: WireVersion,
+    /// The role's `ROLE_DEFINED` operation.
+    pub role_id: RoomOperationId,
+    pub name: RoomChannelName,
+    pub permissions: RoomPermissions,
+}
+
+impl RoomRoleUpdatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.role_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        validate_role_name(&self.name)
+    }
+}
+
+/// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): terminal,
+/// ending every assignment of it, and an assignment concurrent with the
+/// deletion has no effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoleDeletedAction {
+    pub version: WireVersion,
+    pub role_id: RoomOperationId,
+}
+
+impl RoomRoleDeletedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.role_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Assigns a role to one membership incarnation of its subject (ADR 0055
+/// plan slice S33a, owner decision 30): the subject's `TARGET_INVITE_ACCEPTED`
+/// operation, as a channel access grant names it. The assignment ends with
+/// that incarnation, so a rejoin needs a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoleAssignedAction {
+    pub version: WireVersion,
+    pub role_id: RoomOperationId,
+    pub subject_account_id: AccountId,
+    pub subject_membership_operation_id: RoomOperationId,
+}
+
+impl RoomRoleAssignedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.role_id.as_bytes() == &[0; 32]
+            || self.subject_account_id.as_bytes() == &[0; 32]
+            || self.subject_membership_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Removes a role from its subject (ADR 0055 plan slice S33a, owner decision
+/// 30), naming the assignment it saw. It ends every assignment of that role
+/// to that subject it does not causally precede, so an assignment concurrent
+/// with it has no effect and only a later one, which follows it, stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomRoleUnassignedAction {
+    pub version: WireVersion,
+    pub assignment_operation_id: RoomOperationId,
+}
+
+impl RoomRoleUnassignedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.assignment_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Makes one membership incarnation of its subject a system Admin (ADR 0055
+/// plan slice S33a, owner decision 30): every assignable permission and
+/// every channel's retained history. Owner-only; the appointment ends with
+/// the incarnation it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAdminAppointedAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub subject_membership_operation_id: RoomOperationId,
+}
+
+impl RoomAdminAppointedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32]
+            || self.subject_membership_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Ends an Admin appointment (ADR 0055 plan slice S33a, owner decision 30),
+/// naming the appointment it saw; like [`RoomRoleUnassignedAction`] it ends
+/// every appointment of that subject it does not causally precede.
+/// Owner-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAdminRemovedAction {
+    pub version: WireVersion,
+    pub appointment_operation_id: RoomOperationId,
+}
+
+impl RoomAdminRemovedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.appointment_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -800,6 +969,13 @@ pub enum DecodedRoomScopedControlAction {
     SpaceAvatarSet(RoomSpaceAvatarSetAction),
     SpaceJoinPolicySet(RoomSpaceJoinPolicySetAction),
     ChannelKeyEpochSealed(ChannelKeyEpochSealedAction),
+    RoleDefined(RoomRoleDefinedAction),
+    RoleUpdated(RoomRoleUpdatedAction),
+    RoleDeleted(RoomRoleDeletedAction),
+    RoleAssigned(RoomRoleAssignedAction),
+    RoleUnassigned(RoomRoleUnassignedAction),
+    AdminAppointed(RoomAdminAppointedAction),
+    AdminRemoved(RoomAdminRemovedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -938,6 +1114,27 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_KEY_EPOCH_SEALED, body)
     }
+    pub fn role_defined(body: &RoomRoleDefinedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_DEFINED, body)
+    }
+    pub fn role_updated(body: &RoomRoleUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_UPDATED, body)
+    }
+    pub fn role_deleted(body: &RoomRoleDeletedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_DELETED, body)
+    }
+    pub fn role_assigned(body: &RoomRoleAssignedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_ASSIGNED, body)
+    }
+    pub fn role_unassigned(body: &RoomRoleUnassignedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ROLE_UNASSIGNED, body)
+    }
+    pub fn admin_appointed(body: &RoomAdminAppointedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ADMIN_APPOINTED, body)
+    }
+    pub fn admin_removed(body: &RoomAdminRemovedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::ADMIN_REMOVED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1008,6 +1205,20 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelKeyEpochSealed)
             }
+            RoomScopedControlKind::ROLE_DEFINED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleDefined),
+            RoomScopedControlKind::ROLE_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleUpdated),
+            RoomScopedControlKind::ROLE_DELETED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleDeleted),
+            RoomScopedControlKind::ROLE_ASSIGNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleAssigned),
+            RoomScopedControlKind::ROLE_UNASSIGNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RoleUnassigned),
+            RoomScopedControlKind::ADMIN_APPOINTED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::AdminAppointed),
+            RoomScopedControlKind::ADMIN_REMOVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::AdminRemoved),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1015,8 +1226,8 @@ impl RoomScopedControlAction {
 
 /// Does not verify the device signature, issuer permission, referenced grant,
 /// observed-ban causality, chain cutoffs against history, current effective
-/// denial, subject membership, permission-source dependencies, or history
-/// eligibility.
+/// denial, subject membership, referenced role, assignment or appointment,
+/// permission-source dependencies, or history eligibility.
 pub fn decode_room_scoped_control_action(
     operation: &SignedRoomScopedOperation,
 ) -> Result<DecodedRoomScopedControlAction, RoomScopedControlDecodeError> {
@@ -1080,6 +1291,15 @@ pub fn decode_room_scoped_control_action(
         // CHANNEL_KEY_EPOCH -- only current members of that channel ever see
         // this scope's operations, and therefore these sealed keys.
         DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_) => channel,
+        // ADR 0055 plan slice S33a, owner decision 30: roles and the Admin
+        // class are Space-wide governance and name no channel.
+        DecodedRoomScopedControlAction::RoleDefined(_)
+        | DecodedRoomScopedControlAction::RoleUpdated(_)
+        | DecodedRoomScopedControlAction::RoleDeleted(_)
+        | DecodedRoomScopedControlAction::RoleAssigned(_)
+        | DecodedRoomScopedControlAction::RoleUnassigned(_)
+        | DecodedRoomScopedControlAction::AdminAppointed(_)
+        | DecodedRoomScopedControlAction::AdminRemoved(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -1364,6 +1584,89 @@ pub fn validate_public_denial_cutoff_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 plan slice S33a, owner decision 30): `operation`
+/// -- a `ROLE_UPDATED`, `ROLE_DELETED` or `ROLE_ASSIGNED` -- names
+/// `definition`, a `ROLE_DEFINED` of the same room, as its role. Does not
+/// verify either signature, the author's permission, or that the role is
+/// still defined.
+pub fn validate_role_reference_context(
+    definition: &SignedRoomScopedOperation,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedRoleContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(definition)?,
+        DecodedRoomScopedControlAction::RoleDefined(_)
+    ) {
+        return Err(RoomScopedRoleContextError::WrongAction);
+    }
+    let role_id = match decode_room_scoped_control_action(operation)? {
+        DecodedRoomScopedControlAction::RoleUpdated(action) => action.role_id,
+        DecodedRoomScopedControlAction::RoleDeleted(action) => action.role_id,
+        DecodedRoomScopedControlAction::RoleAssigned(action) => action.role_id,
+        _ => return Err(RoomScopedRoleContextError::WrongAction),
+    };
+    if definition.unsigned.id_body.scope.room_id != operation.unsigned.id_body.scope.room_id
+        || definition.unsigned.operation_id != role_id
+    {
+        return Err(RoomScopedRoleContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only (ADR 0055 plan slice S33a, owner decision 30):
+/// `unassignment` names `assignment`, a `ROLE_ASSIGNED` of the same room.
+/// Does not verify either signature, the author's permission, or that the
+/// assignment is still in force.
+pub fn validate_role_unassignment_context(
+    assignment: &SignedRoomScopedOperation,
+    unassignment: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedRoleContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(assignment)?,
+        DecodedRoomScopedControlAction::RoleAssigned(_)
+    ) {
+        return Err(RoomScopedRoleContextError::WrongAction);
+    }
+    let DecodedRoomScopedControlAction::RoleUnassigned(action) =
+        decode_room_scoped_control_action(unassignment)?
+    else {
+        return Err(RoomScopedRoleContextError::WrongAction);
+    };
+    if assignment.unsigned.id_body.scope.room_id != unassignment.unsigned.id_body.scope.room_id
+        || assignment.unsigned.operation_id != action.assignment_operation_id
+    {
+        return Err(RoomScopedRoleContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only (ADR 0055 plan slice S33a, owner decision 30): `removal`
+/// names `appointment`, an `ADMIN_APPOINTED` of the same room. Does not
+/// verify either signature, that the owner authored either, or that the
+/// appointment is still in force.
+pub fn validate_admin_removal_context(
+    appointment: &SignedRoomScopedOperation,
+    removal: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedRoleContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(appointment)?,
+        DecodedRoomScopedControlAction::AdminAppointed(_)
+    ) {
+        return Err(RoomScopedRoleContextError::WrongAction);
+    }
+    let DecodedRoomScopedControlAction::AdminRemoved(action) =
+        decode_room_scoped_control_action(removal)?
+    else {
+        return Err(RoomScopedRoleContextError::WrongAction);
+    };
+    if appointment.unsigned.id_body.scope.room_id != removal.unsigned.id_body.scope.room_id
+        || appointment.unsigned.operation_id != action.appointment_operation_id
+    {
+        return Err(RoomScopedRoleContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 macro_rules! canonical {
     ($body:ty, $name:literal, $limit:ident) => {
         impl private::Sealed for $body {}
@@ -1527,6 +1830,41 @@ impl CanonicalBody for ChannelKeyEpochSealedAction {
             .map_err(|_| CanonicalShapeError::new("invalid channel key epoch sealed action"))
     }
 }
+canonical!(
+    RoomRoleDefinedAction,
+    "room-role-defined-action-v1",
+    ROOM_ROLE_DEFINED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleUpdatedAction,
+    "room-role-updated-action-v1",
+    ROOM_ROLE_UPDATED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleDeletedAction,
+    "room-role-deleted-action-v1",
+    ROOM_ROLE_DELETED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleAssignedAction,
+    "room-role-assigned-action-v1",
+    ROOM_ROLE_ASSIGNED_ACTION_BYTES
+);
+canonical!(
+    RoomRoleUnassignedAction,
+    "room-role-unassigned-action-v1",
+    ROOM_ROLE_UNASSIGNED_ACTION_BYTES
+);
+canonical!(
+    RoomAdminAppointedAction,
+    "room-admin-appointed-action-v1",
+    ROOM_ADMIN_APPOINTED_ACTION_BYTES
+);
+canonical!(
+    RoomAdminRemovedAction,
+    "room-admin-removed-action-v1",
+    ROOM_ADMIN_REMOVED_ACTION_BYTES
+);
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -1684,6 +2022,16 @@ pub enum RoomScopedDenialContextError {
     #[error("denial context has the wrong control action")]
     WrongAction,
     #[error("denial author, subject or cutoff record binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomScopedRoleContextError {
+    #[error("role or Admin context has the wrong control action")]
+    WrongAction,
+    #[error("role, assignment or appointment reference or room binding does not match")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

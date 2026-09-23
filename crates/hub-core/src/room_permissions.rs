@@ -45,6 +45,19 @@ impl RoomPermissions {
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// Every bit either mask holds.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Every bit both masks hold: how concurrent masks for one role resolve
+    /// (ADR 0055 owner decision 5).
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
 }
 
 impl Serialize for RoomPermissions {

@@ -5,8 +5,9 @@
 //! phases replaced, and a property test proving both reach the same result
 //! over random histories that mix governance and content -- and, for kicks,
 //! bans, unbans, leaves and channel cutoff records (plan slice S31a), a
-//! property test over random histories that mix those in too. Fixtures
-//! follow the integration tests' own.
+//! property test over random histories that mix those in too, and one more
+//! that also mixes in roles and Admins (plan slice S33a). Fixtures follow
+//! the integration tests' own.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,15 +54,18 @@ use hub_core::{
     },
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
+        DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
-        RoomPublicDenialCutoffAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        RoomPublicDenialCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
     room_scoped_operation::{
@@ -97,6 +101,9 @@ const MIXED_STEPS: usize = 60;
 /// Seeds the denial property test below runs, over histories of
 /// [`MIXED_STEPS`] steps too.
 const DENIAL_SEEDS: u64 = 40;
+/// Seeds the role property test below runs, over histories of
+/// [`MIXED_STEPS`] steps too.
+const ROLE_SEEDS: u64 = 40;
 
 /// The single fixed point [`super::fold_to_fixed_point`] ran before ADR 0055
 /// plan slice S30 split it into two phases, kept only as the reference the
@@ -198,7 +205,8 @@ struct Author {
 /// and THIRD's one. Only OWNER holds more than the default view and send
 /// permissions, so every governance operation the other three author is
 /// refused -- except, in histories with denials, the invites and kicks
-/// members may also issue (see [`random_mixed_history`]).
+/// members may also issue, and in histories with roles, whatever their roles
+/// give them (see [`random_mixed_history`]).
 fn cast() -> Vec<Author> {
     [
         (1, OWNER, OWNER_MANIFEST),
@@ -511,6 +519,22 @@ struct ModelDenial {
     subject: AccountId,
 }
 
+/// One role a history defined to be admitted, and whether it authored the
+/// role's deletion to be admitted since.
+#[derive(Clone, Copy)]
+struct ModelRole {
+    role_id: RoomOperationId,
+    deleted: bool,
+}
+
+/// One role assignment -- or, for no role, Admin appointment -- a history
+/// authored to be admitted and has not authored the removal of yet.
+#[derive(Clone, Copy)]
+struct ModelRoleGrant {
+    operation_id: RoomOperationId,
+    role_id: Option<RoomOperationId>,
+}
+
 /// Authors one random history, keeping what it issued and which of it the
 /// reducer should admit. That guess only steers what later steps build on:
 /// a wrong one, such as a race canonical order settles the other way,
@@ -525,6 +549,10 @@ struct HistoryBuilder<'a> {
     /// Whether steps also kick, ban, unban, leave and write channel cutoff
     /// records (ADR 0055 plan slice S31a).
     denials: bool,
+    /// Whether steps also define, update, delete, assign and unassign roles
+    /// and appoint and remove Admins (ADR 0055 plan slice S33a); a history
+    /// with roles has denials too.
+    roles: bool,
     /// Each device's chain head in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     /// Each scope's heads among the operations authored to be admitted.
@@ -542,6 +570,8 @@ struct HistoryBuilder<'a> {
     /// The access grants of incarnations a denial ended, whose lanes keep
     /// writing -- into their cut.
     retired: Vec<(RoomChannelId, AccountId, RoomOperationId)>,
+    defined_roles: Vec<ModelRole>,
+    role_grants: Vec<ModelRoleGrant>,
 }
 
 impl HistoryBuilder<'_> {
@@ -664,9 +694,17 @@ impl HistoryBuilder<'_> {
     }
 
     /// One random step. A history with denials also kicks, bans, unbans and
-    /// leaves, and writes channel cutoff records twice as often as each.
+    /// leaves, and writes channel cutoff records twice as often as each; one
+    /// with roles also defines, updates and deletes roles, assigns them twice
+    /// as often, unassigns them, and appoints and removes Admins.
     fn random_step(&mut self) {
-        let kinds = if self.denials { 30 } else { 24 };
+        let kinds = if self.roles {
+            38
+        } else if self.denials {
+            30
+        } else {
+            24
+        };
         match self.rng.below(kinds) {
             0 => self.invite(),
             1 | 2 => self.accept(),
@@ -686,6 +724,13 @@ impl HistoryBuilder<'_> {
             26 => self.unban(),
             27 => self.leave(),
             28 | 29 => self.record_cutoffs(),
+            30 => self.define_role(),
+            31 => self.update_role(),
+            32 => self.delete_role(),
+            33 | 34 => self.assign_role(),
+            35 => self.unassign_role(),
+            36 => self.appoint_admin(),
+            37 => self.remove_admin(),
             _ => self.write_content(),
         }
     }
@@ -1479,6 +1524,201 @@ impl HistoryBuilder<'_> {
         self.sign(author, draft, privileged && !below);
     }
 
+    /// A random mask of assignable bits.
+    fn random_mask(&mut self) -> RoomPermissions {
+        let bits = self.rng.next_u64() as u16 & RoomPermissions::ALL_ASSIGNABLE.bits();
+        RoomPermissions::from_bits(bits).unwrap()
+    }
+
+    /// Defines a role with a random mask.
+    fn define_role(&mut self) {
+        let (author, admissible) = self.governor();
+        let action = RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
+            permissions: self.random_mask(),
+        };
+        let control = RoomScopedControlAction::role_defined(&action).unwrap();
+        let draft = self.space_draft(&control);
+        let role_id = self.sign(author, draft, admissible);
+        if admissible {
+            self.defined_roles.push(ModelRole {
+                role_id,
+                deleted: false,
+            });
+        }
+    }
+
+    /// Renames a role and gives it a random mask, naming its definition.
+    fn update_role(&mut self) {
+        if self.defined_roles.is_empty() {
+            self.define_role();
+            return;
+        }
+        let index = self.rng.below(self.defined_roles.len());
+        let role = self.defined_roles[index];
+        let (author, privileged) = self.governor();
+        let action = RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id: role.role_id,
+            name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
+            permissions: self.random_mask(),
+        };
+        let control = RoomScopedControlAction::role_updated(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(role.role_id);
+        self.sign(author, draft, privileged && !role.deleted);
+    }
+
+    /// Deletes a role, naming its definition.
+    fn delete_role(&mut self) {
+        if self.defined_roles.is_empty() {
+            self.define_role();
+            return;
+        }
+        let index = self.rng.below(self.defined_roles.len());
+        let role = self.defined_roles[index];
+        let (author, privileged) = self.governor();
+        let action = RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role.role_id,
+        };
+        let control = RoomScopedControlAction::role_deleted(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(role.role_id);
+        let admissible = privileged && !role.deleted;
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.defined_roles[index].deleted = true;
+        }
+    }
+
+    /// Assigns a role to MEMBER or THIRD under the incarnation the history
+    /// last gave it -- or, one time in eight, to OWNER, which has no effect
+    /// -- naming the role's definition and the incarnation.
+    fn assign_role(&mut self) {
+        if self.defined_roles.is_empty() {
+            self.define_role();
+            return;
+        }
+        let index = self.rng.below(self.defined_roles.len());
+        let role = self.defined_roles[index];
+        let subject = if self.rng.below(8) == 0 {
+            OWNER
+        } else {
+            [MEMBER, THIRD][self.rng.below(2)]
+        };
+        let Some(membership) = self.memberships.get(&subject).copied() else {
+            self.accept();
+            return;
+        };
+        let (author, privileged) = self.governor();
+        let action = RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id: role.role_id,
+            subject_account_id: subject,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::role_assigned(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.extend([role.role_id, membership]);
+        let admissible = privileged && subject != OWNER && !role.deleted;
+        let operation_id = self.sign(author, draft, admissible);
+        if admissible {
+            self.role_grants.push(ModelRoleGrant {
+                operation_id,
+                role_id: Some(role.role_id),
+            });
+        }
+    }
+
+    /// Unassigns one of the role assignments the history authored, naming
+    /// it.
+    fn unassign_role(&mut self) {
+        let assignments: Vec<usize> = self
+            .role_grants
+            .iter()
+            .enumerate()
+            .filter(|(_, grant)| grant.role_id.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        if assignments.is_empty() {
+            self.assign_role();
+            return;
+        }
+        let index = assignments[self.rng.below(assignments.len())];
+        let grant = self.role_grants[index];
+        let (author, privileged) = self.governor();
+        let action = RoomRoleUnassignedAction {
+            version: WireVersion::new(),
+            assignment_operation_id: grant.operation_id,
+        };
+        let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(grant.operation_id);
+        self.sign(author, draft, privileged);
+        if privileged {
+            self.role_grants.remove(index);
+        }
+    }
+
+    /// Appoints MEMBER or THIRD an Admin under the incarnation the history
+    /// last gave it, naming the incarnation; only OWNER's appointment is
+    /// admissible.
+    fn appoint_admin(&mut self) {
+        let subject = [MEMBER, THIRD][self.rng.below(2)];
+        let Some(membership) = self.memberships.get(&subject).copied() else {
+            self.accept();
+            return;
+        };
+        let (author, owner) = self.governor();
+        let action = RoomAdminAppointedAction {
+            version: WireVersion::new(),
+            subject_account_id: subject,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(membership);
+        let operation_id = self.sign(author, draft, owner);
+        if owner {
+            self.role_grants.push(ModelRoleGrant {
+                operation_id,
+                role_id: None,
+            });
+        }
+    }
+
+    /// Removes one of the Admin appointments the history authored, naming
+    /// it; only OWNER's removal is admissible.
+    fn remove_admin(&mut self) {
+        let appointments: Vec<usize> = self
+            .role_grants
+            .iter()
+            .enumerate()
+            .filter(|(_, grant)| grant.role_id.is_none())
+            .map(|(index, _)| index)
+            .collect();
+        if appointments.is_empty() {
+            self.appoint_admin();
+            return;
+        }
+        let index = appointments[self.rng.below(appointments.len())];
+        let grant = self.role_grants[index];
+        let (author, owner) = self.governor();
+        let action = RoomAdminRemovedAction {
+            version: WireVersion::new(),
+            appointment_operation_id: grant.operation_id,
+        };
+        let control = RoomScopedControlAction::admin_removed(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(grant.operation_id);
+        self.sign(author, draft, owner);
+        if owner {
+            self.role_grants.remove(index);
+        }
+    }
+
     /// `subject`'s chain cutoffs in `scope` for the operation `author` is
     /// about to sign there naming `parents`, and whether one of them is cut
     /// below that operation's own causal past. Each of the subject's device
@@ -1596,11 +1836,15 @@ impl HistoryBuilder<'_> {
 ///
 /// With `denials`, steps also kick, ban, unban, leave and write channel
 /// cutoff records, and members also hold invite and kick, so a denied
-/// member's own governance and denials of a denial's author occur.
+/// member's own governance and denials of a denial's author occur. With
+/// `roles` as well, steps also define, update, delete, assign and unassign
+/// roles with random masks and appoint and remove Admins, so members use
+/// bits their roles give them, concurrently with those roles' revocations.
 fn random_mixed_history(
     cast: &[Author],
     seed: u64,
     denials: bool,
+    roles: bool,
 ) -> (RoomId, Vec<SignedRoomScopedOperation>) {
     let owner = &cast[0];
     let genesis = RoomScopedGenesisIdBody {
@@ -1617,7 +1861,8 @@ fn random_mixed_history(
         seed,
         step: 0,
         room,
-        denials,
+        denials: denials || roles,
+        roles,
         chains: BTreeMap::new(),
         heads: BTreeMap::new(),
         operations: Vec::new(),
@@ -1629,10 +1874,12 @@ fn random_mixed_history(
         denied: Vec::new(),
         bans: Vec::new(),
         retired: Vec::new(),
+        defined_roles: Vec::new(),
+        role_grants: Vec::new(),
     };
     let mut member_bits = RoomPermissions::VIEW_CHANNEL.bits();
     member_bits |= RoomPermissions::SEND_MESSAGE.bits();
-    if denials {
+    if denials || roles {
         member_bits |= RoomPermissions::INVITE.bits() | RoomPermissions::KICK.bits();
     }
     let default_member_permissions = RoomPermissions::from_bits(member_bits).unwrap();
@@ -1676,7 +1923,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, false);
+        let (room, history) = random_mixed_history(&cast, seed, false, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -1790,15 +2037,93 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     assert!(saw_pending, "no seed left an operation pending");
 }
 
+/// What the revocation properties below rest on, checked for one history:
+/// a full fold is the same whatever order its input arrives in, reversed or
+/// shuffled; no leftover operation is admissible against the final state,
+/// and each one's recorded rejection is its final verdict; and without the
+/// governance a fold of it alone would not admit, a message-kind delta
+/// extends a reduction exactly as a full fold of the larger set folds it --
+/// content admitted with effect or without, pending or rejected alike.
+/// Returns the full fold.
+fn assert_folds_order_independently_and_extends_exactly(
+    room: RoomId,
+    history: &[SignedRoomScopedOperation],
+    seed: u64,
+) -> ScopedSpaceReduction {
+    let full = reduce_scoped_space_extensible(room, history).unwrap();
+
+    let mut reversed = history.to_vec();
+    reversed.reverse();
+    assert_eq!(
+        reduce_scoped_space_extensible(room, &reversed).unwrap(),
+        full,
+        "seed {seed}: reversed input"
+    );
+    let mut rng = SplitMix64(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    let mut shuffled = history.to_vec();
+    for index in (1..shuffled.len()).rev() {
+        shuffled.swap(index, rng.below(index + 1));
+    }
+    assert_eq!(
+        reduce_scoped_space_extensible(room, &shuffled).unwrap(),
+        full,
+        "seed {seed}: shuffled input"
+    );
+
+    let state = full.state();
+    for operation in history {
+        let operation_id = operation.unsigned.operation_id;
+        if state.is_admitted(operation_id) {
+            continue;
+        }
+        let rejection = match authorize_scoped_operation(state, operation) {
+            ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_) => {
+                panic!("seed {seed}: a leftover operation is admissible")
+            }
+            ScopedAuthorization::Pending { .. } => None,
+            ScopedAuthorization::Reject(reason) => Some(reason),
+        };
+        assert_eq!(
+            state.rejection_reason(operation_id),
+            rejection.as_ref(),
+            "seed {seed}"
+        );
+    }
+
+    // Governance a fold of it alone admits in full, so a reduction of it and
+    // any content has no governance waiting and extends.
+    let (content, mut settled): (Vec<_>, Vec<_>) =
+        history.iter().cloned().partition(is_message_kind);
+    loop {
+        let reduction = reduce_scoped_space_extensible(room, &settled).unwrap();
+        let folded = reduction.state();
+        let before = settled.len();
+        settled.retain(|operation| folded.is_admitted(operation.unsigned.operation_id));
+        if settled.len() == before {
+            break;
+        }
+    }
+    let (prefix, delta): (Vec<_>, Vec<_>) =
+        content.iter().cloned().partition(|_| rng.below(2) == 0);
+    let mut base = settled.clone();
+    base.extend(prefix);
+    let previous = reduce_scoped_space_extensible(room, &base).unwrap();
+    let extended = extend_scoped_space(&previous, &delta)
+        .unwrap()
+        .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
+    settled.extend(content);
+    assert_eq!(
+        extended,
+        reduce_scoped_space_extensible(room, &settled).unwrap(),
+        "seed {seed}: extension"
+    );
+    full
+}
+
 /// The property kicks, bans, unbans, leaves and channel cutoff records rest
-/// on (ADR 0055 plan slice S31a, owner decision 28): over random histories
-/// that mix them into every other governance and content kind, a full fold
-/// is the same whatever order its input arrives in; no leftover operation
-/// is admissible against the final state, and each one's recorded rejection
-/// is its final verdict; and without the governance a fold of it alone
-/// would not admit, a message-kind delta extends a reduction exactly as a
-/// full fold of the larger set folds it -- content admitted with effect or
-/// without, pending or rejected alike.
+/// on (ADR 0055 plan slice S31a, owner decision 28), over random histories
+/// that mix them into every other governance and content kind (see
+/// [`assert_folds_order_independently_and_extends_exactly`]).
 #[test]
 fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let cast = cast();
@@ -1807,27 +2132,8 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_ineffective_content = false;
     let mut saw_pending_content = false;
     for seed in 1..=DENIAL_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true);
-        let full = reduce_scoped_space_extensible(room, &history).unwrap();
-
-        let mut reversed = history.clone();
-        reversed.reverse();
-        assert_eq!(
-            reduce_scoped_space_extensible(room, &reversed).unwrap(),
-            full,
-            "seed {seed}: reversed input"
-        );
-        let mut rng = SplitMix64(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
-        let mut shuffled = history.clone();
-        for index in (1..shuffled.len()).rev() {
-            shuffled.swap(index, rng.below(index + 1));
-        }
-        assert_eq!(
-            reduce_scoped_space_extensible(room, &shuffled).unwrap(),
-            full,
-            "seed {seed}: shuffled input"
-        );
-
+        let (room, history) = random_mixed_history(&cast, seed, true, false);
+        let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
             let operation_id = operation.unsigned.operation_id;
@@ -1837,53 +2143,13 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
                     saw_ineffective_content |= is_content;
                     saw_ineffective_governance |= !is_content;
                 }
-                continue;
+            } else if is_content && state.rejection_reason(operation_id).is_none() {
+                saw_pending_content = true;
             }
-            let rejection = match authorize_scoped_operation(state, operation) {
-                ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_) => {
-                    panic!("seed {seed}: a leftover operation is admissible")
-                }
-                ScopedAuthorization::Pending { .. } => None,
-                ScopedAuthorization::Reject(reason) => Some(reason),
-            };
-            assert_eq!(
-                state.rejection_reason(operation_id),
-                rejection.as_ref(),
-                "seed {seed}"
-            );
-            saw_pending_content |= is_content && rejection.is_none();
         }
         saw_denial |= history
             .iter()
             .any(|operation| state.denial(operation.unsigned.operation_id).is_some());
-
-        // Governance a fold of it alone admits in full, so a reduction of it
-        // and any content has no governance waiting and extends.
-        let (content, mut settled): (Vec<_>, Vec<_>) =
-            history.iter().cloned().partition(is_message_kind);
-        loop {
-            let reduction = reduce_scoped_space_extensible(room, &settled).unwrap();
-            let folded = reduction.state();
-            let before = settled.len();
-            settled.retain(|operation| folded.is_admitted(operation.unsigned.operation_id));
-            if settled.len() == before {
-                break;
-            }
-        }
-        let (prefix, delta): (Vec<_>, Vec<_>) =
-            content.iter().cloned().partition(|_| rng.below(2) == 0);
-        let mut base = settled.clone();
-        base.extend(prefix);
-        let previous = reduce_scoped_space_extensible(room, &base).unwrap();
-        let extended = extend_scoped_space(&previous, &delta)
-            .unwrap()
-            .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
-        settled.extend(content);
-        assert_eq!(
-            extended,
-            reduce_scoped_space_extensible(room, &settled).unwrap(),
-            "seed {seed}: extension"
-        );
     }
     assert!(saw_denial, "no seed admitted a denial with effect");
     assert!(
@@ -1895,4 +2161,48 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
         "no seed admitted content without effect"
     );
     assert!(saw_pending_content, "no seed left content pending");
+}
+
+/// The property roles and the Admin class rest on (ADR 0055 plan slice
+/// S33a, owner decision 30), over random histories that also define,
+/// update, delete, assign and unassign roles and appoint and remove Admins
+/// beside every denial, governance and content kind (see
+/// [`assert_folds_order_independently_and_extends_exactly`]): members use
+/// what their roles give them concurrently with those roles' revocations,
+/// and a role change never re-judges content.
+///
+/// Few of these histories keep a role assignment standing to the end: the
+/// builder treats every governance operation a member authors as
+/// unprivileged, while members hold `invite` and `kick` by default here, so
+/// a cancellation or kick it expects to fail takes effect and what it
+/// builds on the invite or membership after it stays pending. The
+/// integration tests cover role semantics case by case; this one only
+/// asks that some seed admits an assignment with effect.
+#[test]
+fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
+    let cast = cast();
+    let mut saw_role = false;
+    let mut saw_effective_assignment = false;
+    let mut saw_admin = false;
+    for seed in 1..=ROLE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true);
+        let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
+        let state = full.state();
+        saw_role |= state.roles().next().is_some();
+        saw_effective_assignment |= history.iter().any(|operation| {
+            matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::RoleAssigned(_))
+            ) && state.is_effective(operation.unsigned.operation_id)
+        });
+        for account in [MEMBER, THIRD] {
+            saw_admin |= state.is_admin(account);
+        }
+    }
+    assert!(saw_role, "no seed left a role standing");
+    assert!(
+        saw_effective_assignment,
+        "no seed admitted a role assignment with effect"
+    );
+    assert!(saw_admin, "no seed left an Admin");
 }

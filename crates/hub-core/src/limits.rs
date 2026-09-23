@@ -236,6 +236,46 @@ const _: () = assert!(
     ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "channel key epoch sealed action must fit the scoped control body budget"
 );
+/// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
+/// plan slice S33a): `ALL_ASSIGNABLE` (0x0fff) is a two-byte Postcard varint,
+/// and a mask with any other bit fails to decode.
+pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 2;
+const _: () = assert!(
+    crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() >= 1 << 7
+        && crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() < 1 << 14,
+    "a full permission mask must be exactly a two-byte Postcard varint"
+);
+/// Exact maximum canonical `ROLE_DEFINED` body (ADR 0055 plan slice S33a,
+/// owner decision 30): V1 byte + a role name bounded like a channel's (a
+/// one-byte Postcard varint length prefix, `ROOM_CHANNEL_NAME_BYTES` being
+/// under 128, then at most that many bytes) + the permission mask =
+/// 1 + 1 + 100 + 2 = 104.
+pub const ROOM_ROLE_DEFINED_ACTION_BYTES: usize =
+    1 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
+/// Exact maximum canonical `ROLE_UPDATED` body: V1 byte + 32-byte role id +
+/// the same bounded name and mask = 1 + 32 + 1 + 100 + 2 = 136.
+pub const ROOM_ROLE_UPDATED_ACTION_BYTES: usize =
+    1 + 32 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
+/// Exact canonical `ROLE_DELETED` body: V1 byte + 32-byte role id = 33.
+pub const ROOM_ROLE_DELETED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `ROLE_ASSIGNED` body: V1 byte + 32-byte role id +
+/// 32-byte subject + 32-byte membership incarnation = 97.
+pub const ROOM_ROLE_ASSIGNED_ACTION_BYTES: usize = 1 + 32 + 32 + 32;
+/// Exact canonical `ROLE_UNASSIGNED` body: V1 byte + 32-byte assignment = 33.
+pub const ROOM_ROLE_UNASSIGNED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `ADMIN_APPOINTED` body: V1 byte + 32-byte subject +
+/// 32-byte membership incarnation = 65.
+pub const ROOM_ADMIN_APPOINTED_ACTION_BYTES: usize = 1 + 32 + 32;
+/// Exact canonical `ADMIN_REMOVED` body: V1 byte + 32-byte appointment = 33.
+pub const ROOM_ADMIN_REMOVED_ACTION_BYTES: usize = 1 + 32;
+const _: () = assert!(
+    ROOM_CHANNEL_NAME_BYTES < 128,
+    "a role name's length prefix must stay one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_ROLE_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "the largest role action must fit the scoped control body budget"
+);
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.

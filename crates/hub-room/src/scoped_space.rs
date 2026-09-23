@@ -39,17 +39,19 @@
 //! are the caller's responsibility, exactly as for every other
 //! scoped-support helper in this crate.
 //!
-//! Non-claims: this module does not implement RBAC roles, invite expiry
-//! beyond the strict `[issued_at, expires_at)` window already checked by
-//! `hub-core`, a channel's own grant revoke (plan slice S34), writer-lane
-//! rollover/repair, or any generation beyond genesis. Every one of those is
-//! a typed [`ScopedRejectReason::Unsupported`] rejection, never a panic.
-//! Message edit and delete (ADR 0055 plan slice S21) *are* implemented: see
+//! Non-claims: this module does not implement invite expiry beyond the
+//! strict `[issued_at, expires_at)` window already checked by `hub-core`, a
+//! channel's own grant revoke (plan slice S34), writer-lane rollover/repair,
+//! or any generation beyond genesis. Every one of those is a typed
+//! [`ScopedRejectReason::Unsupported`] rejection, never a panic. Message
+//! edit and delete (ADR 0055 plan slice S21) *are* implemented: see
 //! [`authorize_message_edited`] and [`authorize_moderation`]. So is an
 //! attachment's own origin admission (ADR 0055 plan slice S23, owner
 //! decision 21): see [`authorize_attachment`] for what that is -- and, just
 //! as importantly, is not. So are kick, ban, unban and leave (plan slice
-//! S31a, owner decision 28): see "Denials" below.
+//! S31a, owner decision 28): see "Denials" below. So are roles and the
+//! system Admin class (plan slice S33a, owner decision 30): see "Roles and
+//! the Admin class" below.
 //!
 //! # Two phases
 //!
@@ -139,8 +141,46 @@
 //! announcement without effect announced it. Epochs are governance, so a
 //! publication is judged against the final epochs like every other piece of
 //! governance it reads, which keeps [`extend_scoped_space`] exact.
+//!
+//! # Roles and the Admin class
+//!
+//! A role (ADR 0055 plan slice S33a, owner decision 30) is a named
+//! permission mask in the Space scope, defined, updated and deleted by
+//! `manage_roles` holders and assigned to one membership incarnation of a
+//! member, with which the assignment ends. A system Admin holds every
+//! assignable bit; only the owner appoints or removes one, and only the owner
+//! kicks or bans one. A member's permission is the Space's default member
+//! mask united with the masks of the roles it holds, every assignable bit for
+//! an Admin and for the owner ([`ScopedSpaceState::permission_of`]).
+//!
+//! Grants count as the fold admits them, like memberships: an assignment, an
+//! appointment and a role write give their bits from their admission on.
+//! Revocations -- an unassignment, a role deletion, a mask reduction, an
+//! Admin removal -- are judged at each operation's own position: one takes a
+//! bit away from a Space-scope operation unless its own author had seen that
+//! operation, so revoke beats a concurrent use; a channel's operations lie
+//! outside what any Space-scope operation sees, so there a revocation counts
+//! once the operation follows it, like a denial with no cutoff record in that
+//! channel. Removal also beats a concurrent addition: an assignment or
+//! appointment concurrent with an unassignment, deletion or removal of the
+//! same role and subject has no effect, and a new one must follow the
+//! removal. Concurrent updates of one role intersect their masks, and the one
+//! with the greatest `(created_at_ms, operation_id)` names the role. Whether
+//! one operation had seen another is read off the highest position of each
+//! Space-scope chain in its causal past, the measure a denial's cutoffs state
+//! explicitly.
+//!
+//! An operation that would grant a bit its author lacks at its position,
+//! that assigns a role to its own author or adds bits to a role its author
+//! holds, or that assigns to or alters an Admin or the owner, has no effect.
+//! Each governance pass enforces from its start the role updates, deletions
+//! and removals the previous pass admitted, as it does denials. Content is
+//! not judged by roles in this slice: a message-kind operation's permission
+//! is the owner's or the default member mask, so a role change never
+//! re-judges content and [`extend_scoped_space`] stays exact.
 
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -166,14 +206,18 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochSealedAction,
-        DecodedRoomScopedControlAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
-        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction,
-        RoomObservedUnbanAction, RoomPublicDenialCutoffAction, RoomScopedChainCutoffs,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_category_created_context,
+        DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
+        RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
+        RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
+        RoomPublicDenialCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomScopedSpaceAvatar, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        validate_admin_removal_context, validate_category_created_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_channel_key_epoch_sealed_context, validate_public_denial_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
         validate_scoped_denial_context, validate_space_created_context,
         validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
@@ -190,7 +234,7 @@ use hub_core::{
 pub const MAX_SCOPED_SPACE_OPERATIONS: usize = crate::MAX_SCOPED_LOG_ACTIONS;
 
 /// The Space's immutable founding facts: its owner, display name and the
-/// permission mask every accepted member holds until RBAC (M05).
+/// permission mask every current member holds beside its roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceGenesis {
     pub owner_account_id: AccountId,
@@ -402,6 +446,135 @@ pub struct ScopedDenialRecord {
     pub cutoffs: ScopedChainCutoffs,
 }
 
+/// One Space role as it stands (ADR 0055 plan slice S33a, owner decision
+/// 30): its id, which is its `ROLE_DEFINED` operation's, and the name and
+/// mask its writes resolve to -- of its definition and updates, those no
+/// other one covers intersect their masks, and the one of them with the
+/// greatest `(created_at_ms, operation_id)` names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceRole {
+    pub role_id: RoomOperationId,
+    pub name: RoomChannelName,
+    pub permissions: RoomPermissions,
+}
+
+/// One Space-scope author chain: account, device and device generation.
+type SpaceChain = (AccountId, DeviceId, u32);
+
+/// Where one Space-scope operation stands (ADR 0055 plan slice S33a): its
+/// own chain position and, for every Space-scope chain its causal past
+/// holds, the highest `author_seq` of it there. An operation at or below
+/// that position of its own chain is one this operation's author had seen
+/// -- the measure a denial's cutoffs state explicitly, under which a device
+/// forking its own chain can place a fork beneath what was seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedSpacePlace {
+    chain: SpaceChain,
+    author_seq: u64,
+    seen: Arc<BTreeMap<SpaceChain, u64>>,
+}
+
+impl ScopedSpacePlace {
+    fn of(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> Self {
+        let body = &operation.unsigned.id_body;
+        Self {
+            chain: space_chain(body),
+            author_seq: body.author_seq,
+            seen: Arc::new(space_positions(state, operation)),
+        }
+    }
+
+    /// Whether this operation's author had seen the operation at `other`.
+    fn has_seen(&self, other: &Self) -> bool {
+        holds_position(&self.seen, other.chain, other.author_seq)
+    }
+
+    /// Whether this operation's author had seen `operation`, which it can
+    /// only have if `operation` is in the Space scope.
+    fn has_seen_operation(&self, operation: &RoomScopedOperationIdBody) -> bool {
+        operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+            && holds_position(&self.seen, space_chain(operation), operation.author_seq)
+    }
+}
+
+/// One role write with effect, its definition or an update (ADR 0055 plan
+/// slice S33a, owner decision 30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleWrite {
+    name: RoomChannelName,
+    permissions: RoomPermissions,
+    created_at_ms: u64,
+    place: ScopedSpacePlace,
+}
+
+/// One role whose definition has effect (ADR 0055 plan slice S33a, owner
+/// decision 30): every write of it with effect, keyed by operation id, the
+/// definition's being the role id, and every deletion of it with effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleRecord {
+    writes: BTreeMap<RoomOperationId, ScopedRoleWrite>,
+    deletions: BTreeMap<RoomOperationId, ScopedSpacePlace>,
+}
+
+/// Of `writes`, a set of one role's writes, the ones no other one there
+/// follows: the frontier whose masks intersect and whose greatest
+/// `(created_at_ms, operation_id)` names the role.
+fn role_frontier<'a>(
+    writes: &[(RoomOperationId, &'a ScopedRoleWrite)],
+) -> Vec<(RoomOperationId, &'a ScopedRoleWrite)> {
+    writes
+        .iter()
+        .filter(|(operation_id, write)| {
+            !writes.iter().any(|(other_id, other)| {
+                other_id != operation_id && other.place.has_seen(&write.place)
+            })
+        })
+        .copied()
+        .collect()
+}
+
+/// The mask `writes`, a set of one role's writes, resolve it to: their
+/// frontier's masks intersected, no bit at all for no write.
+fn frontier_mask(writes: &[(RoomOperationId, &ScopedRoleWrite)]) -> RoomPermissions {
+    role_frontier(writes)
+        .into_iter()
+        .map(|(_, write)| write.permissions)
+        .reduce(RoomPermissions::intersection)
+        .unwrap_or(RoomPermissions::NONE)
+}
+
+/// One role assignment or Admin appointment with effect (ADR 0055 plan
+/// slice S33a, owner decision 30): the role, `None` for an appointment, and
+/// the subject's membership incarnation it names, with which it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleGrant {
+    role_id: Option<RoomOperationId>,
+    account_id: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: ScopedSpacePlace,
+}
+
+/// One role unassignment or Admin removal with effect (ADR 0055 plan slice
+/// S33a, owner decision 30): the role and subject of the grant it names, the
+/// role `None` for an Admin removal. It ends every grant of that role to
+/// that subject that does not follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleRemoval {
+    role_id: Option<RoomOperationId>,
+    account_id: AccountId,
+    place: ScopedSpacePlace,
+}
+
+impl ScopedRoleRemoval {
+    /// Whether this removal ends `grant`: a grant of its role and subject
+    /// that does not follow it.
+    fn ends(&self, grant: &ScopedRoleGrant) -> bool {
+        self.role_id == grant.role_id
+            && self.account_id == grant.account_id
+            && !grant.place.has_seen(&self.place)
+    }
+}
+
 /// One effective `CHANNEL_ACCESS_GRANTED`: its channel, subject and the
 /// membership incarnation it was granted under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,22 +584,24 @@ struct ScopedAccessGrant {
     membership_operation_id: RoomOperationId,
 }
 
-/// Denials and channel cutoff records an earlier pass of the same
-/// governance phase admitted with effect, enforced from the start of the
-/// next pass (see "Denials" in the module documentation and
+/// Denials, channel cutoff records, role updates and deletions, and role and
+/// Admin removals an earlier pass of the same governance phase admitted with
+/// effect, enforced from the start of the next pass (see "Denials" and
+/// "Roles and the Admin class" in the module documentation and
 /// [`admit_enforcing`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ScopedEnforcement {
     denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
     records: BTreeMap<(RoomOperationId, RoomChannelId), ScopedDenialRecord>,
+    roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
 }
 
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
 /// Non-claims mirror [`authorize_scoped_operation`]: this state carries no
-/// role/RBAC authority, no writer-lane rollover, and no operation beyond
-/// genesis generation.
+/// writer-lane rollover and no operation beyond genesis generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceState {
     room_id: RoomId,
@@ -520,6 +695,15 @@ pub struct ScopedSpaceState {
     unbans: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     /// (denial, channel) to that channel's intersected cutoff records.
     denial_records: BTreeMap<(RoomOperationId, RoomChannelId), ScopedDenialRecord>,
+    /// Every role whose definition has effect, keyed by role id, with its
+    /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
+    roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    /// Every role assignment and Admin appointment with effect, keyed by its
+    /// own operation id, ended or not.
+    role_grants: BTreeMap<RoomOperationId, ScopedRoleGrant>,
+    /// Every role unassignment and Admin removal with effect, keyed by its
+    /// own operation id.
+    role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
     /// What the governance phase enforced ahead of admission in its last
     /// pass (see [`admit_enforcing`]).
     enforced: Arc<ScopedEnforcement>,
@@ -561,6 +745,9 @@ impl ScopedSpaceState {
             denials: BTreeMap::new(),
             unbans: BTreeMap::new(),
             denial_records: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            role_grants: BTreeMap::new(),
+            role_removals: BTreeMap::new(),
             enforced: Arc::default(),
             admitted: BTreeMap::new(),
             ineffective: BTreeMap::new(),
@@ -664,12 +851,37 @@ impl ScopedSpaceState {
         self.denial_records.get(&(denial_operation_id, channel_id))
     }
 
-    /// The account's current permission mask: every assignable bit for the
-    /// owner, [`ScopedSpaceGenesis::default_member_permissions`] for any
-    /// other current member, `None` for a non-member, a removed or banned
-    /// account, or before genesis.
+    /// The account's current permission mask (ADR 0055 plan slice S33a,
+    /// owner decision 30): every assignable bit for the owner and for a
+    /// system Admin, and for any other current member
+    /// [`ScopedSpaceGenesis::default_member_permissions`] united with the
+    /// masks of the roles it holds ([`ScopedSpaceState::member_roles`]);
+    /// `None` for a non-member, a removed or banned account, or before
+    /// genesis.
     #[must_use]
     pub fn permission_of(&self, account_id: AccountId) -> Option<RoomPermissions> {
+        let genesis = self.genesis.as_ref()?;
+        if !self.is_member(account_id) {
+            return None;
+        }
+        if account_id == genesis.owner_account_id || self.is_admin(account_id) {
+            return Some(RoomPermissions::ALL_ASSIGNABLE);
+        }
+        let mut held = genesis.default_member_permissions;
+        for role_id in self.member_roles(account_id) {
+            if let Some(role) = self.role(role_id) {
+                held = held.union(role.permissions);
+            }
+        }
+        Some(held)
+    }
+
+    /// The account's permission leaving roles and the Admin class aside:
+    /// every assignable bit for the owner, the Space's default member mask
+    /// for any other current member. Content is judged against this (ADR 0055
+    /// plan slice S33a): a message-kind operation has no position among the
+    /// Space scope's role changes, so none of them re-judges it.
+    fn base_permission(&self, account_id: AccountId) -> Option<RoomPermissions> {
         let genesis = self.genesis.as_ref()?;
         if !self.is_member(account_id) {
             return None;
@@ -679,6 +891,123 @@ impl ScopedSpaceState {
         } else {
             Some(genesis.default_member_permissions)
         }
+    }
+
+    /// Whether the account is a system Admin (ADR 0055 plan slice S33a,
+    /// owner decision 30): a current member with an Admin appointment of its
+    /// current membership incarnation that no Admin removal ended. The owner
+    /// is a class of its own, never an Admin. An Admin reads every channel's
+    /// retained history; plan slice S34 grants it channels without an access
+    /// grant.
+    #[must_use]
+    pub fn is_admin(&self, account_id: AccountId) -> bool {
+        let Some(membership) = self.membership(account_id) else {
+            return false;
+        };
+        self.role_grants.values().any(|grant| {
+            grant.role_id.is_none()
+                && grant.account_id == account_id
+                && grant.membership_operation_id == membership
+                && !self.grant_removed(grant)
+        })
+    }
+
+    /// Every role the account holds, by role id (ADR 0055 plan slice S33a,
+    /// owner decision 30): each one assigned to its current membership
+    /// incarnation by an assignment no unassignment ended, and not deleted.
+    /// Empty for a non-member.
+    #[must_use]
+    pub fn member_roles(&self, account_id: AccountId) -> BTreeSet<RoomOperationId> {
+        let Some(membership) = self.membership(account_id) else {
+            return BTreeSet::new();
+        };
+        self.role_grants
+            .values()
+            .filter(|grant| {
+                grant.account_id == account_id
+                    && grant.membership_operation_id == membership
+                    && !self.grant_removed(grant)
+            })
+            .filter_map(|grant| grant.role_id)
+            .filter(|role_id| {
+                self.roles
+                    .get(role_id)
+                    .is_some_and(|role| role.deletions.is_empty())
+            })
+            .collect()
+    }
+
+    /// One role as it stands (ADR 0055 plan slice S33a, owner decision 30):
+    /// `None` for an id no definition with effect founded, and for a deleted
+    /// role.
+    #[must_use]
+    pub fn role(&self, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
+        let role = self.roles.get(&role_id)?;
+        if !role.deletions.is_empty() {
+            return None;
+        }
+        let writes: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+            .writes
+            .iter()
+            .map(|(operation_id, write)| (*operation_id, write))
+            .collect();
+        let frontier = role_frontier(&writes);
+        let (_, namer) = frontier
+            .iter()
+            .max_by_key(|(operation_id, write)| (write.created_at_ms, *operation_id))?;
+        Some(ScopedSpaceRole {
+            role_id,
+            name: namer.name.clone(),
+            permissions: frontier_mask(&writes),
+        })
+    }
+
+    /// Every role that stands, in ascending role id order (see
+    /// [`ScopedSpaceState::role`]).
+    pub fn roles(&self) -> impl Iterator<Item = ScopedSpaceRole> + '_ {
+        self.roles.keys().filter_map(|role_id| self.role(*role_id))
+    }
+
+    /// Whether an admitted role unassignment or Admin removal with effect
+    /// ended `grant`.
+    fn grant_removed(&self, grant: &ScopedRoleGrant) -> bool {
+        self.role_removals
+            .values()
+            .any(|removal| removal.ends(grant))
+    }
+
+    /// The role `role_id` as a governance authorization knows it, once its
+    /// definition is admitted with effect: its writes and deletions admitted
+    /// so far and, ahead of their own admission, the ones the previous pass
+    /// admitted (see [`admit_enforcing`]).
+    fn known_role(&self, role_id: RoomOperationId) -> Option<ScopedRoleRecord> {
+        let mut role = self.roles.get(&role_id)?.clone();
+        if let Some(enforced) = self.enforced.roles.get(&role_id) {
+            for (operation_id, write) in &enforced.writes {
+                role.writes
+                    .entry(*operation_id)
+                    .or_insert_with(|| write.clone());
+            }
+            for (operation_id, place) in &enforced.deletions {
+                role.deletions
+                    .entry(*operation_id)
+                    .or_insert_with(|| place.clone());
+            }
+        }
+        Some(role)
+    }
+
+    /// Every role unassignment and Admin removal a governance authorization
+    /// knows of: the ones admitted so far and, ahead of their own admission,
+    /// the ones the previous pass admitted (see [`admit_enforcing`]).
+    fn known_removals(&self) -> impl Iterator<Item = (&RoomOperationId, &ScopedRoleRemoval)> {
+        let admitted = &self.role_removals;
+        let enforced = self
+            .enforced
+            .role_removals
+            .iter()
+            .filter(move |(operation_id, _)| !admitted.contains_key(*operation_id));
+        admitted.iter().chain(enforced)
     }
 
     #[must_use]
@@ -1050,7 +1379,7 @@ pub enum ScopedRejectReason {
     TargetInviteAlreadyCancelled,
     #[error("target invite has already been accepted")]
     TargetInviteAlreadyAccepted,
-    #[error("channel access grant's membership reference does not match its subject")]
+    #[error("the grant's membership reference does not match its subject")]
     MembershipMismatch,
     #[error("channel access grant targets a channel absent from this reduction")]
     UnknownChannel,
@@ -1145,6 +1474,26 @@ pub enum ScopedRejectReason {
     BannedAccountJoin,
     #[error("the operation rests on an admitted operation that has no effect")]
     IneffectiveReference,
+    #[error("issuer lacks manage_roles permission")]
+    RolePermissionDenied,
+    #[error("only the Space owner appoints and removes Admins")]
+    AdminPermissionDenied,
+    #[error("role, assignment or appointment reference does not bind a matching operation")]
+    InvalidRoleContext,
+    #[error("the operation does not causally follow the role, assignment or appointment it names")]
+    RoleReferenceNotCovered,
+    #[error("the operation follows its role's deletion")]
+    RoleDeleted,
+    #[error("the operation would grant a permission its author does not hold")]
+    RoleGrantExceedsAuthor,
+    #[error("the operation touches its author's own roles to raise its own permissions")]
+    RoleSelfEscalation,
+    #[error("the operation assigns to or alters an Admin or the owner")]
+    PrivilegedSubject,
+    #[error("a removal concurrent with this role assignment or Admin appointment beats it")]
+    ConcurrentRemoval,
+    #[error("a role or Admin revocation took away the permission the operation needed")]
+    PermissionRevoked,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -1341,20 +1690,22 @@ fn fold_to_fixed_point(
     }
 }
 
-/// Bound on the passes [`admit_enforcing`] takes. A Space with no denial
-/// takes one pass and one whose denials' authors are never denied
-/// themselves two or three; more are needed only when denials' authors are
-/// denied in turn, and a set of such denials that never settles stops here,
-/// deterministically.
+/// Bound on the passes [`admit_enforcing`] takes. A Space with no denial,
+/// role update or deletion, and no role or Admin removal takes one pass, and
+/// one whose revocations' authors never lose their own standing to another
+/// revocation two or three; more are needed only when they do, and a set of
+/// such revocations that never settles stops here, deterministically.
 const MAX_ENFORCEMENT_PASSES: usize = 8;
 
-/// The governance phase of [`fold_to_fixed_point`] (see "Denials" in the
-/// module documentation): [`admit_to_fixed_point`] from `state`, pass after
-/// pass, each pass enforcing from its start every denial and channel cutoff
-/// record the previous pass admitted with effect, so an operation canonical
-/// order folds before a concurrent denial of its author is still judged
-/// against it. The phase ends with the first pass that admits exactly what
-/// it enforced, or would repeat an earlier pass's enforcement, or reaches
+/// The governance phase of [`fold_to_fixed_point`] (see "Denials" and "Roles
+/// and the Admin class" in the module documentation): [`admit_to_fixed_point`]
+/// from `state`, pass after pass, each pass enforcing from its start every
+/// denial, channel cutoff record, role update, role deletion and role or
+/// Admin removal the previous pass admitted with effect, so an operation
+/// canonical order folds before a concurrent denial of its author, or a
+/// concurrent revocation of a permission it uses, is still judged against
+/// it. The phase ends with the first pass that admits exactly what it
+/// enforced, or would repeat an earlier pass's enforcement, or reaches
 /// [`MAX_ENFORCEMENT_PASSES`]; that pass is the phase's result. Every pass
 /// folds the same operations from the same state in the same canonical
 /// order, so the result depends only on the operation set.
@@ -1376,6 +1727,8 @@ fn admit_enforcing(
         let admitted = ScopedEnforcement {
             denials: attempt.denials.clone(),
             records: attempt.denial_records.clone(),
+            roles: role_changes(&attempt.roles),
+            role_removals: attempt.role_removals.clone(),
         };
         passes.push(enforcement);
         if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
@@ -1385,6 +1738,24 @@ fn admit_enforcing(
         }
         enforcement = admitted;
     }
+}
+
+/// What of `roles` a later pass of [`admit_enforcing`] enforces ahead of
+/// admission (ADR 0055 plan slice S33a): each role's updates and deletions,
+/// leaving out its definition, which every operation naming the role, or
+/// using a grant of it, finds admitted already.
+fn role_changes(
+    roles: &BTreeMap<RoomOperationId, ScopedRoleRecord>,
+) -> BTreeMap<RoomOperationId, ScopedRoleRecord> {
+    roles
+        .iter()
+        .filter_map(|(role_id, role)| {
+            let mut changes = role.clone();
+            changes.writes.remove(role_id);
+            let changed = !changes.writes.is_empty() || !changes.deletions.is_empty();
+            changed.then_some((*role_id, changes))
+        })
+        .collect()
 }
 
 /// One phase of [`fold_to_fixed_point`], or one pass of [`admit_enforcing`]:
@@ -1583,6 +1954,27 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::PublicDenialCutoff(action) => {
             authorize_public_denial_cutoff(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleDefined(action) => {
+            authorize_role_defined(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleUpdated(action) => {
+            authorize_role_updated(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleDeleted(action) => {
+            authorize_role_deleted(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleAssigned(action) => {
+            authorize_role_assigned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleUnassigned(action) => {
+            authorize_role_unassigned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::AdminAppointed(action) => {
+            authorize_admin_appointed(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::AdminRemoved(action) => {
+            authorize_admin_removed(state, operation, &action)
         }
     }
 }
@@ -1843,25 +2235,10 @@ fn authorize_channel_access_granted(
     let Some(channel_id) = body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
+    let subject = action.subject_account_id;
     let membership = action.subject_membership_operation_id;
-    let Some(founding) = state.admitted.get(&membership) else {
-        return ScopedAuthorization::Pending {
-            missing: vec![(body.authority.space_proof.scope, membership)],
-        };
-    };
-    let latest = state.memberships.get(&action.subject_account_id) == Some(&membership);
-    let ended = state.incarnations.get(&membership) == Some(&action.subject_account_id)
-        && state.incarnation_ended(membership);
-    if !latest && !ended {
-        // A membership without effect is admitted but never recorded as one,
-        // and a grant under it has no effect either.
-        let granted_ineffective = state.ineffective.contains_key(&membership)
-            && is_acceptance_of(founding, action.subject_account_id);
-        return if granted_ineffective {
-            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
-        } else {
-            ScopedAuthorization::Reject(ScopedRejectReason::MembershipMismatch)
-        };
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
     }
     // The channel itself carries no operation-ID reference a `Pending` could
     // name; within one closed `reduce_scoped_space` call there is nothing
@@ -1870,10 +2247,7 @@ fn authorize_channel_access_granted(
     if !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
-    if state
-        .live_access_grant(channel_id, action.subject_account_id)
-        .is_some()
-    {
+    if state.live_access_grant(channel_id, subject).is_some() {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessAlreadyGranted);
     }
     // Conventional MVP choice: issuance is gated on manage_channels, the
@@ -1886,6 +2260,43 @@ fn authorize_channel_access_granted(
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelAccessGrantPermissionDenied,
     )
+}
+
+/// Whether `membership` founds an incarnation of `subject` that a channel
+/// access grant, a role assignment or an Admin appointment `operation` may
+/// name (ADR 0055 owner decisions 28 and 30): `Pending` until it is
+/// admitted; its latest incarnation, or one a denial ended, which the grant
+/// then never outlives; without effect for a membership that has none
+/// itself; otherwise a mismatch.
+fn grant_membership(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> Result<(), ScopedAuthorization> {
+    let Some(founding) = state.admitted.get(&membership) else {
+        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, membership)],
+        });
+    };
+    let latest = state.memberships.get(&subject) == Some(&membership);
+    let ended = state.incarnations.get(&membership) == Some(&subject)
+        && state.incarnation_ended(membership);
+    if latest || ended {
+        return Ok(());
+    }
+    // A membership without effect is admitted but never recorded as one,
+    // and a grant under it has no effect either.
+    if state.ineffective.contains_key(&membership) && is_acceptance_of(founding, subject) {
+        Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ))
+    } else {
+        Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::MembershipMismatch,
+        ))
+    }
 }
 
 /// Announces a channel key epoch (ADR 0055 owner decision 20).
@@ -2269,42 +2680,127 @@ fn authorize_space_join_policy_set(
 }
 
 /// Admits `operation` if its author held `permission` at the operation's own
-/// position (see [`governance_permission`]), else rejects it with `denied`.
-/// One whose author a denial took the permission away from -- a permission
-/// the Space's members hold, so one the author had -- is admitted without
-/// effect instead.
+/// position (see [`governance_standing`]), else rejects it with `denied`.
+/// One whose author had the permission until a denial of it, or a role or
+/// Admin revocation, took it away there is admitted without effect instead.
 fn require_permission(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     permission: RoomPermissions,
     denied: ScopedRejectReason,
 ) -> ScopedAuthorization {
-    let members_hold = state
-        .default_member_permissions()
-        .is_some_and(|held| held.contains(permission));
-    match governance_permission(state, operation) {
-        Ok(Some(held)) if held.contains(permission) => ScopedAuthorization::Admit,
-        Err(verdict) if members_hold => verdict,
-        _ => ScopedAuthorization::Reject(denied),
+    governance_standing(state, operation).verdict(permission, denied)
+}
+
+/// Where a governance operation's author stands at the operation's own
+/// position (ADR 0055 owner decisions 28 and 30): `kept` is the permission
+/// it holds there, `None` for none at all, and `had` the one it would hold
+/// had `lost` -- a denial of it, or a role or Admin revocation -- not taken
+/// bits away, `None` for an author that never held any.
+struct GovernanceStanding {
+    kept: Option<RoomPermissions>,
+    had: Option<RoomPermissions>,
+    lost: ScopedRejectReason,
+}
+
+impl GovernanceStanding {
+    /// Neither a member there nor ever one, so `lost` means nothing.
+    const NONE: Self = Self {
+        kept: None,
+        had: None,
+        lost: ScopedRejectReason::AfterDenialCutoff,
+    };
+
+    /// Whether the author holds every bit of `needed` there.
+    fn holds(&self, needed: RoomPermissions) -> bool {
+        self.kept.is_some_and(|kept| kept.contains(needed))
+    }
+
+    /// `Admit` when the author holds `needed` there, `NoEffect` when it had
+    /// it until something took it away, else `Reject(denied)`.
+    fn verdict(&self, needed: RoomPermissions, denied: ScopedRejectReason) -> ScopedAuthorization {
+        if self.holds(needed) {
+            ScopedAuthorization::Admit
+        } else if self.had.is_some_and(|had| had.contains(needed)) {
+            ScopedAuthorization::NoEffect(self.lost)
+        } else {
+            ScopedAuthorization::Reject(denied)
+        }
     }
 }
 
-/// The permission a governance operation's author held at the operation's
-/// own position (ADR 0055 owner decision 28): `Err` carries `NoEffect` when
-/// a denial of the author took it away.
-///
-/// The owner, who can never be denied, holds every assignable bit, and an
-/// account no denial names holds exactly its current permission, as before
-/// any denial existed. For a denied account that ever held an effective
-/// membership:
+/// How a governance operation's author stands at the operation's own
+/// position (ADR 0055 owner decisions 28 and 30). The owner, who can never
+/// be denied, holds every assignable bit. Any other author's membership
+/// there is judged against its denials first (see [`membership_at`]), and a
+/// member's permission there is then the Space's default member mask united
+/// with what its role assignments and Admin appointments give it there (see
+/// [`granted_at`]).
+fn governance_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> GovernanceStanding {
+    let Some(genesis) = state.genesis.as_ref() else {
+        return GovernanceStanding::NONE;
+    };
+    if operation.unsigned.id_body.author_account_id == genesis.owner_account_id {
+        return GovernanceStanding {
+            kept: Some(RoomPermissions::ALL_ASSIGNABLE),
+            had: Some(RoomPermissions::ALL_ASSIGNABLE),
+            lost: ScopedRejectReason::AfterDenialCutoff,
+        };
+    }
+    match membership_at(state, operation) {
+        MembershipAt::None => GovernanceStanding::NONE,
+        MembershipAt::JoinedWithoutEffect => GovernanceStanding {
+            kept: None,
+            had: Some(genesis.default_member_permissions),
+            lost: ScopedRejectReason::IneffectiveReference,
+        },
+        MembershipAt::Lost => GovernanceStanding {
+            kept: None,
+            had: Some(granted_at(state, operation, &BTreeSet::new()).had),
+            lost: ScopedRejectReason::AfterDenialCutoff,
+        },
+        MembershipAt::Member(ended) => {
+            let granted = granted_at(state, operation, &ended);
+            GovernanceStanding {
+                kept: Some(granted.kept),
+                had: Some(granted.had),
+                lost: ScopedRejectReason::PermissionRevoked,
+            }
+        }
+    }
+}
+
+/// A governance operation's author's membership at the operation's own
+/// position (ADR 0055 owner decision 28), for an author other than the
+/// owner.
+enum MembershipAt {
+    /// No effective membership, there or ever.
+    None,
+    /// Its only joins have no effect.
+    JoinedWithoutEffect,
+    /// A denial took its membership away before the operation.
+    Lost,
+    /// A member there. These are the founding operations of its
+    /// incarnations that denials the operation follows ended: role
+    /// assignments and Admin appointments of those no longer count there.
+    Member(BTreeSet<RoomOperationId>),
+}
+
+/// `operation`'s author's membership at the operation's own position (ADR
+/// 0055 owner decision 28). An account no denial names is a member there
+/// exactly when it is a current member, as before any denial existed. For a
+/// denied account that ever held an effective membership:
 ///
 /// - In the Space scope, an operation at or below every denial's cutoff for
-///   its chain was admitted by every denier and is judged with the
-///   permission it had. One above some denial's cutoff counts only if it
-///   causally follows the founding of a later incarnation of its author --
-///   a rejoin -- that itself causally follows each such denial; otherwise
-///   it was concurrent with the denial of the incarnation it was authored
-///   under, or followed it without a rejoin, and has no effect.
+///   its chain was admitted by every denier and is judged as a member's. One
+///   above some denial's cutoff counts only if it causally follows the
+///   founding of a later incarnation of its author -- a rejoin -- that
+///   itself causally follows each such denial; otherwise it was concurrent
+///   with the denial of the incarnation it was authored under, or followed
+///   it without a rejoin, and has no effect.
 /// - In a channel scope, each denial cuts the author's channel-authority
 ///   chain there only through its channel cutoff records, which its author
 ///   writes for the channels where the subject has lanes. An operation above
@@ -2312,48 +2808,35 @@ fn require_permission(
 ///   and it causally follows that record. A denial with no record in the
 ///   channel does not cut the chain there (see the accompanying report).
 ///
-/// Without an effective membership ever, an account's permission is simply
-/// its current one -- none -- whatever denial names it; one whose only join
-/// has no effect loses it the same way the join did.
-fn governance_permission(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-) -> Result<Option<RoomPermissions>, ScopedAuthorization> {
+/// Without an effective membership ever, an account is no member whatever
+/// denial names it; one whose only join has no effect loses it the same way
+/// the join did.
+fn membership_at(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> MembershipAt {
     let body = &operation.unsigned.id_body;
     let author = body.author_account_id;
-    let Some(genesis) = state.genesis.as_ref() else {
-        return Ok(None);
-    };
-    if author == genesis.owner_account_id {
-        return Ok(Some(RoomPermissions::ALL_ASSIGNABLE));
-    }
     let mut denials = state.denials_of(author);
     // A leave is its own subject's operation, never judged against itself.
     denials.retain(|(denial_id, _)| *denial_id != operation.unsigned.operation_id);
     if denials.is_empty() || !state.ever_member(author) {
-        let current = state.permission_of(author);
-        if current.is_none() && joined_without_effect(state, author) {
-            return Err(ScopedAuthorization::NoEffect(
-                ScopedRejectReason::IneffectiveReference,
-            ));
-        }
-        return Ok(current);
+        return if state.is_member(author) {
+            MembershipAt::Member(BTreeSet::new())
+        } else if joined_without_effect(state, author) {
+            MembershipAt::JoinedWithoutEffect
+        } else {
+            MembershipAt::None
+        };
     }
-    let had = Ok(Some(genesis.default_member_permissions));
-    let lost = Err(ScopedAuthorization::NoEffect(
-        ScopedRejectReason::AfterDenialCutoff,
-    ));
     let device = body.author_device_id;
     let generation = body.author_device_generation;
     let Some(channel_id) = body.scope.channel_id else {
         // The Space scope: every denial states its own cutoff here.
-        let after: Vec<RoomOperationId> = denials
+        let after: Vec<(RoomOperationId, &ScopedSpaceDenial)> = denials
             .iter()
             .filter(|(_, denial)| body.author_seq > denial.cutoffs.cutoff(None, device, generation))
-            .map(|(denial_id, _)| *denial_id)
+            .copied()
             .collect();
         if after.is_empty() {
-            return had;
+            return MembershipAt::Member(BTreeSet::new());
         }
         let past = causal_past(state, operation);
         let rejoined = state.incarnations.iter().any(|(founding, account)| {
@@ -2366,14 +2849,22 @@ fn governance_permission(
                         let founding_past = causal_past(state, founding_operation);
                         after
                             .iter()
-                            .all(|denial_id| founding_past.contains(denial_id))
+                            .all(|(denial_id, _)| founding_past.contains(denial_id))
                     })
         });
-        return if rejoined { had } else { lost };
+        if !rejoined {
+            return MembershipAt::Lost;
+        }
+        let ended = after
+            .iter()
+            .flat_map(|(_, denial)| denial.ended.iter().copied())
+            .collect();
+        return MembershipAt::Member(ended);
     };
-    let current = state.permission_of(author);
+    let member = state.is_member(author);
+    let mut ended = BTreeSet::new();
     let mut past = None;
-    for (denial_id, _) in &denials {
+    for (denial_id, denial) in &denials {
         let Some(record) = state.known_record(*denial_id, channel_id) else {
             continue;
         };
@@ -2385,11 +2876,274 @@ fn governance_permission(
             .record_operation_ids
             .iter()
             .any(|record_id| past.contains(record_id));
-        if current.is_none() || !followed {
-            return lost;
+        if !member || !followed {
+            return MembershipAt::Lost;
+        }
+        ended.extend(denial.ended.iter().copied());
+    }
+    MembershipAt::Member(ended)
+}
+
+/// What role assignments and Admin appointments give an author at one
+/// position, beside the Space's default member mask (see [`granted_at`]).
+struct Granted {
+    kept: RoomPermissions,
+    had: RoomPermissions,
+}
+
+/// What `operation`'s author holds at the operation's own position (ADR
+/// 0055 plan slice S33a, owner decision 30): the Space's default member
+/// mask, every assignable bit for an Admin appointment, and a role's mask
+/// there (see [`RoleView::role_mask`]) for a role assignment -- counting
+/// only grants of its incarnations outside `ended`. `had` counts every such
+/// grant, `kept` leaves out each one a revocation the fold knows of takes
+/// away there.
+fn granted_at(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    ended: &BTreeSet<RoomOperationId>,
+) -> Granted {
+    let author = operation.unsigned.id_body.author_account_id;
+    let default = state
+        .default_member_permissions()
+        .unwrap_or(RoomPermissions::NONE);
+    let mut granted = Granted {
+        kept: default,
+        had: default,
+    };
+    let view = RoleView::new(state, operation);
+    for grant in state.role_grants.values() {
+        if grant.account_id != author || ended.contains(&grant.membership_operation_id) {
+            continue;
+        }
+        let Some(role_id) = grant.role_id else {
+            granted.had = RoomPermissions::ALL_ASSIGNABLE;
+            if !view.removed(grant) {
+                granted.kept = RoomPermissions::ALL_ASSIGNABLE;
+            }
+            continue;
+        };
+        let Some(role) = state.known_role(role_id) else {
+            continue;
+        };
+        granted.had = granted.had.union(view.role_mask_had(&role));
+        if !view.removed(grant) && !view.deleted(&role) {
+            granted.kept = granted.kept.union(view.role_mask(&role));
         }
     }
-    had
+    granted
+}
+
+/// Where a governance operation stands against the role writes and the role
+/// and Admin revocations the fold knows of (ADR 0055 plan slice S33a, owner
+/// decision 30).
+///
+/// A revocation -- an unassignment, a role deletion, an Admin removal --
+/// takes a grant away from a Space-scope operation unless its own author had
+/// seen that operation, so revoke beats a concurrent use and only one that
+/// follows the operation leaves it standing. A channel's operations lie
+/// outside what any Space-scope operation can see, so there a revocation
+/// takes a grant away once the operation follows it: like a denial with no
+/// cutoff record in the channel, it never reaches back into a channel's
+/// history. A role's mask follows the same line: a Space-scope operation
+/// reads the role through every write of it that had not seen the operation,
+/// so a reduction concurrent with it counts, while a channel-scope one reads
+/// it through the writes it follows, united with every bit the writes it
+/// does not follow give.
+struct RoleView<'a> {
+    state: &'a ScopedSpaceState,
+    operation: &'a SignedRoomScopedOperation,
+    /// The Space-scope positions a channel-scope operation's causal past
+    /// holds, once first needed.
+    space_past: OnceCell<BTreeMap<SpaceChain, u64>>,
+}
+
+impl<'a> RoleView<'a> {
+    fn new(state: &'a ScopedSpaceState, operation: &'a SignedRoomScopedOperation) -> Self {
+        Self {
+            state,
+            operation,
+            space_past: OnceCell::new(),
+        }
+    }
+
+    fn in_space_scope(&self) -> bool {
+        self.operation.unsigned.id_body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+    }
+
+    /// Whether this channel-scope operation causally follows the Space-scope
+    /// operation at `place`.
+    fn follows(&self, place: &ScopedSpacePlace) -> bool {
+        let past = self
+            .space_past
+            .get_or_init(|| space_positions(self.state, self.operation));
+        holds_position(past, place.chain, place.author_seq)
+    }
+
+    /// Whether the revocation at `place` takes a grant away here.
+    fn revoked_by(&self, place: &ScopedSpacePlace) -> bool {
+        if self.in_space_scope() {
+            !place.has_seen_operation(&self.operation.unsigned.id_body)
+        } else {
+            self.follows(place)
+        }
+    }
+
+    /// Whether an unassignment or Admin removal the fold knows of ends
+    /// `grant` and takes it away here.
+    fn removed(&self, grant: &ScopedRoleGrant) -> bool {
+        self.state
+            .known_removals()
+            .any(|(_, removal)| removal.ends(grant) && self.revoked_by(&removal.place))
+    }
+
+    /// Whether a deletion of `role` takes it away here.
+    fn deleted(&self, role: &ScopedRoleRecord) -> bool {
+        role.deletions.values().any(|place| self.revoked_by(place))
+    }
+
+    /// `role`'s mask here (see the type's documentation).
+    fn role_mask(&self, role: &ScopedRoleRecord) -> RoomPermissions {
+        let writes: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+            .writes
+            .iter()
+            .map(|(operation_id, write)| (*operation_id, write))
+            .collect();
+        if self.in_space_scope() {
+            let body = &self.operation.unsigned.id_body;
+            let unseen: Vec<(RoomOperationId, &ScopedRoleWrite)> = writes
+                .into_iter()
+                .filter(|(_, write)| !write.place.has_seen_operation(body))
+                .collect();
+            return frontier_mask(&unseen);
+        }
+        if let [(_, only)] = writes.as_slice() {
+            return only.permissions;
+        }
+        let (followed, unfollowed): (Vec<_>, Vec<_>) = writes
+            .into_iter()
+            .partition(|(_, write)| self.follows(&write.place));
+        unfollowed
+            .iter()
+            .fold(frontier_mask(&followed), |mask, (_, write)| {
+                mask.union(write.permissions)
+            })
+    }
+
+    /// Every bit `role` gives here before any reduction: the masks of the
+    /// writes a Space-scope operation reads it through (see
+    /// [`RoleView::role_mask`]), or of all its writes for a channel-scope
+    /// one, united.
+    fn role_mask_had(&self, role: &ScopedRoleRecord) -> RoomPermissions {
+        let body = &self.operation.unsigned.id_body;
+        role.writes
+            .values()
+            .filter(|write| !self.in_space_scope() || !write.place.has_seen_operation(body))
+            .fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(write.permissions)
+            })
+    }
+}
+
+/// Whether the operation at `place` had seen an effective grant of `role_id`
+/// (`None` for an Admin appointment) to `account`, and neither a removal
+/// ending it nor a denial ending its incarnation (ADR 0055 plan slice S33a):
+/// the standing an operation acting on `account` is judged against.
+fn grant_seen_at(
+    state: &ScopedSpaceState,
+    place: &ScopedSpacePlace,
+    role_id: Option<RoomOperationId>,
+    account: AccountId,
+) -> bool {
+    let ended: BTreeSet<RoomOperationId> = state
+        .denials_of(account)
+        .into_iter()
+        .filter(|(denial_id, _)| {
+            state
+                .admitted
+                .get(denial_id)
+                .is_some_and(|denial| place.has_seen_operation(&denial.unsigned.id_body))
+        })
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    state.role_grants.values().any(|grant| {
+        grant.role_id == role_id
+            && grant.account_id == account
+            && !ended.contains(&grant.membership_operation_id)
+            && place.has_seen(&grant.place)
+            && !state
+                .role_removals
+                .values()
+                .any(|removal| removal.ends(grant) && place.has_seen(&removal.place))
+    })
+}
+
+/// Whether `account` is an Admin to the operation at `place` acting on it
+/// (ADR 0055 plan slice S33a, owner decision 30): whether that operation had
+/// seen an Admin appointment of it and nothing that ended the appointment
+/// (see [`grant_seen_at`]). An Admin appointed concurrently with the
+/// operation is none to it, as a revoke beats a concurrent grant.
+fn admin_seen_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: AccountId) -> bool {
+    grant_seen_at(state, place, None, account)
+}
+
+/// Whether an unassignment of `role_id` (an Admin removal for `None`) from
+/// `account` the fold knows of is concurrent with the addition at `place`:
+/// neither had seen the other, and removal beats a concurrent addition (ADR
+/// 0055 plan slice S33a, owner decision 30).
+fn removed_concurrently(
+    state: &ScopedSpaceState,
+    place: &ScopedSpacePlace,
+    role_id: Option<RoomOperationId>,
+    account: AccountId,
+) -> bool {
+    state.known_removals().any(|(_, removal)| {
+        removal.role_id == role_id
+            && removal.account_id == account
+            && !place.has_seen(&removal.place)
+            && !removal.place.has_seen(place)
+    })
+}
+
+/// Every Space-scope chain in `operation`'s causal past, to the highest
+/// `author_seq` of it there (see [`ScopedSpacePlace`]).
+fn space_positions(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> BTreeMap<SpaceChain, u64> {
+    let mut positions = BTreeMap::new();
+    for ancestor_id in causal_past(state, operation) {
+        let Some(ancestor) = state.admitted.get(&ancestor_id) else {
+            continue;
+        };
+        let ancestor = &ancestor.unsigned.id_body;
+        if ancestor.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+            continue;
+        }
+        let position = positions.entry(space_chain(ancestor)).or_insert(0);
+        *position = ancestor.author_seq.max(*position);
+    }
+    positions
+}
+
+/// `body`'s author chain.
+fn space_chain(body: &RoomScopedOperationIdBody) -> SpaceChain {
+    (
+        body.author_account_id,
+        body.author_device_id,
+        body.author_device_generation,
+    )
+}
+
+/// Whether `positions` hold `chain` at `author_seq` or beyond.
+fn holds_position(
+    positions: &BTreeMap<SpaceChain, u64>,
+    chain: SpaceChain,
+    author_seq: u64,
+) -> bool {
+    positions
+        .get(&chain)
+        .is_some_and(|position| author_seq <= *position)
 }
 
 /// Whether `account_id` joined only through a membership that has no effect
@@ -2502,8 +3256,10 @@ fn is_access_grant_for(
 /// The cutoffs must keep every Space-scope operation of the subject in the
 /// denial's own causal past. A kick needs `kick`, a ban `ban`, and a leave
 /// only its author's membership at that position; a denial whose author lost
-/// that permission to a denial of its own has no effect. A channel's own
-/// grant revoke (the same kind in a channel scope) is plan slice S34.
+/// that permission to a denial of its own has no effect, and so has a kick or
+/// ban of an Admin its author had seen by anyone but the owner (plan slice
+/// S33a, owner decision 30). A channel's own grant revoke (the same kind in a
+/// channel scope) is plan slice S34.
 fn authorize_denial(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -2548,7 +3304,19 @@ fn authorize_denial(
             ScopedRejectReason::DenialMembershipMismatch,
         ),
     };
-    require_permission(state, operation, needed, denied)
+    let verdict = require_permission(state, operation, needed, denied);
+    let by_owner = state.owner_account_id() == Some(body.author_account_id);
+    if verdict != ScopedAuthorization::Admit
+        || action.kind == RoomScopedDenialKind::MEMBER_LEFT
+        || by_owner
+    {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if admin_seen_at(state, &place, action.subject_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
 }
 
 /// An unban (ADR 0055 owner decision 28): names 1-128 bans it saw, every
@@ -2644,6 +3412,309 @@ fn authorize_public_denial_cutoff(
     )
 }
 
+/// Defines a role (ADR 0055 plan slice S33a, owner decision 30): needs
+/// `manage_roles`, and has no effect when its author does not hold every bit
+/// it puts into the role at the definition's own position.
+fn authorize_role_defined(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleDefinedAction,
+) -> ScopedAuthorization {
+    require_grant(state, operation, action.permissions)
+}
+
+/// Replaces a role's name and mask (ADR 0055 plan slice S33a, owner
+/// decision 30). The role must stand for the update (see
+/// [`role_standing`]); it needs `manage_roles`, and has no effect when its
+/// author does not hold every bit of the new mask at its position, nor when
+/// it adds bits to a role its author holds as it had seen it -- which would
+/// keep those bits for the author through the loss of whatever else gave
+/// them. A concurrent deletion leaves an update standing: the role is gone
+/// either way.
+fn authorize_role_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleUpdatedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    let verdict = require_grant(state, operation, action.permissions);
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let current = RoleView::new(state, operation).role_mask(&role);
+    let adds = !current.contains(action.permissions);
+    let holds = grant_seen_at(state, &place, Some(action.role_id), author);
+    if adds && holds {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): the role
+/// must stand for the deletion (see [`role_standing`]) -- a concurrent
+/// deletion does not change that, so two concurrent ones are both admitted
+/// -- and it needs `manage_roles`.
+fn authorize_role_deleted(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleDeletedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    if let Err(verdict) = role_standing(state, operation, action.role_id, &place) {
+        return verdict;
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    )
+}
+
+/// Assigns a role to one membership incarnation of its subject (ADR 0055
+/// plan slice S33a, owner decision 30). The role must stand for the
+/// assignment (see [`role_standing`]) and the membership must be one it may
+/// name (see [`grant_membership`]). It needs `manage_roles`, and has no
+/// effect when its author does not hold every bit of the role's mask at its
+/// position; when a deletion of the role, or an unassignment of it from the
+/// subject, is concurrent with it, since removal beats a concurrent
+/// addition; when it assigns to the owner or to an Admin its author had
+/// seen; and when it assigns to its own author, which could keep bits for
+/// the author through the loss of whatever else gave them.
+fn authorize_role_assigned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleAssignedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    let subject = action.subject_account_id;
+    let membership = action.subject_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    let mask = RoleView::new(state, operation).role_mask(&role);
+    let verdict = require_grant(state, operation, mask);
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    let deleted_concurrently = role
+        .deletions
+        .values()
+        .any(|deletion| !deletion.has_seen(&place));
+    if deleted_concurrently || removed_concurrently(state, &place, Some(action.role_id), subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
+    }
+    if state.owner_account_id() == Some(subject) || admin_seen_at(state, &place, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    if subject == operation.unsigned.id_body.author_account_id {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Unassigns a role (ADR 0055 plan slice S33a, owner decision 30), naming
+/// the assignment it had seen: `Pending` until that is admitted, rejected
+/// when it is no assignment of this room or the unassignment had not seen
+/// it, and without effect when the assignment has none. It needs
+/// `manage_roles`, and has no effect when its subject is an Admin its author
+/// had seen, unless the owner authored it. It ends every assignment of that
+/// role to that subject it does not causally precede (see
+/// [`ScopedRoleRemoval::ends`]).
+fn authorize_role_unassigned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleUnassignedAction,
+) -> ScopedAuthorization {
+    let assignment_id = action.assignment_operation_id;
+    let binds = |assignment: &SignedRoomScopedOperation| {
+        validate_role_unassignment_context(assignment, operation).is_ok()
+    };
+    let place = match removal_standing(state, operation, assignment_id, binds) {
+        Ok(place) => place,
+        Err(verdict) => return verdict,
+    };
+    let Some(grant) = state.role_grants.get(&assignment_id) else {
+        // An assignment without effect is admitted but never recorded as
+        // one, and unassigning it changes nothing.
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    };
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    );
+    let by_owner = state.owner_account_id() == Some(operation.unsigned.id_body.author_account_id);
+    if verdict == ScopedAuthorization::Admit
+        && !by_owner
+        && admin_seen_at(state, &place, grant.account_id)
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// Appoints an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// owner-only, naming a membership an appointment may name (see
+/// [`grant_membership`]), and without effect when it names the owner, or
+/// when an Admin removal of its subject is concurrent with it.
+fn authorize_admin_appointed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomAdminAppointedAction,
+) -> ScopedAuthorization {
+    let owner = state.owner_account_id();
+    if owner != Some(operation.unsigned.id_body.author_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::AdminPermissionDenied);
+    }
+    let subject = action.subject_account_id;
+    let membership = action.subject_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    if owner == Some(subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if removed_concurrently(state, &place, None, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Removes an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// owner-only, naming the appointment it had seen -- `Pending` until that is
+/// admitted, rejected when it is no appointment of this room or the removal
+/// had not seen it, and without effect when the appointment has none. It
+/// ends every appointment of that subject it does not causally precede (see
+/// [`ScopedRoleRemoval::ends`]).
+fn authorize_admin_removed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomAdminRemovedAction,
+) -> ScopedAuthorization {
+    if state.owner_account_id() != Some(operation.unsigned.id_body.author_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::AdminPermissionDenied);
+    }
+    let appointment_id = action.appointment_operation_id;
+    let binds = |appointment: &SignedRoomScopedOperation| {
+        validate_admin_removal_context(appointment, operation).is_ok()
+    };
+    if let Err(verdict) = removal_standing(state, operation, appointment_id, binds) {
+        return verdict;
+    }
+    if !state.role_grants.contains_key(&appointment_id) {
+        // An appointment without effect is admitted but never recorded as
+        // one, and removing it changes nothing.
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// How the grant `grant_id` an unassignment or Admin removal names stands
+/// for it (ADR 0055 plan slice S33a): `Pending` until it is admitted, and
+/// rejected when `binds` finds it no grant the removal may name or the
+/// removal had not seen it. Returns the removal's own place.
+fn removal_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    grant_id: RoomOperationId,
+    binds: impl Fn(&SignedRoomScopedOperation) -> bool,
+) -> Result<ScopedSpacePlace, ScopedAuthorization> {
+    let Some(grant) = state.admitted.get(&grant_id) else {
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(operation.unsigned.id_body.scope, grant_id)],
+        });
+    };
+    if !binds(grant) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidRoleContext,
+        ));
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if !place.has_seen_operation(&grant.unsigned.id_body) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::RoleReferenceNotCovered,
+        ));
+    }
+    Ok(place)
+}
+
+/// How the role `role_id` stands for `operation`, a `ROLE_UPDATED`,
+/// `ROLE_DELETED` or `ROLE_ASSIGNED` at `place` naming it (ADR 0055 plan
+/// slice S33a, owner decision 30), returning the role as the fold knows it:
+/// `Pending` until an operation of that id is admitted; rejected when that
+/// is no role definition of this room, when the operation had not seen it,
+/// or when it had seen the role's deletion; and without effect when the
+/// definition has none.
+fn role_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    role_id: RoomOperationId,
+    place: &ScopedSpacePlace,
+) -> Result<ScopedRoleRecord, ScopedAuthorization> {
+    let Some(definition) = state.admitted.get(&role_id) else {
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(operation.unsigned.id_body.scope, role_id)],
+        });
+    };
+    if validate_role_reference_context(definition, operation).is_err() {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidRoleContext,
+        ));
+    }
+    if !place.has_seen_operation(&definition.unsigned.id_body) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::RoleReferenceNotCovered,
+        ));
+    }
+    let Some(role) = state.known_role(role_id) else {
+        // A definition without effect is admitted but never recorded as a
+        // role, and nothing naming it has effect either.
+        return Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ));
+    };
+    let follows_deletion = role
+        .deletions
+        .values()
+        .any(|deletion| place.has_seen(deletion));
+    if follows_deletion {
+        return Err(ScopedAuthorization::Reject(ScopedRejectReason::RoleDeleted));
+    }
+    Ok(role)
+}
+
+/// [`require_permission`] for `manage_roles`, then that the author holds
+/// every bit of `bits` at the operation's own position: an operation that
+/// would grant a bit its author lacks there has no effect (ADR 0055 plan
+/// slice S33a, owner decision 30).
+fn require_grant(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    bits: RoomPermissions,
+) -> ScopedAuthorization {
+    let standing = governance_standing(state, operation);
+    let verdict = standing.verdict(
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    );
+    if verdict == ScopedAuthorization::Admit && !standing.holds(bits) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleGrantExceedsAuthor);
+    }
+    verdict
+}
+
 /// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
 /// every effective incarnation of `subject` founded in the ban's causal past
 /// that no denial in that past already ended. A concurrent kick of one of
@@ -2719,7 +3790,9 @@ fn writer_lane_context(
 /// A lane whose access grant has no effect has none either. The lane is cut
 /// by every denial that ended its membership incarnation or, if none did,
 /// by every effective ban of its author. A lane nothing cuts is judged with
-/// its author's current permission, as before any denial existed. Otherwise
+/// its author's current permission apart from roles and the Admin class (ADR
+/// 0055 plan slice S33a; see "Roles and the Admin class" in the module
+/// documentation), as before any denial existed. Otherwise
 /// every cutting denial needs its channel cutoff record here, and the
 /// operation waits (`Pending`, never shown or relayed) until each one is
 /// admitted; then an operation at or below the smallest of their cutoffs for
@@ -2765,7 +3838,7 @@ fn lane_standing(
         cutoff = Some(cutoff.map_or(lane_cutoff, |kept: u64| kept.min(lane_cutoff)));
     }
     match cutoff {
-        None => Ok(state.permission_of(body.author_account_id)),
+        None => Ok(state.base_permission(body.author_account_id)),
         // The owner is never denied, so a member's permission is what it had.
         Some(cutoff) if body.author_seq <= cutoff => Ok(state.default_member_permissions()),
         Some(_) => Err(ScopedAuthorization::NoEffect(
@@ -3555,7 +4628,88 @@ fn apply_admitted_governance(
                 state.denial_records.insert(key, record);
             }
         }
+        // A role's id is its definition's operation id, which is also that
+        // write's key among the role's writes.
+        DecodedRoomScopedControlAction::RoleDefined(action) => {
+            let write = ScopedRoleWrite {
+                name: action.name,
+                permissions: action.permissions,
+                created_at_ms: body.created_at_ms,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.roles.insert(
+                operation_id,
+                ScopedRoleRecord {
+                    writes: BTreeMap::from([(operation_id, write)]),
+                    deletions: BTreeMap::new(),
+                },
+            );
+        }
+        // Every write stays: which ones resolve the role depends on how they
+        // follow one another, never on the order they fold in.
+        DecodedRoomScopedControlAction::RoleUpdated(action) => {
+            let write = ScopedRoleWrite {
+                name: action.name,
+                permissions: action.permissions,
+                created_at_ms: body.created_at_ms,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            if let Some(role) = state.roles.get_mut(&action.role_id) {
+                role.writes.insert(operation_id, write);
+            }
+        }
+        DecodedRoomScopedControlAction::RoleDeleted(action) => {
+            let place = ScopedSpacePlace::of(state, operation);
+            if let Some(role) = state.roles.get_mut(&action.role_id) {
+                role.deletions.insert(operation_id, place);
+            }
+        }
+        DecodedRoomScopedControlAction::RoleAssigned(action) => {
+            let grant = ScopedRoleGrant {
+                role_id: Some(action.role_id),
+                account_id: action.subject_account_id,
+                membership_operation_id: action.subject_membership_operation_id,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.role_grants.insert(operation_id, grant);
+        }
+        DecodedRoomScopedControlAction::RoleUnassigned(action) => {
+            record_role_removal(state, operation, action.assignment_operation_id);
+        }
+        DecodedRoomScopedControlAction::AdminAppointed(action) => {
+            let grant = ScopedRoleGrant {
+                role_id: None,
+                account_id: action.subject_account_id,
+                membership_operation_id: action.subject_membership_operation_id,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.role_grants.insert(operation_id, grant);
+        }
+        DecodedRoomScopedControlAction::AdminRemoved(action) => {
+            record_role_removal(state, operation, action.appointment_operation_id);
+        }
     }
+}
+
+/// Records an unassignment or Admin removal with effect (ADR 0055 plan slice
+/// S33a): the role and subject of the grant it names, which its
+/// authorization found to have effect.
+fn record_role_removal(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    grant_id: RoomOperationId,
+) {
+    let Some(grant) = state.role_grants.get(&grant_id) else {
+        return;
+    };
+    let removal = ScopedRoleRemoval {
+        role_id: grant.role_id,
+        account_id: grant.account_id,
+        place: ScopedSpacePlace::of(state, operation),
+    };
+    state
+        .role_removals
+        .insert(operation.unsigned.operation_id, removal);
 }
 
 #[cfg(test)]

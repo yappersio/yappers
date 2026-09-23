@@ -3,6 +3,8 @@
 //! `DeviceKeyBundle`, following the same patterns as
 //! `scoped_log_staging.rs` and the hub-core scoped-control tests.
 
+use std::collections::BTreeSet;
+
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{
@@ -41,12 +43,14 @@ use hub_core::{
     },
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
-        RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
-        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
-        RoomPublicDenialCutoffAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
+        RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
+        RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelPlacementSetAction, RoomObservedUnbanAction, RoomPublicDenialCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
         RoomTargetInviteAction, RoomTargetInviteCancellationAction,
@@ -66,8 +70,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
     ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceReduction, ScopedSpaceState, authorize_scoped_operation, extend_scoped_space,
-    reduce_scoped_space, reduce_scoped_space_extensible,
+    ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, authorize_scoped_operation,
+    extend_scoped_space, reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -7715,5 +7719,1136 @@ fn kick_ban_unban_and_cutoff_records_need_their_permission_bits() {
     assert_eq!(
         authorize_scoped_operation(&state, &record),
         ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffPermissionDenied)
+    );
+}
+
+// ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
+// class.
+
+/// A Space-scope control operation by `key`'s device of `account`, right
+/// after `previous` in that device's Space chain -- its first operation
+/// there for `None` -- naming `causal_parents`.
+#[allow(clippy::too_many_arguments)]
+fn space_control_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    control: &RoomScopedControlAction,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    build_operation(
+        space_scope(room),
+        key,
+        account,
+        manifest,
+        previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+        previous.map(|previous| previous.unsigned.operation_id),
+        causal_parents,
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(control).unwrap(),
+    )
+}
+
+fn role_name(name: &str) -> RoomChannelName {
+    RoomChannelName::new(name.to_string()).unwrap()
+}
+
+fn role_defined_control(name: &str, permissions: RoomPermissions) -> RoomScopedControlAction {
+    RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+        version: WireVersion::new(),
+        name: role_name(name),
+        permissions,
+    })
+    .unwrap()
+}
+
+fn role_updated_control(
+    role_id: RoomOperationId,
+    name: &str,
+    permissions: RoomPermissions,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+        version: WireVersion::new(),
+        role_id,
+        name: role_name(name),
+        permissions,
+    })
+    .unwrap()
+}
+
+fn role_deleted_control(role_id: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+        version: WireVersion::new(),
+        role_id,
+    })
+    .unwrap()
+}
+
+fn role_assigned_control(
+    role_id: RoomOperationId,
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+        version: WireVersion::new(),
+        role_id,
+        subject_account_id: subject,
+        subject_membership_operation_id: membership,
+    })
+    .unwrap()
+}
+
+fn role_unassigned_control(assignment: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: assignment,
+    })
+    .unwrap()
+}
+
+fn admin_appointed_control(
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::admin_appointed(&RoomAdminAppointedAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        subject_membership_operation_id: membership,
+    })
+    .unwrap()
+}
+
+fn admin_removed_control(appointment: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::admin_removed(&RoomAdminRemovedAction {
+        version: WireVersion::new(),
+        appointment_operation_id: appointment,
+    })
+    .unwrap()
+}
+
+fn join_policy_control(policy: RoomScopedJoinPolicy) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_join_policy_set(&RoomSpaceJoinPolicySetAction {
+        version: WireVersion::new(),
+        policy,
+    })
+    .unwrap()
+}
+
+impl SmallSpace {
+    /// The fixture's operations followed by `extra`.
+    fn with(&self, extra: &[&SignedRoomScopedOperation]) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.operations();
+        operations.extend(extra.iter().copied().cloned());
+        operations
+    }
+
+    /// The Space scope's heads once the fixture is folded: MEMBER's and
+    /// THIRD's acceptances, which cover everything else.
+    fn heads(&self) -> Vec<RoomOperationId> {
+        vec![
+            self.member_accept_op.unsigned.operation_id,
+            self.third_accept_op.unsigned.operation_id,
+        ]
+    }
+
+    /// OWNER's first device's next Space operation after `previous`.
+    fn owner_control(
+        &self,
+        control: &RoomScopedControlAction,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        space_control_operation(
+            &self.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.room,
+            control,
+            Some(previous),
+            causal_parents,
+            created_at_ms,
+        )
+    }
+
+    /// MEMBER's next Space operation after `previous`.
+    fn member_control(
+        &self,
+        control: &RoomScopedControlAction,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        space_control_operation(
+            &self.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            self.room,
+            control,
+            Some(previous),
+            causal_parents,
+            created_at_ms,
+        )
+    }
+
+    /// THIRD's next Space operation after `previous`.
+    fn third_control(
+        &self,
+        control: &RoomScopedControlAction,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        space_control_operation(
+            &self.third_key,
+            THIRD,
+            THIRD_MANIFEST,
+            self.room,
+            control,
+            Some(previous),
+            causal_parents,
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's role `name` with `permissions`: its first operation after the
+    /// fixture, naming the scope's heads.
+    fn define_role(&self, name: &str, permissions: RoomPermissions) -> SignedRoomScopedOperation {
+        self.owner_control(
+            &role_defined_control(name, permissions),
+            &self.third_invite_op,
+            self.heads(),
+            1_060,
+        )
+    }
+}
+
+/// A role gives its holders its mask beside the Space's default member mask,
+/// and a system Admin holds every assignable bit (ADR 0055 plan slice S33a,
+/// owner decision 30): each uses them in the Space scope, the owner is a
+/// class of its own, and the fold is the same whatever order it arrives in.
+#[test]
+fn roles_give_their_mask_and_admins_every_assignable_bit() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let stewards = RoomPermissions::KICK.union(RoomPermissions::MANAGE_SPACE);
+    let define = space.define_role("Stewards", stewards);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, space.third_accept_op.unsigned.operation_id),
+        &assign,
+        vec![],
+        1_070,
+    );
+    // MEMBER opens the Space through its role's manage_space, and THIRD, an
+    // Admin, turns it to approval.
+    let member_opens = space.member_control(
+        &join_policy_control(RoomScopedJoinPolicy::OPEN),
+        &space.member_accept_op,
+        vec![appoint.unsigned.operation_id],
+        1_075,
+    );
+    let third_approves = space.third_control(
+        &join_policy_control(RoomScopedJoinPolicy::APPROVAL),
+        &space.third_accept_op,
+        vec![member_opens.unsigned.operation_id],
+        1_080,
+    );
+
+    let ops = space.with(&[&define, &assign, &appoint, &member_opens, &third_approves]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    let role = ScopedSpaceRole {
+        role_id,
+        name: role_name("Stewards"),
+        permissions: stewards,
+    };
+    assert_eq!(state.role(role_id), Some(role.clone()));
+    assert_eq!(state.roles().collect::<Vec<_>>(), vec![role]);
+    assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role_id]));
+    assert_eq!(
+        state.permission_of(MEMBER),
+        Some(member_permissions(stewards.bits()))
+    );
+    assert!(state.is_admin(THIRD));
+    assert!(state.member_roles(THIRD).is_empty());
+    assert_eq!(
+        state.permission_of(THIRD),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    assert!(!state.is_admin(MEMBER));
+    assert!(!state.is_admin(OWNER));
+    assert!(state.is_effective(member_opens.unsigned.operation_id));
+    assert!(state.is_effective(third_approves.unsigned.operation_id));
+    assert_eq!(state.join_policy(), RoomScopedJoinPolicy::APPROVAL);
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+}
+
+/// A role removal beats every use of the role's bits concurrent with it and
+/// leaves standing each use its author had seen (ADR 0055 plan slice S33a,
+/// owner decision 30), however canonical order folds them: MEMBER's first
+/// join policy change, which OWNER's unassignment saw, keeps its effect;
+/// the second, concurrent with the unassignment, has none. An unassignment
+/// that saw neither takes both.
+#[test]
+fn a_role_removal_beats_a_concurrent_use_and_leaves_the_uses_it_saw() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let assign_id = assign.unsigned.operation_id;
+    let seen = space.member_control(
+        &join_policy_control(RoomScopedJoinPolicy::OPEN),
+        &space.member_accept_op,
+        vec![assign_id],
+        1_070,
+    );
+    let seen_id = seen.unsigned.operation_id;
+    let concurrent = space.member_control(
+        &join_policy_control(RoomScopedJoinPolicy::APPROVAL),
+        &seen,
+        vec![],
+        1_080,
+    );
+    let concurrent_id = concurrent.unsigned.operation_id;
+    let unassign = space.owner_control(
+        &role_unassigned_control(assign_id),
+        &assign,
+        vec![seen_id],
+        1_075,
+    );
+
+    let ops = space.with(&[&define, &assign, &seen, &concurrent, &unassign]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.member_roles(MEMBER).is_empty());
+    assert_eq!(state.permission_of(MEMBER), Some(member_permissions(0)));
+    assert!(state.is_effective(seen_id));
+    assert_eq!(
+        state.ineffective_reason(concurrent_id),
+        Some(&ScopedRejectReason::PermissionRevoked)
+    );
+    assert_eq!(state.join_policy(), RoomScopedJoinPolicy::OPEN);
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let blind = space.owner_control(&role_unassigned_control(assign_id), &assign, vec![], 1_075);
+    let ops = space.with(&[&define, &assign, &seen, &concurrent, &blind]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    for use_id in [seen_id, concurrent_id] {
+        assert_eq!(
+            state.ineffective_reason(use_id),
+            Some(&ScopedRejectReason::PermissionRevoked)
+        );
+    }
+    assert_eq!(state.join_policy(), RoomScopedJoinPolicy::INVITE_ONLY);
+}
+
+/// Removal beats a concurrent addition (ADR 0055 plan slice S33a, owner
+/// decision 30): an assignment of a role to MEMBER that OWNER's first device
+/// authors without having seen its second device's unassignment of the same
+/// role from MEMBER has no effect, whichever folds first, and only an
+/// assignment that follows the unassignment gives the role back.
+#[test]
+fn removal_beats_a_concurrent_assignment_and_only_a_later_one_stands() {
+    let space = build_small_space(member_permissions(0));
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = role_assigned_control(role_id, MEMBER, member_accept_id);
+    let first = space.owner_control(&assign, &define, vec![], 1_065);
+    let first_id = first.unsigned.operation_id;
+    let unassign = space_control_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        &role_unassigned_control(first_id),
+        None,
+        vec![first_id],
+        1_070,
+    );
+    let unassign_id = unassign.unsigned.operation_id;
+    let concurrent = space.owner_control(&assign, &first, vec![], 1_075);
+    let concurrent_id = concurrent.unsigned.operation_id;
+
+    let ops = space.with(&[&define, &first, &unassign, &concurrent]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(first_id));
+    assert!(state.is_effective(unassign_id));
+    assert_eq!(
+        state.ineffective_reason(concurrent_id),
+        Some(&ScopedRejectReason::ConcurrentRemoval)
+    );
+    assert!(state.member_roles(MEMBER).is_empty());
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let later = space.owner_control(&assign, &concurrent, vec![unassign_id], 1_080);
+    let ops = space.with(&[&define, &first, &unassign, &concurrent, &later]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(later.unsigned.operation_id));
+    assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role_id]));
+    assert_eq!(
+        state.permission_of(MEMBER),
+        Some(member_permissions(RoomPermissions::MANAGE_SPACE.bits()))
+    );
+}
+
+/// Concurrent updates of one role that neither covers intersect their masks,
+/// and the one with the greatest `(created_at_ms, operation_id)` names the
+/// role (ADR 0055 plan slice S33a, owner decision 30); an update that follows
+/// both replaces them.
+#[test]
+fn concurrent_role_updates_intersect_their_masks_and_the_latest_names_the_role() {
+    let space = build_small_space(member_permissions(0));
+    let owner_second_device = device(9);
+    let crew = RoomPermissions::KICK
+        .union(RoomPermissions::BAN)
+        .union(RoomPermissions::INVITE);
+    let define = space.define_role("Crew", crew);
+    let role_id = define.unsigned.operation_id;
+    let alpha = space.owner_control(
+        &role_updated_control(
+            role_id,
+            "Alpha",
+            RoomPermissions::KICK.union(RoomPermissions::BAN),
+        ),
+        &define,
+        vec![],
+        1_070,
+    );
+    let beta_update = role_updated_control(
+        role_id,
+        "Beta",
+        RoomPermissions::BAN.union(RoomPermissions::INVITE),
+    );
+    let beta_at = |created_at_ms| {
+        space_control_operation(
+            &owner_second_device,
+            OWNER,
+            OWNER_MANIFEST,
+            space.room,
+            &beta_update,
+            None,
+            vec![role_id],
+            created_at_ms,
+        )
+    };
+    let beta = beta_at(1_080);
+
+    let ops = space.with(&[&define, &alpha, &beta]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.role(role_id),
+        Some(ScopedSpaceRole {
+            role_id,
+            name: role_name("Beta"),
+            permissions: RoomPermissions::BAN,
+        })
+    );
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let gamma = space.owner_control(
+        &role_updated_control(role_id, "Gamma", RoomPermissions::KICK),
+        &alpha,
+        vec![beta.unsigned.operation_id],
+        1_090,
+    );
+    let ops = space.with(&[&define, &alpha, &beta, &gamma]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.role(role_id),
+        Some(ScopedSpaceRole {
+            role_id,
+            name: role_name("Gamma"),
+            permissions: RoomPermissions::KICK,
+        })
+    );
+
+    // On equal clocks the greater operation id names the role.
+    let tied = beta_at(1_070);
+    let ops = space.with(&[&define, &alpha, &tied]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    let name = if tied.unsigned.operation_id > alpha.unsigned.operation_id {
+        "Beta"
+    } else {
+        "Alpha"
+    };
+    let role = state.role(role_id).unwrap();
+    assert_eq!(role.name, role_name(name));
+    assert_eq!(role.permissions, RoomPermissions::BAN);
+}
+
+/// Deleting a role ends every assignment of it and beats an assignment
+/// concurrent with the deletion (ADR 0055 plan slice S33a, owner decision
+/// 30); nothing that follows the deletion may name the role again.
+#[test]
+fn deleting_a_role_ends_its_assignments_and_beats_a_concurrent_one() {
+    let space = build_small_space(member_permissions(0));
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let delete = space_control_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        &role_deleted_control(role_id),
+        None,
+        vec![assign.unsigned.operation_id],
+        1_070,
+    );
+    let delete_id = delete.unsigned.operation_id;
+    let assign_third = role_assigned_control(role_id, THIRD, third_accept_id);
+    let concurrent = space.owner_control(&assign_third, &assign, vec![], 1_075);
+
+    let ops = space.with(&[&define, &assign, &delete, &concurrent]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(delete_id));
+    assert_eq!(state.role(role_id), None);
+    assert_eq!(state.roles().count(), 0);
+    assert!(state.member_roles(MEMBER).is_empty());
+    assert_eq!(state.permission_of(MEMBER), Some(member_permissions(0)));
+    assert_eq!(
+        state.ineffective_reason(concurrent.unsigned.operation_id),
+        Some(&ScopedRejectReason::ConcurrentRemoval)
+    );
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    for control in [
+        assign_third,
+        role_updated_control(role_id, "Renamed", RoomPermissions::MANAGE_SPACE),
+        role_deleted_control(role_id),
+    ] {
+        let after = space.owner_control(&control, &concurrent, vec![delete_id], 1_080);
+        assert_eq!(
+            authorize_scoped_operation(&state, &after),
+            ScopedAuthorization::Reject(ScopedRejectReason::RoleDeleted)
+        );
+    }
+}
+
+/// An issuer puts into a role, and hands out a role carrying, only bits it
+/// holds, and never touches its own roles to raise its own permissions (ADR
+/// 0055 plan slice S33a, owner decision 30): MEMBER, whose role gives it
+/// manage_roles and kick, defines and hands out a kick role, while every
+/// operation of its granting ban, assigning itself a role or adding a bit to
+/// its own role has no effect; THIRD, without manage_roles, is refused.
+#[test]
+fn issuers_grant_only_bits_they_hold_and_never_raise_their_own() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let managers = RoomPermissions::MANAGE_ROLES.union(RoomPermissions::KICK);
+    let define_managers = space.define_role("Managers", managers);
+    let managers_id = define_managers.unsigned.operation_id;
+    let make_manager = space.owner_control(
+        &role_assigned_control(managers_id, MEMBER, member_accept_id),
+        &define_managers,
+        vec![],
+        1_065,
+    );
+    let define_banners = space.owner_control(
+        &role_defined_control("Banners", RoomPermissions::BAN),
+        &make_manager,
+        vec![],
+        1_070,
+    );
+    let banners_id = define_banners.unsigned.operation_id;
+    let base = space.with(&[&define_managers, &make_manager, &define_banners]);
+    let state = reduce_scoped_space(space.room, &base).unwrap();
+    assert_eq!(
+        state.permission_of(MEMBER),
+        Some(member_permissions(managers.bits()))
+    );
+
+    // MEMBER's next Space operation, having seen all of that.
+    let member_op = |control: &RoomScopedControlAction| {
+        space.member_control(control, &space.member_accept_op, vec![banners_id], 1_080)
+    };
+    let kickers = member_op(&role_defined_control("Kickers", RoomPermissions::KICK));
+    assert_eq!(
+        authorize_scoped_operation(&state, &kickers),
+        ScopedAuthorization::Admit
+    );
+    let with_view = managers.union(RoomPermissions::VIEW_CHANNEL);
+    let kick_and_ban = RoomPermissions::KICK.union(RoomPermissions::BAN);
+    for (control, reason) in [
+        (
+            role_defined_control("Bouncers", kick_and_ban),
+            ScopedRejectReason::RoleGrantExceedsAuthor,
+        ),
+        (
+            role_assigned_control(banners_id, THIRD, third_accept_id),
+            ScopedRejectReason::RoleGrantExceedsAuthor,
+        ),
+        (
+            role_assigned_control(managers_id, MEMBER, member_accept_id),
+            ScopedRejectReason::RoleSelfEscalation,
+        ),
+        (
+            role_updated_control(managers_id, "Managers", with_view),
+            ScopedRejectReason::RoleSelfEscalation,
+        ),
+    ] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &member_op(&control)),
+            ScopedAuthorization::NoEffect(reason)
+        );
+    }
+    // Renaming its own role adds no bit.
+    let rename = member_op(&role_updated_control(managers_id, "Leads", managers));
+    assert_eq!(
+        authorize_scoped_operation(&state, &rename),
+        ScopedAuthorization::Admit
+    );
+    let third_defines = space.third_control(
+        &role_defined_control("Nobody", RoomPermissions::NONE),
+        &space.third_accept_op,
+        vec![banners_id],
+        1_080,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &third_defines),
+        ScopedAuthorization::Reject(ScopedRejectReason::RolePermissionDenied)
+    );
+
+    let kickers_id = kickers.unsigned.operation_id;
+    let hand_out = space.member_control(
+        &role_assigned_control(kickers_id, THIRD, third_accept_id),
+        &kickers,
+        vec![],
+        1_085,
+    );
+    let mut ops = base;
+    ops.extend([kickers, hand_out]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(state.member_roles(THIRD), BTreeSet::from([kickers_id]));
+    assert_eq!(
+        state.permission_of(THIRD),
+        Some(member_permissions(RoomPermissions::KICK.bits()))
+    );
+}
+
+/// Only the owner appoints or removes an Admin, and only the owner kicks or
+/// bans one or alters its roles (ADR 0055 plan slice S33a, owner decision
+/// 30): MEMBER, holding kick, ban and manage_roles, has seen THIRD's
+/// appointment, so its kick, ban and role changes of THIRD have no effect.
+/// Once the owner removes the appointment, THIRD is an ordinary member and
+/// MEMBER's kick stands; an appointment concurrent with the removal has no
+/// effect, and one that follows it appoints THIRD again.
+#[test]
+fn only_the_owner_appoints_removes_kicks_or_bans_an_admin() {
+    let bits = RoomPermissions::KICK.bits()
+        | RoomPermissions::BAN.bits()
+        | RoomPermissions::MANAGE_ROLES.bits();
+    let space = build_small_space(member_permissions(bits));
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let viewers = space.define_role("Viewers", RoomPermissions::VIEW_CHANNEL);
+    let viewers_id = viewers.unsigned.operation_id;
+    let pre_assign = space.owner_control(
+        &role_assigned_control(viewers_id, THIRD, third_accept_id),
+        &viewers,
+        vec![],
+        1_065,
+    );
+    let pre_assign_id = pre_assign.unsigned.operation_id;
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &pre_assign,
+        vec![],
+        1_070,
+    );
+    let appoint_id = appoint.unsigned.operation_id;
+    let appointed = space.with(&[&viewers, &pre_assign, &appoint]);
+    let state = reduce_scoped_space(space.room, &appointed).unwrap();
+    assert!(state.is_admin(THIRD));
+
+    let third_chain = vec![chain_cutoff(None, &space.third_key, 1)];
+    // MEMBER's next Space operation, a denial of THIRD naming `causal_parent`.
+    let member_denial = |kind, membership, causal_parent: &SignedRoomScopedOperation| {
+        denial_operation(
+            &space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            space.room,
+            kind,
+            THIRD,
+            membership,
+            third_chain.clone(),
+            2,
+            Some(member_accept_id),
+            vec![causal_parent.unsigned.operation_id],
+            causal_parent.unsigned.id_body.created_at_ms + 10,
+        )
+    };
+    let member_op = |control: &RoomScopedControlAction| {
+        space.member_control(control, &space.member_accept_op, vec![appoint_id], 1_080)
+    };
+    let genesis_id = space.genesis_op.unsigned.operation_id;
+    for operation in [
+        member_denial(
+            RoomScopedDenialKind::GRANT_REVOKED,
+            Some(third_accept_id),
+            &appoint,
+        ),
+        member_denial(RoomScopedDenialKind::ACCOUNT_BANNED, None, &appoint),
+        member_op(&role_assigned_control(viewers_id, THIRD, third_accept_id)),
+        member_op(&role_unassigned_control(pre_assign_id)),
+        member_op(&role_assigned_control(viewers_id, OWNER, genesis_id)),
+    ] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &operation),
+            ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject)
+        );
+    }
+    for control in [
+        admin_appointed_control(MEMBER, member_accept_id),
+        admin_removed_control(appoint_id),
+    ] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &member_op(&control)),
+            ScopedAuthorization::Reject(ScopedRejectReason::AdminPermissionDenied)
+        );
+    }
+    // The owner is no Admin itself, but may clear an Admin's roles and kick
+    // one.
+    let owner_op =
+        |control: &RoomScopedControlAction| space.owner_control(control, &appoint, vec![], 1_080);
+    let self_appointment = owner_op(&admin_appointed_control(OWNER, genesis_id));
+    assert_eq!(
+        authorize_scoped_operation(&state, &self_appointment),
+        ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject)
+    );
+    let clear_roles = owner_op(&role_unassigned_control(pre_assign_id));
+    assert_eq!(
+        authorize_scoped_operation(&state, &clear_roles),
+        ScopedAuthorization::Admit
+    );
+    let owner_kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third_accept_id),
+        third_chain.clone(),
+        7,
+        Some(appoint_id),
+        vec![],
+        1_080,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_kick),
+        ScopedAuthorization::Admit
+    );
+
+    let remove = space.owner_control(&admin_removed_control(appoint_id), &appoint, vec![], 1_085);
+    let mut ops = appointed;
+    ops.push(remove.clone());
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_admin(THIRD));
+    assert_eq!(state.permission_of(THIRD), Some(member_permissions(bits)));
+    let member_kick = member_denial(
+        RoomScopedDenialKind::GRANT_REVOKED,
+        Some(third_accept_id),
+        &remove,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_kick),
+        ScopedAuthorization::Admit
+    );
+
+    let concurrent = space_control_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        &admin_appointed_control(THIRD, third_accept_id),
+        None,
+        vec![appoint_id],
+        1_090,
+    );
+    ops.push(concurrent.clone());
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.ineffective_reason(concurrent.unsigned.operation_id),
+        Some(&ScopedRejectReason::ConcurrentRemoval)
+    );
+    assert!(!state.is_admin(THIRD));
+    let later = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &remove,
+        vec![concurrent.unsigned.operation_id],
+        1_095,
+    );
+    ops.push(later);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_admin(THIRD));
+}
+
+/// A role assignment ends with the membership incarnation it names (ADR 0055
+/// plan slice S33a, owner decision 30): after a kick, MEMBER's rejoin brings
+/// back no role, and its operations after the rejoin hold none of the old
+/// assignment's bits, until a new assignment names the new incarnation.
+#[test]
+fn a_role_assignment_ends_with_the_incarnation_it_names() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member_accept_id),
+        vec![chain_cutoff(None, &space.member_key, 1)],
+        6,
+        Some(assign.unsigned.operation_id),
+        vec![],
+        1_070,
+    );
+    let invite = invite_operation_by(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        MEMBER,
+        7,
+        Some(kick.unsigned.operation_id),
+        vec![],
+        [23; 32],
+        1_075,
+    );
+    let invite_id = invite.unsigned.operation_id;
+    let request = join_request(&space.member_key, space.room, invite_id, [33; 32], 1_080);
+    let rejoin = acceptance_operation_at(
+        &space.member_key,
+        space.room,
+        invite_id,
+        MEMBER,
+        MEMBER_MANIFEST,
+        request,
+        2,
+        Some(member_accept_id),
+        1_080,
+    );
+    let rejoin_id = rejoin.unsigned.operation_id;
+
+    let ops = space.with(&[&define, &assign, &kick, &invite, &rejoin]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(state.membership(MEMBER), Some(rejoin_id));
+    assert!(state.member_roles(MEMBER).is_empty());
+    assert_eq!(state.permission_of(MEMBER), Some(member_permissions(0)));
+    let member_opens = space.member_control(
+        &join_policy_control(RoomScopedJoinPolicy::OPEN),
+        &rejoin,
+        vec![],
+        1_085,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_opens),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceJoinPolicyPermissionDenied)
+    );
+
+    let reassign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, rejoin_id),
+        &invite,
+        vec![rejoin_id],
+        1_085,
+    );
+    let ops = space.with(&[&define, &assign, &kick, &invite, &rejoin, &reassign]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role_id]));
+    assert_eq!(
+        state.permission_of(MEMBER),
+        Some(member_permissions(RoomPermissions::MANAGE_SPACE.bits()))
+    );
+}
+
+/// A role or Admin operation binds the role, assignment or appointment it
+/// names (ADR 0055 plan slice S33a, owner decision 30): it waits for one that
+/// has not arrived, is rejected when it names an operation of another kind or
+/// one its author had not seen, and an assignment names a membership of its
+/// own subject.
+#[test]
+fn role_operations_bind_the_role_assignment_or_appointment_they_name() {
+    let space = build_small_space(member_permissions(0));
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let unarrived = RoomOperationId::from_bytes([200; 32]);
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let assign_id = assign.unsigned.operation_id;
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &assign,
+        vec![],
+        1_070,
+    );
+    let appoint_id = appoint.unsigned.operation_id;
+    let state =
+        reduce_scoped_space(space.room, &space.with(&[&define, &assign, &appoint])).unwrap();
+    // OWNER's next Space operation.
+    let verdict = |control: RoomScopedControlAction| {
+        let operation = space.owner_control(&control, &appoint, vec![], 1_080);
+        authorize_scoped_operation(&state, &operation)
+    };
+
+    for control in [
+        role_updated_control(unarrived, "Stewards", RoomPermissions::MANAGE_SPACE),
+        role_deleted_control(unarrived),
+        role_assigned_control(unarrived, MEMBER, member_accept_id),
+        role_assigned_control(role_id, MEMBER, unarrived),
+        role_unassigned_control(unarrived),
+        admin_appointed_control(THIRD, unarrived),
+        admin_removed_control(unarrived),
+    ] {
+        assert_eq!(
+            verdict(control),
+            ScopedAuthorization::Pending {
+                missing: vec![(space_scope(space.room), unarrived)],
+            }
+        );
+    }
+    let invite_id = space.member_invite_op.unsigned.operation_id;
+    for control in [
+        role_updated_control(invite_id, "Stewards", RoomPermissions::MANAGE_SPACE),
+        role_assigned_control(appoint_id, MEMBER, member_accept_id),
+        role_unassigned_control(role_id),
+        admin_removed_control(assign_id),
+    ] {
+        assert_eq!(
+            verdict(control),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidRoleContext)
+        );
+    }
+    assert_eq!(
+        verdict(role_assigned_control(role_id, MEMBER, third_accept_id)),
+        ScopedAuthorization::Reject(ScopedRejectReason::MembershipMismatch)
+    );
+    // OWNER's second device has seen none of it.
+    for control in [
+        role_updated_control(role_id, "Stewards", RoomPermissions::MANAGE_SPACE),
+        role_unassigned_control(assign_id),
+        admin_removed_control(appoint_id),
+    ] {
+        let blind = space_control_operation(
+            &owner_second_device,
+            OWNER,
+            OWNER_MANIFEST,
+            space.room,
+            &control,
+            None,
+            vec![],
+            1_080,
+        );
+        assert_eq!(
+            authorize_scoped_operation(&state, &blind),
+            ScopedAuthorization::Reject(ScopedRejectReason::RoleReferenceNotCovered)
+        );
+    }
+}
+
+/// In a channel's scope, which no Space-scope operation can see, a member
+/// uses the bits its roles give it, and a revocation takes them away only
+/// from the channel operations that follow it (ADR 0055 plan slice S33a):
+/// like a denial with no cutoff record in that channel, it never reaches
+/// back into the channel's history.
+#[test]
+fn channel_operations_use_role_bits_until_they_follow_a_revocation() {
+    let world = build_world();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let define = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_defined_control("Channel crew", RoomPermissions::MANAGE_CHANNELS),
+        Some(&world.category_op),
+        vec![accept_id],
+        1_090,
+    );
+    let assign = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_assigned_control(define.unsigned.operation_id, MEMBER, accept_id),
+        Some(&define),
+        vec![],
+        1_095,
+    );
+    // MEMBER's first operation in the channel's scope.
+    let placement = channel_placement_set_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        None,
+        OrderKey::first(),
+        1,
+        None,
+        1_100,
+    );
+    let placement_id = placement.unsigned.operation_id;
+    let base = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&base, &placement),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied)
+    );
+    let unassign = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_unassigned_control(assign.unsigned.operation_id),
+        Some(&assign),
+        vec![],
+        1_105,
+    );
+
+    let ops = world.with(&[&define, &assign, &placement, &unassign]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.member_roles(MEMBER).is_empty());
+    assert!(state.is_effective(placement_id));
+    let control = RoomScopedControlAction::channel_placement_set(&RoomChannelPlacementSetAction {
+        version: WireVersion::new(),
+        category_id: None,
+        order_key: OrderKey::first(),
+    })
+    .unwrap();
+    let followed = build_operation(
+        channel_scope(world.room, world.channel),
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        2,
+        Some(placement_id),
+        vec![unassign.unsigned.operation_id],
+        channel_grant_authority(world.room, world.channel),
+        1_110,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &followed),
+        ScopedAuthorization::NoEffect(ScopedRejectReason::PermissionRevoked)
+    );
+}
+
+/// A role changes no content verdict in this slice (ADR 0055 plan slice
+/// S33a): content is judged with the owner's or the default member mask, so
+/// no role change re-judges a message and extending a reduction stays exact.
+/// MEMBER's role grants delete_others_messages, which its permission shows,
+/// yet its tombstone of OWNER's message is refused as before; private
+/// channels give roles their say over content (plan slice S34).
+#[test]
+fn roles_do_not_judge_content_in_this_slice() {
+    let world = build_world();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let define = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_defined_control("Janitors", RoomPermissions::DELETE_OTHERS_MESSAGES),
+        Some(&world.category_op),
+        vec![accept_id],
+        1_090,
+    );
+    let assign = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_assigned_control(define.unsigned.operation_id, MEMBER, accept_id),
+        Some(&define),
+        vec![],
+        1_095,
+    );
+    let state = reduce_scoped_space(world.room, &world.with(&[&define, &assign])).unwrap();
+    assert!(
+        state
+            .permission_of(MEMBER)
+            .unwrap()
+            .contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
+    );
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    let member_delete = tombstone_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        world.member_grant_op.unsigned.operation_id,
+        3,
+        Some(world.member_message.unsigned.operation_id),
+        owner_message_identity,
+        world.owner_message.unsigned.operation_id,
+        1_100,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_delete),
+        ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied)
     );
 }

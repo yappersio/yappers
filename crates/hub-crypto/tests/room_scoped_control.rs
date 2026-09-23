@@ -62,6 +62,13 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         "invite",
         "invite_accept",
         "invite_cancel",
+        "role_define",
+        "role_update",
+        "role_delete",
+        "role_assign",
+        "role_unassign",
+        "admin_appoint",
+        "admin_remove",
     ] {
         let (device, signed) = signed(name);
         assert_eq!(
@@ -335,7 +342,14 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::ChannelPlacementSet(_)
                 | DecodedRoomScopedControlAction::SpaceAvatarSet(_)
                 | DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
-                | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_) => {
+                | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_)
+                | DecodedRoomScopedControlAction::RoleDefined(_)
+                | DecodedRoomScopedControlAction::RoleUpdated(_)
+                | DecodedRoomScopedControlAction::RoleDeleted(_)
+                | DecodedRoomScopedControlAction::RoleAssigned(_)
+                | DecodedRoomScopedControlAction::RoleUnassigned(_)
+                | DecodedRoomScopedControlAction::AdminAppointed(_)
+                | DecodedRoomScopedControlAction::AdminRemoved(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };
@@ -351,6 +365,67 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 CryptoError::InvalidSignature
             );
         }
+    }
+}
+
+/// ADR 0055 plan slice S33a, owner decision 30: a role or Admin control's
+/// signature binds the mask it grants, the role, subject, assignment or
+/// appointment it names.
+#[test]
+fn role_and_admin_signatures_bind_their_mask_subject_and_reference() {
+    for name in [
+        "role_define",
+        "role_update",
+        "role_delete",
+        "role_assign",
+        "role_unassign",
+        "admin_appoint",
+        "admin_remove",
+    ] {
+        let (device, signed) = signed(name);
+        let other = RoomOperationId::from_bytes([20; 32]);
+        let changed = match decode_room_scoped_control_action(&signed).unwrap() {
+            DecodedRoomScopedControlAction::RoleDefined(mut body) => {
+                body.permissions = hub_core::room_permissions::RoomPermissions::ALL_ASSIGNABLE;
+                RoomScopedControlAction::role_defined(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::RoleUpdated(mut body) => {
+                body.role_id = other;
+                RoomScopedControlAction::role_updated(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::RoleDeleted(mut body) => {
+                body.role_id = other;
+                RoomScopedControlAction::role_deleted(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::RoleAssigned(mut body) => {
+                body.subject_account_id = AccountId::from_bytes([20; 32]);
+                RoomScopedControlAction::role_assigned(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::RoleUnassigned(mut body) => {
+                body.assignment_operation_id = other;
+                RoomScopedControlAction::role_unassigned(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::AdminAppointed(mut body) => {
+                body.subject_membership_operation_id = other;
+                RoomScopedControlAction::admin_appointed(&body).unwrap()
+            }
+            DecodedRoomScopedControlAction::AdminRemoved(mut body) => {
+                body.appointment_operation_id = other;
+                RoomScopedControlAction::admin_removed(&body).unwrap()
+            }
+            decoded => panic!("{name} is no role or Admin vector: {decoded:?}"),
+        };
+        let mut rebound = signed.clone();
+        rebound.unsigned.id_body.operation_body =
+            BoundedBytes::new(encode_canonical_body(&changed).unwrap()).unwrap();
+        rebound.unsigned.operation_id =
+            derive_room_scoped_operation_id(&rebound.unsigned.id_body).unwrap();
+        decode_room_scoped_control_action(&rebound).unwrap();
+        assert_eq!(
+            verify_room_scoped_operation_signature(device.signing_key().public_key(), &rebound)
+                .unwrap_err(),
+            CryptoError::InvalidSignature
+        );
     }
 }
 

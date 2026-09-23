@@ -10,16 +10,21 @@ use hub_core::{
         RoomBrandingBlobHash, RoomBrandingId, RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
+        ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES,
+        ROOM_CHANNEL_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
+        ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
         ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
     },
+    room_channel::RoomChannelName,
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
-    room_permissions::RoomHistoryEntitlement,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
     room_scoped_operation::*,
@@ -1005,8 +1010,9 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is SPACE_AVATAR_SET
     // since plan slice S24a; 16 is SPACE_JOIN_POLICY_SET since plan slice
     // S25a; 17 is CHANNEL_KEY_EPOCH_SEALED since plan slice S27b1, owner
-    // decision 26; 18 is the first unassigned code.
-    for code in [0, 18, u16::MAX] {
+    // decision 26; 18-24 are the role and Admin controls since plan slice
+    // S33a, owner decision 30; 25 is the first unassigned code.
+    for code in [0, 25, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -1505,7 +1511,491 @@ fn channel_key_epoch_sealed_rejects_malformed_grant_lists() {
 
 #[test]
 fn channel_key_epoch_sealed_kind_code_is_seventeen() {
+    // Code 18 was still unassigned when this probe was written for S27b1;
+    // it is ROLE_DEFINED as of plan slice S33a -- see
+    // `role_and_admin_kind_codes_are_eighteen_to_twenty_four` for that probe
+    // now.
     assert_eq!(RoomScopedControlKind::CHANNEL_KEY_EPOCH_SEALED.code(), 17);
     assert!(RoomScopedControlKind::from_code(17).is_ok());
-    assert!(RoomScopedControlKind::from_code(18).is_err());
+}
+
+// ADR 0055 plan slice S33a, owner decision 30: roles and the system Admin
+// class.
+
+fn role_name(name: &str) -> RoomChannelName {
+    RoomChannelName::new(name.to_string()).unwrap()
+}
+
+/// `delete_others_messages`, `kick` and `ban`: 208, a two-byte varint.
+fn moderator_permissions() -> RoomPermissions {
+    RoomPermissions::from_bits(
+        RoomPermissions::DELETE_OTHERS_MESSAGES.bits()
+            | RoomPermissions::KICK.bits()
+            | RoomPermissions::BAN.bits(),
+    )
+    .unwrap()
+}
+
+fn role_defined() -> RoomRoleDefinedAction {
+    RoomRoleDefinedAction {
+        version: WireVersion::new(),
+        name: role_name("Moderators"),
+        permissions: moderator_permissions(),
+    }
+}
+
+/// An update of role `[13; 32]`, renamed and cut down to `kick`.
+fn role_updated() -> RoomRoleUpdatedAction {
+    RoomRoleUpdatedAction {
+        version: WireVersion::new(),
+        role_id: RoomOperationId::from_bytes([13; 32]),
+        name: role_name("Mods"),
+        permissions: RoomPermissions::KICK,
+    }
+}
+
+fn role_deleted() -> RoomRoleDeletedAction {
+    RoomRoleDeletedAction {
+        version: WireVersion::new(),
+        role_id: RoomOperationId::from_bytes([13; 32]),
+    }
+}
+
+/// Role `[13; 32]` for account `[8; 32]`'s membership incarnation
+/// `[11; 32]`.
+fn role_assigned() -> RoomRoleAssignedAction {
+    RoomRoleAssignedAction {
+        version: WireVersion::new(),
+        role_id: RoomOperationId::from_bytes([13; 32]),
+        subject_account_id: AccountId::from_bytes([8; 32]),
+        subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+    }
+}
+
+fn role_unassigned() -> RoomRoleUnassignedAction {
+    RoomRoleUnassignedAction {
+        version: WireVersion::new(),
+        assignment_operation_id: RoomOperationId::from_bytes([14; 32]),
+    }
+}
+
+fn admin_appointed() -> RoomAdminAppointedAction {
+    RoomAdminAppointedAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes([8; 32]),
+        subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+    }
+}
+
+fn admin_removed() -> RoomAdminRemovedAction {
+    RoomAdminRemovedAction {
+        version: WireVersion::new(),
+        appointment_operation_id: RoomOperationId::from_bytes([15; 32]),
+    }
+}
+
+/// One role or Admin control fixture: its vector name, its wrapper and the
+/// action the wrapper decodes to.
+struct RoleControl {
+    name: &'static str,
+    action: RoomScopedControlAction,
+    decoded: DecodedRoomScopedControlAction,
+}
+
+fn role_and_admin_controls() -> Vec<RoleControl> {
+    vec![
+        RoleControl {
+            name: "role_define",
+            action: RoomScopedControlAction::role_defined(&role_defined()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::RoleDefined(role_defined()),
+        },
+        RoleControl {
+            name: "role_update",
+            action: RoomScopedControlAction::role_updated(&role_updated()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::RoleUpdated(role_updated()),
+        },
+        RoleControl {
+            name: "role_delete",
+            action: RoomScopedControlAction::role_deleted(&role_deleted()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::RoleDeleted(role_deleted()),
+        },
+        RoleControl {
+            name: "role_assign",
+            action: RoomScopedControlAction::role_assigned(&role_assigned()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::RoleAssigned(role_assigned()),
+        },
+        RoleControl {
+            name: "role_unassign",
+            action: RoomScopedControlAction::role_unassigned(&role_unassigned()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::RoleUnassigned(role_unassigned()),
+        },
+        RoleControl {
+            name: "admin_appoint",
+            action: RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::AdminAppointed(admin_appointed()),
+        },
+        RoleControl {
+            name: "admin_remove",
+            action: RoomScopedControlAction::admin_removed(&admin_removed()).unwrap(),
+            decoded: DecodedRoomScopedControlAction::AdminRemoved(admin_removed()),
+        },
+    ]
+}
+
+#[test]
+fn role_and_admin_controls_match_independently_assembled_canonical_vectors() {
+    for RoleControl {
+        name,
+        action,
+        decoded,
+    } in role_and_admin_controls()
+    {
+        assert_eq!(
+            action.body.as_slice(),
+            vector(&format!("{name}.payload")),
+            "{name}"
+        );
+        let operation = envelope(&action, false);
+        assert_eq!(
+            encode_canonical_body(&action).unwrap(),
+            vector(&format!("{name}.wrapper")),
+            "{name}"
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned.id_body).unwrap(),
+            vector(&format!("{name}.body")),
+            "{name}"
+        );
+        assert_eq!(
+            operation.unsigned.operation_id.as_bytes().as_slice(),
+            vector(&format!("{name}.operation_id")),
+            "{name}"
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned).unwrap(),
+            vector(&format!("{name}.unsigned")),
+            "{name}"
+        );
+        assert_eq!(
+            decode_room_scoped_control_action(&operation).unwrap(),
+            decoded,
+            "{name}"
+        );
+        // Space-wide governance only: roles and the Admin class name no
+        // channel, so a channel-scoped envelope is out of partition.
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&action, true)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn role_and_admin_controls_hit_their_exact_bounds() {
+    let longest = role_name(&"m".repeat(ROOM_CHANNEL_NAME_BYTES));
+    let defined = RoomRoleDefinedAction {
+        name: longest.clone(),
+        permissions: RoomPermissions::ALL_ASSIGNABLE,
+        ..role_defined()
+    };
+    let updated = RoomRoleUpdatedAction {
+        name: longest,
+        permissions: RoomPermissions::ALL_ASSIGNABLE,
+        ..role_updated()
+    };
+    for (bytes, bound) in [
+        (
+            encode_canonical_body(&defined).unwrap(),
+            ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&updated).unwrap(),
+            ROOM_ROLE_UPDATED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&role_deleted()).unwrap(),
+            ROOM_ROLE_DELETED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&role_assigned()).unwrap(),
+            ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&role_unassigned()).unwrap(),
+            ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&admin_appointed()).unwrap(),
+            ROOM_ADMIN_APPOINTED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&admin_removed()).unwrap(),
+            ROOM_ADMIN_REMOVED_ACTION_BYTES,
+        ),
+    ] {
+        assert_eq!(bytes.len(), bound);
+    }
+    let bytes = encode_canonical_body(&defined).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomRoleDefinedAction>(&bytes).unwrap(),
+        defined
+    );
+    let bytes = encode_canonical_body(&updated).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomRoleUpdatedAction>(&bytes).unwrap(),
+        updated
+    );
+    // A name one byte longer is no bounded name at all, and nothing past a
+    // bound decodes.
+    assert!(RoomChannelName::new("m".repeat(ROOM_CHANNEL_NAME_BYTES + 1)).is_err());
+    let oversized = vec![1; ROOM_ROLE_DEFINED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&oversized).is_err());
+    let oversized = vec![1; ROOM_ROLE_UPDATED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&oversized).is_err());
+}
+
+#[test]
+fn role_and_admin_controls_reject_malformed_shapes() {
+    role_defined().validate_shape().unwrap();
+    role_updated().validate_shape().unwrap();
+    role_deleted().validate_shape().unwrap();
+    role_assigned().validate_shape().unwrap();
+    role_unassigned().validate_shape().unwrap();
+    admin_appointed().validate_shape().unwrap();
+    admin_removed().validate_shape().unwrap();
+
+    // A role name is a display name, like a channel's.
+    for name in ["", " Mods", "Mods ", "Mo\nds"] {
+        let defined = RoomRoleDefinedAction {
+            name: role_name(name),
+            ..role_defined()
+        };
+        assert_eq!(
+            defined.validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidDisplayName)
+        );
+        let updated = RoomRoleUpdatedAction {
+            name: role_name(name),
+            ..role_updated()
+        };
+        assert_eq!(
+            updated.validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidDisplayName)
+        );
+    }
+
+    let zero_operation = RoomOperationId::from_bytes([0; 32]);
+    let zero_account = AccountId::from_bytes([0; 32]);
+    for invalid in [
+        RoomRoleUpdatedAction {
+            role_id: zero_operation,
+            ..role_updated()
+        }
+        .validate_shape(),
+        RoomRoleDeletedAction {
+            role_id: zero_operation,
+            ..role_deleted()
+        }
+        .validate_shape(),
+        RoomRoleAssignedAction {
+            role_id: zero_operation,
+            ..role_assigned()
+        }
+        .validate_shape(),
+        RoomRoleAssignedAction {
+            subject_account_id: zero_account,
+            ..role_assigned()
+        }
+        .validate_shape(),
+        RoomRoleAssignedAction {
+            subject_membership_operation_id: zero_operation,
+            ..role_assigned()
+        }
+        .validate_shape(),
+        RoomRoleUnassignedAction {
+            assignment_operation_id: zero_operation,
+            ..role_unassigned()
+        }
+        .validate_shape(),
+        RoomAdminAppointedAction {
+            subject_account_id: zero_account,
+            ..admin_appointed()
+        }
+        .validate_shape(),
+        RoomAdminAppointedAction {
+            subject_membership_operation_id: zero_operation,
+            ..admin_appointed()
+        }
+        .validate_shape(),
+        RoomAdminRemovedAction {
+            appointment_operation_id: zero_operation,
+            ..admin_removed()
+        }
+        .validate_shape(),
+    ] {
+        assert_eq!(invalid, Err(RoomScopedControlShapeError::ZeroIdentifier));
+    }
+
+    // The mask closes the permission registry: bit 12 (0x1000, the
+    // two-byte varint 80 20) is no permission.
+    let defined = vector("role_define.payload");
+    let mut unknown_bit = defined.clone();
+    let mask_at = unknown_bit.len() - 2;
+    unknown_bit[mask_at..].copy_from_slice(&[0x80, 0x20]);
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).is_err());
+    // `kick` (0x40) spelled as an overlong two-byte varint is noncanonical.
+    let mut overlong = vector("role_update.payload");
+    let mask_at = overlong.len() - 1;
+    overlong[mask_at] = 0xC0;
+    overlong.push(0);
+    assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&overlong).is_err());
+    for version in [0, 2] {
+        let mut invalid = defined.clone();
+        invalid[0] = version;
+        assert!(decode_canonical_body::<RoomRoleDefinedAction>(&invalid).is_err());
+    }
+    let mut trailing = defined.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&trailing).is_err());
+    let truncated = &defined[..defined.len() - 1];
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(truncated).is_err());
+    // A zero selector fails to decode as it fails to encode.
+    let mut zero_subject = vector("role_assign.payload");
+    zero_subject[33..65].fill(0);
+    assert!(decode_canonical_body::<RoomRoleAssignedAction>(&zero_subject).is_err());
+    let mut zero_appointment = vector("admin_remove.payload");
+    zero_appointment[1..33].fill(0);
+    assert!(decode_canonical_body::<RoomAdminRemovedAction>(&zero_appointment).is_err());
+}
+
+#[test]
+fn role_and_admin_contexts_bind_the_operation_they_name() {
+    let definition = envelope(
+        &RoomScopedControlAction::role_defined(&role_defined()).unwrap(),
+        false,
+    );
+    let role_id = definition.unsigned.operation_id;
+    for reference in [
+        RoomScopedControlAction::role_updated(&RoomRoleUpdatedAction {
+            role_id,
+            ..role_updated()
+        }),
+        RoomScopedControlAction::role_deleted(&RoomRoleDeletedAction {
+            role_id,
+            ..role_deleted()
+        }),
+        RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+            role_id,
+            ..role_assigned()
+        }),
+    ] {
+        let operation = envelope(&reference.unwrap(), false);
+        validate_role_reference_context(&definition, &operation).unwrap();
+        let mut foreign = operation.clone();
+        move_to_room(&mut foreign, RoomId::from_bytes([22; 32]));
+        assert!(matches!(
+            validate_role_reference_context(&definition, &foreign),
+            Err(RoomScopedRoleContextError::BindingMismatch)
+        ));
+        // Neither stands in for the other.
+        assert!(matches!(
+            validate_role_reference_context(&operation, &operation),
+            Err(RoomScopedRoleContextError::WrongAction)
+        ));
+        assert!(matches!(
+            validate_role_reference_context(&definition, &definition),
+            Err(RoomScopedRoleContextError::WrongAction)
+        ));
+    }
+    // Another role's update.
+    let other = envelope(
+        &RoomScopedControlAction::role_updated(&role_updated()).unwrap(),
+        false,
+    );
+    assert!(matches!(
+        validate_role_reference_context(&definition, &other),
+        Err(RoomScopedRoleContextError::BindingMismatch)
+    ));
+
+    let assignment = envelope(
+        &RoomScopedControlAction::role_assigned(&role_assigned()).unwrap(),
+        false,
+    );
+    let unassignment = envelope(
+        &RoomScopedControlAction::role_unassigned(&RoomRoleUnassignedAction {
+            assignment_operation_id: assignment.unsigned.operation_id,
+            ..role_unassigned()
+        })
+        .unwrap(),
+        false,
+    );
+    validate_role_unassignment_context(&assignment, &unassignment).unwrap();
+    let stray = envelope(
+        &RoomScopedControlAction::role_unassigned(&role_unassigned()).unwrap(),
+        false,
+    );
+    let mut foreign = unassignment.clone();
+    move_to_room(&mut foreign, RoomId::from_bytes([22; 32]));
+    for unassignment in [&stray, &foreign] {
+        assert!(matches!(
+            validate_role_unassignment_context(&assignment, unassignment),
+            Err(RoomScopedRoleContextError::BindingMismatch)
+        ));
+    }
+    assert!(matches!(
+        validate_role_unassignment_context(&definition, &unassignment),
+        Err(RoomScopedRoleContextError::WrongAction)
+    ));
+
+    let appointment = envelope(
+        &RoomScopedControlAction::admin_appointed(&admin_appointed()).unwrap(),
+        false,
+    );
+    let removal = envelope(
+        &RoomScopedControlAction::admin_removed(&RoomAdminRemovedAction {
+            appointment_operation_id: appointment.unsigned.operation_id,
+            ..admin_removed()
+        })
+        .unwrap(),
+        false,
+    );
+    validate_admin_removal_context(&appointment, &removal).unwrap();
+    let stray = envelope(
+        &RoomScopedControlAction::admin_removed(&admin_removed()).unwrap(),
+        false,
+    );
+    let mut foreign = removal.clone();
+    move_to_room(&mut foreign, RoomId::from_bytes([22; 32]));
+    for removal in [&stray, &foreign] {
+        assert!(matches!(
+            validate_admin_removal_context(&appointment, removal),
+            Err(RoomScopedRoleContextError::BindingMismatch)
+        ));
+    }
+    // An assignment is no appointment, and an unassignment no removal.
+    assert!(matches!(
+        validate_admin_removal_context(&assignment, &removal),
+        Err(RoomScopedRoleContextError::WrongAction)
+    ));
+    assert!(matches!(
+        validate_admin_removal_context(&appointment, &unassignment),
+        Err(RoomScopedRoleContextError::WrongAction)
+    ));
+}
+
+#[test]
+fn role_and_admin_kind_codes_are_eighteen_to_twenty_four() {
+    for (kind, code) in [
+        (RoomScopedControlKind::ROLE_DEFINED, 18),
+        (RoomScopedControlKind::ROLE_UPDATED, 19),
+        (RoomScopedControlKind::ROLE_DELETED, 20),
+        (RoomScopedControlKind::ROLE_ASSIGNED, 21),
+        (RoomScopedControlKind::ROLE_UNASSIGNED, 22),
+        (RoomScopedControlKind::ADMIN_APPOINTED, 23),
+        (RoomScopedControlKind::ADMIN_REMOVED, 24),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
+    }
+    assert!(RoomScopedControlKind::from_code(25).is_err());
 }
