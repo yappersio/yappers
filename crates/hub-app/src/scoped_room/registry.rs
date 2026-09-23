@@ -149,13 +149,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// rather than an error (`broadcast::Sender::send` failing only means
     /// nobody is currently listening).
     live: Mutex<BTreeMap<RoomId, broadcast::Sender<ScopedLiveAdmission>>>,
-    /// Lazily created per room (ADR 0055 plan slice S11b1, gap G14 / owner
-    /// decision 12): one independent [`crate::sync::RoomRecoveryBudget`]
-    /// instance per scoped room, guarding inbound sync-session admission the
-    /// same way the legacy per-room registry guards inbound recovery
-    /// sessions. Reused rather than reinvented; see `super::sync`'s module
-    /// doc for exactly how it is acquired and released.
-    recovery_budgets: Mutex<BTreeMap<RoomId, Arc<crate::sync::RoomRecoveryBudget>>>,
     /// K2b (owner decision 20): this device's own already-opened channel
     /// epoch keys, by epoch id. `ChannelEpochKey` is not `Clone` (hub-crypto
     /// deliberately exposes no way to duplicate or read out one's raw
@@ -167,10 +160,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// device has granted for a scoped `ATTACHMENT` Blob GET, mirroring
     /// `hub_net::SpaceBlobPermitBook`'s own memory-only, TTL-bound shape.
     /// Kept here -- reached through `HubApp` (via `super::sync`'s grant
-    /// path) exactly the way `recovery_budgets`/`channel_epoch_keys` above
-    /// already are -- rather than threaded as a parameter through every
-    /// `super::sync` session call, since `crate::content_serve`'s own
-    /// serve-time interception (a separate task, spawned once per account
+    /// path) exactly the way `channel_epoch_keys` above already is --
+    /// rather than threaded as a parameter through every `super::sync`
+    /// session call, since `crate::content_serve`'s own serve-time
+    /// interception (a separate task, spawned once per account
     /// rather than once per scoped session) needs to reach the exact same
     /// book a session's own grant reserved into, and it already holds
     /// `Arc<HubApp>` for everything else it needs. `ScopedAttachmentPermitBook`
@@ -284,21 +277,6 @@ impl ScopedRoomRuntime {
         // having connected; the error carries the dropped value back, which
         // is discarded deliberately.
         let _ = sender.send(admission);
-    }
-
-    /// `room_id`'s independent inbound/outbound recovery budget, created on
-    /// first use. Shared by every `super::sync` session for that room, so
-    /// the bound (currently two concurrent inbound validation jobs) is
-    /// enforced across every peer connecting to it, not per peer.
-    pub(super) fn recovery_budget(&self, room_id: RoomId) -> Arc<crate::sync::RoomRecoveryBudget> {
-        let mut budgets = self
-            .recovery_budgets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        budgets
-            .entry(room_id)
-            .or_insert_with(|| Arc::new(crate::sync::RoomRecoveryBudget::new(room_id)))
-            .clone()
     }
 
     /// This device's own cached, already-opened key for `epoch_id`, if

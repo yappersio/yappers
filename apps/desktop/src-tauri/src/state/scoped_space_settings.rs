@@ -361,11 +361,9 @@ fn scoped_join_link_redemption_error_kind(
 ) -> ScopedErrorKind {
     use ScopedJoinLinkRedemptionError as E;
     match error {
-        E::Busy
-        | E::DialFailed(_)
-        | E::HandshakeFailed(_)
-        | E::TimedOut
-        | E::RuntimeShuttingDown => ScopedErrorKind::NetworkUnavailable,
+        E::DialFailed(_) | E::HandshakeFailed(_) | E::TimedOut | E::RuntimeShuttingDown => {
+            ScopedErrorKind::NetworkUnavailable
+        }
         E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
         E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,

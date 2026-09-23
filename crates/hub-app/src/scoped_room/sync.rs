@@ -19,8 +19,9 @@
 //! streams in production. Whichever side was the handshake's
 //! [`RoomScopedSessionRole::INITIATOR`] calls [`hub_net::ScopedLink::open_bi`]
 //! for this second stream; the [`RoomScopedSessionRole::RESPONDER`] calls
-//! [`hub_net::ScopedLink::accept_bi`] (and, in doing so, first clears the
-//! inbound admission gate below). Both sides then run the identical loop:
+//! [`hub_net::ScopedLink::accept_bi`] (admission was already decided before
+//! this module runs; see "Inbound admission control" below). Both sides then
+//! run the identical loop:
 //!
 //! 1. **On start:** send [`RoomScopedFrameKind::Heads`] for every scope this
 //!    side currently judges the peer may see ([`visible_scopes_for_peer`],
@@ -163,23 +164,36 @@
 //! catches a peer that is genuinely stuck, and the total bound is the
 //! backstop against a peer that oscillates between admitting something
 //! trivial and still missing something else, which would otherwise keep
-//! resetting the no-progress counter forever.
+//! resetting the no-progress counter forever. Only references of
+//! still-pending operations this peer pushed count as a round: admission
+//! re-evaluates the room's whole pending buffer, which may hold operations
+//! other peers pushed, and their references are asked for too but never
+//! charged to this peer (see [`process_inbound_ops_push`]). With twenty
+//! members relaying, charging every peer for the whole buffer let a few
+//! unobtainable references end about 600 sessions in two minutes.
 //!
-//! ## Inbound admission control (G14, owner decision 12)
+//! ## Inbound admission control (G14, owner decisions 12 and 24)
 //!
-//! [`accept_inbound_sync_stream`] is the *only* place this module acquires
-//! anything from a budget: the responder side, right after accepting the
-//! second bidirectional stream, tries
-//! [`crate::sync::RoomRecoveryBudget::try_acquire_inbound`] on this room's
-//! own independent budget instance
-//! (`registry::ScopedRoomRuntime::recovery_budget` -- reused, not
-//! reinvented, exactly as directed). A refusal writes
+//! Nothing in this module limits how many sessions a room serves: a session
+//! holds no budget permit, and [`establish_sync_stream`] simply accepts the
+//! responder's stream. Admission is decided before this module runs, by
+//! `session_runtime.rs`'s own `run_inbound_accept`, right after the S11a
+//! handshake classifies the peer: an ordinary `Member` beyond owner decision
+//! 24's per-room inbound cap
+//! (`super::session_runtime::ScopedSessionFanout::inbound_limit_per_room`)
+//! is refused by [`refuse_inbound_member_busy`] with
 //! `Close { BUSY, retry_after_ms: Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS) }`
-//! (bounded `250..=5_000` by the carrier itself) and ends the session
-//! before anything else runs; a grant is held for the session's entire
-//! lifetime and released on drop when it ends, for any reason. The
-//! initiator side acquires nothing: only inbound (serving) sessions are
-//! rate-limited here, matching the budget's own inbound/outbound split.
+//! (bounded `250..=5_000` by the carrier itself); an `Invitee` join or a
+//! join-link `Requester` is never refused. ADR 0055 plan slice S27c took
+//! the legacy M03 recovery budget out of this path: each responder session
+//! used to hold one of its room's two inbound permits for its whole life,
+//! which capped a device at two member sessions per room.
+//!
+//! The refused dialer's own S11a handshake already succeeded, so its
+//! session starts and then ends almost at once: its loop reads the `BUSY`
+//! close and fails with [`ScopedSyncError::ClosedByPeer`], which
+//! [`ScopedSyncError::busy_retry_after`] turns into the delay the dialer's
+//! session runtime waits before dialing that peer again.
 //!
 //! ## Session shutdown
 //!
@@ -442,9 +456,11 @@ pub const SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS: u32 = 8;
 /// -- which would otherwise keep resetting the no-progress counter above
 /// forever -- from spinning indefinitely.
 pub const SCOPED_SYNC_MAX_TOTAL_CHASE_ROUNDS: u32 = 256;
-/// `retry_after_ms` this module issues on a `BUSY` close (gap G14 / owner
-/// decision 12), bounded well inside the carrier's own
-/// `250..=5_000` range.
+/// `retry_after_ms` [`refuse_inbound_member_busy`] issues on a `BUSY` close
+/// (gap G14 / owner decisions 12 and 24), bounded well inside the carrier's
+/// own `250..=5_000` range. A refused dialer waits at least this long before
+/// dialing the refusing device again (see the module doc's "Inbound
+/// admission control").
 pub const SCOPED_SYNC_BUSY_RETRY_AFTER_MS: u32 = 1_000;
 /// Bound on reading the next post-handshake frame. Generous, since the
 /// anti-entropy interval and any live push both race the same read inside
@@ -459,6 +475,12 @@ const SCOPED_SYNC_STREAM_ESTABLISH_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bound on [`ScopedSyncHandle::stop`] waiting for the loop to notice
 /// cancellation, enqueue its clean close and return.
 const SCOPED_SYNC_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// ADR 0055 plan slice S27c: bound on [`refuse_inbound_member_busy`]
+/// waiting, once its `BUSY` close is written, for the refused dialer to
+/// finish its own side of the stream -- see that function's own doc for why
+/// it waits at all. A dialer's loop ends the moment it reads the close, so
+/// this only ever bounds a peer that never does.
+const SCOPED_SYNC_BUSY_LINGER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Defensive backstop on one `run_scoped_sync_loop` iteration (see that
 /// function's own doc). Comfortably above [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]
 /// (which, together with [`SCOPED_SYNC_FRAME_READ_TIMEOUT`], already bounds
@@ -548,15 +570,13 @@ pub enum ScopedSyncError {
     #[error(transparent)]
     Limit(#[from] LimitError),
     /// The peer closed the session with a typed `RoomScopedFrame::Close`
-    /// other than a clean `DONE`.
+    /// other than a clean `DONE` -- including the `BUSY` close a peer's
+    /// inbound cap refuses this side with (see [`Self::busy_retry_after`]).
     #[error("scoped sync session peer closed with code {code} (retry_after_ms {retry_after_ms:?})")]
     ClosedByPeer {
         code: u16,
         retry_after_ms: Option<u32>,
     },
-    /// This room's inbound recovery budget had no free permit (G14).
-    #[error("scoped sync session refused: this room's inbound recovery budget is busy")]
-    Busy { retry_after_ms: u32 },
     /// A structural protocol violation: an unexpected/unsupported frame
     /// kind, or a bound this module itself enforces overflowing.
     #[error("scoped sync session protocol violation: {0}")]
@@ -590,6 +610,25 @@ pub enum ScopedSyncError {
     /// [`SCOPED_SYNC_STOP_TIMEOUT`] of asking it to.
     #[error("scoped sync session did not stop within its bound after being asked to")]
     StopTimedOut,
+}
+
+impl ScopedSyncError {
+    /// ADR 0055 plan slice S27c: how long the peer's `BUSY` close asked this
+    /// side to wait before dialing it again -- `Some` only for a
+    /// [`Self::ClosedByPeer`] carrying the `BUSY` code, whose
+    /// `retry_after_ms` the carrier itself bounds to `250..=5_000`. See the
+    /// module doc's "Inbound admission control".
+    pub(super) fn busy_retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::ClosedByPeer {
+                code,
+                retry_after_ms: Some(retry_after_ms),
+            } if *code == RoomScopedCloseCode::BUSY.code() => {
+                Some(Duration::from_millis(u64::from(*retry_after_ms)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// ADR 0055 plan slice S23c2a, owner decision 21: what a successful
@@ -904,18 +943,15 @@ async fn establish_and_drive(
     device: Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
-    let room_id = session.room_id;
-    let peer_account_id = session.peer_account_id;
-    let (send, recv, permit) = establish_sync_stream(&app, &link, &session).await?;
-    drive_established_stream(
+    let (send, recv) = establish_sync_stream(&link, &session).await?;
+    run_scoped_sync_loop(
         &app,
-        room_id,
-        peer_account_id,
+        session.room_id,
+        session.peer_account_id,
         send,
         recv,
         &link,
         &cancel,
-        permit,
         &device,
         permit_commands,
     )
@@ -924,39 +960,31 @@ async fn establish_and_drive(
 
 /// Establishes this module's own second bidirectional stream over an
 /// already-completed S11a handshake (see the module doc's "The protocol
-/// loop"), clearing the inbound admission gate (G14) for a responder.
-/// `pub(super)` so [`super::join`] (S11b2) can run its own join-exchange
-/// frames over this exact stream before either side ever calls
+/// loop"): the initiator opens it and the responder accepts it, with no
+/// admission step of its own (see the module doc's "Inbound admission
+/// control"). `pub(super)` so [`super::join`] (S11b2) can run its own
+/// join-exchange frames over this exact stream before either side ever calls
 /// [`run_scoped_sync_loop`]: the join exchange and the ordinary sync loop
 /// share one stream, never a fresh one, so a joined invitee's session
 /// really does continue "without reconnecting".
 pub(super) async fn establish_sync_stream(
-    app: &Arc<HubApp>,
     link: &Arc<dyn ScopedLink>,
     session: &EstablishedScopedSession,
-) -> Result<
-    (
-        ScopedSendStream,
-        ScopedRecvStream,
-        Option<crate::sync::RoomRecoveryPermit>,
-    ),
-    ScopedSyncError,
-> {
+) -> Result<(ScopedSendStream, ScopedRecvStream), ScopedSyncError> {
     if session.local_role == RoomScopedSessionRole::RESPONDER {
-        let (send, recv, permit) = accept_inbound_sync_stream(app, link, session.room_id).await?;
-        Ok((send, recv, Some(permit)))
+        timeout_link(link.accept_bi()).await
     } else {
-        let (send, recv) = timeout_link(link.open_bi()).await?;
-        Ok((send, recv, None))
+        timeout_link(link.open_bi()).await
     }
 }
 
-/// Spawns the ordinary sync loop over a stream (and, for a responder, an
-/// inbound budget permit) [`establish_sync_stream`] already established --
-/// used directly by [`spawn_scoped_sync`] above and, after a successful
-/// S11b2 join exchange over that same stream, by
-/// [`super::join::establish_and_join_scoped_session`]. `pub(super)` for the
-/// same reason as `establish_sync_stream`.
+/// Spawns the ordinary sync loop ([`run_scoped_sync_loop`]) over a stream
+/// [`establish_sync_stream`] already established -- used after a successful
+/// S11b2 join exchange over that same stream by
+/// [`super::join::establish_and_join_scoped_session`] and the join-link
+/// paths beside it. `pub(super)` for the same reason as
+/// `establish_sync_stream`. `device` -- ADR 0055 plan slice S23c2a -- is
+/// [`spawn_scoped_sync`]'s own, for the same purpose.
 pub(super) fn spawn_from_established_stream(
     app: Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
@@ -964,7 +992,6 @@ pub(super) fn spawn_from_established_stream(
     peer_account_id: AccountId,
     send: ScopedSendStream,
     recv: ScopedRecvStream,
-    permit: Option<crate::sync::RoomRecoveryPermit>,
     device: Arc<DeviceKeyBundle>,
 ) -> ScopedSyncHandle {
     let cancel = CancellationToken::new();
@@ -974,7 +1001,7 @@ pub(super) fn spawn_from_established_stream(
     let peer_endpoint_id = link.remote().endpoint_id();
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
     let task = tokio::spawn(async move {
-        drive_established_stream(
+        run_scoped_sync_loop(
             &app,
             room_id,
             peer_account_id,
@@ -982,7 +1009,6 @@ pub(super) fn spawn_from_established_stream(
             recv,
             &link,
             &task_cancel,
-            permit,
             &device,
             permit_rx,
         )
@@ -996,98 +1022,22 @@ pub(super) fn spawn_from_established_stream(
     }
 }
 
-/// Runs the ordinary sync loop to completion over an already-established
-/// stream ([`run_scoped_sync_loop`], which owns the whole writer-task
-/// lifecycle -- spawn through a best-effort close frame for any error the
-/// loop itself does not already report as a clean `DONE`, through the
-/// writer's own final drain -- see that function's own doc). Holds
-/// `_permit` alive for exactly this call's duration, releasing it (if any)
-/// on return -- matching the lifetime the inbound budget permit was held
-/// for before this helper existed (the whole session, established stream
-/// through loop exit). `device`/`permit_commands` -- ADR 0055 plan slice
-/// S23c2a -- thread straight through to [`run_scoped_sync_loop`]; see
-/// [`spawn_scoped_sync`]'s own doc for what `device` is for.
-async fn drive_established_stream(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    peer_account_id: AccountId,
-    send: ScopedSendStream,
-    recv: ScopedRecvStream,
-    link: &Arc<dyn ScopedLink>,
-    cancel: &CancellationToken,
-    _permit: Option<crate::sync::RoomRecoveryPermit>,
-    device: &Arc<DeviceKeyBundle>,
-    permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
-) -> Result<(), ScopedSyncError> {
-    run_scoped_sync_loop(
-        app,
-        room_id,
-        peer_account_id,
-        send,
-        recv,
-        link,
-        cancel,
-        device,
-        permit_commands,
-    )
-    .await
-}
-
-/// Accepts this module's own second bidirectional stream and clears this
-/// room's inbound admission gate (G14). See the module doc's "Inbound
-/// admission control". Exposed `pub(super)` so `sync_tests` can exercise the
-/// busy path directly, without a full S11a handshake on each of the
-/// concurrent sessions it needs.
-pub(super) async fn accept_inbound_sync_stream(
-    app: &Arc<HubApp>,
-    link: &Arc<dyn ScopedLink>,
-    room_id: RoomId,
-) -> Result<
-    (
-        ScopedSendStream,
-        ScopedRecvStream,
-        crate::sync::RoomRecoveryPermit,
-    ),
-    ScopedSyncError,
-> {
-    let (mut send, recv) = timeout_link(link.accept_bi()).await?;
-    match app
-        .scoped_room_runtime
-        .recovery_budget(room_id)
-        .try_acquire_inbound()
-    {
-        Ok(permit) => Ok((send, recv, permit)),
-        Err(_busy) => {
-            let _ = write_close(
-                &mut send,
-                RoomScopedCloseCode::BUSY,
-                Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS),
-                SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
-            )
-            .await;
-            Err(ScopedSyncError::Busy {
-                retry_after_ms: SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
-            })
-        }
-    }
-}
-
 /// Refuses an ordinary member over this room's inbound fan-out cap (ADR
-/// 0055 plan slice S27, owner decision 24:
+/// 0055 plan slices S27 and S27c, owner decision 24:
 /// `super::session_runtime::ScopedSessionFanout::inbound_limit_per_room`).
-/// Accepts this module's own second bidirectional stream -- exactly
-/// [`accept_inbound_sync_stream`]'s own first step, since the peer, per
+/// Accepts this module's own second bidirectional stream -- the peer, per
 /// [`establish_sync_stream`]'s `INITIATOR` branch, already opens it right
 /// after the S11a handshake regardless of what this side is about to decide
-/// -- and writes a `BUSY` close on it, the same
-/// `retry_after_ms` bound [`accept_inbound_sync_stream`] uses. Deliberately
-/// never touches [`crate::sync::RoomRecoveryBudget`]: that budget's own
-/// inbound gate (see the module doc's "Inbound admission control") is a
-/// smaller, differently-purposed admission of concurrent *validation jobs*,
-/// shared with the legacy room-recovery flow, not a count of this room's
-/// live scoped-sync sessions -- the fan-out cap this function serves is a
-/// separate, new bound (see [`super::session_runtime::ScopedSessionFanout`]'s
-/// own doc).
+/// -- and writes a `BUSY` close carrying [`SCOPED_SYNC_BUSY_RETRY_AFTER_MS`]
+/// on it.
+///
+/// Then it waits, bounded by [`SCOPED_SYNC_BUSY_LINGER_TIMEOUT`], for the
+/// dialer to finish its own side of the stream, draining whatever the
+/// dialer's loop already sent. Tearing the stream down at once could fail
+/// one of the dialer's own writes before its loop reads the close, ending
+/// its session with a write error instead of [`ScopedSyncError::ClosedByPeer`]
+/// -- and the dialer's runtime honors `retry_after_ms` only from the latter
+/// (see the module doc's "Inbound admission control").
 ///
 /// Called from `session_runtime.rs`'s own `run_inbound_accept`, *before*
 /// [`super::establish_and_join_scoped_session`] ever runs -- so this
@@ -1101,14 +1051,24 @@ pub(super) async fn accept_inbound_sync_stream(
 pub(super) async fn refuse_inbound_member_busy(
     link: &Arc<dyn ScopedLink>,
 ) -> Result<(), ScopedSyncError> {
-    let (mut send, _recv) = timeout_link(link.accept_bi()).await?;
+    let (mut send, mut recv) = timeout_link(link.accept_bi()).await?;
     write_close(
         &mut send,
         RoomScopedCloseCode::BUSY,
         Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS),
         SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
     )
-    .await
+    .await?;
+    drop(send);
+    // Neither how much this drains nor why it stops matters: the close is
+    // already written, and every way this ends leaves the refusal exactly
+    // as decided.
+    let _ = tokio::time::timeout(
+        SCOPED_SYNC_BUSY_LINGER_TIMEOUT,
+        tokio::io::copy(&mut recv, &mut tokio::io::sink()),
+    )
+    .await;
+    Ok(())
 }
 
 async fn timeout_link<F, T>(future: F) -> Result<T, ScopedSyncError>
@@ -1284,12 +1244,15 @@ impl WriterQueue {
     /// of how full the queue already is. Best-effort, like every close
     /// write this module has ever made: a failure here only means the
     /// writer task has already ended on its own, nothing new to report.
-    fn enqueue_close(&self, code: RoomScopedCloseCode, retry_after_ms: Option<u32>) {
+    /// Never carries a `retry_after_ms`: only a `BUSY` close does, and this
+    /// loop never sends one (see the module doc's "Inbound admission
+    /// control").
+    fn enqueue_close(&self, code: RoomScopedCloseCode) {
         let frame = RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::Close {
                 code,
-                retry_after_ms,
+                retry_after_ms: None,
             },
         };
         let _ = self.frames.send(QueuedFrame {
@@ -1401,8 +1364,8 @@ async fn run_scoped_sync_loop(
     .await;
 
     if let Err(ref error) = result {
-        if let Some((code, retry_after_ms)) = close_code_for(error) {
-            queue.enqueue_close(code, retry_after_ms);
+        if let Some(code) = close_code_for(error) {
+            queue.enqueue_close(code);
         }
     }
     // `run_scoped_sync_loop_body` and everything it called only ever
@@ -1556,7 +1519,7 @@ async fn run_scoped_sync_loop_body(
 
         match step {
             LoopStep::Cancelled => {
-                queue.enqueue_close(RoomScopedCloseCode::DONE, None);
+                queue.enqueue_close(RoomScopedCloseCode::DONE);
                 return Ok(());
             }
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
@@ -2543,12 +2506,17 @@ async fn handle_ops_push(
 /// rounds": consecutive chase rounds that admitted nothing
 /// (`rounds_without_progress`, reset on any progress) and the total number
 /// of chase rounds this session has ever run (`total_rounds`, never
-/// reset). One instance lives for a whole session, threaded through every
+/// reset), plus which still-pending operations this session's peer pushed
+/// (`pushed_pending`), the only ones whose missing references are charged
+/// to it. One instance lives for a whole session, threaded through every
 /// `handle_ops_push` call by [`run_scoped_sync_loop`].
 #[derive(Default)]
 pub(super) struct ChaseBudget {
     rounds_without_progress: u32,
     total_rounds: u32,
+    /// Operations this peer pushed that the room's pending buffer still
+    /// holds; pruned to that buffer on every push, so never larger than it.
+    pushed_pending: BTreeSet<RoomOperationId>,
 }
 
 impl ChaseBudget {
@@ -2655,6 +2623,17 @@ pub(super) struct InboundOpsPushOutcome {
 /// both [`ChaseBudget`] bounds (see the module doc's "Unknown-reference
 /// rounds"). `pub(super)` so `sync_tests` can drive the round bounds
 /// directly without a full network round trip per round.
+///
+/// Admission re-evaluates the room's whole pending buffer with every batch,
+/// so its report also names operations other peers pushed. Only the
+/// references of operations this peer pushed, in this batch or an earlier
+/// one of this session, that are still pending are charged to this
+/// session's [`ChaseBudget`]: this peer admitted those operations before
+/// pushing them, so it holds their references. The others are asked for
+/// too, after this peer's own, but never charged: this peer may not hold
+/// them, or may not be allowed to show them to this side, and charging it
+/// for them let one unobtainable reference end every session that pushed
+/// anything here.
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2663,6 +2642,9 @@ pub(super) fn process_inbound_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
+    chase_budget
+        .pushed_pending
+        .extend(ops.iter().map(|operation| operation.unsigned.operation_id));
     let store_objects: Vec<RoomScopedAdmissionObject> = objects
         .into_iter()
         .map(|object| RoomScopedAdmissionObject {
@@ -2683,13 +2665,35 @@ pub(super) fn process_inbound_ops_push(
         .admit_batch_from_peer(room_id, ops, store_objects, peer_account_id)
         .map_err(ScopedSyncError::App)?;
 
+    let still_pending: BTreeSet<RoomOperationId> = report
+        .pending
+        .iter()
+        .map(|pending| pending.operation_id)
+        .collect();
+    chase_budget
+        .pushed_pending
+        .retain(|operation_id| still_pending.contains(operation_id));
+
     let mut missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut earlier_missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
     let mut unknown_author_authorities: BTreeSet<AccountId> = BTreeSet::new();
     for pending in &report.pending {
         match &pending.reason {
             admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                let target = if chase_budget.pushed_pending.contains(&pending.operation_id) {
+                    &mut missing_ids
+                } else {
+                    &mut earlier_missing_ids
+                };
+                // A reference the pending buffer already holds is not
+                // missing, only waiting on its own references: asking for
+                // it again would spend the peer's bounded reply on
+                // operations this side has, pass after pass, and never
+                // reach the ones it lacks.
                 for (_scope, operation_id) in missing {
-                    missing_ids.insert(*operation_id);
+                    if !still_pending.contains(operation_id) {
+                        target.insert(*operation_id);
+                    }
                 }
             }
             // ADR 0055 plan slice S27a: this is the trigger
@@ -2704,12 +2708,24 @@ pub(super) fn process_inbound_ops_push(
     if !missing_ids.is_empty() {
         chase_budget.record_round(!report.admitted.is_empty())?;
     }
+    // This peer's own references first, then the others while the
+    // selector has room; a `WantOps` selector must be ascending, so the
+    // chosen set is sorted only once chosen.
+    let mut wanted: BTreeSet<RoomOperationId> = missing_ids
+        .iter()
+        .copied()
+        .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)
+        .collect();
+    let room_left = ROOM_SCOPED_SESSION_WANT_OPERATIONS - wanted.len();
+    wanted.extend(
+        earlier_missing_ids
+            .difference(&missing_ids)
+            .copied()
+            .take(room_left),
+    );
 
     Ok(InboundOpsPushOutcome {
-        missing: missing_ids
-            .into_iter()
-            .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)
-            .collect(),
+        missing: wanted.into_iter().collect(),
         unknown_author_authorities,
     })
 }
@@ -2949,19 +2965,16 @@ async fn write_close(
     write_frame(send, &frame, deadline).await
 }
 
-fn close_code_for(error: &ScopedSyncError) -> Option<(RoomScopedCloseCode, Option<u32>)> {
+fn close_code_for(error: &ScopedSyncError) -> Option<RoomScopedCloseCode> {
     match error {
-        ScopedSyncError::Busy { retry_after_ms } => {
-            Some((RoomScopedCloseCode::BUSY, Some(*retry_after_ms)))
-        }
         ScopedSyncError::UnknownReferenceRoundsExceeded | ScopedSyncError::Protocol(_) => {
-            Some((RoomScopedCloseCode::PROTOCOL, None))
+            Some(RoomScopedCloseCode::PROTOCOL)
         }
-        ScopedSyncError::Canonical(_) => Some((RoomScopedCloseCode::PROTOCOL, None)),
+        ScopedSyncError::Canonical(_) => Some(RoomScopedCloseCode::PROTOCOL),
         // ADR 0055 plan slice S26: a misbehaving peer's own problem (see
         // `WriterQueue::enqueue_required`'s own doc), not a transient one
-        // -- `LIMIT`, never `BUSY`, and so never a `retry_after_ms`.
-        ScopedSyncError::QueueLimitExceeded => Some((RoomScopedCloseCode::LIMIT, None)),
+        // -- `LIMIT`, never `BUSY`.
+        ScopedSyncError::QueueLimitExceeded => Some(RoomScopedCloseCode::LIMIT),
         ScopedSyncError::App(_)
         | ScopedSyncError::Link(_)
         | ScopedSyncError::Frame(_)

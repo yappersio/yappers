@@ -8,20 +8,20 @@
 //! has no `Clone`); the bound endpoint itself is never dialed or accepted
 //! on, since every session below runs over `MemoryNetwork` instead.
 //!
-//! `TestAccount`/`endpoint_id_from_seed`/`dial_pair`/`join_space`/
-//! `open_and_reveal`/`wait_for`/`settle`/`has_message_text` are trimmed,
-//! adapted copies of `sync_tests.rs`'s own helpers of the same name, per
-//! that module's own doc comment about copying rather than sharing across
-//! sibling test modules. [`owner_creates_space_with_history_and_invite`] is
-//! copied the same way from `join_tests.rs`'s own helper of the same
-//! (singular) name.
+//! `TestAccount`/`join_space`/`wait_for`/`settle`/`has_message_text` are
+//! trimmed, adapted copies of `sync_tests.rs`'s own helpers of the same
+//! name, per that module's own doc comment about copying rather than
+//! sharing across sibling test modules.
+//! [`owner_creates_space_with_history_and_invite`] is copied the same way
+//! from `join_tests.rs`'s own helper of the same (singular) name.
 //!
 //! Every test that needs an accept side to actually exist, but is not
 //! itself testing the accept side's own scheduling, drives it by hand
-//! ([`spawn_manual_acceptor`]) rather than spinning up a second full
-//! runtime: this both keeps each test focused on the one behaviour it
-//! names and gives it an independent `dial_count` no runtime API exposes,
-//! for the timing assertions `runtime_backs_off_when_the_peer_refuses_busy`/
+//! ([`spawn_manual_acceptor`], or [`spawn_busy_refuser`] for one that
+//! refuses every dial) rather than spinning up a second full runtime: this
+//! both keeps each test focused on the one behaviour it names and gives it
+//! an independent count of dials no runtime API exposes, for the timing
+//! assertions `runtime_waits_out_a_busy_peers_retry_after`/
 //! `runtime_reconnects_after_a_session_ends`/
 //! `redeemed_session_keeps_syncing_without_a_further_dial` need. Only the
 //! end-to-end test and [`redeem_invite_joins_the_space_with_pre_join_history`]
@@ -30,9 +30,9 @@
 //! redeeming an invite works over a genuine, fully self-scheduled invitee
 //! runtime, exactly as `redeem_invite`'s own doc comment says.
 //!
-//! The `redeem_invite_*`/`redeemed_session_*` tests below (S15) are the one
-//! place in this file where authored timestamps are offset from
-//! [`test_now_ms`] rather than a small virtual constant -- see
+//! The `redeem_invite_*`/`redeemed_session_*` tests below (S15) and ADR
+//! 0055 plan slice S27c's own tests author against [`test_now_ms`] rather
+//! than a small virtual constant -- see
 //! `end_to_end_tests.rs`'s own `invitee_joins_over_the_runtimes_and_receives_history`
 //! doc comment for exactly why: the issuing runtime's inbound admission
 //! stamps `current_time_ms()` (real wall time) on the very dial a
@@ -41,21 +41,28 @@
 //! handshake classifies it.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use hub_core::{
+    codec::encode_canonical_body,
     ids::{AccountId, RoomId, RoomOperationId},
-    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal},
+    message::MessageType,
+    room_scope::derive_room_scope_id,
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal, RoomScopedCloseCode,
+        RoomScopedFrame, RoomScopedFrameKind,
+    },
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, write_frame_generic};
 use hub_store::LocalIdentity;
-use tokio::io::AsyncWriteExt;
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -118,53 +125,6 @@ impl TestAccount {
     fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
         self.identity.iroh_endpoint_id()
     }
-}
-
-/// Derives a valid Iroh endpoint identity from a byte seed, along with the
-/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
-/// `sync_tests.rs`'s own helper of the same name; used here only for the
-/// filler connections `runtime_backs_off_when_the_peer_refuses_busy` opens
-/// against no particular account.
-fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
-    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
-    let public = secret.public();
-    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
-    (public, core_id)
-}
-
-/// Establishes one connected pair of `ScopedLink`s over `network`. Copied
-/// from `sync_tests.rs`'s own helper of the same name.
-async fn dial_pair(
-    network: &MemoryNetwork,
-    dialer_seed: u8,
-    listener_seed: u8,
-) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
-    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
-    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
-    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
-    let dialer = network.dialer(dialer_id);
-    let (dial_result, accept_result) = tokio::join!(
-        dialer.dial(
-            iroh::EndpointAddr::new(listener_public),
-            ROOM_SCOPED_SESSION_ALPN
-        ),
-        listener.accept()
-    );
-    (
-        dial_result.expect("dial scoped link"),
-        accept_result.expect("accept scoped link"),
-    )
-}
-
-/// Opens a bidirectional stream on the dialer's own side of `link` and
-/// reveals it to the peer's `accept_bi` by finishing the write half.
-/// Copied from `sync_tests.rs`'s own helper of the same name.
-async fn open_and_reveal(
-    link: &Arc<dyn ScopedLink>,
-) -> (hub_net::ScopedSendStream, hub_net::ScopedRecvStream) {
-    let (mut send, recv) = link.open_bi().await.expect("dialer open_bi");
-    send.shutdown().await.expect("reveal stream to the peer");
-    (send, recv)
 }
 
 /// Creates a Space as `owner`, invites `member`, and admits exactly the
@@ -238,8 +198,9 @@ fn join_space(
 /// the Space (into `owner`'s own store only -- see below), and grants each
 /// one access to the channel. ADR 0055 plan slice S27's own bounded-fan-out
 /// tests (`bounded_fanout_still_converges_a_message_to_every_member`,
-/// `busy_refused_member_still_converges_through_another_member`) use this
-/// for a Space with more than one non-owner member.
+/// `busy_refused_member_still_converges_through_another_member`) and S27c's
+/// `twenty_member_space_converges_within_the_default_fanout` use this for a
+/// Space with more than one non-owner member.
 ///
 /// Every pair among `owner` and `members` -- not just `owner` with each
 /// member, unlike [`join_space`] -- registers the other's own account
@@ -440,6 +401,75 @@ fn spawn_manual_acceptor(
     })
 }
 
+/// Like [`spawn_manual_acceptor`], but refuses every inbound link the way a
+/// device over owner decision 24's inbound cap does (`sync.rs`'s own
+/// `refuse_inbound_member_busy`, ADR 0055 plan slice S27c): it completes a
+/// real S11a handshake, accepts the dialer's sync stream, writes a `BUSY`
+/// close carrying `retry_after_ms`, then drains the stream until the dialer
+/// finishes its own side, so the dialer's loop always reads the close.
+/// Records the virtual instant of every inbound link in `dials`.
+/// Hand-rolled rather than calling that function so a test can choose
+/// `retry_after_ms`: production always sends
+/// `sync::SCOPED_SYNC_BUSY_RETRY_AFTER_MS`, no longer than the retry
+/// schedule's own first delay, which could not tell honoring it apart from
+/// ignoring it.
+fn spawn_busy_refuser(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    listener: Arc<dyn ScopedListener>,
+    retry_after_ms: u32,
+    dials: Arc<Mutex<Vec<tokio::time::Instant>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok(link) = listener.accept().await else {
+                return;
+            };
+            dials
+                .lock()
+                .expect("dial log lock")
+                .push(tokio::time::Instant::now());
+            let app = Arc::clone(&app);
+            let device = Arc::clone(&device);
+            tokio::spawn(async move {
+                let now_ms = test_now_ms();
+                let Ok(_session) =
+                    scoped_session_accept(&app, Arc::clone(&link), &device, now_ms).await
+                else {
+                    return;
+                };
+                let Ok((mut send, mut recv)) = link.accept_bi().await else {
+                    return;
+                };
+                let close = RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::Close {
+                        code: RoomScopedCloseCode::BUSY,
+                        retry_after_ms: Some(retry_after_ms),
+                    },
+                };
+                let body = encode_canonical_body(&close).expect("encode the busy close");
+                let written = write_frame_generic(
+                    &mut send,
+                    MessageType::RoomScoped,
+                    &body,
+                    Duration::from_secs(5),
+                )
+                .await;
+                if written.is_err() {
+                    return;
+                }
+                drop(send);
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::io::copy(&mut recv, &mut tokio::io::sink()),
+                )
+                .await;
+            });
+        }
+    })
+}
+
 fn test_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -571,40 +601,31 @@ async fn runtime_reconnects_after_a_session_ends() {
     let _ = owner_runtime.shutdown().await;
 }
 
+/// ADR 0055 plan slice S27c: a dialer refused with a `BUSY` close does not
+/// dial that peer again until the close's own `retry_after_ms` has passed.
+/// The refusal arrives the way it does in production
+/// ([`spawn_busy_refuser`]): the handshake succeeds, the owner's runtime
+/// installs the session, and the session then ends almost at once on the
+/// close -- so the delay can only come from that session's own result,
+/// which the runtime reads when it reaps it. `retry_after_ms` is the
+/// carrier's own maximum, 5 s, well past the retry schedule's own first
+/// delay (1 s plus at most 250 ms of jitter), so a runtime that ignored it
+/// would dial again far too early.
 #[tokio::test(start_paused = true)]
-async fn runtime_backs_off_when_the_peer_refuses_busy() {
-    let owner = TestAccount::create("s11c-owner-4").await;
-    let member = TestAccount::create("s11c-member-4").await;
-    let (room_id, _accept_operation_id) = join_space(&owner, &member, 1_000);
+async fn runtime_waits_out_a_busy_peers_retry_after() {
+    const RETRY_AFTER_MS: u32 = 5_000;
+    let owner = TestAccount::create("s27c-busy-owner").await;
+    let member = TestAccount::create("s27c-busy-member").await;
+    let _ = join_space(&owner, &member, test_now_ms());
 
     let network = MemoryNetwork::new();
-
-    // Saturate the member's own inbound recovery budget for this room (2
-    // permits) so the owner's dial, once it reaches the sync-stream
-    // establishment phase, is genuinely refused `BUSY` -- exactly
-    // `sync_tests.rs`'s own `third_inbound_session_is_closed_busy`
-    // technique. The budget is keyed only by (app instance, room id), never
-    // by which link supplied the stream, so these filler links need not
-    // resemble any real account.
-    let (filler_dialer_1, filler_acceptor_1) = dial_pair(&network, 90, 91).await;
-    let (filler_admission_1, _filler_stream_1) = tokio::join!(
-        sync::accept_inbound_sync_stream(&member.app, &filler_acceptor_1, room_id),
-        open_and_reveal(&filler_dialer_1),
-    );
-    let _filler_admission_1 = filler_admission_1.expect("first filler session admits");
-    let (filler_dialer_2, filler_acceptor_2) = dial_pair(&network, 92, 93).await;
-    let (filler_admission_2, _filler_stream_2) = tokio::join!(
-        sync::accept_inbound_sync_stream(&member.app, &filler_acceptor_2, room_id),
-        open_and_reveal(&filler_dialer_2),
-    );
-    let _filler_admission_2 = filler_admission_2.expect("second filler session admits");
-
-    let dial_count = Arc::new(AtomicUsize::new(0));
-    let _acceptor = spawn_manual_acceptor(
+    let dial_log = Arc::new(Mutex::new(Vec::new()));
+    let _refuser = spawn_busy_refuser(
         Arc::clone(&member.app),
         Arc::clone(&member.device),
         network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
-        Arc::clone(&dial_count),
+        RETRY_AFTER_MS,
+        Arc::clone(&dial_log),
     );
 
     let owner_runtime = ScopedRoomSessionRuntime::spawn(
@@ -615,17 +636,14 @@ async fn runtime_backs_off_when_the_peer_refuses_busy() {
         network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
     );
 
-    wait_for(|| dial_count.load(Ordering::SeqCst) >= 1).await;
-    let first_attempt_at = tokio::time::Instant::now();
-
-    wait_for(|| dial_count.load(Ordering::SeqCst) >= 2).await;
-    let second_attempt_at = tokio::time::Instant::now();
-
+    wait_for(|| dial_log.lock().expect("dial log lock").len() >= 2).await;
+    let dials = dial_log.lock().expect("dial log lock").clone();
+    let waited = dials[1].duration_since(dials[0]);
     assert!(
-        second_attempt_at.duration_since(first_attempt_at) >= Duration::from_millis(900),
-        "a busy refusal must back off through the retry schedule, not retry immediately \
-         (waited only {:?})",
-        second_attempt_at.duration_since(first_attempt_at)
+        waited >= Duration::from_millis(u64::from(RETRY_AFTER_MS)),
+        "a busy refusal must hold the next dial back for its own retry_after_ms \
+         ({RETRY_AFTER_MS} ms), not merely the retry schedule's own delay (waited only \
+         {waited:?})"
     );
 
     let _ = owner_runtime.shutdown().await;
@@ -979,7 +997,7 @@ async fn redeem_invite_without_an_endpoint_hint_fails() {
 /// typed dial error, promptly (this test needs no virtual clock advance at
 /// all: `MemoryScopedDialer::dial` refuses an unregistered endpoint
 /// synchronously, so the elapsed-time assertion below also incidentally
-/// shows the failure path never waits out the full recovery deadline for a
+/// shows the failure path never waits out the establishment deadline for a
 /// failure this immediate), and the runtime must still shut down cleanly
 /// afterward.
 #[tokio::test(start_paused = true)]
@@ -1012,7 +1030,7 @@ async fn redeem_invite_with_an_unreachable_issuer_fails() {
     );
     assert!(
         tokio::time::Instant::now().duration_since(started_at) < Duration::from_secs(5),
-        "an unreachable endpoint must fail the dial immediately, not wait out the recovery deadline"
+        "an unreachable endpoint must fail the dial immediately, not wait out its deadline"
     );
 
     let result = tokio::time::timeout(Duration::from_secs(30), invitee_runtime.shutdown()).await;
@@ -1378,6 +1396,200 @@ async fn wait_for_connected_peer(
             tokio::time::Instant::now() < deadline,
             "peer never connected within {WAIT_FOR_HARD_BOUND:?}"
         );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// ADR 0055 plan slice S27c: a Space of 20 members (the owner plus 19),
+/// each on its own runtime under owner decision 24's default fan-out, forms
+/// a live session graph that reaches every member from the owner, and one
+/// message the owner then sends reaches every member through it -- while no
+/// device ever holds more than 5 sessions it dialed itself or more than 15
+/// in total for the room. B1 found a 25-member Space never formed that
+/// graph while scoped sessions held the legacy recovery budget: a device
+/// served at most two member sessions and dialed one member at a time (see
+/// `sync.rs`'s own "Inbound admission control" and `session_runtime.rs`'s
+/// own "Backoff and the establishment deadline").
+///
+/// Only the owner's store admits every invite, acceptance and grant
+/// ([`join_space_with_members`]), so each member starts out knowing only the
+/// owner and the members that joined before it, and learns every other
+/// sibling through its own runtime's sync. Arrival is a cheap point lookup
+/// of the message's own operation in each member's store; decryption is
+/// checked only once every member holds it.
+#[tokio::test(start_paused = true)]
+async fn twenty_member_space_converges_within_the_default_fanout() {
+    const MEMBERS: usize = 19;
+    let owner = TestAccount::create("s27c-twenty-owner").await;
+    let owner_account = owner.account_id();
+    let mut members = Vec::with_capacity(MEMBERS);
+    for index in 0..MEMBERS {
+        members.push(TestAccount::create(&format!("s27c-twenty-member-{index}")).await);
+    }
+    let member_refs: Vec<&TestAccount> = members.iter().collect();
+    let (room_id, channel_id) = join_space_with_members(&owner, &member_refs, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(&members)
+        .map(|account| {
+            ScopedRoomSessionRuntime::spawn(
+                Arc::clone(&account.app),
+                account.identity,
+                Arc::clone(&account.device),
+                network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
+                network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                    as Arc<dyn ScopedListener>,
+            )
+        })
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(&members)
+        .map(TestAccount::account_id)
+        .collect();
+
+    settle_session_graph_within_default_fanout(&runtimes, &accounts, room_id).await;
+
+    let text = "hello, twenty members";
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, text, test_now_ms())
+        .expect("owner sends text");
+    let owner_grant_id = authoring::fetch_state(
+        &owner.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold the owner's Space and channel state")
+    .channel_access_grant(channel_id, owner_account)
+    .expect("owner holds its own channel access grant");
+    let owner_lane = derive_room_scope_id(&authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+    ))
+    .expect("derive the owner's writer lane scope id");
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        let missing: Vec<usize> = members
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| {
+                member
+                    .app
+                    .store()
+                    .room_scoped_durable_operation(owner_lane, sent.operation_id)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let mut peers = Vec::with_capacity(runtimes.len());
+            for runtime in &runtimes {
+                peers.push(runtime.connected_peers(room_id).await.len());
+            }
+            panic!(
+                "members {missing:?} never received the owner's message within \
+                 {WAIT_FOR_HARD_BOUND:?}; live peers per runtime, owner first: {peers:?}"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    wait_for(|| {
+        members
+            .iter()
+            .all(|member| has_message_text(member, room_id, channel_id, text))
+    })
+    .await;
+    // Delivery took more reconcile passes: the graph must still reach
+    // everyone, and every device must still be within bounds.
+    settle_session_graph_within_default_fanout(&runtimes, &accounts, room_id).await;
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// Polls every runtime's own `connected_peers` for `room_id` until every
+/// account in `accounts` is reachable from `accounts[0]` (the owner) over
+/// the live session graph those answers describe -- an edge counts as soon
+/// as either end reports it, since each side installs its own end of a
+/// session independently -- bounded by [`WAIT_FOR_HARD_BOUND`] of virtual
+/// time. `runtimes` is index-aligned with `accounts`. Every poll also
+/// asserts owner decision 24's own bounds
+/// ([`session_runtime::ScopedSessionFanout::default`]) on every device, so
+/// one that overshoots them while the graph is still forming fails at once:
+/// at most 5 live sessions it dialed itself and at most 15 in total.
+/// Adapted from `b1_measurement_tests.rs`'s own `settle_session_topology`.
+async fn settle_session_graph_within_default_fanout(
+    runtimes: &[ScopedRoomSessionRuntime],
+    accounts: &[AccountId],
+    room_id: RoomId,
+) {
+    let fanout = session_runtime::ScopedSessionFanout::default();
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        let mut adjacency: BTreeMap<AccountId, BTreeSet<AccountId>> = BTreeMap::new();
+        for (runtime, &account) in runtimes.iter().zip(accounts) {
+            let peers = runtime.connected_peers(room_id).await;
+            let outbound = runtime.outbound_session_count(room_id).await;
+            assert!(
+                outbound <= fanout.outbound_target_per_room,
+                "{account:?} dialed {outbound} of its live sessions for the room, more than \
+                 decision 24's {}",
+                fanout.outbound_target_per_room
+            );
+            assert!(
+                peers.len() <= fanout.inbound_limit_per_room,
+                "{account:?} holds {} live sessions for the room, more than decision 24's {}",
+                peers.len(),
+                fanout.inbound_limit_per_room
+            );
+            for peer in peers {
+                adjacency.entry(account).or_default().insert(peer);
+                adjacency.entry(peer).or_default().insert(account);
+            }
+        }
+        let mut reached = BTreeSet::from([accounts[0]]);
+        let mut frontier = vec![accounts[0]];
+        while let Some(current) = frontier.pop() {
+            for &peer in adjacency.get(&current).into_iter().flatten() {
+                if reached.insert(peer) {
+                    frontier.push(peer);
+                }
+            }
+        }
+        if accounts.iter().all(|account| reached.contains(account)) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let degrees: Vec<(usize, bool)> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        adjacency.get(account).map_or(0, BTreeSet::len),
+                        reached.contains(account),
+                    )
+                })
+                .collect();
+            panic!(
+                "the live session graph reached only {} of {} accounts within \
+                 {WAIT_FOR_HARD_BOUND:?}; (live peers, reached) per account, owner first: \
+                 {degrees:?}",
+                reached.len(),
+                accounts.len()
+            );
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

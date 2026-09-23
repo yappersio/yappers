@@ -28,14 +28,16 @@
 //!   own doc for the full bounded selection: per room, at most 5
 //!   ([`ScopedSessionFanout::outbound_target_per_room`]) members are kept
 //!   dialed at once (recently-sessioned members preferred, the rest chosen
-//!   at random each pass), counting both a live session in either direction
-//!   and an attempt already in flight. A Space with fewer other members
-//!   than the target behaves exactly as before this slice. A session
-//!   already relays every operation both its own sides may see, not only
-//!   the peer's own (see [`super::sync`]'s own module doc), so the Space
-//!   still converges over whatever connected graph this bounded dialing
-//!   produces -- an operation floods from session to session, and
-//!   anti-entropy repairs whatever a flood misses.
+//!   at random each pass), counting this device's own outbound sessions and
+//!   attempts in flight; inbound sessions never count toward it, so every
+//!   device keeps dialing its own random targets and the session graph
+//!   stays connected. A Space with fewer other members than the target behaves
+//!   exactly as before this slice. A session already relays every
+//!   operation both its own sides may see, not only the peer's own (see
+//!   [`super::sync`]'s own module doc), so the Space still converges over
+//!   whatever connected graph this bounded dialing produces -- an
+//!   operation floods from session to session, and anti-entropy repairs
+//!   whatever a flood misses.
 //! - For every candidate pair selected this pass -- current member, no
 //!   active session, no attempt already in flight, and no still-cooling-down
 //!   retry, now also within this room's own remaining fan-out budget -- it
@@ -53,16 +55,19 @@
 //!   either the join exchange or the ordinary sync loop as appropriate --
 //!   this runtime never has to branch on that itself. The one exception
 //!   (ADR 0055 plan slice S27, owner decision 24): a peer this handshake
-//!   classifies an ordinary `Member`, in a room whose inbound side already
-//!   holds 15 ([`ScopedSessionFanout::inbound_limit_per_room`]) live
-//!   sessions, is refused a typed `BUSY` close instead -- see
-//!   [`run_inbound_accept`]/[`sync::refuse_inbound_member_busy`]. An
-//!   `Invitee` join or a join-link `Requester` exchange is never refused by
-//!   this cap.
+//!   classifies an ordinary `Member`, in a room that already holds 15
+//!   ([`ScopedSessionFanout::inbound_limit_per_room`]) sessions on this
+//!   device, is refused a typed `BUSY` close instead -- see
+//!   [`run_inbound_accept`]/[`sync::refuse_inbound_member_busy`], and
+//!   [`RoomSessionSlots`] for exactly what that count holds. Since ADR 0055
+//!   plan slice S27c this cap is the only admission limit on a member
+//!   session. An `Invitee` join or a join-link `Requester` exchange is never
+//!   refused by it.
 //! - A session whose handle reports finished (checked once per reconcile
 //!   pass -- cheap, and bounds "notice a dead session" to one
 //!   [`RECONCILE_TICK`], never tighter than the poll cadence this whole
-//!   loop already runs at) is removed and its pair's retry clock starts.
+//!   loop already runs at) is removed, how it ended is logged at debug
+//!   level, and its pair's retry clock starts.
 //!
 //! ## Endpoint resolution
 //!
@@ -78,32 +83,31 @@
 //! cadence retry, instead of a dedicated failure path, already gives for
 //! free.
 //!
-//! ## Backoff and the outbound budget
+//! ## Backoff and the establishment deadline
 //!
-//! Every dial is gated by the room's own [`crate::sync::RoomRecoveryBudget`]
-//! (`registry::ScopedRoomRuntime::recovery_budget`, the exact instance
-//! [`super::sync`]'s inbound gate already shares) via `try_acquire_outbound`
-//! -- one outbound *establishment* in flight per room at a time, released
-//! the moment the S11a handshake finishes (success or failure), never held
-//! for the long-lived sync session that follows: a room with several peers
-//! keeps one session alive per peer concurrently, it just never dials more
-//! than one of them at once (and, if two peers of the same room both need a
-//! fresh attempt on the same reconcile pass, only the first to actually
-//! acquire the permit dials this round -- the other gets a local `Busy`,
-//! indistinguishable here from any other retryable failure, and simply
-//! tries again on a later tick). The whole dial + handshake attempt is
-//! additionally bounded by [`crate::sync::RECOVERY_TOTAL_DEADLINE`] (125 s),
-//! the same ceiling the legacy recovery flow's own outbound attempts use.
+//! Nothing gates a dial but the fan-out target itself (ADR 0055 plan slice
+//! S27c): [`reconcile_targets`] already counts attempts in flight toward a
+//! room's [`ScopedSessionFanout::outbound_target_per_room`], so a room may
+//! have as many attempts in flight at once as its remaining target allows,
+//! and one slow or unreachable peer never holds up that room's other dials.
+//! Each attempt's dial and S11a handshake -- and, for an invite or join-link
+//! redemption, the join exchange that follows -- is bounded by its own
+//! [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
 //!
-//! A pair that fails to connect -- busy, no endpoint, a dial error, a
-//! handshake error, or a session that connected and then immediately ended
-//! (a `BUSY` close from the peer's own inbound gate looks exactly like this
-//! from here: the S11a handshake already succeeded, so [`super::spawn_scoped_sync`]
-//! already returned a handle, and that handle's task simply finishes almost
-//! immediately once the peer's second-stream admission refuses it) -- gets
+//! A pair that fails to connect -- no endpoint, a dial error, a handshake
+//! error, the deadline, or a session that connected and then ended -- gets
 //! its next attempt scheduled through [`crate::sync::RoomRecoveryRetrySchedule`],
 //! the exact jitter-then-cooldown policy `room_recovery_budget.rs` already
-//! defines, rather than a bespoke backoff invented here.
+//! defines, rather than a bespoke backoff invented here. A peer's `BUSY`
+//! close is the last of these from here: the S11a handshake already
+//! succeeded, so [`super::spawn_scoped_sync`] already returned a handle and
+//! the session was installed, and that handle's task then ends almost at
+//! once, failing with [`super::ScopedSyncError::ClosedByPeer`] as soon as
+//! its loop reads the close (see [`super::sync`]'s own "Inbound admission
+//! control"). [`reap_finished_sessions`] reads that result: the pair's next
+//! attempt then waits at least the close's own `retry_after_ms`, and the
+//! pair leaves the recently-sessioned members [`reconcile_targets`]
+//! prefers, since a refusal is not a session this device completed.
 //!
 //! ## Same-pair double dial
 //!
@@ -142,11 +146,9 @@
 //! [`super::ScopedInviteEndpointHint`] (never
 //! [`super::ScopedRoomUseCases::peer_active_endpoint_ids`], which needs an
 //! authority this side does not have yet -- that is exactly the gap a
-//! redemption exists to close), acquires the same per-room outbound
-//! recovery budget permit (so a redemption competes with, rather than
-//! bypasses, an ordinary attempt already dialing this room), and bounds the
-//! whole dial-handshake-join sequence by [`RECOVERY_TOTAL_DEADLINE`]. It
-//! then calls [`super::establish_and_join_scoped_session`] with the ticket
+//! redemption exists to close), and bounds the whole dial-handshake-join
+//! sequence by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]. It then calls
+//! [`super::establish_and_join_scoped_session`] with the ticket
 //! attached, rather than [`spawn_scoped_sync`] directly, since this side is
 //! not yet a member and must run the S11b2 join exchange first -- the same
 //! function, and the same branch, [`run_inbound_accept`]'s own issuer-side
@@ -174,11 +176,10 @@
 //! outside it), so a caller-driven attempt for one specific pair is simply
 //! the exact same dial-handshake-install sequence an ordinary reconcile pass
 //! runs, spawned on demand instead of only from `reconcile_targets`' own
-//! output. It still competes for the room's single outbound establishment
-//! permit and is still bounded by [`RECOVERY_TOTAL_DEADLINE`] -- a person
-//! waiting on a fetch does not get to skip either. A pair that already has a
-//! session or an attempt in flight is never dialed a second time in
-//! parallel; see that method's own doc for exactly what this reports then.
+//! output, and bounded by the same [`SCOPED_SESSION_ESTABLISH_DEADLINE`] as
+//! every other attempt. A pair that already has a session or an attempt in
+//! flight is never dialed a second time in parallel; see that method's own
+//! doc for exactly what this reports then.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -203,10 +204,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    HubApp, ScopedJoinLink,
-    sync::{RECOVERY_TOTAL_DEADLINE, RoomRecoveryRetrySchedule},
-};
+use crate::{HubApp, ScopedJoinLink, sync::RoomRecoveryRetrySchedule};
 
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
@@ -239,6 +237,15 @@ const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
 /// runtime's loop gets back around to the first) without ever needing the
 /// caller to block on a full channel in practice.
 const COMMAND_CHANNEL_CAPACITY: usize = 8;
+/// Bound on one outbound attempt's dial and S11a handshake -- and, for an
+/// invite or join-link redemption, the join exchange that follows (ADR 0055
+/// plan slice S27c; see the module doc's "Backoff and the establishment
+/// deadline"). Scoped dials used to share the legacy recovery flow's 125 s
+/// total deadline, so one dead peer could stall a room's dialing for two
+/// minutes; a live peer finishes all of this in well under a second. Sized
+/// to the handshake's own Hello lifetime (`session.rs`'s
+/// `SCOPED_SESSION_HELLO_TTL_MS`, also 20 s).
+const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Bounds on how many members of a Space this device keeps sessions with,
 /// per room (ADR 0055 plan slice S27, owner decision 24 -- read
@@ -265,19 +272,22 @@ const COMMAND_CHANNEL_CAPACITY: usize = 8;
 /// hand-written here; see the ADR's own text for owner decision 24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScopedSessionFanout {
-    /// How many *other* current members of a room this device tries to
-    /// keep a live outbound-or-inbound session with at once -- counted
-    /// together, in either direction, by [`reconcile_targets`]. Decision
-    /// 24's value is 5, "the active view size the MVP plan gives live
-    /// gossip, revisited from B1's measurement" (see the `Default` impl).
+    /// How many *other* current members of a room this device keeps a
+    /// session it dialed itself with at once -- live or being dialed,
+    /// counted by [`reconcile_targets`]; inbound sessions never count
+    /// toward it. Decision 24's value is 5, "the active view size the MVP
+    /// plan gives live gossip, revisited from B1's measurement" (see the
+    /// `Default` impl).
     pub(crate) outbound_target_per_room: usize,
-    /// How many live sessions a room may hold on this device's inbound
-    /// (accepting) side before a further ordinary-member dialer is refused
-    /// `BUSY` (see [`run_inbound_accept`]). Decision 24's value is 15,
-    /// deliberately larger than `outbound_target_per_room`: a device many
-    /// other members happen to prefer must still accept them, so it never
-    /// becomes any one member's single point of failure, but not without
-    /// bound either.
+    /// How many sessions a room may hold on this device -- live in either
+    /// direction, being dialed, or being admitted; see [`RoomSessionSlots`]
+    /// -- before a further ordinary-member dialer is refused `BUSY` (see
+    /// [`run_inbound_accept`]). The only admission limit on a member session
+    /// (ADR 0055 plan slice S27c; see [`super::sync`]'s own "Inbound
+    /// admission control"). Decision 24's value is 15, deliberately larger
+    /// than `outbound_target_per_room`: a device many other members happen
+    /// to prefer must still accept them, so it never becomes any one
+    /// member's single point of failure, but not without bound either.
     pub(crate) inbound_limit_per_room: usize,
 }
 
@@ -333,14 +343,6 @@ pub enum ScopedInviteRedemptionError {
     /// address.
     #[error("invite ticket's issuer endpoint hint is unusable: {0}")]
     InvalidEndpointHint(#[from] EndpointHintError),
-    /// This room's outbound recovery budget already has an establishment in
-    /// flight -- an ordinary reconcile-driven attempt, or another
-    /// concurrent redemption -- see the module doc's "Backoff and the
-    /// outbound budget". Unlike an ordinary attempt, this is reported to
-    /// the caller rather than silently retried on a later tick: the caller
-    /// decides for itself whether to ask again.
-    #[error("this room's outbound recovery budget is busy with another attempt")]
-    Busy,
     /// Dialing the issuer's hinted endpoint failed (unreachable, refused,
     /// or partitioned in a test).
     #[error("dialing the invite's issuer failed: {0}")]
@@ -362,8 +364,8 @@ pub enum ScopedInviteRedemptionError {
     #[error("the issuer refused the join: {0}")]
     JoinRefused(#[from] ScopedJoinError),
     /// The dial, handshake and join together did not finish within
-    /// [`RECOVERY_TOTAL_DEADLINE`].
-    #[error("redeeming the invite exceeded the recovery deadline")]
+    /// [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
+    #[error("redeeming the invite exceeded its establishment deadline")]
     TimedOut,
     /// The local system clock is unavailable or out of range (see
     /// [`current_time_ms`]'s own doc) -- practically unreachable, but every
@@ -414,10 +416,6 @@ pub enum ScopedJoinLinkRedemptionError {
     /// address.
     #[error("the join link's endpoint is unusable: {0}")]
     InvalidEndpointHint(#[from] EndpointHintError),
-    /// This room's outbound recovery budget already has an establishment in
-    /// flight -- see the module doc's "Backoff and the outbound budget".
-    #[error("this room's outbound recovery budget is busy with another attempt")]
-    Busy,
     /// Dialing the link's device failed (unreachable, refused, or
     /// partitioned in a test).
     #[error("dialing the link device failed: {0}")]
@@ -435,8 +433,8 @@ pub enum ScopedJoinLinkRedemptionError {
     #[error("the link device refused the join: {0}")]
     JoinRefused(#[from] ScopedJoinError),
     /// The dial, handshake and join-link exchange together did not finish
-    /// within [`RECOVERY_TOTAL_DEADLINE`].
-    #[error("redeeming the join link exceeded the recovery deadline")]
+    /// within [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
+    #[error("redeeming the join link exceeded its establishment deadline")]
     TimedOut,
     /// The local system clock is unavailable or out of range (see
     /// [`current_time_ms`]'s own doc).
@@ -746,16 +744,13 @@ impl ScopedRoomSessionRuntime {
     /// `peer_account_id`'s own retry cooldown, if any: a person is waiting
     /// on this exact fetch right now, so the ordinary reconcile pass's own
     /// "try again later" discipline does not apply here. See the module
-    /// doc's "Targeted dial for fetches" for the full shape. Still gated by
-    /// this room's own single outbound establishment permit and bounded by
-    /// the same [`RECOVERY_TOTAL_DEADLINE`] every other outbound attempt in
-    /// this file uses -- a targeted dial competes with, rather than
-    /// bypasses, whatever this room's own reconciliation loop is already
-    /// doing.
+    /// doc's "Targeted dial for fetches" for the full shape. Still bounded
+    /// by the same [`SCOPED_SESSION_ESTABLISH_DEADLINE`] every other
+    /// outbound attempt in this file uses.
     ///
     /// Returns once the session is installed (`true`) or the attempt ended
-    /// without one (`false`, for any reason: no endpoint known yet, busy, a
-    /// dial or handshake failure, or the deadline -- including the runtime
+    /// without one (`false`, for any reason: no endpoint known yet, a dial
+    /// or handshake failure, or the deadline -- including the runtime
     /// itself being unavailable). A pair that already has an attempt in
     /// flight (an ordinary reconcile-driven dial, a redemption, or another
     /// concurrent call to this same method) is never dialed a second time
@@ -822,6 +817,85 @@ struct InboundEstablished {
     room_id: RoomId,
     peer_account_id: AccountId,
     handle: ScopedSyncHandle,
+    /// The admission this session took against its room's inbound cap,
+    /// released by `run` once the session is installed; `None` for an
+    /// invitee join or a join-link requester, which the cap never refuses.
+    slot: Option<InboundSlot>,
+}
+
+/// Per-room session accounting behind owner decision 24's inbound cap
+/// ([`ScopedSessionFanout::inbound_limit_per_room`]), shared between `run`
+/// and every [`run_inbound_accept`] task it spawns (ADR 0055 plan slices S27
+/// and S27c). A room's held count ([`Self::held`]) is every session this
+/// device has for it or is about to have: its live tracked sessions in
+/// either direction, its outbound attempts in flight, and its member
+/// sessions admitted but not yet installed. A member is admitted only while
+/// that count is below the cap, and the admission counts from that very
+/// moment ([`InboundSlot`]), so concurrent accepts can never overrun the cap
+/// together, nor can inbound members and this device's own dials. An
+/// invitee join, a join-link requester and a caller-driven dial (a
+/// redemption, [`ScopedRoomSessionRuntime::ensure_session_with`]) are never
+/// refused by it, though each counts once it is tracked.
+#[derive(Default)]
+struct RoomSessionSlots {
+    /// Per room: live tracked sessions (either direction) plus outbound
+    /// attempts in flight, replaced wholesale by [`refresh_session_slots`].
+    tracked: BTreeMap<RoomId, usize>,
+    /// Per room: member sessions a [`run_inbound_accept`] task admitted that
+    /// `run` has not yet installed or discarded, one per live [`InboundSlot`].
+    admitting: BTreeMap<RoomId, usize>,
+}
+
+impl RoomSessionSlots {
+    /// Every session `room_id` holds on this device or is about to; see
+    /// this type's own doc.
+    fn held(&self, room_id: RoomId) -> usize {
+        self.tracked.get(&room_id).copied().unwrap_or(0)
+            + self.admitting.get(&room_id).copied().unwrap_or(0)
+    }
+}
+
+/// One member session [`run_inbound_accept`] admitted under its room's
+/// inbound cap, counted in [`RoomSessionSlots::admitting`] until this drops.
+/// `run` drops it right after installing (or discarding) the session and
+/// refreshing [`RoomSessionSlots::tracked`], so the session is never
+/// uncounted in between; an accept that fails before that drops it on its
+/// own.
+struct InboundSlot {
+    slots: Arc<Mutex<RoomSessionSlots>>,
+    room_id: RoomId,
+}
+
+impl InboundSlot {
+    /// Admits one more member session in `room_id` if the room holds fewer
+    /// than `limit` sessions on this device, counting it at once.
+    fn admit(slots: &Arc<Mutex<RoomSessionSlots>>, room_id: RoomId, limit: usize) -> Option<Self> {
+        let mut guard = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.held(room_id) >= limit {
+            return None;
+        }
+        *guard.admitting.entry(room_id).or_insert(0) += 1;
+        Some(Self {
+            slots: Arc::clone(slots),
+            room_id,
+        })
+    }
+}
+
+impl Drop for InboundSlot {
+    fn drop(&mut self) {
+        let mut guard = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let remaining = match guard.admitting.get_mut(&self.room_id) {
+            Some(admitting) => {
+                *admitting = admitting.saturating_sub(1);
+                *admitting
+            }
+            None => return,
+        };
+        if remaining == 0 {
+            guard.admitting.remove(&self.room_id);
+        }
+    }
 }
 
 /// What one `outbound_attempts` task produced: either an ordinary
@@ -874,16 +948,17 @@ async fn run(
     let mut listener_closed = false;
     let mut commands_closed = false;
 
-    // ADR 0055 plan slice S27: the inbound accept path runs each link on its
-    // own spawned task (`inbound_accepts`, below) with no access to this
-    // loop's own `sessions` map, so this is how it learns how many live
-    // sessions each room already holds, to enforce
-    // `fanout.inbound_limit_per_room` (see [`run_inbound_accept`]).
-    // Refreshed, from `sessions`, after every reap and every install below
-    // -- see [`refresh_live_session_counts`]'s own doc for the one benign
-    // race that leaves between a refresh here and a read there.
-    let live_session_counts: Arc<Mutex<BTreeMap<RoomId, usize>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
+    // ADR 0055 plan slices S27 and S27c: the inbound accept path runs each
+    // link on its own spawned task (`inbound_accepts`, below) with no access
+    // to this loop's own `sessions`/`in_flight` maps, so this is how it
+    // learns how many sessions each room already holds, to enforce
+    // `fanout.inbound_limit_per_room` (see [`run_inbound_accept`]). Its
+    // `tracked` half is refreshed from `sessions` and `in_flight` right after
+    // every change to either below ([`refresh_session_slots`]); its
+    // `admitting` half is kept by the accept tasks themselves
+    // ([`InboundSlot`]).
+    let session_slots: Arc<Mutex<RoomSessionSlots>> =
+        Arc::new(Mutex::new(RoomSessionSlots::default()));
     // ADR 0055 plan slice S27: the most recent instant this runtime
     // installed a session with each pair, in either direction -- the
     // candidate order [`reconcile_targets`] prefers before falling back to
@@ -960,15 +1035,21 @@ async fn run(
     loop {
         if reconcile_needed {
             reconcile_needed = false;
-            reap_finished_sessions(local_account_id, &mut sessions, &mut retries).await;
-            refresh_live_session_counts(&sessions, &live_session_counts);
+            reap_finished_sessions(local_account_id, &mut sessions, &mut retries, &mut recent)
+                .await;
             let session_keys: BTreeSet<(RoomId, AccountId)> = sessions.keys().copied().collect();
+            let outbound_session_keys: BTreeSet<(RoomId, AccountId)> = sessions
+                .iter()
+                .filter(|(_, entry)| entry.outbound)
+                .map(|(key, _)| *key)
+                .collect();
             let in_flight_pairs: BTreeSet<(RoomId, AccountId)> =
                 in_flight.values().copied().collect();
             let targets = reconcile_targets(
                 &app,
                 local_account_id,
                 &session_keys,
+                &outbound_session_keys,
                 &in_flight_pairs,
                 &retries,
                 &recent,
@@ -986,6 +1067,7 @@ async fn run(
                 ));
                 in_flight.insert(abort_handle.id(), key);
             }
+            refresh_session_slots(&sessions, &in_flight, &session_slots);
         }
 
         tokio::select! {
@@ -1003,6 +1085,7 @@ async fn run(
                         ));
                         in_flight.insert(abort_handle.id(), key);
                         redemption_replies.insert(abort_handle.id(), reply);
+                        refresh_session_slots(&sessions, &in_flight, &session_slots);
                     }
                     Some(RuntimeCommand::RedeemJoinLink {
                         join_link,
@@ -1091,6 +1174,7 @@ async fn run(
                             ));
                             in_flight.insert(abort_handle.id(), key);
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
+                            refresh_session_slots(&sessions, &in_flight, &session_slots);
                         }
                     }
                     // Test-only (ADR 0055 plan slice S27): see
@@ -1126,7 +1210,7 @@ async fn run(
                             Arc::clone(&device),
                             local_account_id,
                             link,
-                            Arc::clone(&live_session_counts),
+                            Arc::clone(&session_slots),
                             fanout.inbound_limit_per_room,
                         ));
                     }
@@ -1154,7 +1238,6 @@ async fn run(
                                         install_session(
                                             &mut sessions,
                                             &mut recent,
-                                            &live_session_counts,
                                             local_account_id,
                                             key,
                                             handle,
@@ -1205,7 +1288,6 @@ async fn run(
                                 install_session(
                                     &mut sessions,
                                     &mut recent,
-                                    &live_session_counts,
                                     local_account_id,
                                     key,
                                     handle,
@@ -1215,13 +1297,12 @@ async fn run(
                                 retries.remove(&key);
                             }
                             Some(OutboundAttemptOutcome::Ordinary(None)) => {
-                                schedule_retry(&mut retries, key, Instant::now());
+                                schedule_retry(&mut retries, key, Instant::now(), None);
                             }
                             Some(OutboundAttemptOutcome::Redemption(Ok(handle))) => {
                                 install_session(
                                     &mut sessions,
                                     &mut recent,
-                                    &live_session_counts,
                                     local_account_id,
                                     key,
                                     handle,
@@ -1260,7 +1341,7 @@ async fn run(
                             // already simply dropped by now.
                             None => {
                                 if redemption_reply.is_none() {
-                                    schedule_retry(&mut retries, key, Instant::now());
+                                    schedule_retry(&mut retries, key, Instant::now(), None);
                                 }
                             }
                         }
@@ -1273,22 +1354,33 @@ async fn run(
                             }
                         }
                     }
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
                 }
             }
             completed = inbound_accepts.join_next(), if !inbound_accepts.is_empty() => {
                 if let Some(Ok(Some(established))) = completed {
-                    let key = (established.room_id, established.peer_account_id);
+                    let InboundEstablished {
+                        room_id,
+                        peer_account_id,
+                        handle,
+                        slot,
+                    } = established;
+                    let key = (room_id, peer_account_id);
                     retries.remove(&key);
                     install_session(
                         &mut sessions,
                         &mut recent,
-                        &live_session_counts,
                         local_account_id,
                         key,
-                        established.handle,
+                        handle,
                         false,
                     )
                     .await;
+                    // `tracked` counts the session from this refresh on, so
+                    // only now may its admission slot go: releasing it first
+                    // would leave a moment where neither counts it.
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
+                    drop(slot);
                 }
             }
             // ADR 0055 plan slice S23c2a: reaps a finished
@@ -1345,7 +1437,6 @@ async fn run(
 async fn install_session(
     sessions: &mut BTreeMap<(RoomId, AccountId), SessionEntry>,
     recent: &mut BTreeMap<(RoomId, AccountId), Instant>,
-    live_session_counts: &Arc<Mutex<BTreeMap<RoomId, usize>>>,
     local_account_id: AccountId,
     key: (RoomId, AccountId),
     handle: ScopedSyncHandle,
@@ -1376,59 +1467,59 @@ async fn install_session(
     }
     // ADR 0055 plan slice S27: record this pair as the most recently
     // sessioned -- [`reconcile_targets`]'s own candidate order reads this --
-    // and refresh the shared live-session-per-room count
-    // [`run_inbound_accept`] reads for the inbound fan-out cap. Both after
-    // the same successful `insert` above, in either direction: a
+    // after the successful `insert` above, in either direction: a
     // `redeem_invite`/`redeem_join_link` success installs exactly the same
     // way an ordinary outbound or inbound session does (see this function's
-    // own doc), and every one of those should count equally toward both.
+    // own doc), and every one of those should count equally. The caller
+    // refreshes the inbound cap's own count ([`refresh_session_slots`]).
     recent.insert(key, Instant::now());
-    refresh_live_session_counts(sessions, live_session_counts);
 }
 
-/// Recomputes `live_session_counts` from `sessions` -- every room's own
-/// current count of live tracked sessions, in either direction -- and
-/// replaces the shared map's contents wholesale (ADR 0055 plan slice S27).
-/// Called after [`install_session`]'s own successful insert and after
-/// [`reap_finished_sessions`], the only two places `sessions`' own key set
-/// changes; see [`ScopedSessionFanout::inbound_limit_per_room`]'s own doc
-/// for what this feeds.
-///
-/// **The benign race.** [`run_inbound_accept`] reads this map from its own
-/// spawned task, concurrently with this loop's own next refresh -- there is
-/// no lock held across both the read and whatever the reader then decides.
-/// A read that lands between two refreshes can therefore see a count that
-/// is already one stale by the time the reader acts on it: a room at
-/// exactly its cap might admit one member over it, or refuse one that
-/// would, by the time it is actually checked, have fit. Both self-correct
-/// on the very next reconcile pass or the next inbound link, never
-/// compounding: this is a soft cap on ordinary members, not a security
-/// boundary, and the alternative (holding a lock across an inbound accept's
-/// own handshake) would block this entire loop's own reconciliation on
-/// network I/O it does not otherwise wait on anywhere else in this file.
-fn refresh_live_session_counts(
+/// Recomputes [`RoomSessionSlots::tracked`] from `sessions` -- live entries
+/// only, so a session that already ended but is not yet reaped no longer
+/// counts -- and `in_flight`, replacing it wholesale (ADR 0055 plan slices
+/// S27 and S27c). `run` calls this right after every change to either:
+/// each reconcile pass (reaps and new attempts), every caller-driven
+/// attempt it spawns, every attempt that completes and every inbound
+/// session it installs. While an attempt or an admitted member is being
+/// installed, the shared count still holds it as that attempt or that
+/// admission ([`InboundSlot`]), so no session this loop holds is ever
+/// missing from it.
+fn refresh_session_slots(
     sessions: &BTreeMap<(RoomId, AccountId), SessionEntry>,
-    live_session_counts: &Arc<Mutex<BTreeMap<RoomId, usize>>>,
+    in_flight: &HashMap<tokio::task::Id, (RoomId, AccountId)>,
+    session_slots: &Mutex<RoomSessionSlots>,
 ) {
-    let mut counts: BTreeMap<RoomId, usize> = BTreeMap::new();
-    for (room_id, _peer_account_id) in sessions.keys() {
-        *counts.entry(*room_id).or_insert(0_usize) += 1;
+    let mut tracked: BTreeMap<RoomId, usize> = BTreeMap::new();
+    let live_rooms = sessions
+        .iter()
+        .filter(|(_, entry)| !entry.handle.is_finished())
+        .map(|((room_id, _), _)| *room_id);
+    let in_flight_rooms = in_flight.values().map(|(room_id, _)| *room_id);
+    for room_id in live_rooms.chain(in_flight_rooms) {
+        *tracked.entry(room_id).or_insert(0_usize) += 1;
     }
-    let mut guard = live_session_counts
+    session_slots
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    *guard = counts;
+        .unwrap_or_else(PoisonError::into_inner)
+        .tracked = tracked;
 }
 
 /// Removes every tracked session whose handle already reports finished,
-/// scheduling a retry for each. Awaiting `stop()` here never actually waits
-/// on live work: the handle already finished on its own, so this only
-/// drains its already-computed result (see [`super::ScopedSyncHandle::stop`]'s
-/// own doc for why cancelling an already-finished task is a harmless no-op).
+/// logging how it ended at debug level and scheduling a retry for each.
+/// Awaiting `stop()` here never actually waits on live work: the handle
+/// already finished on its own, so this only drains its already-computed
+/// result (see [`super::ScopedSyncHandle::stop`]'s own doc for why
+/// cancelling an already-finished task is a harmless no-op). A session the
+/// peer ended with a `BUSY` close (ADR 0055 plan slice S27c; see the module
+/// doc's "Backoff and the establishment deadline") holds its pair's next
+/// attempt back for at least the close's own `retry_after_ms`, and leaves
+/// `recent`: a refusal is not a session this device completed.
 async fn reap_finished_sessions(
     local_account_id: AccountId,
     sessions: &mut BTreeMap<(RoomId, AccountId), SessionEntry>,
     retries: &mut BTreeMap<(RoomId, AccountId), RetryState>,
+    recent: &mut BTreeMap<(RoomId, AccountId), Instant>,
 ) {
     let ended: Vec<(RoomId, AccountId)> = sessions
         .iter()
@@ -1437,15 +1528,24 @@ async fn reap_finished_sessions(
         .collect();
     for key in ended {
         if let Some(entry) = sessions.remove(&key) {
+            let result = entry.handle.stop().await;
+            let busy_retry_after = result
+                .as_ref()
+                .err()
+                .and_then(sync::ScopedSyncError::busy_retry_after);
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
                 outbound = entry.outbound,
+                ?result,
+                ?busy_retry_after,
                 "scoped session runtime: session ended; scheduling a retry"
             );
-            let _ = entry.handle.stop().await;
-            schedule_retry(retries, key, Instant::now());
+            if busy_retry_after.is_some() {
+                recent.remove(&key);
+            }
+            schedule_retry(retries, key, Instant::now(), busy_retry_after);
         }
     }
 }
@@ -1454,9 +1554,15 @@ async fn reap_finished_sessions(
 /// this pass: a current member pairing with no active session, no attempt
 /// already in flight, and no still-cooling-down retry, now additionally
 /// bounded per room to at most `outbound_target_per_room` (ADR 0055 plan
-/// slice S27, owner decision 24) -- counting, for that bound, every current
-/// session for the room already in `sessions` (either direction) plus every
-/// attempt already in `in_flight` for it. A room with fewer eligible
+/// slice S27, owner decision 24) -- counting, for that bound, only this
+/// device's own outbound sessions for the room (`outbound_sessions`) and
+/// its attempts already in `in_flight` for it. Inbound sessions never count
+/// toward it (ADR 0055 plan slice S27c): a device whose inbound sessions
+/// filled its target used to stop dialing, so devices that only accepted
+/// clustered, and the twenty-member test's session graph settled into
+/// components the owner could not reach. Every device dialing its own
+/// random targets keeps the graph connected, while decision 24's inbound
+/// cap still bounds what any one device serves. A room with fewer eligible
 /// candidates than its own remaining budget simply returns all of them,
 /// exactly this function's pre-S27 behaviour; see the module doc's own
 /// reasoning for why the underlying per-pair filters alone already cover
@@ -1476,6 +1582,7 @@ fn reconcile_targets(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     sessions: &BTreeSet<(RoomId, AccountId)>,
+    outbound_sessions: &BTreeSet<(RoomId, AccountId)>,
     in_flight: &BTreeSet<(RoomId, AccountId)>,
     retries: &BTreeMap<(RoomId, AccountId), RetryState>,
     recent: &BTreeMap<(RoomId, AccountId), Instant>,
@@ -1544,9 +1651,12 @@ fn reconcile_targets(
         if candidates.is_empty() {
             continue;
         }
-        let live_or_in_flight_for_room = sessions.iter().filter(|key| key.0 == room_id).count()
+        let held_for_room = outbound_sessions
+            .iter()
+            .filter(|key| key.0 == room_id)
+            .count()
             + in_flight.iter().filter(|key| key.0 == room_id).count();
-        let remaining = outbound_target_per_room.saturating_sub(live_or_in_flight_for_room);
+        let remaining = outbound_target_per_room.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;
         }
@@ -1594,11 +1704,16 @@ fn shuffle_randomly<T>(items: &mut [T]) {
 /// drawing jitter from OS entropy (production's own convention for this
 /// schedule -- see that type's doc comment -- rather than a deterministic
 /// test seed: every test here asserts a *bound* on the resulting delay,
-/// never an exact value).
+/// never an exact value). `busy_retry_after` -- the `retry_after_ms` of the
+/// `BUSY` close that ended the pair's last session, if that is how it
+/// ended (ADR 0055 plan slice S27c) -- is a floor on the delay: the next
+/// attempt waits for whichever of it and the schedule's own delay is
+/// longer.
 fn schedule_retry(
     retries: &mut BTreeMap<(RoomId, AccountId), RetryState>,
     key: (RoomId, AccountId),
     now: Instant,
+    busy_retry_after: Option<Duration>,
 ) {
     let schedule = RoomRecoveryRetrySchedule;
     let consecutive_retries = retries
@@ -1616,6 +1731,7 @@ fn schedule_retry(
         u64::from_le_bytes(bytes) % (max_ms + 1)
     };
     let (delay, next_consecutive_retries) = schedule.next_delay(consecutive_retries, &mut jitter);
+    let delay = busy_retry_after.map_or(delay, |retry_after| delay.max(retry_after));
     retries.insert(
         key,
         RetryState {
@@ -1625,13 +1741,12 @@ fn schedule_retry(
     );
 }
 
-/// One outbound attempt: resolve an endpoint, acquire the room's one-at-a-time
-/// outbound budget permit, dial and handshake (bounded by
-/// [`RECOVERY_TOTAL_DEADLINE`]), then hand the established session to
-/// [`spawn_scoped_sync`]. Returns `None` -- never an error the caller must
-/// inspect further -- for every failure mode alike (no endpoint known yet,
-/// busy, dial failure, handshake failure): every one of them is equally
-/// "try again later", per the module doc's own reasoning.
+/// One outbound attempt: resolve an endpoint, dial and handshake (bounded by
+/// [`SCOPED_SESSION_ESTABLISH_DEADLINE`]), then hand the established session
+/// to [`spawn_scoped_sync`]. Returns `None` -- never an error the caller
+/// must inspect further -- for every failure mode alike (no endpoint known
+/// yet, dial failure, handshake failure, the deadline): every one of them is
+/// equally "try again later", per the module doc's own reasoning.
 async fn run_outbound_attempt(
     app: Arc<HubApp>,
     dialer: Arc<dyn ScopedDialer>,
@@ -1679,25 +1794,11 @@ async fn run_outbound_attempt(
         }
     };
 
-    let budget = app.scoped_room_runtime.recovery_budget(room_id);
-    let permit = match budget.try_acquire_outbound() {
-        Ok(permit) => permit,
-        Err(_busy) => {
-            tracing::debug!(
-                account = ?local_account_id,
-                room = ?room_id,
-                peer = ?peer_account_id,
-                "scoped session runtime: the room's outbound recovery budget is busy"
-            );
-            return None;
-        }
-    };
     let outcome = tokio::time::timeout(
-        RECOVERY_TOTAL_DEADLINE,
+        SCOPED_SESSION_ESTABLISH_DEADLINE,
         dial_and_handshake(&app, &dialer, &device, room_id, peer_account_id, remote),
     )
     .await;
-    drop(permit);
 
     match outcome {
         Ok(Some((link, session))) => Some(spawn_scoped_sync(app, link, session, device)),
@@ -1715,7 +1816,7 @@ async fn run_outbound_attempt(
                 account = ?local_account_id,
                 room = ?room_id,
                 peer = ?peer_account_id,
-                "scoped session runtime: dial and handshake exceeded the recovery deadline"
+                "scoped session runtime: dial and handshake exceeded the establishment deadline"
             );
             None
         }
@@ -1801,8 +1902,11 @@ fn invite_issuer_account_id(ticket: &ScopedInviteTicket) -> AccountId {
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_invite`] attempt --
 /// see the module doc's "Invite redemption" for the overall shape, and
 /// [`run_outbound_attempt`], which this mirrors closely: resolve an
-/// endpoint, acquire the room's outbound recovery budget permit, then run a
-/// dial/handshake/join sequence bounded by [`RECOVERY_TOTAL_DEADLINE`].
+/// endpoint, then run a dial/handshake/join sequence bounded by
+/// [`SCOPED_SESSION_ESTABLISH_DEADLINE`] -- the join exchange included,
+/// since for a first-time invitee it is as much a part of establishing this
+/// session as the handshake is: there is no ordinary sync loop to hand off
+/// to until it completes.
 ///
 /// Two differences from `run_outbound_attempt`, both structural rather than
 /// incidental:
@@ -1827,45 +1931,27 @@ async fn run_redemption_attempt(
     device: Arc<DeviceKeyBundle>,
     ticket: ScopedInviteTicket,
 ) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
-    let room_id = ticket.room_id;
     let issuer_account_id = invite_issuer_account_id(&ticket);
     let hint = ticket
         .issuer_endpoint_hint
         .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?;
     let remote = endpoint_addr_from_device_route(hint.iroh_endpoint_id, None)?;
-
-    // Same one-outbound-establishment-per-room budget `run_outbound_attempt`
-    // itself acquires (`registry::ScopedRoomRuntime::recovery_budget`,
-    // keyed only by `room_id`): a redemption competes with, rather than
-    // bypasses, an ordinary attempt already dialing this same room. Held
-    // across the dial, handshake *and* join exchange below (unlike an
-    // ordinary attempt, which releases it the moment the handshake alone
-    // finishes -- see the module doc's "Backoff and the outbound budget"):
-    // for a first-time invitee the join exchange is as much a part of
-    // "establishing" this session as the handshake is, since there is no
-    // ordinary sync loop to hand off to until it completes.
-    let budget = app.scoped_room_runtime.recovery_budget(room_id);
-    let permit = budget
-        .try_acquire_outbound()
-        .map_err(|_busy| ScopedInviteRedemptionError::Busy)?;
-    let outcome = tokio::time::timeout(
-        RECOVERY_TOTAL_DEADLINE,
+    tokio::time::timeout(
+        SCOPED_SESSION_ESTABLISH_DEADLINE,
         redeem_over_dial(&app, &dialer, device, issuer_account_id, ticket, remote),
     )
-    .await;
-    drop(permit);
-
-    outcome.map_err(|_elapsed| ScopedInviteRedemptionError::TimedOut)?
+    .await
+    .map_err(|_elapsed| ScopedInviteRedemptionError::TimedOut)?
 }
 
 /// The dial, handshake and join-exchange sequence [`run_redemption_attempt`]
-/// bounds by [`RECOVERY_TOTAL_DEADLINE`] and gates by the room's outbound
-/// recovery budget permit. Split out only so the outer function can hold
-/// that permit across exactly this span via a plain `drop(permit)` once the
-/// `timeout` future resolves -- the same shape `run_outbound_attempt`/
-/// [`dial_and_handshake`] already use. `device` is owned (ADR 0055 plan
-/// slice S23c2a), not borrowed, since [`establish_and_join_scoped_session`]
-/// below must move it into its own spawned session task.
+/// bounds by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]. Split out only so the
+/// outer function can bound exactly this span with one `timeout` while every
+/// step here still returns early through `?` -- the same shape
+/// `run_outbound_attempt`/[`dial_and_handshake`] already use. `device` is
+/// owned (ADR 0055 plan slice S23c2a), not borrowed, since
+/// [`establish_and_join_scoped_session`] below must move it into its own
+/// spawned session task.
 async fn redeem_over_dial(
     app: &Arc<HubApp>,
     dialer: &Arc<dyn ScopedDialer>,
@@ -1916,9 +2002,11 @@ async fn join_link_redemption_attempt_outcome(
 
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_join_link`] attempt
 /// (ADR 0055 plan slice S25b2, owner decision 23) -- mirrors
-/// [`run_redemption_attempt`] closely (resolve an endpoint, acquire the
-/// room's own outbound recovery budget permit, then run a bounded
-/// dial/handshake/join-link sequence), with the one structural difference
+/// [`run_redemption_attempt`] closely (resolve an endpoint, then run a
+/// dial/handshake/join-link sequence bounded by
+/// [`SCOPED_SESSION_ESTABLISH_DEADLINE`], for the same reason that
+/// function's own doc gives for bounding its join exchange too), with the
+/// one structural difference
 /// [`RuntimeCommand::RedeemJoinLink`]'s own doc already names: there is no
 /// expected peer account to cross-check the dialed endpoint's handshake
 /// against (unlike [`dial_and_handshake`]/[`redeem_over_dial`]'s identical
@@ -1932,32 +2020,18 @@ async fn run_join_link_redemption_attempt(
     join_link: ScopedJoinLink,
     display_name: Option<String>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
-    let room_id = join_link.room_id();
     let remote = endpoint_addr_from_device_route(join_link.issuer_endpoint_id(), None)?;
-
-    // Same one-outbound-establishment-per-room budget `run_redemption_attempt`
-    // itself acquires, held across the dial, handshake *and* join-link
-    // exchange for the same reason that function's own doc gives: there is
-    // no ordinary sync loop to hand off to until the exchange itself
-    // completes (or ends the session cleanly on its own, for a merely
-    // stored or refused request).
-    let budget = app.scoped_room_runtime.recovery_budget(room_id);
-    let permit = budget
-        .try_acquire_outbound()
-        .map_err(|_busy| ScopedJoinLinkRedemptionError::Busy)?;
-    let outcome = tokio::time::timeout(
-        RECOVERY_TOTAL_DEADLINE,
+    tokio::time::timeout(
+        SCOPED_SESSION_ESTABLISH_DEADLINE,
         redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, remote),
     )
-    .await;
-    drop(permit);
-
-    outcome.map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
+    .await
+    .map_err(|_elapsed| ScopedJoinLinkRedemptionError::TimedOut)?
 }
 
 /// The dial, handshake and join-link-exchange sequence
-/// [`run_join_link_redemption_attempt`] bounds and gates -- split out for the
-/// same reason [`redeem_over_dial`] is its own function. `device` is owned,
+/// [`run_join_link_redemption_attempt`] bounds -- split out for the same
+/// reason [`redeem_over_dial`] is its own function. `device` is owned,
 /// since [`establish_and_redeem_join_link`] must move it into its own
 /// spawned session task on success.
 async fn redeem_join_link_over_dial(
@@ -1997,7 +2071,7 @@ async fn run_inbound_accept(
     device: Arc<DeviceKeyBundle>,
     local_account_id: AccountId,
     link: Arc<dyn ScopedLink>,
-    live_session_counts: Arc<Mutex<BTreeMap<RoomId, usize>>>,
+    session_slots: Arc<Mutex<RoomSessionSlots>>,
     inbound_limit_per_room: usize,
 ) -> Option<InboundEstablished> {
     let Some(now_ms) = current_time_ms() else {
@@ -2016,35 +2090,36 @@ async fn run_inbound_accept(
     };
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
-    // ADR 0055 plan slice S27, owner decision 24: an ordinary `Member` whose
-    // room already holds `inbound_limit_per_room` live sessions on this
-    // side is refused `BUSY` here, before `establish_and_join_scoped_session`
-    // ever runs -- so an `Invitee` join or a `Requester` join-link exchange
+    // ADR 0055 plan slices S27 and S27c, owner decision 24: an ordinary
+    // `Member` is admitted only while its room holds fewer than
+    // `inbound_limit_per_room` sessions on this device (see
+    // `RoomSessionSlots` for exactly what that counts), and is refused
+    // `BUSY` otherwise -- here, before `establish_and_join_scoped_session`
+    // ever runs, so an `Invitee` join or a `Requester` join-link exchange
     // (handled below; neither is ever refused by this cap) never reaches
-    // this check at all. `live_session_counts` is this run loop's own
-    // shared, best-effort snapshot of `sessions` -- see
-    // `refresh_live_session_counts`'s own doc for the one benign race this
-    // read can lose to.
-    if session.visibility == ScopedSessionVisibility::Member {
-        let live_count = live_session_counts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&room_id)
-            .copied()
-            .unwrap_or(0);
-        if live_count >= inbound_limit_per_room {
-            if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
-                tracing::debug!(
-                    account = ?local_account_id,
-                    room = ?room_id,
-                    peer = ?peer_account_id,
-                    ?error,
-                    "scoped session runtime: refusing an over-cap member with BUSY failed"
-                );
+    // this check at all. The admission counts from this moment: its slot
+    // travels back to the run loop with the session, which releases it once
+    // the session is installed, and an accept that fails before that
+    // releases it on its own.
+    let slot = if session.visibility == ScopedSessionVisibility::Member {
+        match InboundSlot::admit(&session_slots, room_id, inbound_limit_per_room) {
+            Some(slot) => Some(slot),
+            None => {
+                if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
+                    tracing::debug!(
+                        account = ?local_account_id,
+                        room = ?room_id,
+                        peer = ?peer_account_id,
+                        ?error,
+                        "scoped session runtime: refusing an over-cap member with BUSY failed"
+                    );
+                }
+                return None;
             }
-            return None;
         }
-    }
+    } else {
+        None
+    };
     // ADR 0055 plan slice S25b2, owner decision 23: a `Requester` peer runs
     // the join-link exchange instead of `establish_and_join_scoped_session`
     // -- that function's own dispatch only ever fires for `Invitee`, so a
@@ -2058,6 +2133,7 @@ async fn run_inbound_accept(
                 room_id,
                 peer_account_id,
                 handle,
+                slot,
             }),
             Ok(ScopedJoinLinkAnswer::Ended) => None,
             Err(error) => {
@@ -2090,6 +2166,7 @@ async fn run_inbound_accept(
         room_id,
         peer_account_id,
         handle,
+        slot,
     })
 }
 

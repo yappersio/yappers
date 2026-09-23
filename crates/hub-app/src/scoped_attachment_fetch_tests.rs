@@ -996,7 +996,7 @@ async fn member_fetches_owner_space_avatar_over_real_iroh() {
 /// The owner runs its own runtime on its server's scoped-ALPN channel
 /// ([`spawn_owner_scoped_runtime`]), as production does, so that dial is
 /// actually answered: without one, the server queues the link unread and
-/// the dialer's handshake waits out its 125 s recovery deadline. Every
+/// the dialer's handshake waits out its 20 s establishment deadline. Every
 /// runtime here is accept-only ([`accept_only_fanout`]): otherwise the
 /// fetcher's own 1 s reconcile tick would redial the owner it just had a
 /// warm-up session with (recently-sessioned members come first), and the

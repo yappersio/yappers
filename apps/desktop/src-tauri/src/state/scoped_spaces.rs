@@ -511,7 +511,6 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
     use ScopedInviteRedemptionError as E;
     match error {
         E::NoEndpointHint
-        | E::Busy
         | E::DialFailed(_)
         | E::HandshakeFailed(_)
         | E::TimedOut

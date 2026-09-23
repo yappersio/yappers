@@ -160,15 +160,11 @@ pub(crate) use room_provider::{
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub use room_recovery_budget::RoomRecoveryBusy;
-// `pub(crate)`: `scoped_room::sync` (ADR 0055 plan slice S11b1) reuses this
-// exact per-room inbound/outbound budget for its own, independent
-// `RoomId`-keyed instances rather than inventing a parallel primitive, and
-// `scoped_room::session_runtime` (S11c) reuses the same budget's outbound
-// side plus its retry/deadline policy for its own dial scheduling; see each
-// module's own doc comment. Not part of this crate's public API.
-pub(crate) use room_recovery_budget::{
-    RECOVERY_TOTAL_DEADLINE, RoomRecoveryBudget, RoomRecoveryPermit, RoomRecoveryRetrySchedule,
-};
+// `pub(crate)`: `scoped_room::session_runtime` (ADR 0055 plan slice S11c)
+// schedules its own dial retries through this exact retry policy rather than
+// inventing a parallel one; see that module's own doc comment. Not part of
+// this crate's public API.
+pub(crate) use room_recovery_budget::RoomRecoveryRetrySchedule;
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,

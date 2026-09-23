@@ -33,13 +33,13 @@ use hub_core::{
     limits::{ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH},
     message::MessageType,
     room_operation::RoomOperationKind,
-    room_scope::RoomScopeKind,
+    room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitGrant,
         RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
         RoomScopedAuthorityEnvelopes, RoomScopedAuthorityRequestNonce,
-        RoomScopedAuthorityResponsePage, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedAuthorityResponsePage, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedObjectPush,
     },
     wire::{ContentType, RoomScopedAttachmentPermitNonce, WireVersion},
@@ -50,7 +50,6 @@ use hub_net::{
     read_frame_generic, write_frame_generic,
 };
 use hub_store::LocalIdentity;
-use tokio::io::AsyncWriteExt;
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -360,6 +359,73 @@ fn setup_pending_channel(
         .scoped_rooms()
         .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 60)
         .expect("open owner's writer lane");
+    (room_id, channel_id)
+}
+
+/// Like [`setup_pending_channel`], but for `owner` plus every account in
+/// `members` (ADR 0055 plan slice S27c): one Space and one channel, each
+/// member invited and admitted through [`invite_and_join`] and granted the
+/// channel, all into `owner`'s own store only. Every pair registers the
+/// other's own account authority before anyone joins: each join imports the
+/// Space scope, which already holds the earlier members' acceptances, and
+/// admitting those needs their authors' authority. Adapted from
+/// `session_runtime_tests.rs`'s own helper of the same name, per this
+/// file's copying convention (see the module doc).
+fn join_space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 20)
+        .expect("open owner's writer lane");
+
+    let mut step_ms = base_ms + 100;
+    for member in members {
+        let accept_operation_id = invite_and_join(owner, member, room_id, step_ms);
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                member.account_id(),
+                accept_operation_id,
+                true,
+                step_ms + 40,
+            )
+            .expect("grant member channel access");
+        step_ms += 100;
+    }
     (room_id, channel_id)
 }
 
@@ -808,71 +874,118 @@ async fn peer_without_channel_access_gets_no_channel_heads() {
     );
 }
 
+/// ADR 0055 plan slice S27c: one device serves three inbound member
+/// sessions for the same room at once and keeps every one of them. Each
+/// responder session used to hold one of its room's two legacy
+/// recovery-budget permits for its whole life, so the third was closed
+/// `BUSY` right after its handshake; decision 24's inbound cap is now the
+/// only admission limit on a member session, and it lives in the session
+/// runtime, never in this loop (see `sync.rs`'s own "Inbound admission
+/// control"). Each member dials the owner, the owner serves all three, and
+/// one live message the owner then sends reaches all three. Arrival is a
+/// cheap point lookup of the message's own operation in each member's store,
+/// raced against every session on both sides, so a session that ends fails
+/// this test at once with its own error instead of waiting out a bound.
 #[tokio::test(start_paused = true)]
-async fn third_inbound_session_is_closed_busy() {
-    let owner = TestAccount::create("s11b1-owner-5").await;
-    let room_id = RoomId::from_bytes([77; 32]);
+async fn owner_serves_three_inbound_member_sessions_at_once() {
+    let owner = TestAccount::create("s27c-owner-1").await;
+    let member_1 = TestAccount::create("s27c-member-1").await;
+    let member_2 = TestAccount::create("s27c-member-2").await;
+    let member_3 = TestAccount::create("s27c-member-3").await;
+    let owner_account = owner.account_id();
+    let members = [&member_1, &member_2, &member_3];
+    let (room_id, channel_id) = join_space_with_members(&owner, &members, 1_000);
 
     let network = MemoryNetwork::new();
-    let (dialer_link_1, acceptor_link_1) = dial_pair(&network, 50, 49).await;
-    let (dialer_link_2, acceptor_link_2) = dial_pair(&network, 51, 49).await;
-    let (dialer_link_3, acceptor_link_3) = dial_pair(&network, 52, 49).await;
-
-    let (admission_1, _dialer_1) = tokio::join!(
-        sync::accept_inbound_sync_stream(&owner.app, &acceptor_link_1, room_id),
-        open_and_reveal(&dialer_link_1),
-    );
-    let _admission_1 = admission_1.expect("first inbound session admits");
-
-    let (admission_2, _dialer_2) = tokio::join!(
-        sync::accept_inbound_sync_stream(&owner.app, &acceptor_link_2, room_id),
-        open_and_reveal(&dialer_link_2),
-    );
-    let _admission_2 = admission_2.expect("second inbound session admits");
-
-    let (admission_3, dialer_3) = tokio::join!(
-        sync::accept_inbound_sync_stream(&owner.app, &acceptor_link_3, room_id),
-        open_and_reveal(&dialer_link_3),
-    );
-    // Not a catch-all `{other:?}` panic: the `Ok` side is a raw stream tuple
-    // that does not implement `Debug`.
-    let third_retry_after_ms = match admission_3 {
-        Err(sync::ScopedSyncError::Busy { retry_after_ms }) => retry_after_ms,
-        Ok(_) => panic!("expected the third inbound session to be busy, but it was admitted"),
-        Err(other) => panic!("expected the third inbound session to be busy, got {other:?}"),
-    };
-    assert!((250..=5_000).contains(&third_retry_after_ms));
-
-    let (_dialer_send, mut dialer_recv) = dialer_3;
-    let close_frame =
-        hub_net::read_frame_generic(&mut dialer_recv, &[MessageType::RoomScoped], TEST_TIMEOUT)
-            .await
-            .expect("read close frame");
-    let close: RoomScopedFrame =
-        hub_core::codec::decode_canonical_body(close_frame.body()).expect("decode close frame");
-    match close.kind {
-        RoomScopedFrameKind::Close {
-            code,
-            retry_after_ms,
-        } => {
-            assert_eq!(code, RoomScopedCloseCode::BUSY);
-            let retry_after_ms = retry_after_ms.expect("busy close carries retry_after_ms");
-            assert!((250..=5_000).contains(&retry_after_ms));
-        }
-        other => panic!("expected a close frame, got {other:?}"),
+    let mut handles: Vec<(String, sync::ScopedSyncHandle)> = Vec::new();
+    for (index, member) in members.iter().enumerate() {
+        // Every member dials the same listener seed: one device accepting
+        // every dial.
+        let (dialer_link, acceptor_link) = dial_pair(&network, 171 + index as u8, 170).await;
+        let (init, acc) = tokio::join!(
+            scoped_session_initiate(
+                &member.app,
+                dialer_link.clone(),
+                room_id,
+                member.device(),
+                2_000
+            ),
+            scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+        );
+        handles.push((
+            format!("member {index}'s own session"),
+            sync::spawn_scoped_sync(
+                Arc::clone(&member.app),
+                dialer_link,
+                init.expect("member initiates"),
+                member.device_arc(),
+            ),
+        ));
+        handles.push((
+            format!("the owner's session with member {index}"),
+            sync::spawn_scoped_sync(
+                Arc::clone(&owner.app),
+                acceptor_link,
+                acc.expect("owner accepts"),
+                owner.device_arc(),
+            ),
+        ));
     }
-}
 
-/// Opens a bidirectional stream on the dialer's own side of `link` and
-/// reveals it to the peer's `accept_bi` by finishing the write half --
-/// `MemoryNetwork`'s own doc notes a stream is visible to the peer only
-/// after the opener's first write (a non-empty write, or a shutdown).
-async fn open_and_reveal(
-    link: &Arc<dyn ScopedLink>,
-) -> (hub_net::ScopedSendStream, hub_net::ScopedRecvStream) {
-    let (mut send, recv) = link.open_bi().await.expect("dialer open_bi");
-    send.shutdown().await.expect("reveal stream to the peer");
-    (send, recv)
+    let text = "one owner, three inbound sessions";
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, text, 3_000)
+        .expect("owner sends text");
+    let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    let owner_lane = derive_room_scope_id(&authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner_account,
+        owner_grant_id,
+    ))
+    .expect("derive the owner's writer lane scope id");
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if let Some(index) = handles.iter().position(|(_, handle)| handle.is_finished()) {
+            let (label, handle) = handles.swap_remove(index);
+            let result = handle.stop().await;
+            panic!("{label} ended while the owner served three members at once: {result:?}");
+        }
+        let delivered = members.iter().all(|member| {
+            member
+                .app
+                .store()
+                .room_scoped_durable_operation(owner_lane, sent.operation_id)
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        if delivered {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner's message never reached all three members within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    wait_for(|| {
+        members
+            .iter()
+            .all(|member| has_message_text(member, room_id, channel_id, text))
+    })
+    .await;
+
+    // Check every session before stopping any: stopping one side sends its
+    // peer a clean close, which would end the other side of that pair.
+    for (label, handle) in &handles {
+        assert!(!handle.is_finished(), "{label} must still be running");
+    }
+    for (_, handle) in handles {
+        let _ = handle.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -1952,8 +2065,7 @@ async fn live_edit_and_delete_reach_connected_peer() {
 
 // ---------------------------------------------------------------------------
 // ADR 0055 plan slice S23c1, owner decision 21: the provider side of a
-// scoped attachment permit, driven directly the same way
-// `third_inbound_session_is_closed_busy` drives a raw stream -- one side
+// scoped attachment permit, driven directly over a raw stream -- one side
 // runs the real sync loop (`sync::spawn_scoped_sync`, the provider under
 // test), the other keeps its own `sync::establish_sync_stream` result raw
 // and writes/reads `AttachmentPermitRequest`/`AttachmentPermitResponse`
@@ -2139,8 +2251,8 @@ async fn attachment_permit_grants_member_with_channel_access() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -2211,8 +2323,8 @@ async fn attachment_permit_refuses_member_without_channel_access() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -2260,8 +2372,8 @@ async fn attachment_permit_refuses_non_attachment_origin() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -2355,8 +2467,8 @@ async fn attachment_permit_refuses_when_not_custodied() {
         acc.expect("member accepts"),
         member.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&owner.app, &dialer_link, &init.expect("owner initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("owner initiates"))
             .await
             .expect("owner establishes its own stream");
 
@@ -2424,8 +2536,8 @@ async fn attachment_permit_refuses_after_message_deleted() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -2684,8 +2796,8 @@ async fn attachment_permit_request_fails_promptly_when_session_ends() {
     // which a real (possibly near-instant, in-process) grant or refusal
     // could otherwise race. Kept alive (never dropped) for the rest of this
     // test so member's own link never simply looks closed instead.
-    let (_owner_send, _owner_recv, _owner_permit) =
-        sync::establish_sync_stream(&owner.app, &acceptor_link, &acc.expect("owner accepts"))
+    let (_owner_send, _owner_recv) =
+        sync::establish_sync_stream(&acceptor_link, &acc.expect("owner accepts"))
             .await
             .expect("owner establishes its own stream");
 
@@ -2754,8 +2866,8 @@ async fn unsolicited_and_duplicate_attachment_permit_responses_are_ignored() {
         init.expect("owner initiates"),
         owner.device_arc(),
     );
-    let (mut member_send, mut member_recv, _member_permit) =
-        sync::establish_sync_stream(&member.app, &acceptor_link, &acc.expect("member accepts"))
+    let (mut member_send, mut member_recv) =
+        sync::establish_sync_stream(&acceptor_link, &acc.expect("member accepts"))
             .await
             .expect("member establishes its own stream");
 
@@ -3006,8 +3118,8 @@ async fn space_avatar_permit_grants_member_with_no_channel() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -3090,8 +3202,8 @@ async fn space_avatar_permit_refuses_not_live_after_replace() {
         acc.expect("owner accepts"),
         owner.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&member.app, &dialer_link, &init.expect("member initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("member initiates"))
             .await
             .expect("member establishes its own stream");
 
@@ -3163,8 +3275,8 @@ async fn space_avatar_permit_refuses_when_not_custodied() {
         acc.expect("member accepts"),
         member.device_arc(),
     );
-    let (mut send, mut recv, _permit) =
-        sync::establish_sync_stream(&owner.app, &dialer_link, &init.expect("owner initiates"))
+    let (mut send, mut recv) =
+        sync::establish_sync_stream(&dialer_link, &init.expect("owner initiates"))
             .await
             .expect("owner establishes its own stream");
 

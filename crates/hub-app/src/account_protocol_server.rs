@@ -328,7 +328,7 @@ impl AccountProtocolServer {
                 // ADR 0055 plan slice S11c: the scoped room session
                 // transport has no `HubProtocol` variant -- it carries its
                 // own connection/session-level admission already (S11a's
-                // handshake, S11b1's inbound recovery budget) and needs the
+                // handshake, S27's inbound fan-out cap) and needs the
                 // bare Iroh connection `accept_raw` hands its handler,
                 // never a resource-bounded `HubConnection`.
                 .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)

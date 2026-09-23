@@ -239,7 +239,7 @@ pub async fn establish_and_join_scoped_session(
     let local_role = session.local_role;
     let visibility = session.visibility;
 
-    let (mut send, mut recv, permit) = sync::establish_sync_stream(&app, &link, &session).await?;
+    let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
@@ -269,7 +269,6 @@ pub async fn establish_and_join_scoped_session(
         peer_account_id,
         send,
         recv,
-        permit,
         device,
     ))
 }
@@ -629,7 +628,7 @@ pub(super) async fn establish_and_answer_join_link(
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
 
-    let (mut send, mut recv, permit) = sync::establish_sync_stream(&app, &link, &session).await?;
+    let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
     match run_link_issuer_join(
         &app,
@@ -651,7 +650,6 @@ pub(super) async fn establish_and_answer_join_link(
                 peer_account_id,
                 send,
                 recv,
-                permit,
                 device,
             ),
         )),
@@ -872,7 +870,7 @@ pub(super) async fn establish_and_redeem_join_link(
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
 
-    let (mut send, mut recv, permit) = sync::establish_sync_stream(&app, &link, &session).await?;
+    let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
     match run_link_requester_join(&mut send, &mut recv, display_name).await? {
         LinkRequesterOutcome::InviteIssued(operation) => {
@@ -887,7 +885,6 @@ pub(super) async fn establish_and_redeem_join_link(
                     peer_account_id,
                     send,
                     recv,
-                    permit,
                     device,
                 ),
             ))
