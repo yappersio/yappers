@@ -42,7 +42,7 @@ try {
   await mkdir(artifacts, { recursive: true });
   await runVisualSystemAudit({ desktopDir, artifacts });
   browser = await launchBrowser();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await context.addInitScript(installTauriMock, mockState());
   const page = await context.newPage();
   const pageErrors = [];
@@ -345,7 +345,7 @@ try {
   assert.deepEqual(externalRequests, [], `external runtime requests: ${externalRequests.join(" | ")}`);
   await context.close();
 
-  const fallbackContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const fallbackContext = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await fallbackContext.addInitScript(installTauriMock, mockState());
   await fallbackContext.route("**/*.woff2", (route) => route.abort());
   const fallbackPage = await fallbackContext.newPage();
@@ -419,6 +419,7 @@ async function waitForServer(target) {
 
 async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     hasTouch: true,
   });
@@ -816,6 +817,7 @@ async function captureDockEvidence({ browser, url, artifacts }) {
   const accountA = "a".repeat(64);
   const accountB = "z".repeat(64);
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -1021,6 +1023,7 @@ async function captureOnboardingCinematicEvidence({
   const readyState = mockState();
   readyState.handoffMode = "normal";
   const readyContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await readyContext.addInitScript(installTauriMock, readyState);
@@ -1042,6 +1045,7 @@ async function captureOnboardingCinematicEvidence({
     state.snapshot.account = { state: "uninitialized", pairing: null };
     state.snapshot.backend.network.state = "waiting_for_account";
     const context = await browser.newContext({
+      locale: "en-US",
       viewport:
         requestedMode === "failure"
           ? { width: 560, height: 700 }
@@ -1262,6 +1266,7 @@ async function captureOnboardingCinematicEvidence({
 
 async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -1416,6 +1421,7 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
 
 async function captureDevicesEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -1624,6 +1630,7 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
     })),
   ];
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1440, height: 900 },
   });
   await context.addInitScript(installVisibilityTestControl);
@@ -1773,6 +1780,7 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
 
 async function captureGovernanceEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -1959,6 +1967,7 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
   ];
 
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -2220,6 +2229,7 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   ];
 
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installVisibilityTestControl);
@@ -2514,6 +2524,7 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   const accountA = state.snapshot.account.accountId;
   const preferenceKey = `hub.preferences.v1.${encodeURIComponent(accountA)}`;
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "no-preference",
   });
@@ -2878,6 +2889,7 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
 async function captureContentContributionEvidence({ browser, url, artifacts }) {
   const state = mockState();
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -3033,6 +3045,7 @@ async function assertSecretAbsent(page, secret, label) {
 
 async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -3147,6 +3160,7 @@ async function choosePeopleAction(page, displayName, action) {
 
 async function captureFriendFlowEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -3583,6 +3597,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     },
   });
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });
@@ -5580,6 +5595,7 @@ async function waitForPersistedLayoutRevision(
 
 async function exerciseMessageRouteEligibility(browser) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });
@@ -6118,6 +6134,7 @@ async function exerciseMessageRouteEligibility(browser) {
 async function exerciseMessageDelivery(browser) {
   const peerAccountId = "b".repeat(64);
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 900 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -6483,6 +6500,7 @@ async function exerciseMessageControls(browser) {
   const peerAccountId = "b".repeat(64);
   const accountId = "a".repeat(64);
   const clearContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await clearContext.addInitScript(installTauriMock, mockState());
@@ -6603,6 +6621,7 @@ async function exerciseMessageControls(browser) {
   await clearContext.close();
 
   const blockContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await blockContext.addInitScript(installTauriMock, mockState());
@@ -6876,6 +6895,7 @@ async function assertZoomLayout(page) {
 
 async function captureCommandEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());
@@ -7063,6 +7083,7 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
 async function captureOpenIntentEvidence({ browser, url, artifacts }) {
   const friendInvite = "hubfriend2:OpenIntent_123";
   const readyContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await readyContext.addInitScript(installTauriMock, mockState());
@@ -7174,6 +7195,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
   const coldState = mockState();
   coldState.holdSnapshot = true;
   const coldContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await coldContext.addInitScript(installTauriMock, coldState);
@@ -7205,6 +7227,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
     backupPending: false,
   };
   const recoveryContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await recoveryContext.addInitScript(installTauriMock, recoveryState);
@@ -7252,7 +7275,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
 async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   const loadingState = mockState();
   loadingState.holdSnapshot = true;
-  const loadingContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const loadingContext = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await loadingContext.addInitScript(installTauriMock, loadingState);
   const loadingPage = await loadingContext.newPage();
   await loadingPage.goto(url);
@@ -7263,7 +7286,7 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   const errorState = mockState();
   errorState.initialStartupErrorCode = "store_unavailable";
   errorState.holdStartupError = true;
-  const errorContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const errorContext = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await errorContext.addInitScript(installTauriMock, errorState);
   const errorPage = await errorContext.newPage();
   await errorPage.goto(url);
@@ -7293,7 +7316,7 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
     deviceGeneration: recoveryState.snapshot.account.deviceGeneration,
     backupPending: false,
   };
-  const recoveryContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const recoveryContext = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await recoveryContext.addInitScript(installTauriMock, recoveryState);
   const recoveryPage = await recoveryContext.newPage();
   await recoveryPage.goto(url);

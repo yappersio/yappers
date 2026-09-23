@@ -91,7 +91,7 @@ export async function comparePngFiles({
     readFile(expectedPath),
     readFile(actualPath),
   ]);
-  const context = await browser.newContext();
+  const context = await browser.newContext({ locale: "en-US" });
   const page = await context.newPage();
   try {
     await page.setContent('<canvas id="diff" aria-label="Visual difference"></canvas>');

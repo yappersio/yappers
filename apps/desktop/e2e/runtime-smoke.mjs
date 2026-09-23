@@ -382,7 +382,7 @@ function launchApp(dataDir, label, reservedPort = null) {
     env.HUB_DATA_DIR = dataDir;
   }
   Object.assign(env, {
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
     WEBVIEW2_USER_DATA_FOLDER: webviewData,
   });
   const child = spawn(executable, [], { env, stdio: "ignore", windowsHide: false });

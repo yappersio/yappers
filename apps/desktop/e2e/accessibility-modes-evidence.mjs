@@ -173,6 +173,7 @@ export async function captureLifecycleCleanup({
   artifacts,
 }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, mockState());

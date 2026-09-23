@@ -351,6 +351,7 @@ async function renderScenario({ browser, scenario, actualPath }) {
     `${scenario.id} longText contract does not match its registered fixture`,
   );
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: scenario.viewport,
     deviceScaleFactor: manifest.environment.deviceScaleFactor,
     locale: manifest.environment.locale,

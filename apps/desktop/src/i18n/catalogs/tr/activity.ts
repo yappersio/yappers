@@ -1,0 +1,173 @@
+import type {
+  ActivityItemSnapshot,
+  AppSnapshot,
+  ContentProviderActivitySnapshot,
+  DeliveryActionResponse,
+} from "../../../bridge/backend";
+import type { MessageCatalog } from "../../types";
+
+export const activityMessages: MessageCatalog["activity"] = {
+  title: "Ağ etkinliği",
+  recentPackets: (count: number) => `Son ${count} paket`,
+  showAll: "Tüm etkinliği göster",
+  allActivity: "Tüm ağ etkinliği",
+  filters: "Etkinlik filtreleri",
+  directionFilter: "Yön",
+  kindFilter: "Tür",
+  stateFilter: "Durum",
+  filterAll: "Tümü",
+  filterIncoming: "Gelen",
+  filterOutgoing: "Giden",
+  filterDelivery: "İletim",
+  filterFriendControl: "Arkadaşlık kontrolü",
+  needsAttention: "İlgi bekliyor",
+  clearFilters: "Filtreleri temizle",
+  noFilterMatches: "Yüklenen kayıtlardan hiçbiri bu filtrelerle eşleşmiyor.",
+  pageNumber: (page: number) => `Sayfa ${page}`,
+  closeActivity: "Etkinliği kapat",
+  help: "Ağ Etkinliği Hakkında",
+  previous: "Önceki",
+  next: "Sonraki",
+  empty: "Henüz etkinlik yok.",
+  providerTitle: "İçerik aktarımları",
+  retry: "Tekrar dene",
+  cancelDelivery: "İletimi iptal et",
+  confirmCancel: "Bu iletim iptal edilsin mi?",
+  retryPending: "Tekrar deneme isteği beklemede.",
+  cancelPending: "İptal isteği beklemede.",
+  retryResult: (delivered: number, deferred: number) => {
+    if (delivered > 0) {
+      return `Tekrar deneme istendi. ${delivered} doğrulanmış iletim sonucu kaydedildi.`;
+    }
+    if (deferred > 0) {
+      return "Tekrar deneme istendi. İletim beklemede kalıyor.";
+    }
+    return "Tekrar deneme istendi. Etkinlik doğrulaması bekleniyor.";
+  },
+  cancelResult: (
+    state: DeliveryActionResponse["state"],
+    mailboxDelete: DeliveryActionResponse["mailboxDelete"],
+  ) => {
+    const local =
+      state === "cancelled"
+        ? "Yerel tekrar denemeler iptal edildi."
+        : "İptal istendi; yerel sonuç henüz doğrulanmadı.";
+    switch (mailboxDelete) {
+      case "not_queued":
+        return `${local} Posta kutusuna kopya kuyruğa alınmamıştı.`;
+      case "deleted":
+        return `${local} Kuyruğa alınan posta kutusu kopyası silindi.`;
+      case "failed":
+        return `${local} Posta kutusu kopyası silinemedi; eş yine de alabilir.`;
+      case null:
+        return local;
+    }
+  },
+  actionError: (code: string) => {
+    switch (code) {
+      case "delivery_not_retryable":
+        return "Bu iletim artık tekrar denenemez.";
+      case "delivery_action_failed":
+        return "İletim işlemi tamamlanamadı.";
+      case "backend_unavailable":
+        return "İletim kontrolleri geçici olarak kullanılamıyor.";
+      default:
+        return `İletim işlemi başarısız oldu. Tanı kodu: ${code}`;
+    }
+  },
+  networkState: (
+    state: AppSnapshot["backend"]["network"]["state"],
+  ): string => {
+    switch (state) {
+      case "unconfigured":
+        return "Ağ yapılandırılmamış";
+      case "waiting_for_account":
+        return "Hesap bekleniyor";
+      case "starting":
+        return "Yerel ağ başlatılıyor";
+      case "ready":
+        return "Yerel ağ hizmeti çalışıyor";
+      case "error":
+        return "Yerel ağ hizmeti ilgi bekliyor";
+      case "stopped":
+        return "Yerel ağ hizmeti durduruldu";
+    }
+  },
+  packetId: "Paket kimliği",
+  deliveryId: "İletim kimliği",
+  localRecordDevice: "Yerel kayıt cihazı",
+  attempt: "Deneme",
+  lastAttempt: "Son deneme",
+  nextAttempt: "Sonraki deneme",
+  terminalTime: "Sonlanma zamanı",
+  outgoingContent: "Giden içerik",
+  direction: (direction: ActivityItemSnapshot["direction"]) =>
+    direction === "incoming" ? "Gelen" : "Giden",
+  packetKind: (kind: ActivityItemSnapshot["packetKind"]): string => {
+    switch (kind) {
+      case "generic":
+        return "Paket";
+      case "friend_request":
+        return "Arkadaşlık isteği";
+      case "friend_decision":
+        return "Arkadaşlık kararı";
+    }
+  },
+  state: (state: ActivityItemSnapshot["state"]): string => {
+    switch (state) {
+      case "sent":
+        return "Gönderildi";
+      case "pending":
+        return "Beklemede";
+      case "retrying":
+        return "Tekrar deneniyor";
+      case "received":
+        return "Alındı";
+      case "failed":
+        return "Başarısız";
+      case "expired":
+        return "Süresi doldu";
+      case "unavailable":
+        return "Kullanılamıyor";
+      case "ignored":
+        return "Yok sayıldı";
+      case "blocked":
+        return "Engellendi";
+    }
+  },
+  providerOutcome: (outcome: ContentProviderActivitySnapshot["outcome"]): string => {
+    switch (outcome) {
+      case "accepted":
+        return "Gönderildi";
+      case "connected":
+        return "Bağlandı";
+      case "rejected":
+        return "Reddedildi";
+      case "rate_limited":
+        return "Hız sınırlandı";
+      case "timed_out":
+        return "Zaman aşımına uğradı";
+      case "retry_scheduled":
+        return "Tekrar deneme zamanlandı";
+      case "transport_error":
+        return "Bağlantı hatası";
+      case "malformed":
+      case "invalid_signature":
+        return "Geçersiz istek";
+    }
+  },
+  error: (code: string): string => {
+    switch (code) {
+      case "store_unavailable":
+        return "Yerel kayıtlar okunamadı.";
+      case "account_not_ready":
+        return "Hesap hazır değil.";
+      case "delivery_not_retryable":
+        return "Bu iletim artık tekrar denenemez.";
+      case "delivery_action_failed":
+        return "İletim işlemi tamamlanamadı.";
+      default:
+        return "Etkinlik yüklenemedi.";
+    }
+  },
+};

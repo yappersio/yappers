@@ -299,6 +299,7 @@ async function generateContactSheets(state) {
     for (const group of sheetGroups) {
       const dimensions = sheetDimensions(group.scenarioIds.length);
       const context = await browser.newContext({
+        locale: "en-US",
         viewport: dimensions,
         deviceScaleFactor: 1,
         locale: "en-US",

@@ -313,7 +313,7 @@ function activationEnvironment(port, label) {
     ...process.env,
     HUB_DATA_DIR: dataDir,
     HUB_NETWORK_DISABLED: "1",
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
     WEBVIEW2_USER_DATA_FOLDER: path.join(runtimeRoot, `webview-${label}`),
   };
 }

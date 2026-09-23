@@ -1,0 +1,147 @@
+import type { ContactSnapshot } from "../../../bridge/backend";
+import type { MessageCatalog } from "../../types";
+
+import { platformVaultErrorMessage } from "./feedback";
+
+export const peopleMessages: MessageCatalog["people"] = {
+  title: "Kişiler",
+  openSpaces: "Space'leri ve davetleri aç",
+  addFriend: "Kişi ekle",
+  friendInvite: "Arkadaş daveti",
+  prepareFriendInvite: "Arkadaş davetini tekrar dene",
+  copyFriendInvite: "Arkadaş davetini kopyala",
+  showFriendInviteQr: "Arkadaş daveti QR kodunu göster",
+  friendInviteCopied: "Kopyalandı",
+  friendInviteQr: "Arkadaş daveti QR kodu",
+  friendInviteQrDetail:
+    "Bu QR kodunu yalnızca bağlantı kurmak istediğin kişiyle paylaş.",
+  search: "Kişi ara",
+  searchResults: "Kişi arama sonuçları",
+  searchResultCount: (count: number) => `${count} sonuç`,
+  actions: "Eylemler",
+  addUsingFriendInvite: "Bu arkadaş davetiyle ekle",
+  pending: "Beklemede",
+  accepted: "Kabul edildi",
+  ignored: "Yok sayıldı",
+  blocked: "Engellendi",
+  accept: "Kabul et",
+  ignore: "Yok say",
+  block: "Engelle",
+  message: "Mesaj",
+  messagePerson: (name: string) => `${name} kişisine mesaj gönder`,
+  acceptPerson: (name: string) => `${name} kişisini kabul et`,
+  ignorePerson: (name: string) => `${name} kişisini yok say`,
+  blockPerson: (name: string) => `${name} kişisini engelle`,
+  moreActions: (name: string) => `${name} için diğer eylemler`,
+  blockContactTitle: "Kişiyi engelle",
+  blockContactDetail: (name: string) =>
+    `${name} engellensin mi? Bu kişiden gelecek ileriki bağlantı istekleri ve mesajlar reddedilecek.`,
+  blockContactBoundary: "Bu, saklanan yerel mesaj geçmişini silmez.",
+  relationshipError: (code: string) =>
+    platformVaultErrorMessage(code) ?? `İşlem başarısız oldu (${code}).`,
+  noPending: "Bekleyen ilişki yok.",
+  noAccepted: "Henüz kabul edilmiş kişi yok.",
+  noIgnored: "Yok sayılmış kişi yok.",
+  noBlocked: "Engellenmiş kişi yok.",
+  noSearchResults: "Bu grupta eşleşen kişi yok.",
+  profileRequiredForRequest:
+    "Arkadaşlık isteği göndermeden önce bir hesap profili ayarla.",
+  requestPending: "Kalıcı arkadaşlık isteği gönderiliyor",
+  requestPendingDetail:
+    "Ağ hizmeti hazır olmasa bile deneme kuyruğa alınabilir.",
+  requestFailed: "Arkadaşlık isteği denemesi başarısız oldu",
+  requestOutcomeTitle: (
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "degraded",
+  ): string => {
+    switch (kind) {
+      case "direct_verified":
+        return "İstek alındısı doğrulandı";
+      case "mailbox_submitted":
+        return "İstek posta kutusuna gönderildi";
+      case "deferred":
+        return "İstek tekrar deneme için kuyruğa alındı";
+      case "degraded":
+        return "İstek sonucu ilgi bekliyor";
+    }
+  },
+  requestOutcomeDetail: (
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "degraded",
+  ): string => {
+    switch (kind) {
+      case "direct_verified":
+        return "Alıcı bu isteğin alındığını doğruladı.";
+      case "mailbox_submitted":
+        return "Gönderildi ve teslim alma için kuyruğa alındı. Alıcıya iletim doğrulanmadı.";
+      case "deferred":
+        return "Yerel tekrar deneme sorumluluğu etkin kalmaya devam ediyor.";
+      case "degraded":
+        return "Deneme, bozulmuş veya eksik bir durumla sonuçlandı.";
+    }
+  },
+  durableOutboxPending: "Kalıcı giden kutusunda hâlâ bekleyen iş var.",
+  requestIssue: (
+    issue:
+      | "receipt_unverified"
+      | "delivery_state_degraded"
+      | "network_refresh_failed"
+      | "friend_invite_preparation_failed",
+  ): string => {
+    switch (issue) {
+      case "receipt_unverified":
+        return "Doğrudan bir alındı doğrulanmadı.";
+      case "delivery_state_degraded":
+        return "İletim durumu bozulmuş.";
+      case "network_refresh_failed":
+        return "Ağ durumu yenilemesi başarısız oldu.";
+      case "friend_invite_preparation_failed":
+        return "Yerel arkadaş daveti hazırlığı başarısız oldu.";
+    }
+  },
+  sendRequest: "İstek gönder",
+  contactState: (state: ContactSnapshot["state"]): string => {
+    switch (state) {
+      case "pending":
+        return "Beklemede";
+      case "accepted":
+        return "Kabul edildi";
+      case "ignored":
+        return "Yok sayıldı";
+      case "blocked":
+        return "Engellendi";
+    }
+  },
+  error: (code: string): string => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "invalid_friend_invite":
+        return "Arkadaş daveti geçersiz.";
+      case "legacy_friend_code_unsupported":
+        return "Bu eski kısa arkadaş kodu artık desteklenmiyor. Yeni bir arkadaş daveti iste.";
+      case "friend_network_unavailable":
+        return "Bağlantı hazır değil.";
+      case "friend_invite_service_unreachable":
+        return "Kişisel posta kutuna ulaşılamadı. Hub'ı açık tut ve tekrar dene.";
+      case "friend_invite_registration_rejected":
+        return "Kişisel posta kutun kaydı reddetti. Kendini toparladıktan sonra tekrar dene.";
+      case "friend_invite_preparation_failed":
+        return "Arkadaş daveti hazırlanamadı.";
+      case "clipboard_write_failed":
+        return "Arkadaş daveti kopyalanamadı.";
+      case "profile_required_for_friend_request":
+        return "İstek göndermeden önce bir hesap profili ayarla.";
+      case "display_name_too_long":
+        return "Görünen ad çok uzun.";
+      case "invalid_display_name":
+        return "Görünen ad boş olamaz.";
+      case "profile_text_too_long":
+        return "Profil metni çok uzun.";
+      case "profile_update_failed":
+        return "Profil kaydedilemedi.";
+      case "profile_refresh_pending":
+        return "Profil kaydedildi. Görünüm yenileniyor.";
+      default:
+        return "İşlem tamamlanamadı.";
+    }
+  },
+};

@@ -110,6 +110,7 @@ try {
 }
 async function renderFixture(browser, outputPath, { width, boxX }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width, height: 64 },
     deviceScaleFactor: 1,
   });

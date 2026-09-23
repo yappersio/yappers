@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { I18nProvider } from "../i18n/I18nProvider";
-import { resolveLocale } from "../i18n/locale";
+import { preferredLocale } from "../i18n/locale";
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
 import { App } from "./App";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
@@ -18,7 +18,7 @@ export function mountDesktopApp(container: HTMLElement): void {
   if (desktopRoot !== null) {
     throw new Error("Desktop app is already mounted");
   }
-  const locale = resolveLocale(document.documentElement.lang);
+  const locale = preferredLocale(navigator.languages ?? [navigator.language]);
   document.documentElement.lang = locale;
   const listener = (event: MouseEvent) => {
     event.preventDefault();

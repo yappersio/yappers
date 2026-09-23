@@ -27,6 +27,7 @@ try {
   await mkdir(artifacts, { recursive: true });
   browser = await launchBrowser();
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });

@@ -610,7 +610,7 @@ export async function launchDesktopClient({
       }
     } else {
       Object.assign(env, {
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
       });
     }

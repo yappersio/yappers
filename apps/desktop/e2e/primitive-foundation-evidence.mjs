@@ -8,7 +8,7 @@ export async function capturePrimitiveEvidence({
   artifacts,
   assertFocused,
 }) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 800 } });
   await context.tracing.start({ screenshots: true, snapshots: true });
   const page = await context.newPage();
   const keyboardTrace = [];
@@ -260,6 +260,7 @@ export async function capturePrimitiveEvidence({
 
 async function captureReducedMotionEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });
@@ -323,6 +324,7 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
   ];
   for (const variant of variants) {
     const context = await browser.newContext({
+      locale: "en-US",
       viewport: { width: 1280, height: 920 },
       ...variant.context,
     });
@@ -359,6 +361,7 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
   }
 
   const forcedContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 920 },
     forcedColors: "active",
   });
@@ -373,6 +376,7 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
   await forcedContext.close();
 
   const fallbackContext = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 920 },
     colorScheme: "dark",
   });

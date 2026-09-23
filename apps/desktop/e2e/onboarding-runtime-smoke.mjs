@@ -449,7 +449,7 @@ async function startApp(dataDir, label) {
     HUB_DATA_DIR: dataDir,
     HUB_DEFAULT_MAILBOX_CONFIG: mailboxConfig,
     HUB_NETWORK_LOCAL_ONLY: "1",
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
     WEBVIEW2_USER_DATA_FOLDER: path.join(tempRoot, `webview-${label}`),
   });
   const child = spawn(desktopExecutable, [], {

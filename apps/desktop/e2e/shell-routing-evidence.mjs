@@ -61,6 +61,7 @@ async function captureHandoffEvidence(
   initialState.snapshot.backend.network.state = "waiting_for_account";
   readySnapshot.revision = initialState.snapshot.revision + 1;
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion,
   });
@@ -136,6 +137,7 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
   state.snapshot.account = { state: "uninitialized", pairing: null };
   state.snapshot.backend.network.state = "waiting_for_account";
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -250,6 +252,7 @@ async function exerciseSecretSafeCreate(browser, url, artifacts) {
   state.snapshot.account = { state: "uninitialized", pairing: null };
   state.snapshot.backend.network.state = "waiting_for_account";
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -333,6 +336,7 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
   state.snapshot.account = { state: "uninitialized", pairing: null };
   state.snapshot.backend.network.state = "waiting_for_account";
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -490,6 +494,7 @@ async function captureOnboardingGate(browser, url, artifacts) {
   state.snapshot.account = { state: "uninitialized", pairing: null };
   state.snapshot.backend.network.state = "waiting_for_account";
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -516,6 +521,7 @@ async function captureBackupGate(browser, url, artifacts) {
   const state = mockState();
   state.snapshot.account.backupPending = true;
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -551,6 +557,7 @@ async function captureRecoveryGate(browser, url, artifacts) {
     backupPending: false,
   };
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);
@@ -640,6 +647,7 @@ async function capturePairingStages(browser, url, artifacts) {
     };
     state.snapshot.backend.network.state = "waiting_for_account";
     const context = await browser.newContext({
+      locale: "en-US",
       viewport: { width: 1280, height: 800 },
     });
     await context.addInitScript(installTauriMock, state);
@@ -745,6 +753,7 @@ async function assertOnboardingRevisionRace(browser, url) {
   readySnapshot.revision = staleSnapshot.revision + 1;
 
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(installTauriMock, state);

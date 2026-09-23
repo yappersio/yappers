@@ -1,0 +1,261 @@
+// Turkish catalog mirror of ../en/scopedSpaces.ts (see that file's own
+// top-of-module doc for exactly which backend calls can return each
+// `errorMessage` code). Kept structurally identical -- one switch shared by
+// both the closed `ScopedErrorCode` set and the local client-side
+// `scoped_avatar_*` validation codes, plus the legacy picker/selection codes
+// and the `space_authority_unavailable` / `state_unavailable` /
+// `backend_unavailable` / `device_unlock_failed` codes reachable from the
+// same calls.
+
+import type { MessageCatalog } from "../../types";
+
+import { platformVaultErrorMessage } from "./feedback";
+
+export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
+  railTitle: "Space'ler",
+  railLoading: "Space'ler yükleniyor…",
+  railEmptyTitle: "Henüz Space yok",
+  railEmptyDescription:
+    "Davet ettiğin kişilerle sohbete başlamak için bir Space oluştur.",
+  railErrorTitle: "Space'ler kullanılamıyor",
+  ownerBadge: "Sahip",
+  spaceLink: (name: string) => `${name} adlı Space'i aç`,
+  selectSpacePrompt: "Kanallarını görmek için bir Space seç.",
+  mainLabel: "Space içeriği",
+
+  createSpace: "Space oluştur",
+  createSpaceDialogTitle: "Bir Space oluştur",
+  spaceNameLabel: "Space adı",
+  spaceNameRequired: "Bir Space adı gir.",
+
+  sidebarLabel: "Kanallar",
+  sidebarLoading: "Kanallar yükleniyor…",
+  sidebarErrorTitle: "Kanallar kullanılamıyor",
+  sidebarEmpty: "Henüz kanal yok.",
+  uncategorisedChannels: "Kanallar",
+  channelUnavailable: "Erişim yok",
+  selectChannelPrompt: "Mesajlarını görmek için bir kanal seç.",
+
+  createChannel: "Kanal oluştur",
+  createChannelDialogTitle: "Bir kanal oluştur",
+  channelNameLabel: "Kanal adı",
+  channelNameRequired: "Bir kanal adı gir.",
+
+  create: "Oluştur",
+  creating: "Oluşturuluyor…",
+  cancel: "İptal",
+  retry: "Tekrar dene",
+
+  invalidLinkTitle: "Bu bağlantı geçerli değil.",
+  invalidLinkDescription:
+    "Bu bağlantıdaki Space veya kanal bu cihazda tanınamadı.",
+  backToSpaces: "Space'lere dön",
+
+  timelineLoading: "Mesajlar yükleniyor…",
+  timelineEmpty: "Henüz mesaj yok. Merhaba de.",
+  timelineErrorTitle: "Mesajlar kullanılamıyor",
+  timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
+  loadOlder: "Daha eski mesajları yükle",
+  loadingOlder: "Daha eski mesajlar yükleniyor…",
+
+  editedMarker: "(düzenlendi)",
+  deletedMessage: "Mesaj silindi",
+  keyPendingMessage: "Şifre çözme anahtarı bekleniyor…",
+  contentPendingMessage: "Mesaj içeriği hâlâ indiriliyor…",
+  malformedMessage: "Bu mesaj görüntülenemedi.",
+  emptyMessageContent: "(içerik yok)",
+  attachmentsLabel: "Ekler",
+
+  // Received attachments (S7b2d, brief item 3).
+  attachmentSave: "Kaydet…",
+  attachmentSaving: "Kaydediliyor…",
+  attachmentSaved: (destination: string) => `${destination} konumuna kaydedildi`,
+  attachmentDownload: "İndir",
+  attachmentDownloading: "İndiriliyor…",
+  attachmentPending: "Bekleniyor…",
+  attachmentUnavailable: "Kullanılamıyor",
+
+  editMessage: "Mesajı düzenle",
+  deleteMessage: "Mesajı sil",
+  saveEdit: "Kaydet",
+  cancelEdit: "Düzenlemeyi iptal et",
+  editSaving: "Kaydediliyor…",
+  deleting: "Siliniyor…",
+
+  composerPlaceholder: (channelName: string) => `#${channelName} kanalına mesaj yaz`,
+  send: "Gönder",
+  sending: "Gönderiliyor…",
+
+  // Composer attachments (S7b2d, brief item 2).
+  attachFiles: "Dosya ekle",
+  choosingFiles: "Dosyalar seçiliyor…",
+  selectedFiles: "Seçilen dosyalar",
+  removeFile: (fileName: string) => `${fileName} dosyasını kaldır`,
+  clearSelectedFiles: "Seçilen dosyaları temizle",
+
+  unreadCount: (display: string) => `${display} okunmadı`,
+
+  // Per-channel message search (S7b2d, brief item 1).
+  searchOpen: "Mesajlarda ara",
+  searchClose: "Aramayı kapat",
+  searchPanelTitle: "Mesajlarda ara",
+  searchQueryLabel: "Arama sorgusu",
+  searchQueryPlaceholder: (channelName: string) => `#${channelName} içinde ara`,
+  searchSubmit: "Ara",
+  searching: "Aranıyor…",
+  searchPrompt: "Bu kanalın mesajlarında ara.",
+  searchResultsEmpty: "O aramayla eşleşen mesaj yok.",
+  searchResultsErrorTitle: "Arama kullanılamıyor",
+  searchResultsLabel: (channelName: string) =>
+    `${channelName} kanalındaki arama sonuçları`,
+  searchMore: "Diğer sonuçlar",
+  searchLoadingMore: "Diğer sonuçlar yükleniyor…",
+  searchQueryRejectionMessage: (
+    reason: "empty" | "too_long" | "control_characters",
+  ): string => {
+    switch (reason) {
+      case "empty":
+        return "Bir arama sorgusu gir.";
+      case "too_long":
+        return "Arama sorgusu çok uzun (en fazla 256 bayt).";
+      case "control_characters":
+        return "Arama sorgusu desteklenmeyen karakterler içeriyor.";
+    }
+  },
+
+  // Members and invites (S7b2c, brief items 1-2).
+  members: "Üyeler",
+  memberPanelTitle: "Üyeler",
+  memberPanelLoading: "Üyeler yükleniyor…",
+  memberPanelErrorTitle: "Üyeler kullanılamıyor",
+  memberPanelEmpty: "Henüz üye yok.",
+  localAccountBadge: "Bu cihaz",
+  closePanel: "Paneli kapat",
+
+  inviteHeading: "Birini davet et",
+  inviteAccountIdLabel: "Hesap kimliği",
+  inviteAccountIdPlaceholder: "64 karakterlik hesap kimliği",
+  inviteAccountIdInvalid: "Geçerli bir hesap kimliği gir.",
+  inviteCreate: "Davet bağlantısı oluştur",
+  inviteCreating: "Davet bağlantısı oluşturuluyor…",
+  copyLink: "Bağlantıyı kopyala",
+  copied: "Kopyalandı",
+  copyFailed: "Panoya kopyalanamadı.",
+  cancelInvite: "Daveti iptal et",
+
+  joinWithLink: "Bağlantıyla katıl",
+  joinWithLinkTitle: "Bağlantıyla bir Space'e katıl",
+  joinLinkLabel: "Davet veya katılım bağlantısı",
+  joinLinkRequired: "Bir davet veya katılım bağlantısı yapıştır.",
+  joinDisplayNameLabel: "Görünen ad",
+  joinDisplayNameHint:
+    "Bu bağlantı onay gerektiriyorsa sahibine gösterilir. İsteğe bağlı.",
+  join: "Katıl",
+  joining: "Katılınıyor…",
+  joinRequestPending: "İsteğin, sahibinin onayını bekliyor.",
+  close: "Kapat",
+
+  // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
+  spaceSettings: "Space ayarları",
+  settingsPanelTitle: "Space ayarları",
+  joinPolicyHeading: "Kimler katılabilir",
+  joinPolicyLoading: "Katılım ilkesi yükleniyor…",
+  joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
+    switch (policy) {
+      case "invite_only":
+        return "Yalnızca davetle";
+      case "approval":
+        return "Bağlantısı olan herkes, onayla";
+      case "open":
+        return "Bağlantısı olan herkes";
+    }
+  },
+  joinLinkCreate: "Katılım bağlantısı oluştur",
+  joinLinkCreating: "Katılım bağlantısı oluşturuluyor…",
+  joinLinkUnavailable:
+    "Bağlantı oluşturmadan önce ilkeyi bağlantılara izin verecek şekilde ayarla.",
+
+  joinRequestsHeading: "Bekleyen istekler",
+  joinRequestsLoading: "İstekler yükleniyor…",
+  joinRequestsErrorTitle: "İstekler kullanılamıyor",
+  joinRequestsEmpty: "Bekleyen istek yok.",
+  joinRequestUnnamed: "Biri",
+  approveRequest: "Onayla",
+  denyRequest: "Reddet",
+
+  // Space avatar (S7b2c, brief item 4, owner decision 22).
+  spaceAvatarLabel: (name: string) => `${name} simgesi`,
+  setAvatar: "Simge ayarla",
+  removeAvatar: "Simgeyi kaldır",
+  confirmRemoveAvatar: "Kaldırmayı onayla",
+
+  // Categories and channel ordering (S7b2c, brief item 5).
+  categoriesHeading: "Kategoriler",
+  manageCategories: "Kategorileri yönet",
+  manageCategoriesTitle: "Kategorileri yönet",
+  newCategoryNameLabel: "Yeni kategori adı",
+  categoryNameRequired: "Bir kategori adı gir.",
+  createCategory: "Kategori oluştur",
+  categoriesEmpty: "Henüz kategori yok.",
+  categoryChannelCount: (count: number) => `${count} kanal`,
+  renameCategory: "Yeniden adlandır",
+  renameCategoryLabel: (name: string) => `${name} adını değiştir`,
+  archiveCategory: "Arşivle",
+  moveChannelUp: "Kanalı yukarı taşı",
+  moveChannelDown: "Kanalı aşağı taşı",
+  moveChannelToCategory: "Kategoriye taşı",
+
+  errorMessage: (code: string | null): string => {
+    const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
+    switch (code) {
+      case "scoped_invalid_input":
+        return "Bu girdi geçerli değil.";
+      case "scoped_not_member":
+        return "Bu Space'in üyesi değilsin.";
+      case "scoped_no_channel_access":
+        return "Bu kanala erişimin yok.";
+      case "scoped_not_found":
+        return "O Space veya kanal bulunamadı.";
+      case "scoped_rejected":
+        return "Space bu işlemi reddetti.";
+      case "scoped_network_unavailable":
+        return "Ağ şu anda kullanılamıyor.";
+      case "scoped_storage_unavailable":
+        return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
+      case "scoped_internal":
+        return "Bu cihazda bir şeyler ters gitti.";
+      case "scoped_avatar_invalid_type":
+        return "Bir PNG veya JPEG görseli seç.";
+      case "scoped_avatar_empty":
+        return "O görsel dosyası boş.";
+      case "scoped_avatar_too_large":
+        return "O görsel çok büyük (en fazla 512 KiB).";
+      // Legacy picker/selection codes reused by the scoped composer's own
+      // attach/remove/discard actions (see this file's own top-of-module
+      // doc for exactly which calls can return each one).
+      case "space_attachment_selection_invalid":
+        return "Seçilen ek kümesi boş veya artık geçerli değil.";
+      case "space_attachment_selection_expired":
+        return "Seçilen eklerin süresi doldu. Onları tekrar seç.";
+      case "space_attachment_selection_in_use":
+        return "Bu ek seçimi zaten gönderiliyor.";
+      case "space_attachment_selection_capacity":
+        return "Çok fazla ek seçimi sürüyor. Birazdan tekrar dene.";
+      case "space_attachment_picker_unavailable":
+        return "Dosya seçici şu anda kullanılamıyor.";
+      case "space_attachment_source_unavailable":
+        return "Seçilen dosyalardan biri artık kullanılamıyor.";
+      case "space_authority_unavailable":
+        return "Hesabın henüz hazır değil. Birazdan tekrar dene.";
+      case "state_unavailable":
+        return "Bu cihazın yerel durumu geçici olarak kullanılamıyor.";
+      case "backend_unavailable":
+        return "Arka uç geçici olarak kullanılamıyor.";
+      case "device_unlock_failed":
+        return "Cihazının kilidi açılamadı. Tekrar dene.";
+      default:
+        return "Bir şeyler ters gitti.";
+    }
+  },
+};

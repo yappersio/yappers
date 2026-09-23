@@ -292,7 +292,7 @@ async function startApp(dataDir, label) {
   const env = { ...process.env };
   env.HUB_DATA_DIR = dataDir;
   env.HUB_DEFAULT_MAILBOX_CONFIG = mailboxConfigPath;
-  env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
+  env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port} --lang=en-US`;
   env.WEBVIEW2_USER_DATA_FOLDER = path.join(tempRoot, `webview-${label}`);
   const child = spawn(executable, [], { env, stdio: "ignore", windowsHide: false });
   running.add(child);

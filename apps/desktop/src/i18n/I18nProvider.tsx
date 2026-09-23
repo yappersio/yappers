@@ -1,15 +1,18 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { enCatalog } from "./catalogs/en";
+import { trCatalog } from "./catalogs/tr";
 import { resolveLocale } from "./locale";
 import type { Locale, MessageCatalog } from "./types";
 
 const catalogs: Record<Locale, MessageCatalog> = {
   en: enCatalog,
+  tr: trCatalog,
 };
 
 const localeTags: Record<Locale, string> = {
   en: "en-US",
+  tr: "tr-TR",
 };
 
 interface I18nContextValue {
