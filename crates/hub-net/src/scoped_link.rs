@@ -227,10 +227,12 @@ pub struct IrohScopedAcceptHandler {
 
 impl IrohScopedAcceptHandler {
     /// Builds a fresh handler together with the channel receiver its
-    /// accepted links are delivered on. A receiver with no reader (dropped,
-    /// or simply never polled) makes every future `accept` call fail its
-    /// `send` and let the connection close naturally -- see
-    /// [`ProtocolHandler::accept`]'s own implementation below.
+    /// accepted links are delivered on. A dropped receiver makes every future
+    /// `accept` call fail its `send` and let the connection close naturally
+    /// -- see [`ProtocolHandler::accept`]'s own implementation below. A
+    /// receiver kept alive but never read does not: every accepted link
+    /// queues, its connection held open and unanswered, so a dialer waits out
+    /// its own deadline. Whoever holds the receiver must keep draining it.
     #[must_use]
     pub fn channel() -> (Self, mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) {
         let (sender, receiver) = mpsc::unbounded_channel();

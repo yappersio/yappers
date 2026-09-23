@@ -290,9 +290,100 @@
 //! [`handle_inbound_frame`]'s own arm for it, never an error: a peer can
 //! send anything, and only a response to *this* session's own still-pending
 //! request should ever be able to affect it.
+//!
+//! ## Account authority relay (ADR 0055 plan slice S27a, owner decisions
+//! 17, 19, 24)
+//!
+//! An admission batch this loop runs (step 4, [`handle_ops_push`] ->
+//! [`process_inbound_ops_push`]) can leave an operation pending purely
+//! because its author's account authority is not registered anywhere on
+//! this device yet
+//! ([`admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority`]).
+//! Until now the only way to learn an account's authority was the S11a
+//! handshake, where each side exchanges only its *own* authority -- so a
+//! member could read another member's messages only after a *direct*
+//! session with that exact author, breaking offline-first and owner
+//! decision 24's bounded session set (a device deliberately talks to only a
+//! handful of members). An authority is self-certifying: it is rebuilt from
+//! nothing but its own governance envelopes plus its current manifest (see
+//! [`super::ScopedRoomUseCases::durable_peer_account_authority`], which
+//! already reassembles one this same way from durable storage), so any
+//! member holding it may safely relay it to any other member with standing
+//! to ask; the receiver validates a relayed authority exactly as it
+//! validates a handshake's.
+//!
+//! **Requesting.** [`request_authority_if_needed`], called from
+//! [`handle_ops_push`] for every account [`process_inbound_ops_push`]
+//! reports newly pending on unknown authority *this exact call*, sends a
+//! fresh [`RoomScopedFrameKind::AuthorityRequest`] to this session's own
+//! peer -- exactly who delivered the now-pending operations in the first
+//! place, so it is always a peer that can plausibly answer. At most one
+//! request is outstanding per account per session
+//! ([`AuthorityRelayState::requests`]), and an attempt counter
+//! ([`AuthorityRelayState::attempts`],
+//! [`SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS`]) bounds how often it asks
+//! within one [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`]. On every anti-entropy
+//! tick, [`retry_stale_authority_requests`] -- piggybacked on that tick
+//! rather than a dedicated timer -- drops unanswered requests, forgets
+//! accounts this device has meanwhile learned from anywhere, and gives
+//! every account still unresolved locally a fresh round, so an authority
+//! this peer only learns later still arrives: the pending operations
+//! themselves are never pushed again to trigger a new request.
+//!
+//! **Serving.** [`serve_authority_request`] answers an inbound
+//! `AuthorityRequest` with this device's own local authority or a
+//! durable/registered peer authority it already holds
+//! ([`super::ScopedRoomUseCases::resolve_authority`]), paged as
+//! [`RoomScopedFrameKind::AuthorityResponsePage`] frames
+//! ([`send_authority_response_pages`]), but *only* when this session's own
+//! peer and the requested account are each a member of this room's Space
+//! ([`hub_room::ScopedSpaceState::is_member`]) -- so the relay never
+//! discloses an unrelated account's authority to a peer with no standing to
+//! ask about it. No membership *removal* exists yet in this MVP (M05), so
+//! "is a member" already covers "is or was a member". Every other case --
+//! not a member, or this device simply does not hold the authority --
+//! answers [`RoomScopedFrameKind::AuthorityUnavailable`]
+//! ([`send_authority_unavailable`]) instead; the requester cannot tell
+//! "you may not ask" apart from "I cannot answer", and does not need to.
+//! Both answers are must-deliver ([`WriterQueue::enqueue_required`]), never
+//! dropped as a live push, exactly like a `WantOps` response.
+//!
+//! **Validating a response.** [`handle_authority_response_page`]
+//! accumulates `AuthorityResponsePage` frames by strictly increasing page
+//! index until `last`, exactly as the S11a handshake's own `AuthorityPage`
+//! exchange is accumulated, then builds
+//! `hub_room::AcceptedRoomAccountAuthority` from the concatenated
+//! envelopes -- the *identical* construction (and therefore identical
+//! governance-replay, manifest-derivation and commitment validation) the
+//! handshake itself uses, minus that handshake's own extra
+//! `verify_peer_device_key` binding: that check only binds the *session
+//! peer* to its own authority, and a third account's relayed authority
+//! needs no such binding (see the ADR's own "Account authority relay"
+//! design note). On success, the authority is persisted durably
+//! ([`super::ScopedRoomUseCases::persist_peer_account_authority`]) and
+//! admission is re-run for this room with no new operations
+//! ([`super::ScopedRoomUseCases::admit_batch_from_peer`]): that call's own
+//! pooling (`admission.rs`'s module doc) re-evaluates every operation still
+//! sitting in the room's shared pending buffer, including whatever was
+//! blocked purely on this account's now-resolved authority, without this
+//! module needing any dedicated "retry admission" entry point of its own.
+//! The re-admission is attributed to this session's own peer, exactly as
+//! step 4's ordinary inbound-push admission already is, so nothing here
+//! echoes newly admitted operations straight back to the peer that already
+//! has them. An invalid completed response (a forged commitment account --
+//! rejected by [`RoomScopedFrameKind::AuthorityResponsePage`]'s own shape
+//! validation before this module ever sees it, since every page's
+//! `account_id` field must already equal its own `commitment.account_id`
+//! -- or envelopes that fail `AcceptedRoomAccountAuthority::new`'s deeper
+//! governance/manifest validation) is a protocol violation: nothing is
+//! persisted, and the session closes `PROTOCOL`, exactly like a malformed
+//! handshake page. A page that does not match a currently outstanding
+//! request (wrong account, or a stale/superseded nonce) is silently
+//! ignored, the same tolerance [`handle_inbound_frame`]'s own
+//! `AttachmentPermitResponse` arm already extends to every unmatched reply.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -306,21 +397,26 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    governance::RootGovernanceEnvelope,
     ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
-        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES,
+        ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_BYTES,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
+    manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
-        RoomScopedAttachmentPermitResult, RoomScopedCloseCode, RoomScopedEpochKeyGrantBatch,
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
-        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole, RoomScopedWantOpsList,
+        RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
+        RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage, RoomScopedCloseCode,
+        RoomScopedEpochKeyGrantBatch, RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
+        RoomScopedWantOpsList,
     },
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
@@ -329,6 +425,7 @@ use hub_net::{
     GenericFrameIoError, ScopedLink, ScopedLinkClosed, ScopedLinkError, ScopedRecvStream,
     ScopedSendStream,
 };
+use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{RoomScopedAdmissionObject, Store};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -448,6 +545,17 @@ pub(super) const SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS: usize =
 /// refuses an excess request.
 const SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY: usize =
     SCOPED_SYNC_MAX_OUTSTANDING_ATTACHMENT_PERMIT_REQUESTS;
+/// ADR 0055 plan slice S27a: bound on how many times one session will ask
+/// its own peer for one author account's authority (module doc "Account
+/// authority relay") before giving up on that account for this session's
+/// own lifetime -- a refusal or a retry-interval timeout each count as one
+/// attempt. Small: another connected session may hold the account's
+/// authority even when this one's own peer does not (owner decision 24's
+/// bounded fan-out means a device can have several sessions open at once),
+/// so this bound only ever stops one session from asking the *same* peer
+/// the *same* question forever, never the room's overall chance of
+/// eventually resolving it.
+pub(super) const SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedSyncError {
@@ -986,6 +1094,45 @@ pub(super) async fn accept_inbound_sync_stream(
     }
 }
 
+/// Refuses an ordinary member over this room's inbound fan-out cap (ADR
+/// 0055 plan slice S27, owner decision 24:
+/// `super::session_runtime::ScopedSessionFanout::inbound_limit_per_room`).
+/// Accepts this module's own second bidirectional stream -- exactly
+/// [`accept_inbound_sync_stream`]'s own first step, since the peer, per
+/// [`establish_sync_stream`]'s `INITIATOR` branch, already opens it right
+/// after the S11a handshake regardless of what this side is about to decide
+/// -- and writes a `BUSY` close on it, the same
+/// `retry_after_ms` bound [`accept_inbound_sync_stream`] uses. Deliberately
+/// never touches [`crate::sync::RoomRecoveryBudget`]: that budget's own
+/// inbound gate (see the module doc's "Inbound admission control") is a
+/// smaller, differently-purposed admission of concurrent *validation jobs*,
+/// shared with the legacy room-recovery flow, not a count of this room's
+/// live scoped-sync sessions -- the fan-out cap this function serves is a
+/// separate, new bound (see [`super::session_runtime::ScopedSessionFanout`]'s
+/// own doc).
+///
+/// Called from `session_runtime.rs`'s own `run_inbound_accept`, *before*
+/// [`super::establish_and_join_scoped_session`] ever runs -- so this
+/// function itself needs no visibility classification of its own: an
+/// `Invitee` join or a join-link `Requester` exchange, neither ever refused
+/// by this cap, simply never reaches this call at all. Best-effort, exactly
+/// like every other close this module ever writes: a failure to get the
+/// close frame onto the wire is reported to the caller (for logging only)
+/// but never changes the outcome -- the session was already refused the
+/// moment this function decided not to admit it.
+pub(super) async fn refuse_inbound_member_busy(
+    link: &Arc<dyn ScopedLink>,
+) -> Result<(), ScopedSyncError> {
+    let (mut send, _recv) = timeout_link(link.accept_bi()).await?;
+    write_close(
+        &mut send,
+        RoomScopedCloseCode::BUSY,
+        Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS),
+        SCOPED_SYNC_FRAME_WRITE_TIMEOUT,
+    )
+    .await
+}
+
 async fn timeout_link<F, T>(future: F) -> Result<T, ScopedSyncError>
 where
     F: std::future::Future<Output = Result<T, ScopedLinkError>>,
@@ -1056,8 +1203,8 @@ fn spawn_frame_reader(
 /// given up trying), so the counter never drifts. A close frame's own
 /// `encoded_len` is always `0`: [`WriterQueue::enqueue_close`] bypasses
 /// both budgets outright, so it never charges anything in the first place.
-struct QueuedFrame {
-    frame: RoomScopedFrame,
+pub(super) struct QueuedFrame {
+    pub(super) frame: RoomScopedFrame,
     encoded_len: usize,
 }
 
@@ -1070,12 +1217,29 @@ struct QueuedFrame {
 /// [`run_scoped_sync_loop_body`] and everything that call tree enqueues
 /// through, so its own post-loop close-frame step can still reach it
 /// after that call returns.
-struct WriterQueue {
+pub(super) struct WriterQueue {
     frames: mpsc::UnboundedSender<QueuedFrame>,
     outstanding_bytes: Arc<AtomicUsize>,
 }
 
 impl WriterQueue {
+    /// A `WriterQueue` with nothing behind it but a plain channel -- no
+    /// [`spawn_frame_writer`] task, no session at all -- so `sync_tests`
+    /// can call a `queue`-taking function directly and inspect exactly
+    /// which frames it enqueued via the returned receiver, without paying
+    /// for a real writer task or network link.
+    #[cfg(test)]
+    pub(super) fn new_for_test() -> (Self, mpsc::UnboundedReceiver<QueuedFrame>) {
+        let (frames, receiver) = mpsc::unbounded_channel();
+        (
+            Self {
+                frames,
+                outstanding_bytes: Arc::new(AtomicUsize::new(0)),
+            },
+            receiver,
+        )
+    }
+
     fn encode(frame: RoomScopedFrame) -> Result<QueuedFrame, ScopedSyncError> {
         let encoded_len = encode_canonical_body(&frame)?.len();
         Ok(QueuedFrame { frame, encoded_len })
@@ -1354,6 +1518,12 @@ async fn run_scoped_sync_loop_body(
         RoomScopedAttachmentPermitNonce,
         AttachmentPermitReply,
     > = HashMap::new();
+    // ADR 0055 plan slice S27a: this session's own account-authority relay
+    // state -- see the module doc's "Account authority relay". A local
+    // variable for the same reason `chase_budget`/`pending_permit_requests`
+    // are: it lives for exactly this session's own lifetime, threaded
+    // through `handle_inbound_frame`/`handle_ops_push` by reference.
+    let mut authority_relay = AuthorityRelayState::default();
     // Set once every sender for `permit_commands` has been dropped, which
     // disables that arm below for the rest of this session. It must: a
     // closed `mpsc` channel's `recv()` resolves to `None` immediately on
@@ -1422,6 +1592,10 @@ async fn run_scoped_sync_loop_body(
                     &mut known_visible_scopes,
                 )
                 .await?;
+                // ADR 0055 plan slice S27a: piggybacks on the existing
+                // anti-entropy tick rather than a dedicated timer -- see
+                // the module doc's "Account authority relay".
+                retry_stale_authority_requests(app, room_id, queue, &mut authority_relay)?;
             }
             LoopStep::Live(live) => match live {
                 Ok(admission) => {
@@ -1462,6 +1636,7 @@ async fn run_scoped_sync_loop_body(
                     &mut chase_budget,
                     device,
                     &mut pending_permit_requests,
+                    &mut authority_relay,
                 )
                 .await?;
                 match outcome {
@@ -1529,6 +1704,7 @@ async fn handle_inbound_frame(
     chase_budget: &mut ChaseBudget,
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
+    authority_relay: &mut AuthorityRelayState,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
@@ -1560,6 +1736,7 @@ async fn handle_inbound_frame(
                 objects.into_inner(),
                 epoch_key_grants.into_inner(),
                 chase_budget,
+                authority_relay,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -1618,6 +1795,33 @@ async fn handle_inbound_frame(
                 // best-effort reply in this module.
                 let _ = reply.send(Ok(result));
             }
+            Ok(LoopControl::Continue)
+        }
+        // ADR 0055 plan slice S27a: see the module doc's "Account
+        // authority relay" for the full request/serve/validate picture.
+        RoomScopedFrameKind::AuthorityRequest { account_id, nonce } => {
+            serve_authority_request(app, room_id, peer_account_id, queue, account_id, nonce)
+                .await?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::AuthorityResponsePage {
+            account_id,
+            nonce,
+            page,
+        } => {
+            handle_authority_response_page(
+                app,
+                room_id,
+                peer_account_id,
+                account_id,
+                nonce,
+                page,
+                authority_relay,
+            )?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce } => {
+            handle_authority_unavailable(account_id, nonce, authority_relay);
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::SupportFetchRequest(_)
@@ -1686,6 +1890,337 @@ async fn serve_attachment_permit_request(
         },
     };
     queue.enqueue_required(frame)
+}
+
+/// ADR 0055 plan slice S27a, owner decisions 17/19/24: answers one inbound
+/// `AuthorityRequest` by relaying `account_id`'s accepted authority -- this
+/// device's own local authority, or a durable/registered peer authority it
+/// already holds ([`super::ScopedRoomUseCases::resolve_authority`]) -- as
+/// paged `AuthorityResponsePage` frames, but *only* when this session's own
+/// peer and the requested account are each a member of this room's Space
+/// (no membership *removal* exists yet in this MVP -- M05 -- so "is a
+/// member" already covers "is or was a member"): the relay must never
+/// disclose an unrelated account's authority to a peer with no standing to
+/// ask about it. Every other case -- the peer is not a member, the
+/// requested account is not a member, or this device simply does not hold
+/// that account's authority -- answers `AuthorityUnavailable` instead: the
+/// requester does not need to tell "you may not ask" apart from "I cannot
+/// answer" (either way it falls back to a bounded retry, another connected
+/// session, or gives up -- see the module doc). `pub(super)` so
+/// `sync_tests` can exercise the membership/availability decision directly.
+pub(super) async fn serve_authority_request(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+) -> Result<(), ScopedSyncError> {
+    let store = app.store();
+    let space_scope = authoring::space_scope(room_id);
+    let space_state = authoring::fetch_state(store, room_id, &[space_scope])?;
+    if !space_state.is_member(peer_account_id) || !space_state.is_member(account_id) {
+        return send_authority_unavailable(queue, account_id, nonce);
+    }
+
+    let authority = match app.scoped_rooms().resolve_authority(room_id, account_id) {
+        Ok(authority) => authority,
+        Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+            return send_authority_unavailable(queue, account_id, nonce);
+        }
+        Err(other) => return Err(ScopedSyncError::App(other)),
+    };
+
+    send_authority_response_pages(queue, account_id, nonce, &authority)
+}
+
+/// Answers `AuthorityUnavailable` for `account_id`/`nonce`. Must-deliver,
+/// like every other permit/authority answer on this session (module doc
+/// "Writer task"): silently dropping this would strand the requester
+/// waiting for an answer that already happened.
+fn send_authority_unavailable(
+    queue: &WriterQueue,
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+) -> Result<(), ScopedSyncError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce },
+    };
+    queue.enqueue_required(frame)
+}
+
+/// Sends `authority`'s complete governance closure as paged
+/// `AuthorityResponsePage` frames, chunked exactly like `session.rs`'s own
+/// `write_authority_pages` chunks the S11a handshake's `AuthorityPage`
+/// frames -- same per-page envelope bound
+/// ([`ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`]), same "every page
+/// carries the full commitment" shape. Every page is must-deliver, never a
+/// droppable live push.
+fn send_authority_response_pages(
+    queue: &WriterQueue,
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(), ScopedSyncError> {
+    let envelopes = authority.governance_envelopes();
+    if envelopes.is_empty() {
+        // Never actually reachable in practice: `AcceptedRoomAccountAuthority::new`
+        // already requires a nonempty governance closure (the same
+        // invariant `session.rs`'s own `write_authority_pages` asserts for
+        // the handshake's identical exchange). Kept as a typed refusal
+        // rather than sending an empty page, which the receiver's own
+        // shape validation would reject as a protocol violation anyway.
+        return send_authority_unavailable(queue, account_id, nonce);
+    }
+    let chunks: Vec<&[RootGovernanceEnvelope]> = envelopes
+        .chunks(ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES)
+        .collect();
+    let last_index = chunks.len().saturating_sub(1);
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let page_index = u32::try_from(index)
+            .map_err(|_| ScopedSyncError::Protocol("authority response page index overflowed"))?;
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::AuthorityResponsePage {
+                account_id,
+                nonce,
+                page: RoomScopedAuthorityResponsePage {
+                    commitment: authority.commitment().clone(),
+                    envelopes: RoomScopedAuthorityEnvelopes::new(chunk.to_vec())?,
+                    page_index,
+                    last: index == last_index,
+                },
+            },
+        };
+        queue.enqueue_required(frame)?;
+    }
+    Ok(())
+}
+
+/// ADR 0055 plan slice S27a: issues a fresh `AuthorityRequest` for
+/// `account_id` to this session's own peer, unless one is already
+/// outstanding for it (at most one in flight per account per session) or
+/// this session has already exhausted its bounded retry for it (module doc
+/// "Account authority relay"). `pub(super)` so `sync_tests` can drive it
+/// directly.
+pub(super) fn request_authority_if_needed(
+    queue: &WriterQueue,
+    account_id: AccountId,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    if authority_relay.requests.contains_key(&account_id) {
+        return Ok(());
+    }
+    let attempts = authority_relay.attempts.entry(account_id).or_insert(0);
+    if *attempts >= SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS {
+        return Ok(());
+    }
+    if authority_relay.requests.len() >= ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION {
+        // This session is already chasing as many accounts at once as it
+        // ever will; a further account simply waits for a later round,
+        // once one of the current requests resolves and frees a slot.
+        return Ok(());
+    }
+    *attempts += 1;
+    let nonce = fresh_authority_request_nonce()?;
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::AuthorityRequest { account_id, nonce },
+    };
+    queue.enqueue_required(frame)?;
+    authority_relay
+        .requests
+        .insert(account_id, PendingAuthorityRequest::new(nonce));
+    Ok(())
+}
+
+fn fresh_authority_request_nonce() -> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
+    let mut bytes = [0_u8; 32];
+    OsEntropy
+        .fill(&mut bytes)
+        .map_err(|_entropy_error| ScopedSyncError::Protocol("failed to generate a fresh nonce"))?;
+    Ok(RoomScopedAuthorityRequestNonce::from_bytes(bytes))
+}
+
+/// ADR 0055 plan slice S27a: on every anti-entropy tick, any
+/// `AuthorityRequest` still outstanding from the *previous* interval got no
+/// answer in time -- retried (a fresh nonce, another attempt) up to the
+/// same bounded retry an outright refusal uses, or dropped for good once
+/// exhausted (module doc "Account authority relay"). Piggybacks on the
+/// existing anti-entropy timer rather than a dedicated one: a request still
+/// waiting after a full [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] is generously
+/// overdue for an answer, and reusing this tick avoids adding a second
+/// timer (and a second way for a `select!` arm to need disabling) to the
+/// loop.
+fn retry_stale_authority_requests(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    queue: &WriterQueue,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    // Every account this session ever asked about is in `attempts`, the
+    // outstanding ones included. Each tick gives every one still
+    // unresolved locally a fresh round of attempts, so an authority this
+    // peer only learns later (it met the author meanwhile) still arrives,
+    // and forgets the ones learned meanwhile from anywhere.
+    let asked: Vec<AccountId> = authority_relay.attempts.keys().copied().collect();
+    for account_id in asked {
+        authority_relay.requests.remove(&account_id);
+        match app.scoped_rooms().resolve_authority(room_id, account_id) {
+            Ok(_) => {
+                authority_relay.attempts.remove(&account_id);
+            }
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                authority_relay.attempts.insert(account_id, 0);
+                request_authority_if_needed(queue, account_id, authority_relay)?;
+            }
+            Err(other) => return Err(ScopedSyncError::App(other)),
+        }
+    }
+    Ok(())
+}
+
+/// ADR 0055 plan slice S27a: the peer refused (module doc "Account
+/// authority relay") -- the pending request for `account_id` ends here,
+/// without closing the session; the operations that were waiting on it
+/// stay pending in the room's own shared buffer for a later round (this
+/// session's own bounded retry, another connected session, or the
+/// account's authority simply arriving some other way). A refusal naming
+/// an account this session is not (or no longer) waiting on, or whose
+/// nonce does not match the outstanding request, is silently ignored --
+/// the same tolerance every other unsolicited/duplicate reply in this
+/// session extends. `pub(super)` so `sync_tests` can drive it directly.
+pub(super) fn handle_authority_unavailable(
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+    authority_relay: &mut AuthorityRelayState,
+) {
+    let matches_outstanding = authority_relay
+        .requests
+        .get(&account_id)
+        .is_some_and(|pending| pending.nonce == nonce);
+    if matches_outstanding {
+        authority_relay.requests.remove(&account_id);
+    }
+}
+
+/// ADR 0055 plan slice S27a: accumulates one page of a relayed account
+/// authority and, once the last page arrives, validates the complete
+/// closure exactly as the S11a handshake validates a peer's own authority
+/// (`AcceptedRoomAccountAuthority::new`) -- minus the handshake's extra
+/// device-key binding check, which only makes sense for the session's own
+/// peer, never a third account being relayed (see the module doc's
+/// "Account authority relay"). On success, persists the authority durably
+/// and re-runs admission for this room with no new operations, which
+/// re-evaluates every still-pending operation against the room's own
+/// shared pending buffer -- including whatever was blocked purely on this
+/// account's now-resolved authority
+/// (`super::ScopedRoomUseCases::admit_batch_from_peer`'s own pooling, see
+/// `admission.rs`'s module doc). A page that does not match a currently
+/// outstanding request (wrong account, or a stale/superseded nonce) is
+/// silently ignored, the same tolerance every other unsolicited/duplicate
+/// reply in this session extends. An invalid completed response is a
+/// protocol violation: the caller closes the session over the propagated
+/// error, and nothing about it is ever persisted. `pub(super)` so
+/// `sync_tests` can exercise validation, persistence and re-admission
+/// directly.
+pub(super) fn handle_authority_response_page(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    account_id: AccountId,
+    nonce: RoomScopedAuthorityRequestNonce,
+    page: RoomScopedAuthorityResponsePage,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    // Takes the outstanding entry (if any) fully out of the map up front,
+    // as one plain owned value: every branch below either explicitly puts
+    // it back (a stray/wrong-nonce page, or "more pages still expected"),
+    // or simply lets it drop (every error path, and the completed-response
+    // path, which is done with it either way) -- never a borrow held
+    // across a later, separate mutation of the same map.
+    let Some(mut pending) = authority_relay.requests.remove(&account_id) else {
+        return Ok(());
+    };
+    if pending.nonce != nonce {
+        // Not (or no longer) this account's currently outstanding request
+        // -- late, duplicate, or unsolicited. Put the real one back
+        // untouched and ignore the stray page, the same tolerance every
+        // other unsolicited/duplicate reply in this session extends.
+        authority_relay.requests.insert(account_id, pending);
+        return Ok(());
+    }
+    if page.page_index != pending.expected_page_index {
+        return Err(ScopedSyncError::Protocol(
+            "authority response page arrived out of order",
+        ));
+    }
+    match &pending.accumulated_commitment {
+        None => pending.accumulated_commitment = Some(page.commitment.clone()),
+        Some(existing) => {
+            if existing.account_id != page.commitment.account_id
+                || existing.target_manifest_id != page.commitment.target_manifest_id
+                || existing.operation_count != page.commitment.operation_count
+            {
+                return Err(ScopedSyncError::Protocol(
+                    "authority response page commitment changed mid-transfer",
+                ));
+            }
+        }
+    }
+    pending
+        .accumulated_envelopes
+        .extend(page.envelopes.into_inner());
+    pending.expected_page_index =
+        pending
+            .expected_page_index
+            .checked_add(1)
+            .ok_or(ScopedSyncError::Protocol(
+                "authority response page count overflowed",
+            ))?;
+    if !page.last {
+        if pending.expected_page_index >= ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES {
+            return Err(ScopedSyncError::Protocol(
+                "authority response page count exceeded this session's bound",
+            ));
+        }
+        authority_relay.requests.insert(account_id, pending);
+        return Ok(());
+    }
+
+    // Every page has arrived. `pending` (and its own accumulated state) is
+    // never put back from here on, error or success: a forged or invalid
+    // response must not leave a half-built entry a later, legitimately
+    // different response for the same account could get confused with.
+    let commitment = pending
+        .accumulated_commitment
+        .expect("set on the first page above, which this call always reaches before `last`");
+
+    let authority = AcceptedRoomAccountAuthority::new(
+        room_id,
+        account_id,
+        commitment,
+        pending.accumulated_envelopes,
+        Vec::new(),
+    )
+    .map_err(|_invalid| ScopedSyncError::Protocol("relayed account authority failed validation"))?;
+
+    app.scoped_rooms()
+        .persist_peer_account_authority(&authority)
+        .map_err(ScopedSyncError::App)?;
+
+    // ADR 0055 plan slice S27a: re-run admission with no new operations --
+    // `admit_batch_from_peer`'s own pooling re-evaluates the room's whole
+    // pending buffer, including whatever was blocked purely on this
+    // account's authority. Attributed to this session's own peer, which is
+    // exactly who delivered the now-unblockable operations in the first
+    // place (module doc), so nothing here echoes them straight back to it.
+    app.scoped_rooms()
+        .admit_batch_from_peer(room_id, Vec::new(), Vec::new(), Vec::new(), peer_account_id)
+        .map_err(ScopedSyncError::App)?;
+
+    Ok(())
 }
 
 /// Real wall-clock milliseconds since the Unix epoch -- the one place this
@@ -2075,8 +2610,9 @@ async fn handle_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     chase_budget: &mut ChaseBudget,
+    authority_relay: &mut AuthorityRelayState,
 ) -> Result<(), ScopedSyncError> {
-    let missing = process_inbound_ops_push(
+    let outcome = process_inbound_ops_push(
         app,
         room_id,
         peer_account_id,
@@ -2085,8 +2621,15 @@ async fn handle_ops_push(
         epoch_key_grants,
         chase_budget,
     )?;
-    if !missing.is_empty() {
-        send_want_ops(queue, &missing).await?;
+    if !outcome.missing.is_empty() {
+        send_want_ops(queue, &outcome.missing).await?;
+    }
+    // ADR 0055 plan slice S27a: this session's own peer is exactly who
+    // delivered the operations that just landed on `unknown_author_authorities`
+    // -- see the module doc's "Account authority relay" for why that makes
+    // it the right (and only) peer this round asks.
+    for account_id in outcome.unknown_author_authorities {
+        request_authority_if_needed(queue, account_id, authority_relay)?;
     }
     Ok(())
 }
@@ -2141,11 +2684,72 @@ impl ChaseBudget {
     }
 }
 
-/// Admits one inbound `OpsPush` batch and reports exactly which operation
-/// ids should be chased with another `WantOps`, enforcing both
-/// [`ChaseBudget`] bounds (see the module doc). `pub(super)` so
-/// `sync_tests` can drive the round bounds directly without a full
-/// network round trip per round.
+/// ADR 0055 plan slice S27a: one still-outstanding `AuthorityRequest`
+/// this session sent, accumulating its answer's `AuthorityResponsePage`s by
+/// strictly increasing page index until `last` -- see the module doc's
+/// "Account authority relay". `pub(super)` (struct and fields) so
+/// `sync_tests` can construct one directly to exercise
+/// [`handle_authority_response_page`] without needing a real peer.
+#[derive(Debug, Clone)]
+pub(super) struct PendingAuthorityRequest {
+    pub(super) nonce: RoomScopedAuthorityRequestNonce,
+    pub(super) accumulated_commitment: Option<ManifestAuthorityCommitment>,
+    pub(super) accumulated_envelopes: Vec<RootGovernanceEnvelope>,
+    pub(super) expected_page_index: u32,
+}
+
+impl PendingAuthorityRequest {
+    /// `pub(super)` (unlike most of this module's private helpers) so
+    /// `sync_tests` can build one directly to drive
+    /// [`handle_authority_response_page`]/[`handle_authority_unavailable`]
+    /// without a real outstanding request.
+    pub(super) fn new(nonce: RoomScopedAuthorityRequestNonce) -> Self {
+        Self {
+            nonce,
+            accumulated_commitment: None,
+            accumulated_envelopes: Vec::new(),
+            expected_page_index: 0,
+        }
+    }
+}
+
+/// ADR 0055 plan slice S27a: this session's own account-authority relay
+/// state, bundled into one struct (see the module doc's "Account authority
+/// relay") so [`handle_inbound_frame`]/[`handle_ops_push`] each take one
+/// extra parameter instead of two. `pub(super)` (struct and fields) so
+/// `sync_tests` can construct and inspect one directly.
+#[derive(Debug, Default)]
+pub(super) struct AuthorityRelayState {
+    /// At most one outstanding request per account, keyed by account id.
+    pub(super) requests: BTreeMap<AccountId, PendingAuthorityRequest>,
+    /// Persists across a request's own lifetime (unlike `requests`, which
+    /// is cleared the moment a request resolves, refuses, or is retried):
+    /// this is what actually bounds the retry count across repeated
+    /// refusal/timeout cycles for the same account, per
+    /// [`SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS`].
+    pub(super) attempts: BTreeMap<AccountId, u32>,
+}
+
+/// Outcome of one [`process_inbound_ops_push`] call. `missing` names which
+/// operation ids should be chased with another `WantOps` (module doc
+/// "Unknown-reference rounds"); `unknown_author_authorities` names which
+/// author accounts this exact round left pending purely on an unregistered
+/// authority (module doc "Account authority relay", ADR 0055 plan slice
+/// S27a). Never both for the same underlying pending operation: admission's
+/// own steps 1-2 classify each candidate by exactly one
+/// [`admission::ScopedAdmissionPendingReason`] variant. `pub(super)`
+/// (struct and fields) so `sync_tests` can inspect both directly.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct InboundOpsPushOutcome {
+    pub(super) missing: Vec<RoomOperationId>,
+    pub(super) unknown_author_authorities: BTreeSet<AccountId>,
+}
+
+/// Admits one inbound `OpsPush` batch and reports the outcome
+/// [`handle_ops_push`] acts on (see [`InboundOpsPushOutcome`]), enforcing
+/// both [`ChaseBudget`] bounds (see the module doc's "Unknown-reference
+/// rounds"). `pub(super)` so `sync_tests` can drive the round bounds
+/// directly without a full network round trip per round.
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2154,7 +2758,7 @@ pub(super) fn process_inbound_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     chase_budget: &mut ChaseBudget,
-) -> Result<Vec<RoomOperationId>, ScopedSyncError> {
+) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let store_objects: Vec<RoomScopedAdmissionObject> = objects
         .into_iter()
         .map(|object| RoomScopedAdmissionObject {
@@ -2185,24 +2789,34 @@ pub(super) fn process_inbound_ops_push(
         .map_err(ScopedSyncError::App)?;
 
     let mut missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut unknown_author_authorities: BTreeSet<AccountId> = BTreeSet::new();
     for pending in &report.pending {
-        let admission::ScopedAdmissionPendingReason::MissingReference { missing } = &pending.reason
-        else {
-            continue;
-        };
-        for (_scope, operation_id) in missing {
-            missing_ids.insert(*operation_id);
+        match &pending.reason {
+            admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
+                for (_scope, operation_id) in missing {
+                    missing_ids.insert(*operation_id);
+                }
+            }
+            // ADR 0055 plan slice S27a: this is the trigger
+            // `handle_ops_push` acts on to request the account's authority
+            // from this session's own peer -- see the module doc's
+            // "Account authority relay".
+            admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority { account_id } => {
+                unknown_author_authorities.insert(*account_id);
+            }
         }
     }
-    if missing_ids.is_empty() {
-        return Ok(Vec::new());
+    if !missing_ids.is_empty() {
+        chase_budget.record_round(!report.admitted.is_empty())?;
     }
 
-    chase_budget.record_round(!report.admitted.is_empty())?;
-    Ok(missing_ids
-        .into_iter()
-        .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)
-        .collect())
+    Ok(InboundOpsPushOutcome {
+        missing: missing_ids
+            .into_iter()
+            .take(ROOM_SCOPED_SESSION_WANT_OPERATIONS)
+            .collect(),
+        unknown_author_authorities,
+    })
 }
 
 /// Forwards one live-admitted batch to this session's peer, filtered to

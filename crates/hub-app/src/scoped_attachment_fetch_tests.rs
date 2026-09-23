@@ -128,12 +128,16 @@ use crate::{
     InitialVaultProtector, ScopedAttachmentFetchError, ScopedAttachmentState,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedOutgoingAttachment, ScopedSessionVisibility, ScopedSyncHandle,
+    account_network_runtime::ChannelScopedListener,
     establish_and_join_scoped_session,
     scoped_attachment_fetch::{
         ScopedAttachmentFetchGuards, fetch_scoped_attachment_ciphertext,
         fetch_scoped_space_avatar_ciphertext,
     },
-    scoped_room::{ScopedRoomSessionRuntime, test_support::space_scope_operations_for_tests},
+    scoped_room::{
+        ScopedRoomSessionRuntime,
+        test_support::{ScopedSessionFanout, space_scope_operations_for_tests},
+    },
     scoped_session_initiate,
 };
 
@@ -306,6 +310,16 @@ struct RealIrohMember {
 /// then spawns its own [`ScopedRoomSessionRuntime`] listening on it --
 /// ready to accept the owner's inbound dial in [`establish_real_scoped_session`].
 async fn spawn_real_iroh_member(password: &str) -> RealIrohMember {
+    spawn_real_iroh_member_with_fanout(password, ScopedSessionFanout::default()).await
+}
+
+/// [`spawn_real_iroh_member`] with explicit fan-out limits for the member's
+/// own runtime -- the S27 targeted-dial test runs every runtime accept-only
+/// (see [`accept_only_fanout`]).
+async fn spawn_real_iroh_member_with_fanout(
+    password: &str,
+    fanout: ScopedSessionFanout,
+) -> RealIrohMember {
     let dir = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     let vault_password = VaultPassword::new(password);
@@ -327,12 +341,13 @@ async fn spawn_real_iroh_member(password: &str) -> RealIrohMember {
         endpoint.clone(),
         ALPN_ROOM_SCOPED_SESSION,
     )) as Arc<dyn ScopedListener>;
-    let sessions = ScopedRoomSessionRuntime::spawn(
+    let sessions = ScopedRoomSessionRuntime::spawn_with_fanout(
         Arc::clone(&app),
         identity,
         Arc::clone(&device),
         dialer,
         listener,
+        fanout,
     );
 
     RealIrohMember {
@@ -345,6 +360,43 @@ async fn spawn_real_iroh_member(password: &str) -> RealIrohMember {
         blobs,
         sessions,
     }
+}
+
+/// Fan-out limits for a runtime that never dials on its own
+/// (`outbound_target_per_room: 0`) but still accepts inbound sessions and
+/// still honours [`ScopedRoomSessionRuntime::ensure_session_with`], which
+/// ignores the fan-out target by design. With every runtime in the S27
+/// targeted-dial test built this way, each session in it is either one of
+/// this file's explicit helper dials or the targeted dial under test.
+fn accept_only_fanout() -> ScopedSessionFanout {
+    ScopedSessionFanout {
+        outbound_target_per_room: 0,
+        ..ScopedSessionFanout::default()
+    }
+}
+
+/// Spawns `owner`'s own [`ScopedRoomSessionRuntime`] on its real server,
+/// wired exactly as `AccountNetworkRuntime::start_backgrounds` wires it in
+/// production: the server's own scoped-ALPN inbound channel through
+/// [`ChannelScopedListener`], dialing from the server's endpoint. Only a test
+/// that needs the owner to *accept* a scoped dial calls this; the owner's
+/// inbound receiver can be taken once.
+fn spawn_owner_scoped_runtime(
+    owner: &RealIrohOwner,
+    fanout: ScopedSessionFanout,
+) -> ScopedRoomSessionRuntime {
+    let inbound = owner
+        .server
+        .take_scoped_room_inbound_sessions()
+        .expect("the owner's scoped inbound receiver is taken once, here");
+    ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.server.identity(),
+        Arc::clone(&owner.device),
+        Arc::new(IrohScopedDialer::new(owner.server.endpoint().clone())) as Arc<dyn ScopedDialer>,
+        Arc::new(ChannelScopedListener::new(inbound)) as Arc<dyn ScopedListener>,
+        fanout,
+    )
 }
 
 /// Mutual membership only -- no channel: registers each side's account
@@ -451,6 +503,58 @@ async fn establish_real_scoped_session(
     ))
     .await;
     owner_handle
+}
+
+/// Like [`establish_real_scoped_session`], but between two ordinary
+/// [`RealIrohMember`]s rather than a [`RealIrohOwner`]/[`RealIrohMember`]
+/// pair -- ADR 0055 plan slice S27's own targeted-fetch test needs a relay
+/// member genuinely connected to the fetcher over real iroh, with neither
+/// one a content-serving owner. `dialer` plays the same role
+/// [`establish_real_scoped_session`]'s own `owner` does (dials `target`'s
+/// real, in-process-known address; the responder's side is picked up
+/// entirely by `target`'s own `ScopedRoomSessionRuntime` accept loop) --
+/// see that function's own "Why the owner dials the member" doc, which
+/// applies identically here: `EndpointMode::LocalOnly` cannot discover
+/// either side's bare endpoint id on its own.
+async fn establish_real_scoped_session_between_members(
+    dialer: &RealIrohMember,
+    target: &RealIrohMember,
+    room_id: RoomId,
+    handshake_now_ms: u64,
+) -> ScopedSyncHandle {
+    let target_addr = target.endpoint.addr();
+    let dialer_link = IrohScopedDialer::new(dialer.endpoint.clone());
+    let link = with_timeout(dialer_link.dial(target_addr, ALPN_ROOM_SCOPED_SESSION))
+        .await
+        .expect("dialer dials the target's real endpoint");
+    let session = with_timeout(scoped_session_initiate(
+        &dialer.app,
+        link.clone(),
+        room_id,
+        &dialer.device,
+        handshake_now_ms,
+    ))
+    .await
+    .expect("dialer completes the S11a handshake as initiator");
+    assert_eq!(session.visibility, ScopedSessionVisibility::Member);
+    let dialer_handle = with_timeout(establish_and_join_scoped_session(
+        Arc::clone(&dialer.app),
+        link,
+        session,
+        Arc::clone(&dialer.device),
+        None,
+        handshake_now_ms,
+    ))
+    .await
+    .expect("dialer's ordinary sync loop starts (both sides already members)");
+
+    with_timeout(wait_for_connected_peer(
+        &target.sessions,
+        room_id,
+        dialer.account_id,
+    ))
+    .await;
+    dialer_handle
 }
 
 fn write_source_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -871,5 +975,315 @@ async fn member_fetches_owner_space_avatar_over_real_iroh() {
     owner.content_runtime.shutdown().await;
     owner.server.shutdown().await.unwrap();
     with_timeout(member.endpoint.close()).await;
+    with_timeout(owner.mailbox_endpoint.close()).await;
+}
+
+/// ADR 0055 plan slice S27, owner decision 24: "targeted dial for fetches".
+/// A bounded device may hold no session at all with the exact member
+/// holding an attachment's ciphertext -- here, `fetcher` starts connected
+/// only to `relay`, a fellow Space/channel member that has never downloaded
+/// the attachment itself (so its own permit request legitimately refuses,
+/// most likely `NOT_CUSTODIED`), never to `owner`, the attachment's own
+/// author. The fetch still succeeds: `fetch_with_targeted_retry` (this
+/// crate's own `scoped_attachment_fetch` module) resolves the attachment's
+/// author from the referencing message's already-known one (see
+/// `resolve_not_downloaded_reference`'s own doc for why that stands in for
+/// the origin operation's own author here), asks
+/// `ScopedRoomSessionRuntime::ensure_session_with` to dial `owner` directly
+/// -- outside the ordinary fan-out target and ignoring any retry cooldown --
+/// and asks again once that session is live.
+///
+/// The owner runs its own runtime on its server's scoped-ALPN channel
+/// ([`spawn_owner_scoped_runtime`]), as production does, so that dial is
+/// actually answered: without one, the server queues the link unread and
+/// the dialer's handshake waits out its 125 s recovery deadline. Every
+/// runtime here is accept-only ([`accept_only_fanout`]): otherwise the
+/// fetcher's own 1 s reconcile tick would redial the owner it just had a
+/// warm-up session with (recently-sessioned members come first), and the
+/// sanity check below could not tell that dial from the targeted one. So
+/// `owner`<->`fetcher` is never established any other way in this test,
+/// and the fetch succeeding at all already proves the targeted dial ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connected_peer_holds_it() {
+    let base_ms = test_now_ms();
+
+    let owner = with_timeout(spawn_real_iroh_owner(0xC5)).await;
+    let owner_sessions = spawn_owner_scoped_runtime(&owner, accept_only_fanout());
+    let relay = with_timeout(spawn_real_iroh_member_with_fanout(
+        "s27-relay",
+        accept_only_fanout(),
+    ))
+    .await;
+    let fetcher = with_timeout(spawn_real_iroh_member_with_fanout(
+        "s27-fetcher",
+        accept_only_fanout(),
+    ))
+    .await;
+
+    // ---- Owner authors a Space, a channel, its own writer lane, and one
+    // message carrying one real attachment -- entirely locally, before any
+    // network session exists.
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "S27 Space", base_ms)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
+        .unwrap();
+
+    let source_dir = tempfile::tempdir().unwrap();
+    let source_bytes: Vec<u8> = (0..4_000_u32).map(|index| (index % 251) as u8).collect();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "relay.bin",
+        "application/octet-stream",
+        &source_bytes,
+    );
+    let sent = with_timeout(owner.app.scoped_rooms().send_with_attachments(
+        &owner.device,
+        &owner.blobs,
+        room_id,
+        channel_id,
+        "fetch me through a targeted dial",
+        vec![attachment],
+        owner.staging_dir.path(),
+        base_ms + 30,
+    ))
+    .await
+    .expect("owner authors a message with one attachment");
+    let owner_reference = message_attachment(
+        &owner.app,
+        &owner.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .expect("owner's own local view already resolves its own attachment");
+    let origin_operation_id = owner_reference.origin_operation_id;
+    assert_eq!(owner_reference.state, ScopedAttachmentState::Available);
+
+    // ---- Bootstrap genuine mutual membership -- owner with each of relay
+    // and fetcher, and relay with fetcher too (so fetcher's own local state
+    // already knows relay as a fellow member and can dial it directly).
+    let relay_accept_op = bootstrap_mutual_membership(&owner, &relay, room_id, base_ms);
+    // Before fetcher joins: the Space scope fetcher imports while joining
+    // already holds relay's acceptance, which it can only admit knowing
+    // relay's authority.
+    relay.app.scoped_rooms().register_account_authority(
+        fetcher
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    fetcher.app.scoped_rooms().register_account_authority(
+        relay
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let fetcher_accept_op = bootstrap_mutual_membership(&owner, &fetcher, room_id, base_ms + 200);
+
+    // Both relay and fetcher get real channel access -- relay so its own
+    // permit refusal is a genuine `NOT_CUSTODIED` (it sees the channel, it
+    // simply never fetched the bytes), fetcher so it can resolve and fetch
+    // the reference at all.
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            relay.account_id,
+            relay_accept_op.unsigned.operation_id,
+            true,
+            base_ms + 260,
+        )
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            fetcher.account_id,
+            fetcher_accept_op.unsigned.operation_id,
+            true,
+            base_ms + 270,
+        )
+        .unwrap();
+
+    // ---- Warm fetcher's own iroh endpoint-level path knowledge for
+    // owner's remote id, then tear the session back down. `EndpointMode::LocalOnly`
+    // has no discovery service at all (see `scoped_attachment_fetch`'s own
+    // "Addressing, and what iroh actually does with a bare endpoint id"
+    // doc), so a *cold* bare-id dial -- no prior connection to that remote
+    // id at all -- cannot resolve an address; every real-iroh test in this
+    // crate sidesteps that for a *first* connection by dialing an address
+    // obtained in-process rather than through `ScopedRoomSessionRuntime`'s
+    // own bare-id reconciliation. `ensure_session_with`'s own later dial has
+    // no such in-process address to use -- it only ever has whatever
+    // `peer_active_endpoint_ids` resolves, a bare id -- so this establishes
+    // one real connection first (owner dials fetcher directly, trivial:
+    // owner already holds fetcher's real address in-process, exactly
+    // `establish_real_scoped_session`'s own designed use), which leaves
+    // iroh's own per-remote path state for owner's id non-empty from
+    // fetcher's side too (that state is `Endpoint`-level, keyed by remote
+    // id and shared across every ALPN and every connection to that id --
+    // the identical property the Blob GET's own bare-id dial already relies
+    // on once a scoped session exists), then stops it immediately so this
+    // test's own observable state (`fetcher.sessions.connected_peers`)
+    // starts clean, with no session to owner at all, once the stop is
+    // actually reaped.
+    let warm_up_handle =
+        establish_real_scoped_session(&owner, &fetcher, room_id, base_ms + 800).await;
+    let _ = warm_up_handle.stop().await;
+    let warm_up_reaped_deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if !fetcher
+            .sessions
+            .connected_peers(room_id)
+            .await
+            .contains(&owner.account_id)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < warm_up_reaped_deadline,
+            "fetcher's own warm-up session with owner never got reaped"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // ---- Establish owner<->relay and relay<->fetcher over real iroh --
+    // never owner<->fetcher: that link (beyond the warm-up above, already
+    // torn back down) is exactly what this test proves gets created on
+    // demand.
+    let owner_handle =
+        establish_real_scoped_session(&owner, &relay, room_id, base_ms + 1_000).await;
+    let relay_handle =
+        establish_real_scoped_session_between_members(&relay, &fetcher, room_id, base_ms + 1_100)
+            .await;
+
+    // ---- Real anti-entropy sync delivers the channel, its writer lane, the
+    // channel epoch key grant and the message to both relay and fetcher --
+    // relay so it can legitimately be asked (and refuse), fetcher so it can
+    // resolve the reference to fetch at all.
+    with_timeout(wait_for(|| {
+        message_attachment(
+            &relay.app,
+            &relay.device,
+            room_id,
+            channel_id,
+            sent.operation_id,
+        )
+        .is_some_and(|reference| reference.state == ScopedAttachmentState::NotDownloaded)
+    }))
+    .await;
+    with_timeout(wait_for(|| {
+        message_attachment(
+            &fetcher.app,
+            &fetcher.device,
+            room_id,
+            channel_id,
+            sent.operation_id,
+        )
+        .is_some_and(|reference| reference.state == ScopedAttachmentState::NotDownloaded)
+    }))
+    .await;
+
+    // ---- Sanity: fetcher starts connected only to relay, never to owner --
+    // proving whatever follows cannot be explained by an ordinary
+    // already-connected fetch.
+    assert!(
+        fetcher
+            .sessions
+            .connected_peers(room_id)
+            .await
+            .contains(&relay.account_id),
+        "fetcher must already be connected to relay"
+    );
+    assert!(
+        !fetcher
+            .sessions
+            .connected_peers(room_id)
+            .await
+            .contains(&owner.account_id),
+        "fetcher must not already be connected to owner"
+    );
+
+    // ---- The fetch itself: fetcher tries relay first (refused -- relay
+    // never downloaded this attachment), then this crate's own
+    // targeted-dial fallback ensures a session with owner (the message's
+    // own author) and asks again.
+    let fetcher_fetch_guards = ScopedAttachmentFetchGuards::default();
+    let outcome = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&fetcher.app),
+        &fetcher.endpoint,
+        &fetcher.blobs,
+        &fetcher.sessions,
+        &fetcher_fetch_guards,
+        &fetcher.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        origin_operation_id,
+    ))
+    .await
+    .expect("fetcher fetches the attachment from owner through a targeted dial");
+    assert_eq!(outcome.provider_account_id, Some(owner.account_id));
+    assert_eq!(outcome.content_id, owner_reference.content_id);
+    assert_eq!(
+        outcome.ciphertext_blob_hash,
+        owner_reference.ciphertext_blob_hash
+    );
+    assert_eq!(outcome.ciphertext_bytes, owner_reference.ciphertext_bytes);
+
+    // ---- fetcher now also holds a session with owner -- the targeted
+    // dial's own effect, still live afterward.
+    assert!(
+        fetcher
+            .sessions
+            .connected_peers(room_id)
+            .await
+            .contains(&owner.account_id),
+        "fetcher must now hold a session with owner, installed by the targeted dial"
+    );
+
+    let fetcher_reference_after_fetch = message_attachment(
+        &fetcher.app,
+        &fetcher.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .expect("fetcher still resolves its own attachment reference");
+    assert_eq!(
+        fetcher_reference_after_fetch.state,
+        ScopedAttachmentState::Available
+    );
+
+    // ---- Cleanup.
+    let _ = owner_handle.stop().await;
+    let _ = relay_handle.stop().await;
+    let _ = owner_sessions.shutdown().await;
+    let _ = relay.sessions.shutdown().await;
+    let _ = fetcher.sessions.shutdown().await;
+    owner.content_runtime.shutdown().await;
+    owner.server.shutdown().await.unwrap();
+    with_timeout(relay.endpoint.close()).await;
+    with_timeout(fetcher.endpoint.close()).await;
     with_timeout(owner.mailbox_endpoint.close()).await;
 }

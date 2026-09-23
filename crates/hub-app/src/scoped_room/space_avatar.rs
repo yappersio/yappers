@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, path::Path, sync::PoisonError};
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    ids::{CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
+    ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
@@ -78,6 +78,11 @@ pub(crate) struct ScopedSpaceAvatarReference {
     pub content_id: ContentId,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub ciphertext_bytes: u64,
+    /// The account that authored the current `SPACE_AVATAR_SET`, which a
+    /// fetch no connected peer can serve dials directly (ADR 0055 plan slice
+    /// S27). `None` only if that operation is not found in the scope it was
+    /// just folded from.
+    pub author_account_id: Option<AccountId>,
     /// Whether this device currently custodies the ciphertext -- the same
     /// physical-blob-ledger check
     /// `super::projection::ScopedRoomUseCases::scoped_attachment_blob_is_local`
@@ -423,8 +428,12 @@ impl ScopedRoomUseCases {
         let content_id = derive_space_avatar_content_id(room_id, current.avatar.image.branding_id);
         let key = PhysicalBlobKey::from_bytes(*current.avatar.ciphertext_blob_hash.as_bytes());
         let available = self.app.store().physical_blobs().get(key)?.is_some();
+        let author_account_id =
+            authoring::find_scope_operation(store, space, current.operation_id)?
+                .map(|operation| operation.unsigned.id_body.author_account_id);
         Ok(Some(ScopedSpaceAvatarReference {
             avatar_operation_id: current.operation_id,
+            author_account_id,
             content_id,
             ciphertext_blob_hash: current.avatar.ciphertext_blob_hash,
             ciphertext_bytes: current.avatar.ciphertext_bytes,

@@ -62,7 +62,7 @@ use crate::{HubApp, InitialVaultProtector};
 use super::{
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedMessageContent,
     ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
-    establish_and_join_scoped_session, scoped_session_accept, sync,
+    establish_and_join_scoped_session, scoped_session_accept, session_runtime, sync,
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -231,6 +231,126 @@ fn join_space(
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
     (room_id, accept_op.unsigned.operation_id)
+}
+
+/// Like [`join_space`], but for `owner` plus every account in `members`:
+/// creates one Space and one channel, invites and admits each member into
+/// the Space (into `owner`'s own store only -- see below), and grants each
+/// one access to the channel. ADR 0055 plan slice S27's own bounded-fan-out
+/// tests (`bounded_fanout_still_converges_a_message_to_every_member`,
+/// `busy_refused_member_still_converges_through_another_member`) use this
+/// for a Space with more than one non-owner member.
+///
+/// Every pair among `owner` and `members` -- not just `owner` with each
+/// member, unlike [`join_space`] -- registers the other's own account
+/// authority: `peer_active_endpoint_ids` (`mod.rs`'s own `resolve_authority`)
+/// needs a registered authority to resolve *any* endpoint for a peer at
+/// all, so without this, which pairs end up connected would be decided by
+/// which pairs happen to have a resolvable address, not purely by the
+/// bounded fan-out logic under test.
+///
+/// Unlike `join_space`, no member's own store is seeded with any sibling's
+/// history here -- only `owner`'s store admits every invite/acceptance/grant
+/// (`owner`'s own space-scope operations, imported once into each member the
+/// same way `join_space` does for its own single member). Each member
+/// instead learns about its siblings, the channel and any message a test
+/// sends entirely through its own runtime's real, bounded sync -- exactly
+/// the behaviour under test.
+fn join_space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, hub_core::ids::RoomChannelId) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    // Every account learns every other's authority before anyone joins:
+    // each join imports the Space scope, which already holds the earlier
+    // members' acceptances, and admitting those needs their authors'
+    // authority. The runtimes under test relay authorities themselves
+    // (decision 25); this in-process setup has no session to do it.
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
+        .expect("open owner's writer lane");
+
+    let mut step_ms = base_ms + 100;
+    for member in members {
+        let member_account = member.account_id();
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, member_account, step_ms)
+            .expect("invite member");
+        step_ms += 10;
+        let space_ops =
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .expect("read owner's space scope operations");
+        member
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+            .expect("member imports space ops");
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(&member.device, &ticket, step_ms)
+            .expect("build join request");
+        step_ms += 10;
+        let accept_op = member
+            .app
+            .scoped_rooms()
+            .accept_join(&member.device, &ticket, request, step_ms)
+            .expect("member accepts invite");
+        step_ms += 10;
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+            .expect("owner imports acceptance");
+        assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                member_account,
+                accept_op.unsigned.operation_id,
+                true,
+                step_ms,
+            )
+            .expect("grant member channel access");
+        step_ms += 10;
+    }
+
+    (room_id, channel_id)
 }
 
 fn has_message_text(
@@ -1013,4 +1133,256 @@ async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
     );
 
     let _ = member_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S27, owner decision 24: with a small
+/// `outbound_target_per_room`, a device keeps sessions with only a bounded
+/// subset of a Space's other members, yet the Space still converges -- an
+/// operation a member authors reaches every other member -- because a
+/// session already relays every operation both its own sides may see, not
+/// only the peer's own (see `sync.rs`'s own module doc). Six accounts
+/// (`owner` plus five members) all mutually Space members, each runtime
+/// limited to at most 2 outbound sessions per room: with only 5 other
+/// members each, no single device can directly reach everyone, so this can
+/// only converge through relay for at least one pair -- deterministically,
+/// not merely "likely" (`inbound_limit_per_room = 4`: even accepting every
+/// inbound dialer on top of its own 2 outbound picks, a device's own total
+/// live sessions for the room can never exceed 4, one short of the 5 peers
+/// it actually has -- see `ScopedSessionFanout::inbound_limit_per_room`'s
+/// own doc for why the same shared count this bounds also covers a
+/// device's own outbound sessions).
+#[ignore = "needs S27b: channel epoch key grants do not relay, so a member without a session to the issuer cannot decrypt"]
+#[tokio::test(start_paused = true)]
+async fn bounded_fanout_still_converges_a_message_to_every_member() {
+    let fanout = session_runtime::ScopedSessionFanout {
+        outbound_target_per_room: 2,
+        inbound_limit_per_room: 4,
+    };
+
+    let owner = TestAccount::create("s27-bounded-owner").await;
+    let member_1 = TestAccount::create("s27-bounded-member-1").await;
+    let member_2 = TestAccount::create("s27-bounded-member-2").await;
+    let member_3 = TestAccount::create("s27-bounded-member-3").await;
+    let member_4 = TestAccount::create("s27-bounded-member-4").await;
+    let member_5 = TestAccount::create("s27-bounded-member-5").await;
+    let members = [&member_1, &member_2, &member_3, &member_4, &member_5];
+
+    let (room_id, channel_id) = join_space_with_members(&owner, &members, 1_000);
+
+    // Authored before any session exists: this must still reach every
+    // member entirely through each runtime's own ordinary catch-up sync,
+    // exactly `redeem_invite_joins_the_space_with_pre_join_history`'s own
+    // "pre-join history" proof, never a manual import.
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "bounded fanout hello",
+            5_000,
+        )
+        .expect("owner sends text");
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+    let member_1_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&member_1.app),
+        member_1.identity,
+        Arc::clone(&member_1.device),
+        network.dialer(member_1.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_1.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+    let member_2_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&member_2.app),
+        member_2.identity,
+        Arc::clone(&member_2.device),
+        network.dialer(member_2.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_2.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+    let member_3_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&member_3.app),
+        member_3.identity,
+        Arc::clone(&member_3.device),
+        network.dialer(member_3.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_3.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+    let member_4_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&member_4.app),
+        member_4.identity,
+        Arc::clone(&member_4.device),
+        network.dialer(member_4.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_4.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+    let member_5_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&member_5.app),
+        member_5.identity,
+        Arc::clone(&member_5.device),
+        network.dialer(member_5.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_5.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+
+    wait_for(|| {
+        [&member_1, &member_2, &member_3, &member_4, &member_5]
+            .iter()
+            .all(|member| has_message_text(member, room_id, channel_id, "bounded fanout hello"))
+    })
+    .await;
+
+    // By the time every member has the message, this graph has run many
+    // reconcile passes -- exactly the point at which the outbound cap
+    // invariant is worth checking: every runtime, for this room, must hold
+    // at most its own configured `outbound_target_per_room` outbound
+    // sessions, never more.
+    for (label, runtime) in [
+        ("owner", &owner_runtime),
+        ("member_1", &member_1_runtime),
+        ("member_2", &member_2_runtime),
+        ("member_3", &member_3_runtime),
+        ("member_4", &member_4_runtime),
+        ("member_5", &member_5_runtime),
+    ] {
+        let outbound_count = runtime.outbound_session_count(room_id).await;
+        assert!(
+            outbound_count <= 2,
+            "{label} holds {outbound_count} outbound sessions for the room, more than its own \
+             outbound_target_per_room of 2"
+        );
+    }
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_1_runtime.shutdown().await;
+    let _ = member_2_runtime.shutdown().await;
+    let _ = member_3_runtime.shutdown().await;
+    let _ = member_4_runtime.shutdown().await;
+    let _ = member_5_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S27, owner decision 24: a second dialer beyond a
+/// room's `inbound_limit_per_room` is refused a typed `BUSY` close instead
+/// of a sync session, and does not retry forever against the now-permanently-full
+/// peer -- it still converges, through a *different* member. Three accounts:
+/// `hub` (`inbound_limit_per_room = 1`, and, just as load-bearing,
+/// `outbound_target_per_room = 0` -- purely passive, so it never dials
+/// `member_b` itself; without this, `hub`'s own generous default outbound
+/// budget would happily dial `member_b` directly, both defeating the point
+/// of this test and making `member_b`'s own convergence route ambiguous),
+/// `member_a` (dials `hub` first and keeps that one session alive for the
+/// rest of the test, permanently occupying `hub`'s one slot) and `member_b`
+/// (started only once `member_a`'s own session with `hub` is confirmed
+/// live, so `member_b`'s own first attempt at `hub` is deterministically
+/// refused, never a race). `member_b` also knows `member_a` as a fellow
+/// Space member from the start (`join_space_with_members` registers every
+/// pair's authority up front), so its own reconciliation loop has a real
+/// second candidate to fall back to rather than only ever retrying `hub`.
+#[ignore = "needs S27b: channel epoch key grants do not relay, so a member without a session to the issuer cannot decrypt"]
+#[tokio::test(start_paused = true)]
+async fn busy_refused_member_still_converges_through_another_member() {
+    let hub = TestAccount::create("s27-busy-hub").await;
+    let member_a = TestAccount::create("s27-busy-member-a").await;
+    let member_b = TestAccount::create("s27-busy-member-b").await;
+    let member_a_account = member_a.account_id();
+
+    let (room_id, channel_id) = join_space_with_members(&hub, &[&member_a, &member_b], 1_000);
+
+    let network = MemoryNetwork::new();
+
+    let hub_fanout = session_runtime::ScopedSessionFanout {
+        outbound_target_per_room: 0,
+        inbound_limit_per_room: 1,
+    };
+    let hub_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&hub.app),
+        hub.identity,
+        Arc::clone(&hub.device),
+        network.dialer(hub.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(hub.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        hub_fanout,
+    );
+    let member_a_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&member_a.app),
+        member_a.identity,
+        Arc::clone(&member_a.device),
+        network.dialer(member_a.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_a.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    // `member_a` occupies `hub`'s one inbound slot before `member_b` ever
+    // starts -- see this test's own doc for why the order matters.
+    wait_for_connected_peer(&hub_runtime, room_id, member_a_account).await;
+
+    let member_b_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&member_b.app),
+        member_b.identity,
+        Arc::clone(&member_b.device),
+        network.dialer(member_b.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member_b.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    hub.app
+        .scoped_rooms()
+        .send_text(
+            &hub.device,
+            room_id,
+            channel_id,
+            "relayed past a full hub",
+            5_000,
+        )
+        .expect("hub sends text");
+
+    // `member_b` can only ever receive this through `member_a`: `hub` stays
+    // permanently full for the rest of the test, so this succeeding at all
+    // already proves the relay path, not merely a slow direct dial.
+    wait_for(|| has_message_text(&member_b, room_id, channel_id, "relayed past a full hub")).await;
+
+    // `hub`'s own one slot is still held by `member_a`, never `member_b`:
+    // the busy refusal never quietly let a later dialer displace the peer
+    // already holding it.
+    assert_eq!(
+        hub_runtime.connected_peers(room_id).await,
+        vec![member_a_account],
+        "hub's one inbound slot must still be member_a's, never member_b's"
+    );
+
+    let _ = hub_runtime.shutdown().await;
+    let _ = member_a_runtime.shutdown().await;
+    let _ = member_b_runtime.shutdown().await;
+}
+
+/// Polls until `runtime` reports a live session with `expected` in
+/// `room_id` -- `connected_peers` is itself `async`, so this cannot reuse
+/// the plain synchronous [`wait_for`] above; mirrors
+/// `scoped_attachment_fetch_tests.rs`'s own `wait_for_connected_peer` for
+/// the identical reason, adapted to this file's own paused-clock polling
+/// shape (virtual-time sleeps, [`WAIT_FOR_HARD_BOUND`] of virtual time)
+/// rather than that file's real-time one.
+async fn wait_for_connected_peer(
+    runtime: &ScopedRoomSessionRuntime,
+    room_id: RoomId,
+    expected: AccountId,
+) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if runtime.connected_peers(room_id).await.contains(&expected) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "peer never connected within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

@@ -520,9 +520,11 @@ impl AccountProtocolServer {
     /// (accepted on the production router next to every other protocol) is
     /// forwarded to, for `crate::account_network_runtime` to hand to a
     /// freshly spawned `ScopedRoomSessionRuntime`. `None` once already
-    /// taken; a caller that never takes it simply means every future
-    /// inbound scoped link is dropped (its own handler's documented
-    /// behaviour for a receiver nobody is reading), not a build failure.
+    /// taken. Never taking it is not a build failure, but the receiver
+    /// then stays alive inside this server, so every inbound scoped link
+    /// queues unanswered and its dialer waits out its own handshake
+    /// deadline (see `IrohScopedAcceptHandler::channel`); production always
+    /// takes it in `AccountNetworkRuntime::start_backgrounds`.
     pub(crate) fn take_scoped_room_inbound_sessions(
         &self,
     ) -> Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>> {

@@ -490,6 +490,13 @@ pub struct ScopedMessageAttachmentReference {
     pub plaintext_bytes: u64,
     pub file_name: String,
     pub media_type: String,
+    /// The account that authored the attachment's admitted `ATTACHMENT`
+    /// origin -- the one member certain to hold its ciphertext, whom a fetch
+    /// no connected peer can serve dials directly (ADR 0055 plan slice S27).
+    /// `None` while this fold has no such origin, which is every state but
+    /// [`ScopedAttachmentState::Available`]/`NotDownloaded` and an origin in
+    /// another channel.
+    pub origin_account_id: Option<AccountId>,
     /// Whether this reference actually resolves to something usable (ADR
     /// 0055 plan slice S23b2). See [`ScopedAttachmentState`]'s own doc
     /// comment for what each state means and how it is decided.
@@ -1473,7 +1480,8 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         reference: ChannelMessageAttachmentReference,
     ) -> Result<ScopedMessageAttachmentReference, ScopedProjectionError> {
-        let attachment_state = match state.attachment_origin(reference.origin_operation_id) {
+        let origin = state.attachment_origin(reference.origin_operation_id);
+        let attachment_state = match origin {
             Some(origin) if origin.channel_id == channel_id => {
                 if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
                     ScopedAttachmentState::Available
@@ -1495,6 +1503,7 @@ impl ScopedRoomUseCases {
             plaintext_bytes: reference.plaintext_bytes,
             file_name: reference.file_name.into_inner(),
             media_type: reference.media_type.into_inner(),
+            origin_account_id: origin.map(|origin| origin.account_id),
             state: attachment_state,
         })
     }

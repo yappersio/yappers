@@ -422,6 +422,45 @@ fn authority_page_kind() -> RoomScopedFrameKind {
     }
 }
 
+// ---- ADR 0055 plan slice S27a account-authority relay fixtures. ----
+
+fn authority_request_nonce(byte: u8) -> RoomScopedAuthorityRequestNonce {
+    RoomScopedAuthorityRequestNonce::from_bytes([byte; 32])
+}
+
+fn authority_request_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::AuthorityRequest {
+        account_id: AccountId::from_bytes([90; 32]),
+        nonce: authority_request_nonce(91),
+    }
+}
+
+fn authority_response_page_kind() -> RoomScopedFrameKind {
+    let account_id = AccountId::from_bytes([90; 32]);
+    RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: RoomScopedAuthorityResponsePage {
+            commitment: authority_commitment(account_id),
+            envelopes: RoomScopedAuthorityEnvelopes::new(vec![root_envelope(
+                account_id,
+                DeviceId::from_bytes([92; 32]),
+                93,
+            )])
+            .unwrap(),
+            page_index: 0,
+            last: true,
+        },
+    }
+}
+
+fn authority_unavailable_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::AuthorityUnavailable {
+        account_id: AccountId::from_bytes([90; 32]),
+        nonce: authority_request_nonce(91),
+    }
+}
+
 // ---- ADR 0055 plan slice S23c1 attachment permit fixtures. ----
 
 fn attachment_permit_request_kind() -> RoomScopedFrameKind {
@@ -545,6 +584,9 @@ fn frame_round_trips_every_tag() {
         join_link_response_invited_kind(),
         join_link_response_stored_kind(),
         join_link_response_refused_kind(),
+        authority_request_kind(),
+        authority_response_page_kind(),
+        authority_unavailable_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1054,4 +1096,177 @@ fn join_link_refusal_code_is_closed() {
             Err(RoomScopedSessionShapeError::UnknownJoinLinkRefusal)
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S27a: account-authority relay request/response.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn authority_request_rejects_zero_account_or_nonce() {
+    authority_request_kind().validate_shape().unwrap();
+
+    let zero_account = RoomScopedFrameKind::AuthorityRequest {
+        account_id: AccountId::from_bytes([0; 32]),
+        nonce: authority_request_nonce(91),
+    };
+    assert!(matches!(
+        zero_account.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+
+    let zero_nonce = RoomScopedFrameKind::AuthorityRequest {
+        account_id: AccountId::from_bytes([90; 32]),
+        nonce: authority_request_nonce(0),
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+}
+
+#[test]
+fn authority_unavailable_rejects_zero_account_or_nonce() {
+    authority_unavailable_kind().validate_shape().unwrap();
+
+    let zero_account = RoomScopedFrameKind::AuthorityUnavailable {
+        account_id: AccountId::from_bytes([0; 32]),
+        nonce: authority_request_nonce(91),
+    };
+    assert!(matches!(
+        zero_account.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+
+    let zero_nonce = RoomScopedFrameKind::AuthorityUnavailable {
+        account_id: AccountId::from_bytes([90; 32]),
+        nonce: authority_request_nonce(0),
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+}
+
+#[test]
+fn authority_response_page_rejects_malformed_pages_and_account_mismatch() {
+    let ok = authority_response_page_kind();
+    ok.validate_shape().unwrap();
+    let RoomScopedFrameKind::AuthorityResponsePage {
+        account_id, page, ..
+    } = ok.clone()
+    else {
+        unreachable!("authority_response_page_kind always builds this variant")
+    };
+
+    // Zero account id or nonce on the response frame itself.
+    let zero_account = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id: AccountId::from_bytes([0; 32]),
+        nonce: authority_request_nonce(91),
+        page: page.clone(),
+    };
+    assert!(matches!(
+        zero_account.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+    let zero_nonce = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(0),
+        page: page.clone(),
+    };
+    assert!(matches!(
+        zero_nonce.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityRequest)
+    ));
+
+    // The page's own commitment names a different account than the frame's
+    // requested `account_id` -- a forged relay must be caught here, on
+    // every page, independent of any app-level correlation.
+    let other_account = AccountId::from_bytes([99; 32]);
+    let mut wrong_account_page = page.clone();
+    wrong_account_page.commitment = authority_commitment(other_account);
+    wrong_account_page.envelopes = RoomScopedAuthorityEnvelopes::new(vec![root_envelope(
+        other_account,
+        DeviceId::from_bytes([92; 32]),
+        93,
+    )])
+    .unwrap();
+    let wrong_account = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: wrong_account_page,
+    };
+    assert!(matches!(
+        wrong_account.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment)
+    ));
+
+    // Empty envelope page.
+    let mut empty_page = page.clone();
+    empty_page.envelopes = RoomScopedAuthorityEnvelopes::new(vec![]).unwrap();
+    let empty = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: empty_page,
+    };
+    assert!(matches!(
+        empty.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // Envelopes not strictly sorted by governance_op_id. The ids are hashes,
+    // so order the pair by id explicitly rather than by fixture nonce.
+    let device_id = DeviceId::from_bytes([92; 32]);
+    let first = root_envelope(account_id, device_id, 93);
+    let second = root_envelope(account_id, device_id, 94);
+    let (lower, higher) = if first.unsigned.governance_op_id < second.unsigned.governance_op_id {
+        (first.clone(), second)
+    } else {
+        (second, first.clone())
+    };
+    let mut unsorted_page = page.clone();
+    unsorted_page.envelopes = RoomScopedAuthorityEnvelopes::new(vec![higher, lower]).unwrap();
+    let unsorted = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: unsorted_page,
+    };
+    assert!(matches!(
+        unsorted.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // An envelope authored by another account than `account_id`, even
+    // though the page's own commitment still (correctly) names `account_id`.
+    let foreign_envelope = root_envelope(other_account, device_id, 95);
+    let mut foreign_page = page;
+    foreign_page.envelopes = RoomScopedAuthorityEnvelopes::new(vec![foreign_envelope]).unwrap();
+    let foreign = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: foreign_page,
+    };
+    assert!(matches!(
+        foreign.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // A structurally invalid commitment (zero account id) fails
+    // independently of its envelopes.
+    let mut invalid_commitment_page = RoomScopedAuthorityResponsePage {
+        commitment: authority_commitment(account_id),
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![first]).unwrap(),
+        page_index: 0,
+        last: true,
+    };
+    invalid_commitment_page.commitment.account_id = AccountId::from_bytes([0; 32]);
+    let bad_commitment = RoomScopedFrameKind::AuthorityResponsePage {
+        account_id,
+        nonce: authority_request_nonce(91),
+        page: invalid_commitment_page,
+    };
+    assert!(matches!(
+        bad_commitment.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment)
+    ));
 }

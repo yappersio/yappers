@@ -38,8 +38,10 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitGrant,
-        RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult, RoomScopedCloseCode,
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedObjectPush,
+        RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
+        RoomScopedAuthorityEnvelopes, RoomScopedAuthorityRequestNonce,
+        RoomScopedAuthorityResponsePage, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedObjectPush,
     },
     wire::{ContentType, RoomScopedAttachmentPermitNonce, WireVersion},
 };
@@ -272,6 +274,68 @@ fn join_space(
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
     (room_id, accept_op.unsigned.operation_id)
+}
+
+/// [`join_space`]'s own invite/import/request/accept steps, minus creating
+/// the Space itself -- ADR 0055 plan slice S27a -- so a *second* (or third)
+/// member can join a room `join_space` (or an earlier call to this same
+/// helper) already created. Returns the acceptance's own operation id.
+fn invite_and_join(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    base_ms: u64,
+) -> RoomOperationId {
+    let member_account = member.account_id();
+
+    member.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("member local authority"),
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room_id, member_account, base_ms + 10)
+        .expect("invite member");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("member imports space ops");
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, base_ms + 20)
+        .expect("build join request");
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, base_ms + 30)
+        .expect("member accepts invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .expect("owner imports acceptance");
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+
+    accept_op.unsigned.operation_id
 }
 
 /// [`join_space`], plus a channel `owner` creates, grants `member` access
@@ -882,7 +946,7 @@ async fn unknown_reference_rounds_are_bounded() {
     // peer this batch is attributed to arriving from -- `owner_account` is
     // exactly right, since this whole test simulates operations importer
     // receives from owner's own session.
-    let missing = sync::process_inbound_ops_push(
+    let outcome = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
         owner_account,
@@ -892,7 +956,7 @@ async fn unknown_reference_rounds_are_bounded() {
         &mut chase_budget,
     )
     .expect("round 1 stays pending, not an error");
-    assert!(!missing.is_empty());
+    assert!(!outcome.missing.is_empty());
     assert_eq!(chase_budget.rounds_without_progress(), 1);
     assert_eq!(chase_budget.total_rounds(), 1);
 
@@ -900,7 +964,7 @@ async fn unknown_reference_rounds_are_bounded() {
     // out of the room's own bounded pending buffer, supplying nothing new,
     // until the no-progress bound is exceeded.
     for expected_round in 2..=sync::SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS {
-        let missing = sync::process_inbound_ops_push(
+        let outcome = sync::process_inbound_ops_push(
             &importer.app,
             room_id,
             owner_account,
@@ -912,7 +976,7 @@ async fn unknown_reference_rounds_are_bounded() {
         .unwrap_or_else(|error| {
             panic!("round {expected_round} must still be pending, got {error:?}")
         });
-        assert!(!missing.is_empty());
+        assert!(!outcome.missing.is_empty());
         assert_eq!(chase_budget.rounds_without_progress(), expected_round);
         assert_eq!(chase_budget.total_rounds(), expected_round);
     }
@@ -1014,7 +1078,8 @@ async fn duplicate_push_is_idempotent() {
         &mut chase_rounds,
     )
     .expect("first push admits");
-    assert!(first.is_empty());
+    assert!(first.missing.is_empty());
+    assert!(first.unknown_author_authorities.is_empty());
     let second = sync::process_inbound_ops_push(
         &member.app,
         room_id,
@@ -1025,7 +1090,8 @@ async fn duplicate_push_is_idempotent() {
         &mut chase_rounds,
     )
     .expect("duplicate push is idempotent, not an error");
-    assert!(second.is_empty());
+    assert!(second.missing.is_empty());
+    assert!(second.unknown_author_authorities.is_empty());
     assert_eq!(
         chase_rounds.total_rounds(),
         0,
@@ -3165,4 +3231,257 @@ async fn space_avatar_permit_refuses_when_not_custodied() {
     drop(send);
     drop(recv);
     let _ = member_handle.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S27a: account authority relay.
+// ---------------------------------------------------------------------------
+
+/// The primary S27a scenario: three accounts (A, B, C) in one Space; C has
+/// a session only with B, never with A. B knows A's authority (the same
+/// `register_account_authority` shortcut `join_space`/`invite_and_join`
+/// already use to bootstrap every other membership fact in this file,
+/// standing in for a real S11a handshake B would otherwise have run with A
+/// -- what matters here is only that B ends up *holding* A's authority,
+/// never how). A's own `TARGET_INVITE_ACCEPTED` (signed by A, admitted by
+/// B when A joined) is exactly the kind of "operation authored by an
+/// account C has never met" the module doc's "Account authority relay"
+/// describes: it lives in the Space-governance scope every member always
+/// synchronizes, so B's ordinary on-connect heads/`WantOps` exchange with C
+/// serves it to C without any channel or message needed at all. C cannot
+/// admit it (unknown author authority), so C's own sync loop must fetch
+/// A's authority from B -- its only connected peer -- to ever resolve it.
+#[tokio::test(start_paused = true)]
+async fn relay_fetches_unmet_authors_authority_from_connected_peer() {
+    let a = TestAccount::create("s27a-a-1").await;
+    let b = TestAccount::create("s27a-b-1").await;
+    let c = TestAccount::create("s27a-c-1").await;
+    let a_account = a.account_id();
+    let c_account = c.account_id();
+
+    let room_id = b
+        .app
+        .scoped_rooms()
+        .create_space(b.device(), "Space", 1_000)
+        .expect("b creates space")
+        .room_id;
+
+    // C joins first, so its own join (which imports B's *current*
+    // Space-governance scope wholesale) never has to reason about a
+    // pending, not-yet-admitted operation of A's sitting alongside its own
+    // invite -- keeping this test unambiguous about which operation this
+    // scenario is actually exercising.
+    invite_and_join(&b, &c, room_id, 1_000);
+    // A joins afterward -- B ends up holding A's authority, purely as a
+    // *later* addition to the Space-governance scope C already
+    // synchronized. C is never told about A at all, directly or
+    // otherwise: its own session with B (below) must discover and chase
+    // this new operation entirely through the ordinary on-connect
+    // heads/`WantOps` exchange. A itself must admit C's acceptance while
+    // joining (it is in the Space scope A imports), so A -- never C -- is
+    // told C's authority up front.
+    a.app.scoped_rooms().register_account_authority(
+        c.app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("c local authority"),
+    );
+    invite_and_join(&b, &a, room_id, 1_500);
+
+    assert!(
+        b.app
+            .store()
+            .peer_governance()
+            .snapshot(b.account_id(), a_account)
+            .expect("read b's peer governance store")
+            .is_none(),
+        "this test's own setup uses the process-local registry shortcut, \
+         never the durable peer-governance store, for b's knowledge of a"
+    );
+    assert!(
+        c.app
+            .store()
+            .peer_governance()
+            .snapshot(c_account, a_account)
+            .expect("read c's peer governance store")
+            .is_none(),
+        "test setup must not already give c a's authority"
+    );
+
+    // C's own session is only ever with B -- never with A.
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 60, 61).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(&c.app, dialer_link.clone(), room_id, c.device(), 2_000),
+        scoped_session_accept(&b.app, acceptor_link.clone(), b.device(), 2_000),
+    );
+    let c_handle = sync::spawn_scoped_sync(
+        Arc::clone(&c.app),
+        dialer_link,
+        init.expect("c initiates"),
+        c.device_arc(),
+    );
+    let b_handle = sync::spawn_scoped_sync(
+        Arc::clone(&b.app),
+        acceptor_link,
+        acc.expect("b accepts"),
+        b.device_arc(),
+    );
+
+    let converged = tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| {
+            c.app
+                .store()
+                .peer_governance()
+                .snapshot(c_account, a_account)
+                .expect("read c's peer governance store")
+                .is_some()
+        }),
+    )
+    .await;
+    converged.expect("c must durably learn a's authority via the relay within 30 virtual seconds");
+
+    // The relay's whole point: once C holds A's authority, A's own
+    // acceptance operation (previously stuck pending on unknown author
+    // authority) is durably admitted into C's local Space state too.
+    let admitted_authors: Vec<AccountId> =
+        authoring::fetch_scope_operations(c.app.store(), authoring::space_scope(room_id))
+            .expect("read c's space scope")
+            .into_iter()
+            .map(|operation| operation.unsigned.id_body.author_account_id)
+            .collect();
+    assert!(
+        admitted_authors.contains(&a_account),
+        "a's own operation must be admitted into c's store once its authority is known"
+    );
+
+    let _ = c_handle.stop().await;
+    let _ = b_handle.stop().await;
+}
+
+/// B refuses a request for an account that never joined the Space at all
+/// (never a member, so B could not possibly hold its authority either --
+/// see [`serve_authority_request`]'s own doc for why the two refusal
+/// conditions -- not a member, or simply not held -- answer identically).
+/// Exercises [`sync::serve_authority_request`] directly against a
+/// test-only [`sync::WriterQueue`] (see that constructor's own doc)
+/// rather than a live peer, the same direct style
+/// `unknown_reference_rounds_are_bounded` already uses for admission
+/// logic in this file. The requester side of the same refusal --
+/// receiving `AuthorityUnavailable` ends the pending request without
+/// closing the session or touching the room's own pending buffer -- is
+/// exercised in the same test via [`sync::handle_authority_unavailable`].
+#[tokio::test]
+async fn peer_refuses_authority_for_non_member_account() {
+    let b = TestAccount::create("s27a-b-2").await;
+    let c = TestAccount::create("s27a-c-2").await;
+    let (room_id, _accept_operation_id) = join_space(&b, &c, 1_000);
+    let c_account = c.account_id();
+
+    // Never invited, never joined -- B's own Space state has no idea who
+    // this is.
+    let stranger = AccountId::from_bytes([200; 32]);
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let nonce = RoomScopedAuthorityRequestNonce::from_bytes([70; 32]);
+    sync::serve_authority_request(&b.app, room_id, c_account, &queue, stranger, nonce)
+        .await
+        .expect("serving a request never itself errors, even when refusing");
+    let queued = frames
+        .try_recv()
+        .expect("a response frame was enqueued for the refusal");
+    match queued.frame.kind {
+        RoomScopedFrameKind::AuthorityUnavailable {
+            account_id,
+            nonce: answered_nonce,
+        } => {
+            assert_eq!(account_id, stranger);
+            assert_eq!(answered_nonce, nonce);
+        }
+        other => panic!("expected AuthorityUnavailable, got {other:?}"),
+    }
+
+    // Requester side: C was (hypothetically) awaiting exactly this answer.
+    // Receiving it must clear the outstanding request without any error --
+    // never a session-closing failure -- and without disturbing the room's
+    // own shared pending buffer, which nothing here even touches.
+    let mut relay = sync::AuthorityRelayState::default();
+    relay
+        .requests
+        .insert(stranger, sync::PendingAuthorityRequest::new(nonce));
+    sync::handle_authority_unavailable(stranger, nonce, &mut relay);
+    assert!(
+        !relay.requests.contains_key(&stranger),
+        "a matching refusal must clear the outstanding request"
+    );
+}
+
+/// A forged `AuthorityResponsePage` -- one whose envelopes do not actually
+/// validate against its own claimed commitment (a commitment for a
+/// *different* account than requested is instead rejected earlier, at the
+/// wire-shape layer: see `room_scoped_session.rs`'s own
+/// `authority_response_page_rejects_malformed_pages_and_account_mismatch`
+/// hub-core test) -- must close the session `PROTOCOL` and persist
+/// nothing. Exercises [`sync::handle_authority_response_page`] directly
+/// with a hand-tampered page (`operation_count` bumped past what the
+/// envelopes actually contain, so `ManifestAuthorityCommitment::validate_envelopes`
+/// rejects it deep inside `AcceptedRoomAccountAuthority::new`), the same
+/// direct-call style `peer_refuses_authority_for_non_member_account` uses.
+#[tokio::test]
+async fn forged_authority_response_closes_protocol_and_persists_nothing() {
+    let author = TestAccount::create("s27a-author-3").await;
+    let c = TestAccount::create("s27a-c-3").await;
+    let room_id = RoomId::from_bytes([55; 32]);
+    let author_account = author.account_id();
+    let c_account = c.account_id();
+
+    let authority = author
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("author's own local authority");
+
+    let mut forged_commitment = authority.commitment().clone();
+    forged_commitment.operation_count = forged_commitment.operation_count.wrapping_add(1);
+    let page = RoomScopedAuthorityResponsePage {
+        commitment: forged_commitment,
+        envelopes: RoomScopedAuthorityEnvelopes::new(authority.governance_envelopes().to_vec())
+            .expect("bound the author's own envelopes"),
+        page_index: 0,
+        last: true,
+    };
+
+    let nonce = RoomScopedAuthorityRequestNonce::from_bytes([80; 32]);
+    let mut relay = sync::AuthorityRelayState::default();
+    relay
+        .requests
+        .insert(author_account, sync::PendingAuthorityRequest::new(nonce));
+
+    let result = sync::handle_authority_response_page(
+        &c.app,
+        room_id,
+        author_account,
+        author_account,
+        nonce,
+        page,
+        &mut relay,
+    );
+    assert!(
+        matches!(result, Err(sync::ScopedSyncError::Protocol(_))),
+        "a forged response must close the session PROTOCOL, got {result:?}"
+    );
+    assert!(
+        relay.requests.is_empty(),
+        "a failed response must not leave a stale pending entry"
+    );
+    assert!(
+        c.app
+            .store()
+            .peer_governance()
+            .snapshot(c_account, author_account)
+            .expect("read c's peer governance store")
+            .is_none(),
+        "a forged response must persist nothing"
+    );
 }

@@ -11,6 +11,13 @@ use hub_store::Store;
 
 use super::{ScopedRoomError, authoring};
 
+/// ADR 0055 plan slice S27: `scoped_attachment_fetch_tests`' own targeted-dial
+/// test spawns accept-only runtimes
+/// ([`super::ScopedRoomSessionRuntime::spawn_with_fanout`] with
+/// `outbound_target_per_room: 0`) and, sitting outside `scoped_room`, cannot
+/// name this `session_runtime`-internal type any other way.
+pub(crate) use super::session_runtime::ScopedSessionFanout;
+
 /// `room_id`'s complete space-governance-scope operations, exactly what a
 /// test importing another store's Space history (a genesis, an invite) into
 /// a fresh store needs to hand to

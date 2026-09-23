@@ -612,13 +612,14 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_from_a_connected_peer(
+            fetch_with_targeted_retry(
                 endpoint,
                 blobs,
                 scoped_room_sessions,
                 room_id,
                 origin_operation_id,
                 &expected,
+                reference.origin_account_id,
             )
             .await?
         }
@@ -724,13 +725,14 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
-            fetch_from_a_connected_peer(
+            fetch_with_targeted_retry(
                 endpoint,
                 blobs,
                 scoped_room_sessions,
                 room_id,
                 reference.avatar_operation_id,
                 &expected,
+                reference.author_account_id,
             )
             .await?
         }
@@ -778,6 +780,69 @@ fn resolve_undownloaded_space_avatar(
         return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
     }
     Ok(reference)
+}
+
+/// ADR 0055 plan slice S27, owner decision 24: runs
+/// [`fetch_from_a_connected_peer`], and if it failed because no connected
+/// peer ever granted a permit at all
+/// ([`ScopedCiphertextFetchError::NoConnectedPeer`]/`EveryPeerRefused` --
+/// deliberately never `EveryTransferFailed`, where some peer *did* grant a
+/// permit but the transfer itself then failed: a different, unrelated
+/// problem a second peer would not fix), asks `holder_account_id` -- if
+/// this call's own caller could resolve one -- to be dialed
+/// ([`ScopedRoomSessionRuntime::ensure_session_with`]), then retries
+/// exactly once more through the ordinary per-peer loop, which, once that
+/// session is live, now also tries `holder_account_id` alongside whichever
+/// peers were already connected. A bounded device (this slice's own fan-out
+/// cap, `ScopedSessionFanout::outbound_target_per_room`) may simply not
+/// have dialed the one member actually holding this content; this is what
+/// closes that gap for a person actively waiting on this exact fetch,
+/// without changing what an ordinary, unattended reconcile pass dials on
+/// its own.
+///
+/// `holder_account_id: None` (this call's own caller could not resolve one)
+/// or the retry's own outcome still failing both return the *original*
+/// error unchanged, exactly as if this whole retry had never been
+/// attempted -- this never turns one honest failure into a different,
+/// less honest one.
+async fn fetch_with_targeted_retry(
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionRuntime,
+    room_id: RoomId,
+    origin_operation_id: RoomOperationId,
+    expected: &ExpectedScopedCiphertext,
+    holder_account_id: Option<AccountId>,
+) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
+    let first_attempt = fetch_from_a_connected_peer(
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        origin_operation_id,
+        expected,
+    )
+    .await;
+    let retryable = matches!(
+        first_attempt,
+        Err(ScopedCiphertextFetchError::NoConnectedPeer)
+            | Err(ScopedCiphertextFetchError::EveryPeerRefused(_))
+    );
+    let Some(holder_account_id) = holder_account_id.filter(|_| retryable) else {
+        return first_attempt;
+    };
+    scoped_room_sessions
+        .ensure_session_with(room_id, holder_account_id)
+        .await;
+    fetch_from_a_connected_peer(
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        origin_operation_id,
+        expected,
+    )
+    .await
 }
 
 /// See this module's own "Trying every connected peer" doc. Shared by the

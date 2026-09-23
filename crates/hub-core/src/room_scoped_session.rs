@@ -680,6 +680,96 @@ impl<'de> Deserialize<'de> for RoomScopedJoinLinkResult {
     }
 }
 
+/// ADR 0055 plan slice S27a: fresh nonce a requester contributes to its own
+/// `RoomScopedFrameKind::AuthorityRequest`, echoed back on every
+/// `AuthorityResponsePage`/`AuthorityUnavailable` answering it. Several
+/// requests for different accounts can be outstanding on one session at
+/// once (`hub_app::scoped_room::sync`'s own module doc, "Account authority
+/// relay"), so `account_id` alone cannot correlate an answer back to its
+/// own request; this nonce is what does. Defined here rather than in
+/// `hub_core::wire` (whose own `fixed_wire_bytes!` macro this mirrors byte
+/// for byte) because that macro is private to its own module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedAuthorityRequestNonce([u8; 32]);
+
+impl RoomScopedAuthorityRequestNonce {
+    pub const BYTE_LEN: usize = 32;
+
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn into_bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
+impl AsRef<[u8]> for RoomScopedAuthorityRequestNonce {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Serialize for RoomScopedAuthorityRequestNonce {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(32)?;
+        for byte in self.0 {
+            tuple.serialize_element(&byte)?;
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedAuthorityRequestNonce {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NonceVisitor;
+        impl<'de> Visitor<'de> for NonceVisitor {
+            type Value = [u8; 32];
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("exactly 32 bytes")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut bytes = [0_u8; 32];
+                for (index, byte) in bytes.iter_mut().enumerate() {
+                    *byte = sequence
+                        .next_element()?
+                        .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                }
+                Ok(bytes)
+            }
+        }
+        deserializer.deserialize_tuple(32, NonceVisitor).map(Self)
+    }
+}
+
+/// ADR 0055 plan slice S27a: the bounded payload of one `AuthorityResponsePage`
+/// frame -- reuses exactly the shape `AuthorityPage` already carries (see
+/// that variant's own doc: commitment plus one bounded governance-envelope
+/// page, page index, last), bundled into its own struct so it fits inside
+/// `RoomScopedFrameKind`'s own four-slot manual tagged-tuple encoding
+/// alongside `AuthorityResponsePage`'s own extra `account_id`/`nonce`
+/// correlation pair. Proves shape only, exactly like `AuthorityPage`: per
+/// envelope integrity and account binding, and that `commitment` is itself
+/// well-formed -- never that the accumulated closure matches `commitment`,
+/// that `commitment` is authentic, or that any authority is granted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedAuthorityResponsePage {
+    pub commitment: ManifestAuthorityCommitment,
+    pub envelopes: RoomScopedAuthorityEnvelopes,
+    pub page_index: u32,
+    pub last: bool,
+}
+
 /// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
@@ -769,6 +859,51 @@ pub enum RoomScopedFrameKind {
     /// The answer to one `JoinLinkRequest`.
     JoinLinkResponse {
         result: RoomScopedJoinLinkResult,
+    },
+    /// ADR 0055 plan slice S27a (owner decisions 17, 19, 24): requests that
+    /// this session's own peer relay `account_id`'s accepted account
+    /// authority -- its own account-governance closure plus current
+    /// manifest -- the same shape the S11a handshake's own `AuthorityPage`
+    /// exchanges for the session's two peers, extended here to any third
+    /// account the peer may have accepted. `nonce` correlates this request
+    /// with its own `AuthorityResponsePage`/`AuthorityUnavailable` answer,
+    /// the same role `RoomScopedAuthorityRequestNonce`'s own doc describes.
+    /// See `hub_app::scoped_room::sync`'s own module doc ("Account
+    /// authority relay") for exactly who may ask, who may answer, and why:
+    /// an authority is self-certifying (rebuildable from nothing but its
+    /// own governance envelopes), so any member holding it may safely
+    /// relay it to any other member with standing to ask.
+    AuthorityRequest {
+        account_id: AccountId,
+        nonce: RoomScopedAuthorityRequestNonce,
+    },
+    /// One page of the account authority `account_id`/`nonce` requested,
+    /// echoing both back alongside the page itself
+    /// ([`RoomScopedAuthorityResponsePage`]). A receiver accumulates pages
+    /// by strictly increasing `page_index` until `last`, exactly as
+    /// `AuthorityPage` is accumulated, then validates the concatenated
+    /// envelopes against the accumulated `commitment` and builds
+    /// `hub_room::AcceptedRoomAccountAuthority` -- the identical
+    /// construction the S11a handshake itself uses, minus that handshake's
+    /// own extra device-key binding check, which only makes sense for the
+    /// session's own authenticated peer, never a third account being
+    /// relayed. Must-deliver on the answering side, never dropped as a
+    /// live push, exactly like a `WantOps` response.
+    AuthorityResponsePage {
+        account_id: AccountId,
+        nonce: RoomScopedAuthorityRequestNonce,
+        page: RoomScopedAuthorityResponsePage,
+    },
+    /// The answering peer either is not itself a member of this room, the
+    /// requested `account_id` is not (or was never) a member of this room,
+    /// or the peer simply does not hold that account's authority. The
+    /// requester does not learn which: either way it falls back to a
+    /// bounded retry, another connected session, or gives up (see the
+    /// module doc above and `hub_app::scoped_room::sync`'s own "Account
+    /// authority relay" section).
+    AuthorityUnavailable {
+        account_id: AccountId,
+        nonce: RoomScopedAuthorityRequestNonce,
     },
 }
 
@@ -930,6 +1065,46 @@ impl RoomScopedFrameKind {
                 Ok(())
             }
             Self::JoinLinkResponse { result } => result.validate_shape(),
+            Self::AuthorityRequest { account_id, nonce } => {
+                if all_zero(account_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityRequest);
+                }
+                Ok(())
+            }
+            Self::AuthorityResponsePage {
+                account_id,
+                nonce,
+                page,
+            } => {
+                if all_zero(account_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityRequest);
+                }
+                page.commitment
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidAuthorityCommitment)?;
+                if page.commitment.account_id != *account_id {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment);
+                }
+                let envelopes = page.envelopes.as_slice();
+                if envelopes.is_empty()
+                    || envelopes.windows(2).any(|pair| {
+                        pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id
+                    })
+                    || envelopes.iter().any(|envelope| {
+                        envelope.unsigned.id_body.account_id != *account_id
+                            || envelope.validate_integrity().is_err()
+                    })
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes);
+                }
+                Ok(())
+            }
+            Self::AuthorityUnavailable { account_id, nonce } => {
+                if all_zero(account_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityRequest);
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -1068,6 +1243,31 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&15_u16)?;
                 tuple.serialize_element(result)?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::AuthorityRequest { account_id, nonce } => {
+                tuple.serialize_element(&16_u16)?;
+                tuple.serialize_element(account_id)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::AuthorityResponsePage {
+                account_id,
+                nonce,
+                page,
+            } => {
+                tuple.serialize_element(&17_u16)?;
+                tuple.serialize_element(account_id)?;
+                tuple.serialize_element(nonce)?;
+                tuple.serialize_element(page)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::AuthorityUnavailable { account_id, nonce } => {
+                tuple.serialize_element(&18_u16)?;
+                tuple.serialize_element(account_id)?;
+                tuple.serialize_element(nonce)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -1343,6 +1543,55 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
                         RoomScopedFrameKind::JoinLinkResponse { result }
                     }
+                    16 => {
+                        let account_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AuthorityRequest { account_id, nonce }
+                    }
+                    17 => {
+                        let account_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let page = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AuthorityResponsePage {
+                            account_id,
+                            nonce,
+                            page,
+                        }
+                    }
+                    18 => {
+                        let account_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let nonce = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -1527,6 +1776,8 @@ pub enum RoomScopedSessionShapeError {
     InvalidJoinLinkDisplayName,
     #[error("room scoped join-link invite operation failed integrity checks")]
     InvalidJoinLinkInvite,
+    #[error("room scoped authority request/unavailable account id or nonce must not be zero")]
+    InvalidAuthorityRequest,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

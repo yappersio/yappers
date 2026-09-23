@@ -2021,13 +2021,15 @@ impl AccountNetworkBackgrounds {
 /// `hub_net::IrohScopedAcceptHandler::channel`) into the
 /// `hub_net::ScopedListener` seam `ScopedRoomSessionRuntime` is built
 /// against, so production needs no second, competing `Router`/accept loop
-/// for the scoped room protocol.
-struct ChannelScopedListener {
+/// for the scoped room protocol. `pub(crate)` so
+/// `scoped_attachment_fetch_tests` can give a test owner's server this exact
+/// accept path.
+pub(crate) struct ChannelScopedListener {
     receiver: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>,
 }
 
 impl ChannelScopedListener {
-    fn new(receiver: mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) -> Self {
+    pub(crate) fn new(receiver: mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) -> Self {
         Self {
             receiver: tokio::sync::Mutex::new(receiver),
         }

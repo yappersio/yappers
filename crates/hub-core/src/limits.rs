@@ -350,6 +350,23 @@ pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES: usize = 262_000_usize
     .checked_add(1_024)
     .expect("room scoped authority-page byte budget overflowed");
 
+/// ADR 0055 plan slice S27a: bound on the number of `AuthorityResponsePage`
+/// frames one relayed account-authority response may span, independent of
+/// each page's own bounded envelope count -- the in-session relay's own
+/// analogue of the S11a handshake's page-count ceiling
+/// (`hub_app::scoped_room::session`'s own `SCOPED_SESSION_MAX_AUTHORITY_PAGES`),
+/// reused here since a relayed authority's governance closure is exactly as
+/// large as a handshake-exchanged one.
+pub const ROOM_SCOPED_SESSION_AUTHORITY_RELAY_PAGES: u32 = 64;
+/// ADR 0055 plan slice S27a: bound on how many `AuthorityRequest`s one
+/// scoped sync session holds outstanding -- awaiting a response, a refusal
+/// or a local retry timeout -- at once. At most one request per distinct
+/// author account is ever in flight on one session
+/// (`hub_app::scoped_room::sync`'s own module doc, "Account authority
+/// relay"), so this doubles as the bound on distinct accounts one session
+/// may be chasing authority for concurrently.
+pub const ROOM_SCOPED_SESSION_AUTHORITY_REQUESTS_PER_SESSION: usize = 16;
+
 /// Canonical sorted head-page bound for one `Heads` frame; matches the
 /// existing frontier per-page bound so one page always fits one wire record.
 pub const ROOM_SCOPED_SESSION_HEADS_PER_PAGE: usize = ROOM_SCOPE_FRONTIER_PAGE_HEADS;
@@ -430,6 +447,19 @@ pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIN
 const _: () = assert!(
     ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
     "room scoped authority-page bound must fit inside the dominant frame-kind ceiling"
+);
+/// ADR 0055 plan slice S27a: worst-case canonical bytes for one
+/// `AuthorityResponsePage` frame's own payload -- the same per-page bound
+/// `AuthorityPage` already uses (`ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES`),
+/// plus its own extra `account_id`/`nonce` correlation pair and framing
+/// slack.
+pub const ROOM_SCOPED_SESSION_AUTHORITY_RESPONSE_PAGE_BYTES: usize =
+    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES
+        .checked_add(128)
+        .expect("room scoped authority response-page byte budget overflowed");
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_AUTHORITY_RESPONSE_PAGE_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "room scoped authority response-page bound must fit inside the dominant frame-kind ceiling"
 );
 
 pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
