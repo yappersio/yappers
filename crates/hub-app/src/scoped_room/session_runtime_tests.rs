@@ -42,6 +42,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{Ipv4Addr, SocketAddr},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -51,7 +52,7 @@ use std::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    ids::{AccountId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     message::MessageType,
     room_scope::derive_room_scope_id,
     room_scoped_session::{
@@ -61,13 +62,16 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, write_frame_generic};
+use hub_net::{
+    EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id,
+    write_frame_generic,
+};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedMessageContent,
+    ScopedEndpointHint, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedMessageContent,
     ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
     establish_and_join_scoped_session, scoped_session_accept, session_runtime, sync,
 };
@@ -760,7 +764,8 @@ async fn two_runtimes_converge_a_message_end_to_end() {
 }
 
 /// Creates a Space, a channel and one pre-join message as `owner`, then
-/// issues `invitee_account` an invite ticket -- copied from `join_tests.rs`'s
+/// issues `invitee_account` an invite ticket carrying `owner`'s own endpoint
+/// hint ([`loopback_endpoint_hint`]) -- copied from `join_tests.rs`'s
 /// own `owner_creates_space_with_history_and_invites`, per this file's own
 /// doc comment about copying rather than sharing helpers across sibling
 /// test modules. Unlike [`join_space`], `invitee_account`'s own store is
@@ -805,7 +810,23 @@ fn owner_creates_space_with_history_and_invite(
         .scoped_rooms()
         .invite(&owner.device, room_id, invitee_account, base_ms + 40)
         .expect("invite the invitee");
+    let ticket = ScopedInviteTicket {
+        issuer_endpoint_hint: Some(loopback_endpoint_hint(owner.endpoint_id())),
+        ..ticket
+    };
     (room_id, channel_id, ticket)
+}
+
+/// A dialable hint naming `endpoint_id` at one loopback address -- what an
+/// issuing device attaches from its own live endpoint before sharing a
+/// ticket (ADR 0055 plan slice S17b; `invite` itself attaches none).
+/// `MemoryNetwork` routes a dial by endpoint id alone, so the address is
+/// carried and turned into the dialed `IrohEndpointAddr` but never read.
+fn loopback_endpoint_hint(endpoint_id: IrohEndpointId) -> ScopedEndpointHint {
+    let address = endpoint_addr_from_id(endpoint_id)
+        .expect("an account's endpoint id is a valid key")
+        .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 4_433)));
+    ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
 }
 
 /// ADR 0055 plan slice S15, requirement 1: redeeming a ticket over the
@@ -939,10 +960,11 @@ async fn redeemed_session_keeps_syncing_without_a_further_dial() {
     let _ = invitee_runtime.shutdown().await;
 }
 
-/// ADR 0055 plan slice S15, requirement 3: G15's endpoint hint is
-/// best-effort and sometimes simply absent (see
-/// `super::ScopedInviteEndpointHint`'s own doc) -- redeeming such a ticket
-/// has nothing to dial at all, so it must fail with the typed
+/// ADR 0055 plan slice S15, requirement 3: a ticket can carry no endpoint
+/// hint at all -- `invite` attaches none, leaving it to the device sharing
+/// the ticket (ADR 0055 plan slice S17b; see `super::ScopedInviteTicket`'s
+/// own doc) -- and redeeming such a ticket has nothing to dial at all, so
+/// it must fail with the typed
 /// `ScopedInviteRedemptionError::NoEndpointHint` rather than hang or panic,
 /// and the runtime itself must come through unaffected: shutdown afterward
 /// still completes promptly and cleanly, exactly as

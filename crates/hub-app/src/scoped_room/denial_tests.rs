@@ -452,6 +452,19 @@ fn test_now_ms() -> u64 {
         .expect("system clock is available and in range")
 }
 
+/// A dialable hint naming `endpoint_id` at one loopback address -- what an
+/// issuing device attaches from its own live endpoint before sharing a
+/// ticket (ADR 0055 plan slice S17b; `invite` itself attaches none). Copied
+/// from `session_runtime_tests.rs`: `MemoryNetwork` routes by endpoint id
+/// alone and never reads the address.
+fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEndpointHint {
+    let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4_433));
+    let address = hub_net::endpoint_addr_from_id(id)
+        .expect("an account's endpoint id is a valid key")
+        .with_ip_addr(loopback);
+    super::ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
+}
+
 /// A kick authors the Space denial and, in the same batch, a cutoff record
 /// in the one channel where the kicked member holds a lane; a message the
 /// member wrote concurrently with the kick, above the record's cutoff, is
@@ -1209,11 +1222,12 @@ async fn kicked_device_rejoins_through_a_fresh_invite_over_the_runtimes() {
         .scoped_rooms()
         .kick_member(&owner.device, room_id, bob_account, base + 1_000)
         .expect("owner kicks bob");
-    let ticket = owner
+    let mut ticket = owner
         .app
         .scoped_rooms()
         .invite(&owner.device, room_id, bob_account, base + 1_010)
         .expect("owner invites bob again");
+    ticket.issuer_endpoint_hint = Some(loopback_endpoint_hint(owner.endpoint_id()));
     assert_eq!(
         space_state(&bob, room_id).membership(bob_account),
         Some(first_membership),

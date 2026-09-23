@@ -9,14 +9,16 @@
 //! `session_runtime.rs`'s own job, not this module's.
 
 use hub_core::{
-    ids::{AccountId, IrohEndpointId, RoomId},
+    ids::{AccountId, RoomId},
     room_permissions::RoomPermissions,
     room_scoped_control::RoomScopedJoinPolicy,
 };
 
 use crate::ScopedJoinLink;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{
+    ScopedEndpointHint, ScopedEndpointHintError, ScopedRoomError, ScopedRoomUseCases, authoring,
+};
 
 /// [`ScopedRoomUseCases::create_join_link`]'s own typed refusal.
 #[derive(Debug, thiserror::Error)]
@@ -42,24 +44,34 @@ pub enum ScopedJoinLinkCreateError {
     /// every link at once").
     #[error("room {room_id:?} join policy is invite-only")]
     PolicyIsInviteOnly { room_id: RoomId },
+    /// ADR 0055 plan slice S17b: the device's own running endpoint has no
+    /// address a link could carry (see
+    /// [`ScopedEndpointHint::from_endpoint_addr`]). Raised by
+    /// `crate::AccountNetworkRuntime::create_scoped_join_link` while it
+    /// resolves the hint it hands [`ScopedRoomUseCases::create_join_link`],
+    /// never by that pure gate itself, so no link is ever created without
+    /// one.
+    #[error("the local endpoint has no shareable address: {0}")]
+    EndpointHint(#[from] ScopedEndpointHintError),
 }
 
 impl ScopedRoomUseCases {
-    /// Builds a [`ScopedJoinLink`] naming `room_id` and `issuer_endpoint_id`
-    /// (the caller's own running network endpoint --
-    /// `AccountNetworkRuntime::create_scoped_join_link` supplies its own,
-    /// the identity a dialed handshake actually authenticates against, not
-    /// necessarily this device's stored `LocalIdentity` hint). Refuses
-    /// unless the local account currently holds
-    /// [`RoomPermissions::INVITE`] and the Space's join policy is not
-    /// [`RoomScopedJoinPolicy::INVITE_ONLY`] (owner decision 23). The link
-    /// itself carries no secret (see [`ScopedJoinLink`]'s own doc); this
-    /// gate exists purely so a device does not hand out a link that could
-    /// never actually admit anyone.
+    /// Builds a [`ScopedJoinLink`] naming `room_id` and
+    /// `issuer_endpoint_hint` -- the caller's own running endpoint's
+    /// dialable address (ADR 0055 plan slice S17b):
+    /// `AccountNetworkRuntime::create_scoped_join_link` supplies its own
+    /// live one, the identity a dialed handshake actually authenticates
+    /// against plus the addresses a requester reaches it at, never merely
+    /// this device's stored `LocalIdentity` hint. Refuses unless the local
+    /// account currently holds [`RoomPermissions::INVITE`] and the Space's
+    /// join policy is not [`RoomScopedJoinPolicy::INVITE_ONLY`] (owner
+    /// decision 23). The link itself carries no secret (see
+    /// [`ScopedJoinLink`]'s own doc); this gate exists purely so a device
+    /// does not hand out a link that could never actually admit anyone.
     pub fn create_join_link(
         &self,
         room_id: RoomId,
-        issuer_endpoint_id: IrohEndpointId,
+        issuer_endpoint_hint: ScopedEndpointHint,
     ) -> Result<ScopedJoinLink, ScopedJoinLinkCreateError> {
         let local_account_id = self.local_account_id()?;
         let space_scope = authoring::space_scope(room_id);
@@ -76,6 +88,6 @@ impl ScopedRoomUseCases {
                 });
             }
         }
-        Ok(ScopedJoinLink::new(room_id, issuer_endpoint_id))
+        Ok(ScopedJoinLink::new(room_id, issuer_endpoint_hint))
     }
 }

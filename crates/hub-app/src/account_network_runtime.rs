@@ -1027,19 +1027,35 @@ impl AccountNetworkRuntime {
 
     /// ADR 0055 plan slice S25b2, owner decision 23: builds a
     /// [`crate::ScopedJoinLink`] naming `room_id` and this runtime's own
-    /// endpoint identity -- see
-    /// [`crate::scoped_room::ScopedRoomUseCases::create_join_link`]'s own
-    /// doc for exactly which local standing this refuses without. Not
+    /// endpoint -- since ADR 0055 plan slice S17b its full dialable address
+    /// ([`Self::scoped_endpoint_hint`]), refused with
+    /// [`crate::ScopedJoinLinkCreateError::EndpointHint`] when it has none;
+    /// see [`crate::scoped_room::ScopedRoomUseCases::create_join_link`]'s
+    /// own doc for exactly which local standing this refuses without. Not
     /// forwarded through `scoped_room_sessions`: unlike redeeming a link,
     /// building one touches no session state, only this account's own
-    /// already-admitted local Space state and its own endpoint identity.
+    /// already-admitted local Space state and its own endpoint.
     pub fn create_scoped_join_link(
         &self,
         room_id: hub_core::ids::RoomId,
     ) -> Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError> {
+        let issuer_endpoint_hint = self.scoped_endpoint_hint()?;
         self.app
             .scoped_rooms()
-            .create_join_link(room_id, self.identity().iroh_endpoint_id())
+            .create_join_link(room_id, issuer_endpoint_hint)
+    }
+
+    /// ADR 0055 plan slice S17b: this runtime's own dialable address as a
+    /// scoped invite ticket or join link carries it -- its endpoint id plus
+    /// the direct addresses and relay URLs its live endpoint reports right
+    /// now, read the way `prepare_friend_invite`'s own device route reads
+    /// them -- refused when the endpoint reports none (see
+    /// [`crate::ScopedEndpointHint::from_endpoint_addr`]), so a link is
+    /// never created with nothing a peer could dial without discovery.
+    pub fn scoped_endpoint_hint(
+        &self,
+    ) -> Result<crate::ScopedEndpointHint, crate::ScopedEndpointHintError> {
+        crate::ScopedEndpointHint::from_endpoint_addr(&self.endpoint_addr())
     }
 
     /// ADR 0055 plan slice S23c2a, owner decision 21: requests a one-use

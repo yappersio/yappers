@@ -38,21 +38,25 @@
 //! now converges through ordinary runtime behaviour alone, with no manual
 //! clock push, exactly like every other test in this file.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use hub_core::{
-    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedRoomSessionRuntime, authoring,
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedEndpointHint, ScopedMessageContent,
+    ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
 };
 
 /// Wall-clock milliseconds, for the one test whose authored state is judged
@@ -65,6 +69,19 @@ fn test_now_ms() -> u64 {
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .expect("system clock is available and in range")
+}
+
+/// A dialable hint naming `endpoint_id` at one loopback address -- what an
+/// issuing device attaches from its own live endpoint before sharing a
+/// ticket (ADR 0055 plan slice S17b; `invite` itself attaches none).
+/// Copied from `session_runtime_tests.rs`'s own helper of the same name:
+/// `MemoryNetwork` routes a dial by endpoint id alone, so the address is
+/// carried and turned into the dialed `IrohEndpointAddr` but never read.
+fn loopback_endpoint_hint(endpoint_id: IrohEndpointId) -> ScopedEndpointHint {
+    let address = endpoint_addr_from_id(endpoint_id)
+        .expect("an account's endpoint id is a valid key")
+        .with_ip_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 4_433)));
+    ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
 }
 
 /// Hard ceiling embedded in [`wait_for`]/[`wait_until_ok`] themselves
@@ -558,11 +575,12 @@ async fn invitee_joins_over_the_runtimes_and_receives_history() {
             base + 30,
         )
         .expect("owner sends text before the invite");
-    let ticket = owner
+    let mut ticket = owner
         .app
         .scoped_rooms()
         .invite(&owner.device, room_id, member_account, base + 40)
         .expect("invite member");
+    ticket.issuer_endpoint_hint = Some(loopback_endpoint_hint(owner.endpoint_id()));
 
     let network = MemoryNetwork::new();
     let owner_runtime = ScopedRoomSessionRuntime::spawn(

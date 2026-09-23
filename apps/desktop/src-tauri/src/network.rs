@@ -25,8 +25,8 @@ use hub_store::LocalIdentity;
 mod scoped;
 mod scoped_attachment;
 pub use scoped::{
-    DesktopScopedJoinLinkCreateNetworkError, DesktopScopedJoinLinkRedemptionNetworkError,
-    DesktopScopedSpaceAvatarFetchNetworkError,
+    DesktopScopedEndpointHintNetworkError, DesktopScopedJoinLinkCreateNetworkError,
+    DesktopScopedJoinLinkRedemptionNetworkError, DesktopScopedSpaceAvatarFetchNetworkError,
 };
 pub use scoped_attachment::DesktopScopedAttachmentFetchNetworkError;
 

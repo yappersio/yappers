@@ -10,20 +10,31 @@
 //! chat message, carries its own version and checksum, and either parses
 //! back to the exact ticket that was encoded or fails closed.
 //!
-//! Layout, before `BASE64URL_NOPAD`: a version byte, a hint-presence tag
-//! byte, the ticket's own `room_id` (fixed width), the
-//! `issuer_endpoint_hint`'s `IrohEndpointId` when the tag says it is
-//! present, the `invite_operation` encoded through the same canonical-body
+//! Layout, before `BASE64URL_NOPAD`: a version byte, the ticket's own
+//! `room_id` (fixed width), the issuing device's [`ScopedEndpointHint`] in
+//! that type's own encoding (its endpoint id, direct addresses and relay
+//! URLs), the `invite_operation` encoded through the same canonical-body
 //! codec `room_join_link` uses for its own descriptors
 //! (`encode_descriptor`/`decode_descriptor`, parameterized here over
 //! `SignedRoomScopedOperation` instead of a join descriptor type), and a
-//! trailing checksum. `room_id` and the hint are plain fixed-width fields
+//! trailing checksum over everything before it. `room_id` and the hint are
 //! copied in and out directly rather than folded into the canonical body:
 //! `CanonicalBody` is sealed to `hub-core`, so this crate cannot implement
 //! it for an app-defined type such as `ScopedInviteTicket` itself. Only the
 //! one field that already has a `hub-core` canonical encoding -- the
 //! operation -- goes through that path; nothing here invents a second
 //! serialization format for it.
+//!
+//! The hint is mandatory (ADR 0055 plan slice S17b, version 2 of this
+//! layout; a version 1 link, which carried at most the issuer's bare
+//! endpoint id, is refused as unsupported). A link is how an invitee finds
+//! its issuer, and an endpoint id alone is dialable only where discovery
+//! resolves ids -- never in local-only mode, where a native smoke found
+//! every redemption failing at once -- so [`ScopedInviteLink::from_ticket`]
+//! refuses a ticket that carries none
+//! ([`ScopedInviteLinkError::MissingEndpointHint`]) and parsing refuses a
+//! hint that is malformed, over its bounds or undialable
+//! ([`ScopedInviteLinkError::InvalidEndpointHint`]).
 //!
 //! Parsing rejects a ticket whose explicit `room_id` disagrees with the
 //! `room_id` the `invite_operation` itself binds
@@ -46,26 +57,37 @@ use std::fmt;
 
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
-    codec::CanonicalBody,
-    ids::{IrohEndpointId, RoomId},
-    room_scoped_operation::SignedRoomScopedOperation,
+    codec::CanonicalBody, ids::RoomId, room_scoped_operation::SignedRoomScopedOperation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::scoped_room::{ScopedInviteEndpointHint, ScopedInviteTicket};
+use crate::scoped_room::{ScopedEndpointHint, ScopedInviteTicket};
 
 pub const SCOPED_INVITE_LINK_PREFIX: &str = "hubinvite1:";
-const SCOPED_INVITE_LINK_VERSION: u8 = 1;
-const HINT_ABSENT_TAG: u8 = 0;
-const HINT_PRESENT_TAG: u8 = 1;
+const SCOPED_INVITE_LINK_VERSION: u8 = 2;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-invite-link-checksum.v1";
+/// Every byte of the binary form but the hint and the operation: the
+/// version byte, `room_id` and the checksum.
+const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
 /// Sized generously for any realistic `TARGET_INVITE_CREATED` ticket,
 /// independent of `SignedRoomScopedOperation::MAX_BODY_BYTES` (which bounds
 /// the decode below and is shared with much larger operation kinds, e.g.
 /// messages, so it is not a useful size hint for an invite specifically).
 /// Mirrors `room_join_link::ROOM_JOIN_LINK_VISIBLE_CHARS`'s own reasoning
-/// and magnitude.
+/// and magnitude, and is mirrored itself as the desktop frontend's
+/// `SCOPED_INVITE_LINK_MAX_CHARS`.
+///
+/// Worst case since ADR 0055 plan slice S17b: the fixed 37 bytes, a hint at
+/// every bound of its encoding (`ScopedEndpointHint::MAX_ENCODED_BYTES`,
+/// 4,154 bytes -- eight 256-byte direct addresses and four 512-byte relay
+/// URLs, far longer than any real address) and a `TARGET_INVITE_CREATED`
+/// operation naming all 32 causal parents it may (about 1,540 bytes) come
+/// to about 5,730 bytes, or about 7,650 characters: under this bound, and
+/// inside the desktop's 9,000-character `iroh-hub://spaces/join?link=` deep
+/// link with room to spare. A real link -- a few addresses, at most one
+/// relay URL, an invite naming one or two causal parents -- is closer to
+/// 1,000 characters.
 pub const SCOPED_INVITE_LINK_VISIBLE_CHARS: usize = 8 * 1_024;
 
 /// Shareable scoped-invite locator (ADR 0055 plan slice S17). The signed
@@ -73,7 +95,9 @@ pub const SCOPED_INVITE_LINK_VISIBLE_CHARS: usize = 8 * 1_024;
 /// same way `RoomJoinLink` keeps its approval bearer data opaque.
 #[derive(PartialEq, Eq)]
 pub struct ScopedInviteLink {
-    ticket: ScopedInviteTicket,
+    room_id: RoomId,
+    invite_operation: SignedRoomScopedOperation,
+    issuer_endpoint_hint: ScopedEndpointHint,
 }
 
 impl ScopedInviteLink {
@@ -92,7 +116,7 @@ impl ScopedInviteLink {
             .ok_or(ScopedInviteLinkError::InvalidPrefix)?;
         let binary = decode_base64url(body)?;
 
-        if binary.len() < 2 + RoomId::BYTE_LEN + CHECKSUM_BYTES {
+        if binary.len() < FIXED_BYTES {
             return Err(ScopedInviteLinkError::InvalidEncoding);
         }
         let canonical = Zeroizing::new(BASE64URL_NOPAD.encode(binary.as_slice()));
@@ -107,36 +131,21 @@ impl ScopedInviteLink {
             return Err(ScopedInviteLinkError::ChecksumMismatch);
         }
 
-        let room_id_end = 2 + RoomId::BYTE_LEN;
+        let room_id_end = 1 + RoomId::BYTE_LEN;
         let mut room_id_bytes = [0_u8; RoomId::BYTE_LEN];
-        room_id_bytes.copy_from_slice(&binary[2..room_id_end]);
+        room_id_bytes.copy_from_slice(&binary[1..room_id_end]);
         let room_id = RoomId::from_bytes(room_id_bytes);
 
-        let (issuer_endpoint_hint, descriptor_start) = match binary[1] {
-            HINT_ABSENT_TAG => (None, room_id_end),
-            HINT_PRESENT_TAG => {
-                let hint_end = room_id_end + IrohEndpointId::BYTE_LEN;
-                if hint_end > checksum_start {
-                    return Err(ScopedInviteLinkError::InvalidEncoding);
-                }
-                let mut endpoint_bytes = [0_u8; IrohEndpointId::BYTE_LEN];
-                endpoint_bytes.copy_from_slice(&binary[room_id_end..hint_end]);
-                let hint = ScopedInviteEndpointHint {
-                    iroh_endpoint_id: IrohEndpointId::from_bytes(endpoint_bytes),
-                };
-                (Some(hint), hint_end)
-            }
-            _ => return Err(ScopedInviteLinkError::InvalidEncoding),
-        };
-
-        let descriptor_bytes = &binary[descriptor_start..checksum_start];
+        let (issuer_endpoint_hint, descriptor_bytes) =
+            ScopedEndpointHint::decode(&binary[room_id_end..checksum_start])
+                .map_err(|_| ScopedInviteLinkError::InvalidEndpointHint)?;
         let decoded = decode_descriptor::<SignedRoomScopedOperation>(descriptor_bytes);
         let invite_operation = decoded.map_err(|_| ScopedInviteLinkError::InvalidDescriptor)?;
 
         let ticket = ScopedInviteTicket {
             room_id,
             invite_operation,
-            issuer_endpoint_hint,
+            issuer_endpoint_hint: Some(issuer_endpoint_hint),
         };
         Self::from_ticket(ticket)
     }
@@ -147,29 +156,50 @@ impl ScopedInviteLink {
 
     #[must_use]
     pub fn room_id(&self) -> RoomId {
-        self.ticket.room_id
+        self.room_id
     }
 
+    /// The issuing device's dialable address this link carries (ADR 0055
+    /// plan slice S17b).
     #[must_use]
-    pub fn issuer_endpoint_hint(&self) -> Option<ScopedInviteEndpointHint> {
-        self.ticket.issuer_endpoint_hint
+    pub fn issuer_endpoint_hint(&self) -> &ScopedEndpointHint {
+        &self.issuer_endpoint_hint
     }
 
     /// Recovers the wrapped ticket, e.g. to hand to
-    /// `join::establish_and_join_scoped_session`.
+    /// `join::establish_and_join_scoped_session`; its
+    /// `issuer_endpoint_hint` is always present.
     pub fn into_ticket(self) -> ScopedInviteTicket {
-        self.ticket
+        ScopedInviteTicket {
+            room_id: self.room_id,
+            invite_operation: self.invite_operation,
+            issuer_endpoint_hint: Some(self.issuer_endpoint_hint),
+        }
     }
 
-    /// Wraps an already-issued ticket (see `ScopedRoomUseCases::invite`),
-    /// rejecting one whose `room_id` disagrees with what its own
-    /// `invite_operation` binds. Does not verify the operation's signature;
-    /// see this module's doc comment for that boundary.
+    /// Wraps an already-issued ticket (see `ScopedRoomUseCases::invite`)
+    /// once its sharer has attached its own device's endpoint hint,
+    /// refusing one that carries none
+    /// ([`ScopedInviteLinkError::MissingEndpointHint`]) and one whose
+    /// `room_id` disagrees with what its own `invite_operation` binds. Does
+    /// not verify the operation's signature; see this module's doc comment
+    /// for that boundary.
     pub fn from_ticket(ticket: ScopedInviteTicket) -> Result<Self, ScopedInviteLinkError> {
-        if ticket.invite_operation.unsigned.id_body.scope.room_id != ticket.room_id {
+        let ScopedInviteTicket {
+            room_id,
+            invite_operation,
+            issuer_endpoint_hint,
+        } = ticket;
+        let issuer_endpoint_hint =
+            issuer_endpoint_hint.ok_or(ScopedInviteLinkError::MissingEndpointHint)?;
+        if invite_operation.unsigned.id_body.scope.room_id != room_id {
             return Err(ScopedInviteLinkError::RoomIdMismatch);
         }
-        let link = Self { ticket };
+        let link = Self {
+            room_id,
+            invite_operation,
+            issuer_endpoint_hint,
+        };
         link.preflight_encode()?;
         Ok(link)
     }
@@ -186,21 +216,17 @@ impl ScopedInviteLink {
         &self,
         visible_chars_limit: usize,
     ) -> Result<String, ScopedInviteLinkError> {
-        let descriptor = encode_descriptor(&self.ticket.invite_operation)?;
-        let hint = self.ticket.issuer_endpoint_hint;
-        let (hint_tag, hint_len) = match hint {
-            Some(_) => (HINT_PRESENT_TAG, IrohEndpointId::BYTE_LEN),
-            None => (HINT_ABSENT_TAG, 0),
-        };
+        let hint = self
+            .issuer_endpoint_hint
+            .encode()
+            .map_err(|_| ScopedInviteLinkError::InvalidEndpointHint)?;
+        let descriptor = encode_descriptor(&self.invite_operation)?;
 
-        let capacity = 2 + RoomId::BYTE_LEN + hint_len + descriptor.len() + CHECKSUM_BYTES;
+        let capacity = FIXED_BYTES + hint.len() + descriptor.len();
         let mut binary = Zeroizing::new(Vec::with_capacity(capacity));
         binary.push(SCOPED_INVITE_LINK_VERSION);
-        binary.push(hint_tag);
-        binary.extend_from_slice(self.ticket.room_id.as_bytes());
-        if let Some(hint) = hint {
-            binary.extend_from_slice(hint.iroh_endpoint_id.as_bytes());
-        }
+        binary.extend_from_slice(self.room_id.as_bytes());
+        binary.extend_from_slice(&hint);
         binary.extend_from_slice(&descriptor);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
@@ -226,11 +252,11 @@ impl ScopedInviteLink {
 
 impl fmt::Debug for ScopedInviteLink {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let has_hint = self.issuer_endpoint_hint().is_some();
+        let issuer_endpoint_id = self.issuer_endpoint_hint.iroh_endpoint_id();
         formatter
             .debug_struct("ScopedInviteLink")
-            .field("room_id", &self.room_id())
-            .field("has_issuer_endpoint_hint", &has_hint)
+            .field("room_id", &self.room_id)
+            .field("issuer_endpoint_id", &issuer_endpoint_id)
             .finish_non_exhaustive()
     }
 }
@@ -306,20 +332,29 @@ pub enum ScopedInviteLinkError {
     UnsupportedVersion,
     #[error("Scoped invite link checksum does not match")]
     ChecksumMismatch,
+    /// ADR 0055 plan slice S17b: the issuer's endpoint hint inside the link
+    /// is malformed, over its bounds, or names no dialable address.
+    #[error("Scoped invite link issuer endpoint hint is invalid")]
+    InvalidEndpointHint,
     #[error("Scoped invite link operation is invalid")]
     InvalidDescriptor,
     #[error("Scoped invite link room id does not match the invite operation")]
     RoomIdMismatch,
+    /// ADR 0055 plan slice S17b: the ticket carries no issuer endpoint hint
+    /// to share, so the link could never be redeemed.
+    #[error("Scoped invite link needs the issuer's endpoint hint")]
+    MissingEndpointHint,
     #[error("Scoped invite link exceeds the visible character limit")]
     OutputTooLong,
 }
 
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::AccountId;
+    use hub_core::ids::{AccountId, IrohEndpointId};
     use std::sync::Arc;
 
     use hub_crypto::{DeviceKeyBundle, VaultPassword};
+    use hub_net::IrohEndpointAddr;
 
     use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
@@ -361,11 +396,27 @@ mod tests {
         }
     }
 
+    fn issuer_endpoint_id() -> iroh::EndpointId {
+        iroh::SecretKey::from_bytes(&[0x51; 32]).public()
+    }
+
+    /// The hint an issuing device attaches from its own live endpoint
+    /// (ADR 0055 plan slice S17b): one LAN address, one loopback address
+    /// and one relay URL, so every list this layout carries is exercised.
+    fn issuer_endpoint_hint() -> ScopedEndpointHint {
+        let address = IrohEndpointAddr::new(issuer_endpoint_id())
+            .with_ip_addr("192.168.1.20:4433".parse().unwrap())
+            .with_ip_addr("127.0.0.1:4433".parse().unwrap())
+            .with_relay_url("https://relay.example".parse().unwrap());
+        ScopedEndpointHint::from_endpoint_addr(&address).expect("a dialable hint")
+    }
+
     /// Creates a Space and issues one real invite ticket through
     /// `ScopedRoomUseCases::invite`, the way `scoped_room::join_tests`
     /// obtains one, rather than hand-building a `SignedRoomScopedOperation`
     /// here (its shape invariants are the reducer's to own, not this
-    /// codec's to reconstruct).
+    /// codec's to reconstruct), then attaches the issuer's endpoint hint
+    /// the way a sharing device does.
     fn issued_ticket(password: &str) -> ScopedInviteTicket {
         let owner = TestAccount::create(password);
         let space = owner
@@ -374,19 +425,47 @@ mod tests {
             .create_space(owner.device(), "Space", 1_000)
             .expect("create space");
         let target_account_id = AccountId::from_bytes([0x24; 32]);
-        owner
+        let ticket = owner
             .app
             .scoped_rooms()
             .invite(owner.device(), space.room_id, target_account_id, 1_010)
-            .expect("invite target")
+            .expect("invite target");
+        assert_eq!(ticket.issuer_endpoint_hint, None);
+        ScopedInviteTicket {
+            issuer_endpoint_hint: Some(issuer_endpoint_hint()),
+            ..ticket
+        }
+    }
+
+    /// `ticket`'s text laid out exactly as this module's doc describes, but
+    /// with `hint` written in place of an encoded [`ScopedEndpointHint`] and
+    /// a checksum recomputed over it, so a test can put hint bytes the
+    /// encoder never would behind a valid checksum.
+    fn text_with_hint_bytes(ticket: &ScopedInviteTicket, hint: &[u8]) -> String {
+        let descriptor = encode_descriptor(&ticket.invite_operation).expect("encode operation");
+        let mut binary = vec![SCOPED_INVITE_LINK_VERSION];
+        binary.extend_from_slice(ticket.room_id.as_bytes());
+        binary.extend_from_slice(hint);
+        binary.extend_from_slice(&descriptor);
+        let checksum = checksum(&binary);
+        binary.extend_from_slice(&checksum);
+        format!(
+            "{SCOPED_INVITE_LINK_PREFIX}{}",
+            BASE64URL_NOPAD.encode(&binary)
+        )
+    }
+
+    /// Hint bytes in [`ScopedEndpointHint`]'s own encoding, from unchecked
+    /// parts.
+    fn raw_hint(direct: &[&str], relays: &[&str]) -> Vec<u8> {
+        let iroh_endpoint_id = IrohEndpointId::from_bytes(*issuer_endpoint_id().as_bytes());
+        postcard::to_allocvec(&(iroh_endpoint_id, direct, relays)).expect("encode raw hint")
     }
 
     #[test]
     fn ticket_with_endpoint_hint_round_trips_as_canonical_text() {
         let ticket = issued_ticket("s17-hint-present-1");
-        assert!(ticket.issuer_endpoint_hint.is_some());
         let room_id = ticket.room_id;
-        let hint = ticket.issuer_endpoint_hint;
         let expected = ticket.clone();
 
         let link = ScopedInviteLink::from_ticket(ticket).expect("wrap ticket");
@@ -396,27 +475,21 @@ mod tests {
 
         let parsed = ScopedInviteLink::parse(&encoded).expect("parse text");
         assert_eq!(parsed.room_id(), room_id);
-        assert_eq!(parsed.issuer_endpoint_hint(), hint);
+        assert_eq!(parsed.issuer_endpoint_hint(), &issuer_endpoint_hint());
         assert_eq!(format!("{parsed:?}"), debug);
         assert_eq!(parsed.into_ticket(), expected);
     }
 
     #[test]
-    fn ticket_without_endpoint_hint_round_trips_as_canonical_text() {
+    fn from_ticket_refuses_a_ticket_without_an_endpoint_hint() {
         let ticket = ScopedInviteTicket {
             issuer_endpoint_hint: None,
-            ..issued_ticket("s17-hint-absent-1")
+            ..issued_ticket("s17b-hint-absent-1")
         };
-        let room_id = ticket.room_id;
-        let expected = ticket.clone();
-
-        let link = ScopedInviteLink::from_ticket(ticket).expect("wrap ticket");
-        let encoded = link.into_text().expect("encode text");
-
-        let parsed = ScopedInviteLink::parse(&encoded).expect("parse text");
-        assert_eq!(parsed.room_id(), room_id);
-        assert_eq!(parsed.issuer_endpoint_hint(), None);
-        assert_eq!(parsed.into_ticket(), expected);
+        assert_eq!(
+            ScopedInviteLink::from_ticket(ticket),
+            Err(ScopedInviteLinkError::MissingEndpointHint)
+        );
     }
 
     #[test]
@@ -481,10 +554,11 @@ mod tests {
         );
         binary[corrupt_index] ^= 1;
 
-        // An unsupported version is rejected before the checksum is even
-        // consulted, so it does not need recomputing here (mirrors
-        // `room_join_link`'s own `bad_version` case).
-        binary[0] = SCOPED_INVITE_LINK_VERSION + 1;
+        // An unsupported version -- the id-only version 1 layout included --
+        // is rejected before the checksum is even consulted, so it does not
+        // need recomputing here (mirrors `room_join_link`'s own
+        // `bad_version` case).
+        binary[0] = SCOPED_INVITE_LINK_VERSION - 1;
         let bad_version = format!(
             "{SCOPED_INVITE_LINK_PREFIX}{}",
             BASE64URL_NOPAD.encode(&binary)
@@ -493,5 +567,41 @@ mod tests {
             ScopedInviteLink::parse(&bad_version),
             Err(ScopedInviteLinkError::UnsupportedVersion)
         );
+    }
+
+    /// ADR 0055 plan slice S17b: the hint is checked like the rest of the
+    /// link, each case behind a valid checksum so only the hint can fail.
+    #[test]
+    fn parser_rejects_a_malformed_or_oversized_endpoint_hint() {
+        let ticket = issued_ticket("s17b-bad-hint-1");
+        let valid_hint = issuer_endpoint_hint().encode().expect("encode hint");
+        let valid = text_with_hint_bytes(&ticket, &valid_hint);
+        assert_eq!(
+            ScopedInviteLink::from_ticket(ticket.clone())
+                .and_then(ScopedInviteLink::into_text)
+                .as_deref(),
+            Ok(valid.as_str()),
+            "the documented layout is exactly what the encoder writes"
+        );
+
+        let too_many = (0..=hub_core::limits::ENDPOINT_DIRECT_ADDRESSES)
+            .map(|offset| format!("127.0.0.1:{}", 9_000 + offset))
+            .collect::<Vec<_>>();
+        let too_many = too_many.iter().map(String::as_str).collect::<Vec<_>>();
+        let too_long = "1".repeat(hub_core::limits::DIRECT_ADDRESS_STRING_BYTES + 1);
+        for hint in [
+            raw_hint(&[], &[]),
+            raw_hint(&["127.0.0.1:9002", "127.0.0.1:9001"], &[]),
+            raw_hint(&too_many, &[]),
+            raw_hint(&[too_long.as_str()], &[]),
+            raw_hint(&["not an address"], &[]),
+            raw_hint(&[], &["not a url"]),
+        ] {
+            assert_eq!(
+                ScopedInviteLink::parse(&text_with_hint_bytes(&ticket, &hint)),
+                Err(ScopedInviteLinkError::InvalidEndpointHint),
+                "{hint:?}"
+            );
+        }
     }
 }

@@ -1,35 +1,59 @@
 //! Scoped-room network-backed desktop commands (ADR 0055 plan slice S7b1b):
-//! a scoped Space's approval join link (create/redeem) and fetching its
-//! avatar ciphertext from a connected peer, beside `DesktopNetwork`'s own
-//! scoped invite redemption (`redeem_scoped_invite`, ADR 0055 plan slice
-//! S7b1a) in the parent module rather than duplicating its shape. Each
-//! method here is the same `if !self.ensure_running(app).await? {
-//! Unconfigured }` then `self.full_supervisor().ok_or(Unconfigured)?.<call>(…)`
-//! shape `redeem_scoped_invite` already uses; see that method's own doc. As
-//! this file is a child module of `network`, it can reach that private
+//! a scoped Space's approval join link (create/redeem), this device's own
+//! dialable address for an invite link it shares (ADR 0055 plan slice
+//! S17b), and fetching a Space's avatar ciphertext from a connected peer,
+//! beside `DesktopNetwork`'s own scoped invite redemption
+//! (`redeem_scoped_invite`, ADR 0055 plan slice S7b1a) in the parent module
+//! rather than duplicating its shape. Each method here is the same `if
+//! !self.ensure_running(app).await? { Unconfigured }` then
+//! `self.full_supervisor().ok_or(Unconfigured)?.<call>(...)` shape
+//! `redeem_scoped_invite` already uses; see that method's own doc. As this
+//! file is a child module of `network`, it can reach that private
 //! `full_supervisor` the same way `redeem_scoped_invite` itself does.
 
 use std::sync::Arc;
 
 use hub_app::{
-    AccountNetworkSupervisorError, HubApp, ScopedJoinLink, ScopedJoinLinkCreateError,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedSpaceAvatarFetchError,
-    ScopedSpaceAvatarFetchOutcome,
+    AccountNetworkSupervisorError, HubApp, ScopedEndpointHint, ScopedEndpointHintError,
+    ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkRedemption,
+    ScopedJoinLinkRedemptionError, ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome,
 };
 use hub_core::ids::RoomId;
 
 use super::DesktopNetwork;
 
 impl DesktopNetwork {
+    /// This device's own dialable address -- its running endpoint's id,
+    /// direct addresses and relay URLs -- for a scoped invite link it is
+    /// about to share (ADR 0055 plan slice S17b): the invite ticket
+    /// `ScopedRoomUseCases::invite` authors carries none, since that use
+    /// case reads no network runtime. Starts the network first if it is
+    /// not already running, like every other method here; a network that
+    /// cannot start, or an endpoint that reports no address at all, is a
+    /// typed refusal the caller maps before anything is signed.
+    pub async fn scoped_endpoint_hint(
+        &mut self,
+        app: Arc<HubApp>,
+    ) -> Result<ScopedEndpointHint, DesktopScopedEndpointHintNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopScopedEndpointHintNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopScopedEndpointHintNetworkError::Unconfigured)?
+            .scoped_endpoint_hint()?
+            .map_err(Into::into)
+    }
+
     /// Creates a scoped-room approval join link naming this device's own
-    /// running endpoint as its dial hint (ADR 0055 plan slice S25b1/S7b1b).
-    /// The supervisor's own
+    /// running endpoint as its dial hint (ADR 0055 plan slice S25b1/S7b1b)
+    /// -- its full dialable address since ADR 0055 plan slice S17b. The
+    /// supervisor's own
     /// [`hub_app::AccountNetworkSupervisor::create_scoped_join_link`] is
     /// itself synchronous -- it needs no network round trip, only this
-    /// account's already-running endpoint id and a local policy/permission
-    /// check, see that use case's own doc -- but starting the network first
-    /// if it is not already running is still this method's own job, so it
-    /// stays `async` like every other method here.
+    /// account's already-running endpoint's address and a local
+    /// policy/permission check, see that use case's own doc -- but starting
+    /// the network first if it is not already running is still this
+    /// method's own job, so it stays `async` like every other method here.
     pub async fn create_scoped_join_link(
         &mut self,
         app: Arc<HubApp>,
@@ -80,6 +104,17 @@ impl DesktopNetwork {
             .await?
             .map_err(Into::into)
     }
+}
+
+/// ADR 0055 plan slice S17b.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopScopedEndpointHintNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Hint(#[from] ScopedEndpointHintError),
 }
 
 /// ADR 0055 plan slice S7b1b.

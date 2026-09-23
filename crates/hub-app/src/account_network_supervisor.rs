@@ -648,8 +648,8 @@ impl AccountNetworkSupervisor {
         Ok(runtime.redeem_scoped_join_link(link, display_name).await)
     }
 
-    /// Creates a scoped-room approval join link naming this device as its
-    /// dial hint (ADR 0055 plan slice S25b1). See
+    /// Creates a scoped-room approval join link naming this device's own
+    /// dialable address (ADR 0055 plan slices S25b1 and S17b). See
     /// [`AccountNetworkRuntime::create_scoped_join_link`].
     pub fn create_scoped_join_link(
         &self,
@@ -660,6 +660,19 @@ impl AccountNetworkSupervisor {
     > {
         let runtime = self.active_runtime()?;
         Ok(runtime.create_scoped_join_link(room_id))
+    }
+
+    /// This device's own dialable address, for a scoped invite link it is
+    /// about to share (ADR 0055 plan slice S17b). See
+    /// [`AccountNetworkRuntime::scoped_endpoint_hint`].
+    pub fn scoped_endpoint_hint(
+        &self,
+    ) -> Result<
+        Result<crate::ScopedEndpointHint, crate::ScopedEndpointHintError>,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime.scoped_endpoint_hint())
     }
 
     /// Fetches a scoped channel message attachment's ciphertext from a

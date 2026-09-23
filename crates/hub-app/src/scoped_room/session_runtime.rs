@@ -146,17 +146,21 @@
 //! yet.
 //!
 //! [`run_redemption_attempt`] otherwise mirrors [`run_outbound_attempt`]
-//! closely: it resolves an endpoint from the ticket's own best-effort
-//! [`super::ScopedInviteEndpointHint`] (never
+//! closely: it dials the full address the ticket's own
+//! [`super::ScopedEndpointHint`] carries -- the issuer's endpoint id plus
+//! its direct addresses and relay URLs (ADR 0055 plan slice S17b), so the
+//! dial needs no discovery at all -- never
 //! [`super::ScopedRoomUseCases::peer_active_endpoint_ids`], which needs an
-//! authority this side does not have yet -- that is exactly the gap a
+//! authority this side does not have yet (that is exactly the gap a
 //! redemption exists to close), and bounds the whole dial-handshake-join
 //! sequence by [`SCOPED_SESSION_ESTABLISH_DEADLINE`]. It then calls
 //! [`super::establish_and_join_scoped_session`] with the ticket
 //! attached, rather than [`spawn_scoped_sync`] directly, since this side is
 //! not yet a member and must run the S11b2 join exchange first -- the same
 //! function, and the same branch, [`run_inbound_accept`]'s own issuer-side
-//! call into it already takes for a peer classified as an invitee.
+//! call into it already takes for a peer classified as an invitee. A
+//! join-link redemption ([`run_join_link_redemption_attempt`]) dials its
+//! link's own hint the same way.
 //!
 //! The one deliberate asymmetry with every other failure mode in this file:
 //! a failed redemption is never scheduled onto [`RoomRecoveryRetrySchedule`].
@@ -338,16 +342,18 @@ pub(crate) enum ScopedRoomSessionRuntimeError {
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedInviteRedemptionError {
     /// `ticket.issuer_endpoint_hint` was `None`. G15's ticket carries no
-    /// other way to find the issuer (see [`super::ScopedInviteEndpointHint`]'s
-    /// own doc on why this hint is minimal, and sometimes simply absent), so
-    /// there is nothing here to dial at all.
+    /// other way to find the issuer: `ScopedRoomUseCases::invite` leaves
+    /// the hint for the device sharing the ticket to attach (see
+    /// [`super::ScopedInviteTicket`]'s own doc), so a ticket that never
+    /// went through a link may simply not have one, and there is nothing
+    /// here to dial at all.
     #[error("invite ticket carries no issuer endpoint hint to dial")]
     NoEndpointHint,
-    /// The hinted endpoint id itself could not be turned into a dialable
-    /// address.
+    /// The hint's endpoint id, direct addresses or relay URLs could not be
+    /// turned into a dialable address.
     #[error("invite ticket's issuer endpoint hint is unusable: {0}")]
     InvalidEndpointHint(#[from] EndpointHintError),
-    /// Dialing the issuer's hinted endpoint failed (unreachable, refused,
+    /// Dialing the issuer's hinted address failed (unreachable, refused,
     /// or partitioned in a test).
     #[error("dialing the invite's issuer failed: {0}")]
     DialFailed(#[from] ScopedLinkError),
@@ -416,12 +422,12 @@ pub enum ScopedJoinLinkRedemption {
 /// module's doc gives.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkRedemptionError {
-    /// The link's own endpoint id could not be turned into a dialable
+    /// The link's own endpoint hint could not be turned into a dialable
     /// address.
     #[error("the join link's endpoint is unusable: {0}")]
     InvalidEndpointHint(#[from] EndpointHintError),
-    /// Dialing the link's device failed (unreachable, refused, or
-    /// partitioned in a test).
+    /// Dialing the link device's hinted address failed (unreachable,
+    /// refused, or partitioned in a test).
     #[error("dialing the link device failed: {0}")]
     DialFailed(#[from] ScopedLinkError),
     /// The S11a handshake with the dialed endpoint did not complete --
@@ -1978,14 +1984,16 @@ fn invite_issuer_account_id(ticket: &ScopedInviteTicket) -> AccountId {
 /// Two differences from `run_outbound_attempt`, both structural rather than
 /// incidental:
 ///
-/// - The endpoint comes from the ticket's own best-effort
-///   [`super::ScopedInviteEndpointHint`]
-///   ([`endpoint_addr_from_device_route`], no device route -- this slice's
-///   ticket carries only the bare endpoint id, see that struct's own doc),
-///   never [`super::ScopedRoomUseCases::peer_active_endpoint_ids`]: that
-///   helper resolves an endpoint from an *already accepted* account
-///   authority, and a first-time invitee holds none for the issuer at all
-///   until the handshake below completes.
+/// - The address is the full one the ticket's own
+///   [`super::ScopedEndpointHint`] carries
+///   ([`super::ScopedEndpointHint::endpoint_addr`]: the issuer's endpoint id
+///   plus its direct addresses and relay URLs, ADR 0055 plan slice S17b --
+///   a bare id would resolve only where discovery does, never in
+///   local-only mode), never
+///   [`super::ScopedRoomUseCases::peer_active_endpoint_ids`]: that helper
+///   resolves an endpoint from an *already accepted* account authority, and
+///   a first-time invitee holds none for the issuer at all until the
+///   handshake below completes.
 /// - Every failure is a distinct, typed [`ScopedInviteRedemptionError`]
 ///   rather than `run_outbound_attempt`'s own folded `None`. That function's
 ///   only caller is this same reconciliation loop, which always has a next
@@ -1999,10 +2007,11 @@ async fn run_redemption_attempt(
     ticket: ScopedInviteTicket,
 ) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
     let issuer_account_id = invite_issuer_account_id(&ticket);
-    let hint = ticket
+    let remote = ticket
         .issuer_endpoint_hint
-        .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?;
-    let remote = endpoint_addr_from_device_route(hint.iroh_endpoint_id, None)?;
+        .as_ref()
+        .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?
+        .endpoint_addr()?;
     tokio::time::timeout(
         SCOPED_SESSION_ESTABLISH_DEADLINE,
         redeem_over_dial(&app, &dialer, device, issuer_account_id, ticket, remote),
@@ -2069,7 +2078,8 @@ async fn join_link_redemption_attempt_outcome(
 
 /// One caller-driven [`ScopedRoomSessionRuntime::redeem_join_link`] attempt
 /// (ADR 0055 plan slice S25b2, owner decision 23) -- mirrors
-/// [`run_redemption_attempt`] closely (resolve an endpoint, then run a
+/// [`run_redemption_attempt`] closely (dial the full address the link's own
+/// hint carries, ADR 0055 plan slice S17b, then run a
 /// dial/handshake/join-link sequence bounded by
 /// [`SCOPED_SESSION_ESTABLISH_DEADLINE`], for the same reason that
 /// function's own doc gives for bounding its join exchange too), with the
@@ -2087,7 +2097,7 @@ async fn run_join_link_redemption_attempt(
     join_link: ScopedJoinLink,
     display_name: Option<String>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
-    let remote = endpoint_addr_from_device_route(join_link.issuer_endpoint_id(), None)?;
+    let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;
     tokio::time::timeout(
         SCOPED_SESSION_ESTABLISH_DEADLINE,
         redeem_join_link_over_dial(&app, &dialer, device, join_link, display_name, remote),

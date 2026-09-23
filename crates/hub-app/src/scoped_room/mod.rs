@@ -54,6 +54,9 @@ mod denial;
 mod denial_tests;
 #[cfg(test)]
 mod end_to_end_tests;
+// ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
+// invite ticket and a scoped join link carry.
+mod endpoint_hint;
 // ADR 0055 plan slice S32, owner decision 20: a channel's key epochs, and
 // their rotation when a member loses access.
 mod epoch_rotation;
@@ -135,6 +138,7 @@ pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
 };
 pub use attachment_export::ScopedAttachmentExportOutcome;
+pub use endpoint_hint::{ScopedEndpointHint, ScopedEndpointHintError};
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
     establish_and_join_scoped_session,
@@ -253,26 +257,20 @@ pub struct ScopedSpaceCreated {
 }
 
 /// G15: an out-of-band invite ticket, carrying the complete signed
-/// `TARGET_INVITE_CREATED` operation plus a best-effort issuer endpoint
-/// hint. See [`ScopedInviteEndpointHint`] for why the hint is minimal.
+/// `TARGET_INVITE_CREATED` operation plus the issuing device's dialable
+/// address ([`ScopedEndpointHint`], ADR 0055 plan slice S17b) -- its endpoint
+/// id, direct addresses and relay URLs, never the id alone, which nothing
+/// resolves without discovery. [`ScopedRoomUseCases::invite`] is pure
+/// authoring with no network runtime to read a live address from, so it
+/// leaves `issuer_endpoint_hint` empty; the device sharing the ticket
+/// attaches its own before it leaves the process (the desktop resolves it
+/// through the account network runtime before it authors anything), and a
+/// ticket travels as text ([`crate::ScopedInviteLink`]) only with one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedInviteTicket {
     pub room_id: RoomId,
     pub invite_operation: SignedRoomScopedOperation,
-    pub issuer_endpoint_hint: Option<ScopedInviteEndpointHint>,
-}
-
-/// The issuing device's stable endpoint identity only. Resolving this to a
-/// live `IrohEndpointAddr` (direct addresses, relay hints) is exactly what
-/// `account_room_share_link::endpoint_hints` already does for legacy room
-/// links, but requires an active account network runtime; this pure,
-/// no-network authoring API deliberately does not depend on one. A later
-/// slice should either resolve the address before calling `invite` and
-/// carry it here, or resolve this id through the network layer at delivery
-/// time. Recorded as a decided gap for G15 in the S6 report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScopedInviteEndpointHint {
-    pub iroh_endpoint_id: IrohEndpointId,
+    pub issuer_endpoint_hint: Option<ScopedEndpointHint>,
 }
 
 /// Result of [`ScopedRoomUseCases::send_text`] or
@@ -1601,6 +1599,12 @@ impl ScopedRoomUseCases {
     /// so the account must be unbanned first, and an invite authored after
     /// that unban names it among the Space's heads, which is exactly what
     /// lets the target's join through it take effect.
+    ///
+    /// The ticket carries no issuer endpoint hint (ADR 0055 plan slice
+    /// S17b): this use case reads no network runtime, so it knows no live
+    /// address, and the caller that shares the ticket attaches its own
+    /// device's [`ScopedEndpointHint`] -- see [`ScopedInviteTicket`]'s own
+    /// doc.
     pub fn invite(
         &self,
         device: &DeviceKeyBundle,
@@ -1611,11 +1615,6 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
-        let identity = self
-            .app
-            .store()
-            .local_identity()?
-            .ok_or(ScopedRoomError::AccountNotInitialized)?;
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
         let manifest_id = local_authority.current_manifest().manifest_id;
@@ -1697,9 +1696,7 @@ impl ScopedRoomUseCases {
         Ok(ScopedInviteTicket {
             room_id,
             invite_operation: signed,
-            issuer_endpoint_hint: Some(ScopedInviteEndpointHint {
-                iroh_endpoint_id: identity.iroh_endpoint_id(),
-            }),
+            issuer_endpoint_hint: None,
         })
     }
 

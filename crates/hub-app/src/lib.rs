@@ -578,7 +578,7 @@ pub use scoped_room::{
     SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
     ScopedAttachmentExportOutcome, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
-    ScopedImportRejection, ScopedImportReport, ScopedInviteEndpointHint,
+    ScopedEndpointHint, ScopedEndpointHintError, ScopedImportRejection, ScopedImportReport,
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
     ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMessageAttachmentReference,

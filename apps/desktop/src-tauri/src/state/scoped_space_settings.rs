@@ -316,13 +316,14 @@ fn map_scoped_join_request_error(error: ScopedJoinRequestError) -> DesktopStateE
 }
 
 /// Every [`ScopedJoinLinkError`] variant reached by parsing caller-supplied
-/// text (every variant but `OutputTooLong`) is a malformed-text shape, the
-/// same folding [`super::scoped_spaces`]'s own invite-link mapping already
-/// gives [`hub_app::ScopedInviteLinkError`]'s nine variants.
+/// text (every variant but `OutputTooLong`, an unusable endpoint hint
+/// included) is a malformed-text shape, the same folding
+/// [`super::scoped_spaces`]'s own invite-link mapping already gives
+/// [`hub_app::ScopedInviteLinkError`]'s own parse shapes.
 /// [`ScopedJoinLinkError::OutputTooLong`] only occurs encoding a link this
-/// device just built from a fixed-width payload (per that type's own doc),
-/// never from caller input, so it is bucketed separately rather than folded
-/// in with the rest.
+/// device just built from its own bounded endpoint hint (per that type's
+/// own doc), never from caller input, so it is bucketed separately rather
+/// than folded in with the rest.
 fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
     use ScopedJoinLinkError as E;
     let kind = match error {
@@ -331,12 +332,17 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
         | E::InvalidPrefix
         | E::InvalidEncoding
         | E::UnsupportedVersion
-        | E::ChecksumMismatch => ScopedErrorKind::InvalidInput,
+        | E::ChecksumMismatch
+        | E::InvalidEndpointHint => ScopedErrorKind::InvalidInput,
         E::OutputTooLong => ScopedErrorKind::Internal,
     };
     DesktopStateError::Scoped(kind)
 }
 
+/// `EndpointHint` -- this device's running endpoint reports no address a
+/// link could carry (ADR 0055 plan slice S17b) -- is `NetworkUnavailable`,
+/// the same bucket `scoped_spaces.rs` gives the invite link's own
+/// unresolvable address and every other scoped network failure.
 fn scoped_join_link_create_error_kind(error: &ScopedJoinLinkCreateError) -> ScopedErrorKind {
     use ScopedJoinLinkCreateError as E;
     match error {
@@ -344,6 +350,7 @@ fn scoped_join_link_create_error_kind(error: &ScopedJoinLinkCreateError) -> Scop
         E::InvitePermissionDenied { .. } | E::PolicyIsInviteOnly { .. } => {
             ScopedErrorKind::Rejected
         }
+        E::EndpointHint(_) => ScopedErrorKind::NetworkUnavailable,
     }
 }
 
@@ -1139,6 +1146,27 @@ mod tests {
                 .scoped_set_join_policy(space_id, "not-a-policy".to_owned())
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+
+    /// ADR 0055 plan slice S17b: a join link cannot be created while this
+    /// device's endpoint reports no shareable address -- the same
+    /// `scoped_network_unavailable` as no network at all -- and a link whose
+    /// endpoint hint is unusable is malformed input.
+    #[test]
+    fn join_link_endpoint_hint_failures_map_to_their_buckets() {
+        use hub_app::ScopedEndpointHintError;
+
+        let create = DesktopScopedJoinLinkCreateNetworkError::Create(
+            ScopedJoinLinkCreateError::EndpointHint(ScopedEndpointHintError::NoAddress),
+        );
+        assert!(matches!(
+            map_scoped_join_link_create_network_error(create),
+            DesktopStateError::Scoped(ScopedErrorKind::NetworkUnavailable)
+        ));
+        assert!(matches!(
+            map_scoped_join_link_error(ScopedJoinLinkError::InvalidEndpointHint),
+            DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
         ));
     }
 

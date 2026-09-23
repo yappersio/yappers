@@ -14,11 +14,13 @@
 //! chase rounds) is correct, but it cannot prove that protocol still works
 //! once a real QUIC stream's receive window is genuinely exhausted mid
 //! session and the sender has to wait for the peer to actually drain it.
-//! This file's single test pushes enough live traffic through one
+//! This file's first test pushes enough live traffic through one
 //! already-established real session to force exactly that (see
 //! [`FLOW_CONTROL_MESSAGE_COUNT`]'s own doc for the sizing), which is the
 //! last bullet under the plan's own "Risks" section this slice exists to
-//! close.
+//! close. Its other two (ADR 0055 plan slice S17b) prove what no in-memory
+//! test can either: that a redemption dials the addresses its link carries
+//! -- see "Redeeming over a link's own addresses" below.
 //!
 //! ## Why this drives explicit endpoint addresses
 //!
@@ -46,6 +48,25 @@
 //! opened fresh) the moment the join exchange finishes, so nothing here
 //! calls `spawn_scoped_sync` a second time -- never through
 //! `ScopedRoomSessionRuntime`.
+//!
+//! ## Redeeming over a link's own addresses
+//!
+//! [`invitee_redeems_an_invite_over_the_addresses_its_link_carries`] and
+//! [`requester_redeems_a_join_link_over_the_addresses_it_carries`] (ADR 0055
+//! plan slice S17b) are the exception to the section above: they run two
+//! full `ScopedRoomSessionRuntime`s over real `LocalOnly` endpoints
+//! ([`spawn_real_runtime`]), because what they prove is precisely that a
+//! redemption no longer dials a bare endpoint id. A native smoke on two
+//! local-only desktops found every invite redemption failing at once with
+//! `scoped_network_unavailable`: the link carried only its issuer's id,
+//! which `presets::Minimal` cannot resolve. A link now carries its issuer's
+//! live address -- the id plus the direct addresses and relay URLs its
+//! endpoint reported when the link was made (`ScopedEndpointHint`) -- and a
+//! redemption dials all of it. The invite test first asserts the premise
+//! (the owner's bare id is undialable here); both then redeem from the
+//! link's text alone. Only the redemption's own dial is at issue: the
+//! session it installs carries everything after it, exactly as in
+//! production.
 //!
 //! ## No paused clock
 //!
@@ -77,7 +98,9 @@
 //! helper -- per `session_runtime_tests.rs`'s own module doc about copying
 //! rather than sharing helpers across sibling test modules.
 //! [`collect_all_message_texts`]/[`flow_control_message_text`] are new to
-//! this file.
+//! this file, as are [`owner_creates_space_with_history`],
+//! [`spawn_real_runtime`] and [`bind_local_only`] (ADR 0055 plan slice
+//! S17b).
 
 use std::{sync::Arc, time::Duration};
 
@@ -85,21 +108,23 @@ use hub_core::{
     channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     ids::{AccountId, RoomChannelId, RoomId},
     limits::ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+    room_scoped_control::RoomScopedJoinPolicy,
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointConfig, EndpointMode, IrohScopedDialer, IrohScopedListener, ScopedDialer,
-    ScopedListener,
+    EndpointConfig, EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
+    IrohScopedListener, ScopedDialer, ScopedLinkError, ScopedListener,
 };
 use hub_store::LocalIdentity;
 use iroh::SecretKey;
 
-use crate::{HubApp, InitialVaultProtector};
+use crate::{HubApp, InitialVaultProtector, ScopedInviteLink, ScopedJoinLink};
 
 use super::{
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedInviteTicket, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedSessionVisibility, establish_and_join_scoped_session,
+    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedEndpointHint, ScopedInviteTicket,
+    ScopedJoinLinkRedemption, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedRoomSessionRuntime, ScopedSessionVisibility, establish_and_join_scoped_session,
     scoped_session_accept, scoped_session_initiate,
 };
 
@@ -251,11 +276,28 @@ async fn with_timeout<F: std::future::Future>(future: F) -> F::Output {
 /// `invitee_account`'s own store is left completely untouched: it must
 /// join over the real link below with nothing but the returned ticket, the
 /// exact starting point this slice's own join exchange exists to handle.
+/// The ticket carries no endpoint hint, exactly as `invite` returns it; a
+/// test that shares it as a link attaches one itself.
 fn owner_creates_space_with_history_and_invite(
     owner: &TestAccount,
     invitee_account: AccountId,
     base_ms: u64,
 ) -> (RoomId, RoomChannelId, ScopedInviteTicket) {
+    let (room_id, channel_id) = owner_creates_space_with_history(owner, base_ms);
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, invitee_account, base_ms + 40)
+        .expect("invite the invitee");
+    (room_id, channel_id, ticket)
+}
+
+/// The Space, channel, writer lane and pre-join message half of
+/// [`owner_creates_space_with_history_and_invite`], on its own for ADR 0055
+/// plan slice S17b's join-link test: its requester must hold no invite,
+/// since the owner classifies an invited dialer an invitee, never a
+/// join-link requester. Consumes `base_ms ..= base_ms + 30`.
+fn owner_creates_space_with_history(owner: &TestAccount, base_ms: u64) -> (RoomId, RoomChannelId) {
     let space = owner
         .app
         .scoped_rooms()
@@ -282,13 +324,33 @@ fn owner_creates_space_with_history_and_invite(
             "before you joined",
             base_ms + 30,
         )
-        .expect("owner sends text before the invite");
-    let ticket = owner
-        .app
-        .scoped_rooms()
-        .invite(&owner.device, room_id, invitee_account, base_ms + 40)
-        .expect("invite the invitee");
-    (room_id, channel_id, ticket)
+        .expect("owner sends text before anyone joins");
+    (room_id, channel_id)
+}
+
+/// A full [`ScopedRoomSessionRuntime`] for `account` over one real
+/// `LocalOnly` endpoint -- an [`IrohScopedDialer`] and an
+/// [`IrohScopedListener`] sharing it, as production shares the account's
+/// own endpoint between the two (ADR 0055 plan slice S17b's tests).
+fn spawn_real_runtime(account: &TestAccount, endpoint: &IrohEndpoint) -> ScopedRoomSessionRuntime {
+    let dialer = IrohScopedDialer::new(endpoint.clone());
+    let listener = IrohScopedListener::bind(endpoint.clone(), ROOM_SCOPED_SESSION_ALPN);
+    ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&account.app),
+        account.identity,
+        Arc::clone(&account.device),
+        Arc::new(dialer),
+        Arc::new(listener),
+    )
+}
+
+/// Binds one real `LocalOnly` endpoint for `seed`'s own key, bounded like
+/// every other network operation here.
+async fn bind_local_only(seed: u8) -> IrohEndpoint {
+    let config = EndpointConfig::new(SecretKey::from_bytes(&[seed; 32]), EndpointMode::LocalOnly);
+    with_timeout(config.bind())
+        .await
+        .expect("bind a real LocalOnly endpoint")
 }
 
 /// Whether `account` currently sees a message with exactly `text` in
@@ -589,4 +651,113 @@ async fn owner_and_invitee_converge_over_real_iroh_under_flow_control_pressure()
     let _ = invitee_handle.stop().await;
     let _ = owner_handle.stop().await;
     with_timeout(invitee_endpoint.close()).await;
+}
+
+/// ADR 0055 plan slice S17b: the native smoke's own failure, over real
+/// Iroh. `EndpointMode::LocalOnly` resolves no bare endpoint id, so the
+/// owner is reachable only through the addresses a link carries -- asserted
+/// first, by dialing the owner's bare id and failing exactly the way the
+/// smoke's redemption did. The invitee's own [`ScopedRoomSessionRuntime`]
+/// then redeems the invite from the link's text alone, the owner's live
+/// endpoint address included, against the owner's own runtime, and receives
+/// the pre-join history over the session that redemption installed.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invitee_redeems_an_invite_over_the_addresses_its_link_carries() {
+    let base_ms = test_now_ms();
+    let owner = TestAccount::create("s17b-invite-owner").await;
+    let invitee = TestAccount::create("s17b-invite-invitee").await;
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee.account_id(), base_ms);
+
+    let owner_endpoint = bind_local_only(171).await;
+    let invitee_endpoint = bind_local_only(172).await;
+
+    let invitee_dialer = IrohScopedDialer::new(invitee_endpoint.clone());
+    let bare_id = IrohEndpointAddr::new(owner_endpoint.id());
+    let bare_id_dial = with_timeout(invitee_dialer.dial(bare_id, ROOM_SCOPED_SESSION_ALPN)).await;
+    assert!(
+        matches!(bare_id_dial, Err(ScopedLinkError::Connect(_))),
+        "a LocalOnly endpoint must not resolve the owner's bare endpoint id"
+    );
+
+    // The link the owner shares: its ticket plus its own endpoint's live
+    // address, through the text a person pastes.
+    let owner_hint = ScopedEndpointHint::from_endpoint_addr(&owner_endpoint.addr())
+        .expect("the owner's endpoint reports its loopback address");
+    let link_text = ScopedInviteLink::from_ticket(ScopedInviteTicket {
+        issuer_endpoint_hint: Some(owner_hint),
+        ..ticket
+    })
+    .and_then(ScopedInviteLink::into_text)
+    .expect("encode the invite link");
+    let redeemed_ticket = ScopedInviteLink::parse(&link_text)
+        .expect("parse the invite link")
+        .into_ticket();
+
+    let owner_runtime = spawn_real_runtime(&owner, &owner_endpoint);
+    let invitee_runtime = spawn_real_runtime(&invitee, &invitee_endpoint);
+
+    let redeemed_room_id = with_timeout(invitee_runtime.redeem_invite(redeemed_ticket))
+        .await
+        .expect("the invitee redeems the invite over the link's own addresses");
+    assert_eq!(redeemed_room_id, room_id);
+    wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
+
+    let _ = invitee_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+    with_timeout(invitee_endpoint.close()).await;
+    with_timeout(owner_endpoint.close()).await;
+}
+
+/// ADR 0055 plan slice S17b, the join link's half of the same gap: a
+/// requester's own [`ScopedRoomSessionRuntime`] redeems an `OPEN` Space's
+/// join link from its text alone, reaching the owner's runtime over real
+/// `LocalOnly` Iroh only through the address the link carries, joins on
+/// that first redemption and receives the pre-join history.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requester_redeems_a_join_link_over_the_addresses_it_carries() {
+    let base_ms = test_now_ms();
+    let owner = TestAccount::create("s17b-join-owner").await;
+    let requester = TestAccount::create("s17b-join-requester").await;
+    let (room_id, channel_id) = owner_creates_space_with_history(&owner, base_ms);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            &owner.device,
+            room_id,
+            RoomScopedJoinPolicy::OPEN,
+            base_ms + 40,
+        )
+        .expect("owner opens the Space to join links");
+
+    let owner_endpoint = bind_local_only(173).await;
+    let requester_endpoint = bind_local_only(174).await;
+
+    let owner_hint = ScopedEndpointHint::from_endpoint_addr(&owner_endpoint.addr())
+        .expect("the owner's endpoint reports its loopback address");
+    let link_text = owner
+        .app
+        .scoped_rooms()
+        .create_join_link(room_id, owner_hint)
+        .expect("owner builds a join link")
+        .into_text()
+        .expect("encode the join link");
+    let join_link = ScopedJoinLink::parse(&link_text).expect("parse the join link");
+
+    let owner_runtime = spawn_real_runtime(&owner, &owner_endpoint);
+    let requester_runtime = spawn_real_runtime(&requester, &requester_endpoint);
+
+    let outcome = with_timeout(requester_runtime.redeem_join_link(join_link, None))
+        .await
+        .expect("the requester redeems the join link over its own addresses");
+    assert_eq!(outcome, ScopedJoinLinkRedemption::Joined(room_id));
+    wait_for(|| has_message_text(&requester, room_id, channel_id, "before you joined")).await;
+
+    let _ = requester_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+    with_timeout(requester_endpoint.close()).await;
+    with_timeout(owner_endpoint.close()).await;
 }

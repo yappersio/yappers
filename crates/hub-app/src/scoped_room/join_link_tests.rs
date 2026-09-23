@@ -88,6 +88,19 @@ fn test_now_ms() -> u64 {
         .expect("system clock is available and in range")
 }
 
+/// A dialable hint naming `id` at one loopback address -- what
+/// `AccountNetworkRuntime::create_scoped_join_link` reads from its own live
+/// endpoint (ADR 0055 plan slice S17b). Copied from
+/// `session_runtime_tests.rs`: `MemoryNetwork` routes by endpoint id alone
+/// and never reads the address.
+fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEndpointHint {
+    let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4_433));
+    let address = hub_net::endpoint_addr_from_id(id)
+        .expect("an account's endpoint id is a valid key")
+        .with_ip_addr(loopback);
+    super::ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
+}
+
 /// Polls `condition` every 10 virtual ms (auto-advancing the paused clock as
 /// needed) until it becomes true, bounded by [`WAIT_FOR_HARD_BOUND`] of
 /// virtual time. Copied from `session_runtime_tests.rs`'s own helper.
@@ -141,7 +154,7 @@ fn has_message_text(
 
 /// Creates a Space, a channel and one pre-join message as `owner`, sets the
 /// Space's join policy, and builds a join link naming `owner`'s own
-/// endpoint -- unlike `session_runtime_tests.rs`'s own
+/// endpoint ([`loopback_endpoint_hint`]) -- unlike `session_runtime_tests.rs`'s own
 /// `owner_creates_space_with_history_and_invite`, the requester's account is
 /// never named anywhere here: a join link carries no target account at all
 /// (ADR 0055 plan slice S25b1's own `ScopedJoinLink` doc), which is exactly
@@ -186,7 +199,7 @@ fn owner_creates_space_with_history_and_join_link(
     let link = owner
         .app
         .scoped_rooms()
-        .create_join_link(room_id, owner.endpoint_id())
+        .create_join_link(room_id, loopback_endpoint_hint(owner.endpoint_id()))
         .expect("owner builds a join link");
     (room_id, channel_id, link)
 }
@@ -224,7 +237,7 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let first = requester_runtime
-        .redeem_join_link(link, Some("Ada".to_owned()))
+        .redeem_join_link(link.clone(), Some("Ada".to_owned()))
         .await
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));
@@ -383,7 +396,7 @@ async fn owner_denies_a_pending_request_and_a_new_redemption_is_pending_again() 
     let requester_runtime = spawn_runtime(&requester, &network);
 
     let first = requester_runtime
-        .redeem_join_link(link, None)
+        .redeem_join_link(link.clone(), None)
         .await
         .expect("the first redemption succeeds");
     assert_eq!(first, ScopedJoinLinkRedemption::RequestPending(room_id));

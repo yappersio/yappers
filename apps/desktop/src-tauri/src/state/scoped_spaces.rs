@@ -7,16 +7,18 @@
 use std::sync::Arc;
 
 use hub_app::{
-    ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedInviteLink,
-    ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedProjectionError, ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember,
-    ScopedSpaceSummary,
+    ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
+    ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedReadMarkerError,
+    ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use serde::Serialize;
 
-use crate::network::DesktopScopedInviteRedemptionNetworkError;
+use crate::network::{
+    DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
+};
 
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -491,11 +493,54 @@ fn map_scoped_read_marker_error(error: ScopedReadMarkerError) -> DesktopStateErr
     DesktopStateError::Scoped(kind)
 }
 
-/// Every [`ScopedInviteLinkError`] variant is a malformed-text shape (wrong
-/// prefix, bad encoding, checksum mismatch, ...): all nine fold to the same
-/// bucket rather than needing a per-variant match.
-fn map_scoped_invite_link_error(_error: ScopedInviteLinkError) -> DesktopStateError {
-    DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+/// Every [`ScopedInviteLinkError`] reached by parsing caller-supplied text
+/// is a malformed-text shape (wrong prefix, bad encoding, checksum mismatch,
+/// an unusable issuer endpoint hint, ...) and folds to `InvalidInput`.
+/// `MissingEndpointHint` and `OutputTooLong` only occur building a link
+/// from a ticket this device just issued and attached its own hint to (ADR
+/// 0055 plan slice S17b), never from caller input, so they are `Internal`
+/// -- the same split `scoped_space_settings.rs` gives the join link's own
+/// `OutputTooLong`. `RoomIdMismatch` is reachable both ways but only a
+/// tampered link can produce it, so it stays with the parse shapes.
+fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateError {
+    use ScopedInviteLinkError as E;
+    let kind = match error {
+        E::NonAscii
+        | E::InputTooLong
+        | E::InvalidPrefix
+        | E::InvalidEncoding
+        | E::UnsupportedVersion
+        | E::ChecksumMismatch
+        | E::InvalidEndpointHint
+        | E::InvalidDescriptor
+        | E::RoomIdMismatch => ScopedErrorKind::InvalidInput,
+        E::MissingEndpointHint | E::OutputTooLong => ScopedErrorKind::Internal,
+    };
+    DesktopStateError::Scoped(kind)
+}
+
+/// This device's own dialable address could not be resolved for an invite
+/// link it is about to share (ADR 0055 plan slice S17b): no network
+/// configured, a supervisor that cannot start, or a running endpoint that
+/// reports no address a link could carry (or more than one can hold). Every
+/// case is `NetworkUnavailable` -- this device has nothing an invitee could
+/// dial, which bringing its network up fixes and no change of input would --
+/// the bucket the desktop already gives every other scoped network failure.
+fn map_scoped_endpoint_hint_network_error(
+    error: DesktopScopedEndpointHintNetworkError,
+) -> DesktopStateError {
+    use DesktopScopedEndpointHintNetworkError as E;
+    let kind = match &error {
+        E::Unconfigured
+        | E::Supervisor(_)
+        | E::Hint(
+            ScopedEndpointHintError::NoAddress
+            | ScopedEndpointHintError::Limit(_)
+            | ScopedEndpointHintError::Malformed
+            | ScopedEndpointHintError::Undialable,
+        ) => ScopedErrorKind::NetworkUnavailable,
+    };
+    DesktopStateError::Scoped(kind)
 }
 
 fn map_scoped_invite_redemption_network_error(
@@ -807,10 +852,16 @@ impl DesktopState {
         })
     }
 
-    /// The S17 link text plus the invite operation id; `invite` itself
-    /// already embeds this device's endpoint id as the ticket's hint, read
-    /// from the local identity `HubApp::store()` already holds (ADR 0055
-    /// plan slice S7b1a).
+    /// The S17 link text plus the invite operation id (ADR 0055 plan slice
+    /// S7b1a). ADR 0055 plan slice S17b: the link carries this device's own
+    /// dialable address -- its running endpoint's id, direct addresses and
+    /// relay URLs, resolved through the network (started first if it is not
+    /// running) -- since `invite` itself reads no network and attaches
+    /// none. The address is resolved before the device is unlocked or
+    /// anything is signed, so a device with no shareable address is refused
+    /// `scoped_network_unavailable` with no invite authored. Never holds
+    /// `self.operations` across the network call, matching
+    /// `scoped_redeem_invite_link`.
     pub async fn scoped_create_invite_link(
         &self,
         space_id: String,
@@ -818,6 +869,16 @@ impl DesktopState {
     ) -> Result<ScopedInviteLinkResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let target_account_id = parse_scoped_account_id(&target_account_id)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        let mut network = self.network.lock().await;
+        let issuer_endpoint_hint = network
+            .scoped_endpoint_hint(Arc::clone(&self.app))
+            .await
+            .map_err(map_scoped_endpoint_hint_network_error)?;
+        drop(network);
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -836,9 +897,12 @@ impl DesktopState {
         device.lock();
         let ticket = result.map_err(map_scoped_room_error)?;
         let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
-        let link_text = ScopedInviteLink::from_ticket(ticket)
-            .and_then(ScopedInviteLink::into_text)
-            .map_err(map_scoped_invite_link_error)?;
+        let link_text = ScopedInviteLink::from_ticket(ScopedInviteTicket {
+            issuer_endpoint_hint: Some(issuer_endpoint_hint),
+            ..ticket
+        })
+        .and_then(ScopedInviteLink::into_text)
+        .map_err(map_scoped_invite_link_error)?;
         Ok(ScopedInviteLinkResponse {
             link_text,
             invite_operation_id: encode_id(invite_operation_id.as_bytes()),
@@ -1062,37 +1126,88 @@ mod tests {
         assert_eq!(member_list[0]["isLocal"], true);
     }
 
+    /// ADR 0055 plan slice S17b: over a running local-only network, the
+    /// invite link and the join link a device creates both carry its own
+    /// endpoint's loopback address -- the only address a local-only peer can
+    /// dial it at, with no discovery to resolve its bare id -- and the
+    /// invite it authored can still be cancelled by the id the link
+    /// response names.
+    #[cfg(windows)]
     #[tokio::test]
-    async fn invite_link_round_trips_as_an_s17_link_for_the_target_account() {
-        let (_owner_directory, owner) = ready_state().await;
-        let (_invitee_directory, invitee) = ready_state().await;
+    async fn invite_and_join_links_carry_the_running_endpoints_address() {
+        use hub_app::{ScopedEndpointHint, ScopedJoinLink};
+        use hub_mailbox::{MailboxService, MailboxServiceConfig};
+        use hub_net::EndpointMode;
 
-        let invitee_snapshot = serde_json::to_value(invitee.snapshot().unwrap()).unwrap();
-        let invitee_account_id = invitee_snapshot["account"]["accountId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        use crate::network::DesktopNetworkConfig;
 
-        let created = owner
-            .scoped_create_space("Invite Space".to_owned())
+        fn assert_carries_loopback(hint: &ScopedEndpointHint, state: &DesktopState) {
+            let identity = state.app.store().local_identity().unwrap().unwrap();
+            assert_eq!(hint.iroh_endpoint_id(), identity.iroh_endpoint_id());
+            assert!(
+                hint.direct_addresses()
+                    .as_slice()
+                    .iter()
+                    .any(|address| address.as_str().starts_with("127.0.0.1:")),
+                "{hint:?}"
+            );
+        }
+
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap();
+        state.create_account().await.unwrap();
+        state.start_network().await.unwrap();
+
+        let created = state
+            .scoped_create_space("Linked Space".to_owned())
             .await
             .unwrap();
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
 
-        let invite = owner
-            .scoped_create_invite_link(space_id.clone(), invitee_account_id)
+        let invite = state
+            .scoped_create_invite_link(space_id.clone(), "2".repeat(64))
             .await
             .unwrap();
         let invite = serde_json::to_value(invite).unwrap();
-        let link_text = invite["linkText"].as_str().unwrap().to_owned();
+        let link_text = invite["linkText"].as_str().unwrap();
         assert_eq!(invite["inviteOperationId"].as_str().unwrap().len(), 64);
         assert!(link_text.starts_with(hub_app::SCOPED_INVITE_LINK_PREFIX));
+        let link = ScopedInviteLink::parse(link_text).expect("the invite link parses back");
+        assert_eq!(encode_id(link.room_id().as_bytes()), space_id);
+        assert_carries_loopback(link.issuer_endpoint_hint(), &state);
 
-        let parsed = ScopedInviteLink::parse(&link_text).expect("S17 link parses back");
-        assert_eq!(encode_id(parsed.room_id().as_bytes()), space_id);
+        state
+            .scoped_set_join_policy(space_id.clone(), "approval".to_owned())
+            .await
+            .unwrap();
+        let join = state
+            .scoped_create_join_link(space_id.clone())
+            .await
+            .unwrap();
+        let join = serde_json::to_value(join).unwrap();
+        let join_link =
+            ScopedJoinLink::parse(join["linkText"].as_str().unwrap()).expect("join link parses");
+        assert_eq!(join_link.room_id(), link.room_id());
+        assert_carries_loopback(join_link.issuer_endpoint_hint(), &state);
 
-        let cancel = owner
+        let cancel = state
             .scoped_cancel_invite(
                 space_id,
                 invite["inviteOperationId"].as_str().unwrap().to_owned(),
@@ -1104,6 +1219,54 @@ mod tests {
             cancel["cancellationOperationId"].as_str().unwrap().len(),
             64
         );
+
+        state.shutdown_network().await;
+        mailbox.shutdown().await.unwrap();
+    }
+
+    /// ADR 0055 plan slice S17b: a device with no shareable address -- here
+    /// no network configured at all -- is refused before anything is
+    /// signed: `scoped_network_unavailable`, and the Space's scoped revision
+    /// is unchanged, so no invite was authored.
+    #[tokio::test]
+    async fn invite_link_without_a_shareable_address_signs_nothing() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Unreachable Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let room_id = parse_scoped_room_id(&space_id).unwrap();
+        let revision = state.app.store().room_scoped_revision(room_id).unwrap();
+
+        assert!(matches!(
+            state
+                .scoped_create_invite_link(space_id, "2".repeat(64))
+                .await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable
+            ))
+        ));
+        assert_eq!(
+            state.app.store().room_scoped_revision(room_id).unwrap(),
+            revision,
+            "nothing may be signed before the address is known"
+        );
+    }
+
+    /// ADR 0055 plan slice S17b: a running endpoint that reports no address
+    /// a link could carry is the same `scoped_network_unavailable` as no
+    /// network at all.
+    #[test]
+    fn an_endpoint_with_no_shareable_address_maps_to_network_unavailable() {
+        use DesktopScopedEndpointHintNetworkError as E;
+
+        let error = E::Hint(ScopedEndpointHintError::NoAddress);
+        assert!(matches!(
+            map_scoped_endpoint_hint_network_error(error),
+            DesktopStateError::Scoped(ScopedErrorKind::NetworkUnavailable)
+        ));
     }
 
     #[tokio::test]

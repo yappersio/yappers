@@ -36,8 +36,8 @@ import {
 
 /** `hub_app::SCOPED_JOIN_LINK_PREFIX` (`crates/hub-app/src/scoped_join_link.rs`). */
 const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
-/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`. */
-const SCOPED_JOIN_LINK_MAX_CHARS = 256;
+/** `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: the link carries its device's addresses (ADR 0055 plan slice S17b). */
+const SCOPED_JOIN_LINK_MAX_CHARS = 5_597;
 
 /** `join_policy_wire_string`/`parse_join_policy_wire_string` in `state/scoped_space_settings.rs`: the only three values `RoomScopedJoinPolicy` can ever hold on the wire. */
 export type ScopedJoinPolicy = "invite_only" | "approval" | "open";

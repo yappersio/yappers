@@ -15,6 +15,10 @@ const joinLink = `hubjoin1:${"B".repeat(50)}`;
 // syntactically well-formed and well under the URL's own raised cap, so
 // this exercises the link's own per-kind bound, not the URL length guard.
 const oversizedInviteLink = `hubinvite1:${"A".repeat(8_182)}`;
+// The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 5,597 chars, prefix
+// included -- it carries its device's addresses) and one char past it.
+const longestJoinLink = `hubjoin1:${"B".repeat(5_588)}`;
+const oversizedJoinLink = `hubjoin1:${"B".repeat(5_589)}`;
 
 describe("validated app-open intents", () => {
   it.each([
@@ -45,6 +49,11 @@ describe("validated app-open intents", () => {
     [
       `iroh-hub://spaces/join?link=${joinLink}`,
       { kind: "join-space", link: joinLink },
+    ],
+    // The longest join link still fits the `spaces/join` deep link's cap.
+    [
+      `iroh-hub://spaces/join?link=${longestJoinLink}`,
+      { kind: "join-space", link: longestJoinLink },
     ],
   ])("parses %s into one typed intent", (url, intent) => {
     expect(parseOpenIntent(url)).toEqual({ ok: true, intent });
@@ -157,7 +166,8 @@ describe("validated app-open intents", () => {
     expect(classifyScopedSpaceLink(inviteLink)).toBe("invite");
     expect(classifyScopedSpaceLink(joinLink)).toBe("join");
     expect(classifyScopedSpaceLink(oversizedInviteLink)).toBeNull();
-    expect(classifyScopedSpaceLink(`hubjoin1:${"B".repeat(248)}`)).toBeNull();
+    expect(classifyScopedSpaceLink(longestJoinLink)).toBe("join");
+    expect(classifyScopedSpaceLink(oversizedJoinLink)).toBeNull();
     expect(classifyScopedSpaceLink("hubinvite2:Abc_123")).toBeNull();
     expect(classifyScopedSpaceLink("HUBINVITE1:Abc_123")).toBeNull();
     expect(classifyScopedSpaceLink("hubinvite1:not-base64!")).toBeNull();

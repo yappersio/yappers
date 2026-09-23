@@ -179,7 +179,6 @@ impl DesktopState {
 
 #[cfg(test)]
 mod tests {
-    use hub_app::ScopedInviteLink;
     use hub_core::{
         ids::RoomId,
         room_scope::{
@@ -244,11 +243,13 @@ mod tests {
     }
 
     /// Creates a Space as `owner` and joins `member` to it with no network:
-    /// the owner's invite link, then the join the invite redemption's session
+    /// the owner's invite, then the join the invite redemption's session
     /// exchange would run, through hub-app's own use cases -- each side
     /// registers the other's account authority, the member imports the
     /// owner's Space scope and accepts, and the owner imports the acceptance.
-    /// Returns the Space id.
+    /// The invite is authored directly rather than as a link: a link carries
+    /// the owner's live network address (ADR 0055 plan slice S17b), and this
+    /// harness runs no network. Returns the Space id.
     async fn space_with_member(owner: &DesktopState, member: &DesktopState) -> String {
         let created = owner
             .scoped_create_space("Moderation Space".to_owned())
@@ -264,14 +265,20 @@ mod tests {
         member_rooms.register_account_authority(owner_authority);
         owner_rooms.register_account_authority(member_authority);
 
-        let invite = owner
-            .scoped_create_invite_link(space_id.clone(), account_id_of(member))
+        let member_account_id = parse_scoped_account_id(&account_id_of(member)).unwrap();
+        let owner_device = owner
+            .app
+            .unlock_local_device_platform_user()
             .await
-            .unwrap();
-        let invite = serde_json::to_value(invite).unwrap();
-        let ticket = ScopedInviteLink::parse(invite["linkText"].as_str().unwrap())
-            .unwrap()
-            .into_ticket();
+            .expect("unlock the owner's device");
+        let invited = owner_rooms.invite(
+            owner_device.signing_device(),
+            room_id,
+            member_account_id,
+            now_ms().unwrap(),
+        );
+        owner_device.lock();
+        let ticket = invited.unwrap();
         let report = member_rooms
             .import_operations(room_id, space_scope_operations(owner, room_id), Vec::new())
             .unwrap();
