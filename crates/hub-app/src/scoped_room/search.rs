@@ -6,7 +6,9 @@
 //! [`super::projection::ScopedRoomUseCases::open_scoped_message_view`]
 //! [`super::projection::ScopedRoomUseCases::messages`] itself uses -- so an
 //! edit's *current* text is what matches, a deleted message never matches,
-//! and a candidate this device cannot yet decrypt
+//! a message without effect is never even a candidate and one held back
+//! until a denial's channel record arrives never matches (ADR 0055 plan
+//! slice S31b), and a candidate this device cannot yet decrypt
 //! ([`ScopedMessageContent::KeyPending`]/[`ScopedMessageContent::ContentPending`])
 //! is skipped rather than erroring the whole page. There is no persisted
 //! plaintext index of any kind: every call decrypts only the candidates it
@@ -253,21 +255,16 @@ impl ScopedRoomUseCases {
         }
 
         // The same access-gated fold `messages` itself builds: Space plus
-        // this channel plus every current member's writer lane, so
-        // `open_scoped_message_view`'s own edit/delete resolution below
-        // answers for real rather than reporting "never" regardless of
-        // what actually happened (ADR 0055 plan slice S21).
+        // this channel plus every writer lane, so `open_scoped_message_view`'s
+        // own edit/delete resolution below answers for real rather than
+        // reporting "never" regardless of what actually happened (ADR 0055
+        // plan slice S21), and a message without effect, or held back until
+        // a denial's channel record arrives, never matches (ADR 0055 plan
+        // slice S31b).
         let local_account_id = self
             .local_account_id()
             .map_err(ScopedProjectionError::from)?;
-        let space_scope = authoring::space_scope(room_id);
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let mut scopes = vec![space_scope, channel_scope];
-        scopes.extend(
-            authoring::channel_writer_scopes(&self.app, room_id, channel_id)
-                .map_err(ScopedProjectionError::from)?,
-        );
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)
+        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)
             .map_err(ScopedProjectionError::from)?;
         if state
             .channel_access_grant(channel_id, local_account_id)
@@ -284,7 +281,7 @@ impl ScopedRoomUseCases {
         }
 
         let mut ascending = self
-            .channel_message_operations(room_id, channel_id)
+            .channel_message_operations(room_id, channel_id, &state)
             .map_err(ScopedProjectionError::from)?;
         ascending.sort_by_key(message_cursor_key);
 

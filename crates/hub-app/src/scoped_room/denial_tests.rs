@@ -1,0 +1,1257 @@
+//! In-process tests for ADR 0055 plan slice S31b: kick, ban, unban and
+//! leave on [`super::ScopedRoomUseCases`], their refusals, what the
+//! projection shows afterwards, and how sessions treat a removed member.
+//!
+//! Most tests move data between accounts with
+//! [`super::ScopedRoomUseCases::import_operations`], exactly like
+//! `tests.rs`, so every admission step is explicit; the session tests run
+//! over `hub_net::MemoryNetwork` like `sync_tests.rs` and
+//! `session_runtime_tests.rs`. `TestAccount` and the session helpers are
+//! trimmed copies of those modules' own, per their doc comments about
+//! copying rather than sharing helpers across sibling test modules.
+//! Runtime-driven tests author against [`test_now_ms`] -- the issuing
+//! runtime's handshake reads the real clock however paused this test's own
+//! timers are -- and every other test against small constants.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::RoomScopedDenialKind,
+    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode},
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
+use hub_room::{ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector};
+
+use super::{
+    ScopedImportReport, ScopedJoinRequestError, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedMessageView, ScopedRoomError, ScopedRoomSessionRuntime, ScopedSessionError, authoring,
+    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate, sync,
+};
+
+const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`, with an owned `Arc<DeviceKeyBundle>` a session or runtime can
+/// hold -- obtained, like `session_runtime_tests.rs`'s own, by binding one
+/// throwaway `LocalOnly` endpoint purely to move the device out of its vault
+/// session.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+        }
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+
+    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+        self.identity.iroh_endpoint_id()
+    }
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel object of
+/// every message in it, and requires nothing to be rejected.
+fn import_scope(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+) -> ScopedImportReport {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    report
+}
+
+/// Creates a Space and one channel as `owner`, then admits every account in
+/// `members` as a member holding access to that channel -- each importing
+/// only what its own join needs -- and, once everyone has joined, imports
+/// the owner's whole Space and channel scopes into every member, so each
+/// starts from the owner's own view. Every pair registers the other's
+/// account authority first: a join imports the Space scope, which already
+/// holds the earlier members' acceptances. Consumes
+/// `base_ms ..= base_ms + 20 + 40 * members.len()`.
+fn room_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .expect("create channel");
+
+    let mut step_ms = base_ms + 20;
+    for member in members {
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(&member.device, &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member
+            .app
+            .scoped_rooms()
+            .accept_join(&member.device, &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                member.account_id(),
+                acceptance.unsigned.operation_id,
+                true,
+                step_ms + 30,
+            )
+            .expect("grant channel access");
+        step_ms += 40;
+    }
+    for member in members {
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+    (room_id, channel_id)
+}
+
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<ScopedSpaceState> {
+    authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("fold the Space scope")
+}
+
+fn content_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Arc<ScopedSpaceState> {
+    authoring::fetch_channel_content_state(&account.app, room_id, channel_id)
+        .expect("fold the channel's content")
+}
+
+/// `subject`'s current access grant in `channel_id`, as `account` sees it.
+fn current_grant(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    subject: AccountId,
+) -> RoomOperationId {
+    authoring::fetch_state(
+        &account.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold the Space and channel scopes")
+    .channel_access_grant(channel_id, subject)
+    .expect("the subject holds channel access")
+}
+
+/// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
+/// `None` grant, its writer lane under that access grant otherwise.
+fn chain_cutoff(
+    cutoffs: &ScopedChainCutoffs,
+    grant: Option<RoomOperationId>,
+    device: &DeviceKeyBundle,
+) -> u64 {
+    cutoffs.cutoff(grant, device.device_id(), device.generation())
+}
+
+/// Every message `account` lists in `channel_id`, oldest first.
+fn channel_messages(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<ScopedMessageView> {
+    let mut page = account
+        .app
+        .scoped_rooms()
+        .messages(
+            &account.device,
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .expect("read the channel's messages")
+        .messages;
+    page.reverse();
+    page
+}
+
+fn text_of(view: &ScopedMessageView) -> Option<&str> {
+    match &view.content {
+        ScopedMessageContent::Available { text, .. } => text.as_deref(),
+        _ => None,
+    }
+}
+
+/// Whether `account` currently shows `text` in `channel_id`, written by
+/// `author`. Never panics, so a poll can call it before access arrives.
+fn shows_text(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+    text: &str,
+) -> bool {
+    let Ok(page) = account.app.scoped_rooms().messages(
+        &account.device,
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return false;
+    };
+    page.messages
+        .iter()
+        .any(|view| view.author_account_id == author && text_of(view) == Some(text))
+}
+
+fn unread_count(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> u32 {
+    account
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the Space's channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel_id)
+        .expect("the channel is listed")
+        .unread_count
+}
+
+fn member_ids(account: &TestAccount, room_id: RoomId) -> Vec<AccountId> {
+    account
+        .app
+        .scoped_rooms()
+        .space_members(room_id)
+        .expect("list the Space's members")
+        .into_iter()
+        .map(|member| member.account_id)
+        .collect()
+}
+
+/// Polls `condition` every 10 virtual ms until it holds, bounded by
+/// [`WAIT_FOR_HARD_BOUND`] of virtual time. Copied from `sync_tests.rs`.
+async fn wait_for(mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if condition() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition never became true within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Polls `runtime`'s live sessions in `room_id` until their peers are
+/// exactly `expected` -- one cheap command round trip per poll -- bounded
+/// like [`wait_for`].
+async fn wait_for_connected_peers(
+    runtime: &ScopedRoomSessionRuntime,
+    room_id: RoomId,
+    expected: &[AccountId],
+) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if runtime.connected_peers(room_id).await == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "connected peers never became {expected:?} within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Derives a valid Iroh endpoint identity from a byte seed, along with the
+/// raw `hub-core` identity `MemoryNetwork` keys endpoints by. Copied from
+/// `sync_tests.rs`.
+fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
+    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
+    let public = secret.public();
+    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
+    (public, core_id)
+}
+
+/// One connected pair of `ScopedLink`s over `network`: the dialer's own
+/// link and the one the listener accepted. Copied from `sync_tests.rs`.
+async fn dial_pair(
+    network: &MemoryNetwork,
+    dialer_seed: u8,
+    listener_seed: u8,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial scoped link"),
+        accept_result.expect("accept scoped link"),
+    )
+}
+
+/// Drives `listener`'s accept loop by hand, completing the handshake (and,
+/// for a joining peer, the join exchange) for every inbound link and
+/// counting each in `dial_count`. Copied from `session_runtime_tests.rs`.
+fn spawn_manual_acceptor(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    listener: Arc<dyn ScopedListener>,
+    dial_count: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok(link) = listener.accept().await else {
+                return;
+            };
+            dial_count.fetch_add(1, Ordering::SeqCst);
+            let app = Arc::clone(&app);
+            let device = Arc::clone(&device);
+            tokio::spawn(async move {
+                let now_ms = test_now_ms();
+                let Ok(session) =
+                    scoped_session_accept(&app, Arc::clone(&link), &device, now_ms).await
+                else {
+                    return;
+                };
+                let _ = establish_and_join_scoped_session(app, link, session, device, None, now_ms)
+                    .await;
+            });
+        }
+    })
+}
+
+fn test_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .expect("system clock is available and in range")
+}
+
+/// A kick authors the Space denial and, in the same batch, a cutoff record
+/// in the one channel where the kicked member holds a lane; a message the
+/// member wrote concurrently with the kick, above the record's cutoff, is
+/// admitted without effect and never shown, counted or found, while the
+/// one at the cutoff stays, with its author. A second member that already
+/// showed both admits the same result from the owner's operations: both
+/// wait, not yet available, until the channel's record arrives, and then
+/// the concurrent one disappears.
+#[tokio::test]
+async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it() {
+    let owner = TestAccount::create("s31b-kick-owner").await;
+    let bob = TestAccount::create("s31b-kick-bob").await;
+    let carol = TestAccount::create("s31b-kick-carol").await;
+    let bob_account = bob.account_id();
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let staff_channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "staff", 1_500)
+        .expect("create a channel bob holds no lane in");
+
+    bob.app
+        .scoped_rooms()
+        .ensure_writer_lane(&bob.device, room_id, channel_id, 2_000)
+        .expect("open bob's writer lane");
+    let kept = bob
+        .app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "kept message", 2_010)
+        .expect("bob sends a message");
+    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    let bob_lane = authoring::writer_scope(room_id, channel_id, bob_account, bob_grant);
+    import_scope(&bob, &owner, room_id, bob_lane);
+    // Written before bob hears of the kick: carol receives it, the owner
+    // does not before kicking.
+    let concurrent = bob
+        .app
+        .scoped_rooms()
+        .send_text(
+            &bob.device,
+            room_id,
+            channel_id,
+            "concurrent message",
+            2_020,
+        )
+        .expect("bob sends a concurrent message");
+    import_scope(&bob, &carol, room_id, bob_lane);
+    let shown_before = channel_messages(&carol, room_id, channel_id);
+    let texts_before: Vec<Option<&str>> = shown_before.iter().map(text_of).collect();
+    assert_eq!(
+        texts_before,
+        vec![Some("kept message"), Some("concurrent message")]
+    );
+    assert_eq!(unread_count(&carol, room_id, channel_id), 2);
+
+    let bob_membership = space_state(&owner, room_id)
+        .membership(bob_account)
+        .expect("bob is a member");
+    let kick_id = owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob_account, 3_000)
+        .expect("owner kicks bob");
+
+    let owner_space = space_state(&owner, room_id);
+    assert!(!owner_space.is_member(bob_account));
+    let kick = owner_space.denial(kick_id).expect("the kick has effect");
+    assert_eq!(kick.kind, RoomScopedDenialKind::GRANT_REVOKED);
+    assert!(kick.ended.contains(&bob_membership));
+    assert_eq!(
+        chain_cutoff(&kick.cutoffs, None, &bob.device),
+        1,
+        "the kick keeps bob's acceptance, the one Space operation of his the owner admitted"
+    );
+    let record = content_state(&owner, room_id, channel_id)
+        .denial_record(kick_id, channel_id)
+        .cloned()
+        .expect("the kick's batch carries the channel's cutoff record");
+    assert_eq!(
+        chain_cutoff(&record.cutoffs, Some(bob_grant), &bob.device),
+        2,
+        "bob's lane is cut after his writer lane's OPENED and the kept message"
+    );
+    assert!(
+        content_state(&owner, room_id, staff_channel_id)
+            .denial_record(kick_id, staff_channel_id)
+            .is_none(),
+        "no record where bob holds no lane"
+    );
+    let mut remaining = vec![owner.account_id(), carol.account_id()];
+    remaining.sort();
+    assert_eq!(member_ids(&owner, room_id), remaining);
+
+    // Bob's concurrent message arrives after the kick: admitted as evidence
+    // without effect, never shown, counted or found.
+    let report = import_scope(&bob, &owner, room_id, bob_lane);
+    assert!(report.admitted.contains(&concurrent.operation_id));
+    let owner_content = content_state(&owner, room_id, channel_id);
+    assert!(owner_content.is_effective(kept.operation_id));
+    assert!(owner_content.is_admitted(concurrent.operation_id));
+    assert!(!owner_content.is_effective(concurrent.operation_id));
+    let shown = channel_messages(&owner, room_id, channel_id);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].create_operation_id, kept.operation_id);
+    assert_eq!(shown[0].author_account_id, bob_account);
+    assert_eq!(text_of(&shown[0]), Some("kept message"));
+    assert_eq!(unread_count(&owner, room_id, channel_id), 1);
+    let search = |query: &str| {
+        owner
+            .app
+            .scoped_rooms()
+            .search_messages(&owner.device, room_id, channel_id, query, None, 10)
+            .expect("search the channel")
+            .results
+            .len()
+    };
+    assert_eq!(search("kept"), 1);
+    assert_eq!(search("concurrent"), 0);
+
+    // Carol learns the kick before its channel record: both of bob's
+    // messages wait, shown as not yet available and not counted unread.
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    assert!(!space_state(&carol, room_id).is_member(bob_account));
+    let waiting = channel_messages(&carol, room_id, channel_id);
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert!(
+        waiting
+            .iter()
+            .all(|view| view.content == ScopedMessageContent::ContentPending),
+        "{waiting:?}"
+    );
+    assert_eq!(unread_count(&carol, room_id, channel_id), 0);
+
+    // The record decides it: the kept message shows again, with its
+    // author, and the concurrent one above the cutoff disappears.
+    import_scope(
+        &owner,
+        &carol,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let settled = channel_messages(&carol, room_id, channel_id);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0].create_operation_id, kept.operation_id);
+    assert_eq!(text_of(&settled[0]), Some("kept message"));
+    assert_eq!(settled[0].author_account_id, bob_account);
+    assert!(!content_state(&carol, room_id, channel_id).is_effective(concurrent.operation_id));
+    assert_eq!(unread_count(&carol, room_id, channel_id), 1);
+}
+
+/// A ban cuts bob's lane like a kick; an invite is refused while it holds;
+/// the unban names it, a second unban finds nothing to lift, and a fresh
+/// invite then founds a new membership whose new lane the old cutoff does
+/// not touch -- while the old lane stays cut.
+#[tokio::test]
+async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_alone() {
+    let owner = TestAccount::create("s31b-ban-owner").await;
+    let bob = TestAccount::create("s31b-ban-bob").await;
+    let bob_account = bob.account_id();
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+
+    bob.app
+        .scoped_rooms()
+        .ensure_writer_lane(&bob.device, room_id, channel_id, 2_000)
+        .expect("open bob's writer lane");
+    bob.app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "before the ban", 2_010)
+        .expect("bob sends a message");
+    let old_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    let old_lane = authoring::writer_scope(room_id, channel_id, bob_account, old_grant);
+    import_scope(&bob, &owner, room_id, old_lane);
+    let lost = bob
+        .app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "during the ban", 2_020)
+        .expect("bob sends a message the ban's author never saw");
+    let first_membership = space_state(&owner, room_id)
+        .membership(bob_account)
+        .expect("bob is a member");
+
+    let ban_id = owner
+        .app
+        .scoped_rooms()
+        .ban_member(&owner.device, room_id, bob_account, 3_000)
+        .expect("owner bans bob");
+    let owner_space = space_state(&owner, room_id);
+    assert!(owner_space.is_banned(bob_account));
+    assert!(!owner_space.is_member(bob_account));
+    assert_eq!(
+        owner_space.denial(ban_id).map(|ban| ban.kind),
+        Some(RoomScopedDenialKind::ACCOUNT_BANNED)
+    );
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, bob_account, 3_010),
+        Err(ScopedRoomError::AccountBanned { account_id, .. }) if account_id == bob_account
+    ));
+
+    owner
+        .app
+        .scoped_rooms()
+        .unban_member(&owner.device, room_id, bob_account, 3_020)
+        .expect("owner unbans bob");
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .unban_member(&owner.device, room_id, bob_account, 3_030),
+        Err(ScopedRoomError::NotBanned { account_id, .. }) if account_id == bob_account
+    ));
+    let owner_space = space_state(&owner, room_id);
+    assert!(!owner_space.is_banned(bob_account));
+    assert!(
+        !owner_space.is_member(bob_account),
+        "an unban restores no membership"
+    );
+
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, bob_account, 3_040)
+        .expect("owner invites bob again after the unban");
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let request = bob
+        .app
+        .scoped_rooms()
+        .request_join(&bob.device, &ticket, 3_050)
+        .expect("build bob's join request");
+    let rejoin = bob
+        .app
+        .scoped_rooms()
+        .accept_join(&bob.device, &ticket, request, 3_060)
+        .expect("bob accepts the fresh invite");
+    assert_eq!(
+        rejoin.unsigned.id_body.previous_operation_id,
+        Some(first_membership),
+        "a rejoin continues bob's own Space-scope chain"
+    );
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![rejoin.clone()], Vec::new())
+        .expect("owner imports the rejoin");
+    assert!(report.admitted.contains(&rejoin.unsigned.operation_id));
+    assert_eq!(
+        space_state(&owner, room_id).membership(bob_account),
+        Some(rejoin.unsigned.operation_id)
+    );
+
+    let new_grant = owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            bob_account,
+            rejoin.unsigned.operation_id,
+            true,
+            3_070,
+        )
+        .expect("owner grants bob's new membership the channel");
+    assert_ne!(new_grant, old_grant);
+    import_scope(
+        &owner,
+        &bob,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    bob.app
+        .scoped_rooms()
+        .ensure_writer_lane(&bob.device, room_id, channel_id, 3_080)
+        .expect("open bob's new writer lane");
+    let fresh = bob
+        .app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "after the rejoin", 3_090)
+        .expect("bob sends in his new lane");
+
+    import_scope(&bob, &owner, room_id, old_lane);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, bob_account, new_grant),
+    );
+    let owner_content = content_state(&owner, room_id, channel_id);
+    assert!(owner_content.is_effective(fresh.operation_id));
+    assert!(owner_content.is_admitted(lost.operation_id));
+    assert!(!owner_content.is_effective(lost.operation_id));
+    let shown = channel_messages(&owner, room_id, channel_id);
+    let texts: Vec<Option<&str>> = shown.iter().map(text_of).collect();
+    assert_eq!(
+        texts,
+        vec![Some("before the ban"), Some("after the rejoin")]
+    );
+}
+
+/// A leave ends the leaver's membership with its own cutoff record: its
+/// device refuses every further write, the Space leaves its list, the owner
+/// admits the leave and still shows what the leaver wrote -- and, a leave
+/// being no ban, may invite it again.
+#[tokio::test]
+async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
+    let owner = TestAccount::create("s31b-leave-owner").await;
+    let bob = TestAccount::create("s31b-leave-bob").await;
+    let bob_account = bob.account_id();
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+
+    bob.app
+        .scoped_rooms()
+        .ensure_writer_lane(&bob.device, room_id, channel_id, 2_000)
+        .expect("open bob's writer lane");
+    bob.app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "goodbye", 2_010)
+        .expect("bob sends a message");
+    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, bob_account, bob_grant),
+    );
+
+    let leave_id = bob
+        .app
+        .scoped_rooms()
+        .leave_space(&bob.device, room_id, 3_000)
+        .expect("bob leaves");
+    assert!(
+        bob.app
+            .scoped_rooms()
+            .list_spaces()
+            .expect("list bob's Spaces")
+            .iter()
+            .all(|space| space.room_id != room_id),
+        "the Space leaves the leaver's own list"
+    );
+    assert!(matches!(
+        bob.app
+            .scoped_rooms()
+            .send_text(&bob.device, room_id, channel_id, "too late", 3_010),
+        Err(ScopedRoomError::NotSpaceMember { account_id, .. }) if account_id == bob_account
+    ));
+    assert!(matches!(
+        bob.app
+            .scoped_rooms()
+            .leave_space(&bob.device, room_id, 3_020),
+        Err(ScopedRoomError::NotSpaceMember { .. })
+    ));
+
+    import_scope(&bob, &owner, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let owner_space = space_state(&owner, room_id);
+    assert!(!owner_space.is_member(bob_account));
+    assert!(!owner_space.is_banned(bob_account));
+    assert_eq!(
+        owner_space.denial(leave_id).map(|leave| leave.kind),
+        Some(RoomScopedDenialKind::MEMBER_LEFT)
+    );
+    let record = content_state(&owner, room_id, channel_id)
+        .denial_record(leave_id, channel_id)
+        .cloned()
+        .expect("the leaver recorded its own lane");
+    assert_eq!(
+        chain_cutoff(&record.cutoffs, Some(bob_grant), &bob.device),
+        2,
+        "the leaver keeps its writer lane's OPENED and its message"
+    );
+    assert_eq!(member_ids(&owner, room_id), vec![owner.account_id()]);
+    let shown = channel_messages(&owner, room_id, channel_id);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].author_account_id, bob_account);
+    assert_eq!(text_of(&shown[0]), Some("goodbye"));
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .kick_member(&owner.device, room_id, bob_account, 3_030),
+        Err(ScopedRoomError::NotSpaceMember { account_id, .. }) if account_id == bob_account
+    ));
+    owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, bob_account, 3_040)
+        .expect("a leave is no ban: the owner may invite bob again");
+}
+
+/// Every refusal is typed and decided before anything is signed: nothing
+/// reaches the Space scope. A removed member's own device then refuses
+/// every further write to the Space.
+#[tokio::test]
+async fn denial_refusals_are_typed_and_author_nothing() {
+    let owner = TestAccount::create("s31b-refuse-owner").await;
+    let bob = TestAccount::create("s31b-refuse-bob").await;
+    let carol = TestAccount::create("s31b-refuse-carol").await;
+    let owner_account = owner.account_id();
+    let carol_account = carol.account_id();
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let space_operation_count = |account: &TestAccount| {
+        authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
+            .expect("read the Space scope")
+            .len()
+    };
+    let bob_before = space_operation_count(&bob);
+    let owner_before = space_operation_count(&owner);
+    let use_cases = bob.app.scoped_rooms();
+    let rejected = |result: Result<RoomOperationId, ScopedRoomError>,
+                    reason: ScopedRejectReason| {
+        matches!(result, Err(ScopedRoomError::Rejected(actual)) if actual == reason)
+    };
+
+    assert!(rejected(
+        use_cases.kick_member(&bob.device, room_id, carol_account, 2_000),
+        ScopedRejectReason::KickPermissionDenied
+    ));
+    assert!(rejected(
+        use_cases.ban_member(&bob.device, room_id, carol_account, 2_010),
+        ScopedRejectReason::BanPermissionDenied
+    ));
+    assert!(rejected(
+        use_cases.unban_member(&bob.device, room_id, carol_account, 2_020),
+        ScopedRejectReason::UnbanPermissionDenied
+    ));
+    assert!(rejected(
+        use_cases.kick_member(&bob.device, room_id, owner_account, 2_030),
+        ScopedRejectReason::OwnerCannotBeDenied
+    ));
+    assert!(rejected(
+        use_cases.ban_member(&bob.device, room_id, owner_account, 2_040),
+        ScopedRejectReason::OwnerCannotBeDenied
+    ));
+    let owner_use_cases = owner.app.scoped_rooms();
+    assert!(rejected(
+        owner_use_cases.leave_space(&owner.device, room_id, 2_050),
+        ScopedRejectReason::OwnerCannotBeDenied
+    ));
+    assert!(rejected(
+        owner_use_cases.kick_member(&owner.device, room_id, owner_account, 2_060),
+        ScopedRejectReason::InvalidDenialContext
+    ));
+    assert!(matches!(
+        owner_use_cases.unban_member(&owner.device, room_id, carol_account, 2_070),
+        Err(ScopedRoomError::NotBanned { account_id, .. }) if account_id == carol_account
+    ));
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    assert!(matches!(
+        owner_use_cases.kick_member(&owner.device, room_id, stranger, 2_080),
+        Err(ScopedRoomError::NotSpaceMember { account_id, .. }) if account_id == stranger
+    ));
+    assert_eq!(space_operation_count(&bob), bob_before);
+    assert_eq!(space_operation_count(&owner), owner_before);
+
+    owner_use_cases
+        .ban_member(&owner.device, room_id, carol_account, 2_090)
+        .expect("owner bans carol");
+    assert!(matches!(
+        owner_use_cases.ban_member(&owner.device, room_id, carol_account, 2_100),
+        Err(ScopedRoomError::AccountBanned { account_id, .. }) if account_id == carol_account
+    ));
+    assert_eq!(space_operation_count(&owner), owner_before + 1);
+
+    // Carol's own device learns of the ban: it writes nothing more there.
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let carol_use_cases = carol.app.scoped_rooms();
+    let not_member = |result: Result<(), ScopedRoomError>| {
+        matches!(
+            result,
+            Err(ScopedRoomError::NotSpaceMember { account_id, .. }) if account_id == carol_account
+        )
+    };
+    assert!(not_member(
+        carol_use_cases
+            .send_text(&carol.device, room_id, channel_id, "still here?", 3_000)
+            .map(|_| ())
+    ));
+    assert!(not_member(
+        carol_use_cases
+            .invite(&carol.device, room_id, stranger, 3_010)
+            .map(|_| ())
+    ));
+    assert!(not_member(
+        carol_use_cases
+            .create_category(&carol.device, room_id, "mine", 3_020)
+            .map(|_| ())
+    ));
+    assert!(not_member(
+        carol_use_cases
+            .leave_space(&carol.device, room_id, 3_030)
+            .map(|_| ())
+    ));
+}
+
+/// An account under an effective ban is refused an invite, a stored join
+/// request and its own acceptance of an invite it held from before the
+/// ban.
+#[tokio::test]
+async fn banned_account_is_refused_an_invite_a_join_request_and_an_acceptance() {
+    let owner = TestAccount::create("s31b-banned-owner").await;
+    let dave = TestAccount::create("s31b-banned-dave").await;
+    let dave_account = dave.account_id();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    dave.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, dave_account, 1_010)
+        .expect("owner invites dave");
+    owner
+        .app
+        .scoped_rooms()
+        .ban_member(&owner.device, room_id, dave_account, 1_020)
+        .expect("owner bans dave before he joins");
+
+    let banned = |result: Result<(), ScopedRoomError>| {
+        matches!(
+            result,
+            Err(ScopedRoomError::AccountBanned { account_id, .. }) if account_id == dave_account
+        )
+    };
+    assert!(banned(
+        owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, dave_account, 1_030)
+            .map(|_| ())
+    ));
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .record_join_request(room_id, dave_account, None, 1_040),
+        Err(ScopedJoinRequestError::Room(ScopedRoomError::AccountBanned { account_id, .. }))
+            if account_id == dave_account
+    ));
+
+    import_scope(&owner, &dave, room_id, authoring::space_scope(room_id));
+    let request = dave
+        .app
+        .scoped_rooms()
+        .request_join(&dave.device, &ticket, 1_050)
+        .expect("build dave's join request");
+    assert!(banned(
+        dave.app
+            .scoped_rooms()
+            .accept_join(&dave.device, &ticket, request, 1_060)
+            .map(|_| ())
+    ));
+}
+
+/// The handshake refuses a banned account outright, even one holding a
+/// still-open invite: it gets no Space data, not even the join exchange.
+#[tokio::test(start_paused = true)]
+async fn banned_invitee_is_refused_at_the_handshake() {
+    let owner = TestAccount::create("s31b-handshake-owner").await;
+    let dave = TestAccount::create("s31b-handshake-dave").await;
+    let dave_account = dave.account_id();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, dave_account, 1_010)
+        .expect("owner invites dave");
+    owner
+        .app
+        .scoped_rooms()
+        .ban_member(&owner.device, room_id, dave_account, 1_020)
+        .expect("owner bans dave");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 92, 93).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(&dave.app, dialer_link, room_id, &dave.device, 2_000),
+        scoped_session_accept(&owner.app, acceptor_link, &owner.device, 2_000),
+    );
+    let owner_error = acc.expect_err("owner refuses a banned account");
+    assert!(
+        matches!(owner_error, ScopedSessionError::Unauthorized),
+        "expected Unauthorized, got {owner_error:?}"
+    );
+    let dave_error = init.expect_err("dave observes the refusal");
+    assert!(
+        matches!(
+            dave_error,
+            ScopedSessionError::ClosedByPeer { code, .. }
+                if code == RoomScopedCloseCode::UNAUTHORIZED.code()
+        ),
+        "expected ClosedByPeer(UNAUTHORIZED), got {dave_error:?}"
+    );
+}
+
+/// A member that has not caught up with a kicked member's messages still
+/// receives the ones the kick's record keeps, over an ordinary session with
+/// a member that holds them: a removed member's lane stays part of the
+/// channel's visible history.
+#[tokio::test(start_paused = true)]
+async fn member_catching_up_after_a_kick_receives_the_kept_messages_over_a_session() {
+    let owner = TestAccount::create("s31b-catchup-owner").await;
+    let bob = TestAccount::create("s31b-catchup-bob").await;
+    let carol = TestAccount::create("s31b-catchup-carol").await;
+    let bob_account = bob.account_id();
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    bob.app
+        .scoped_rooms()
+        .ensure_writer_lane(&bob.device, room_id, channel_id, 2_000)
+        .expect("open bob's writer lane");
+    bob.app
+        .scoped_rooms()
+        .send_text(&bob.device, room_id, channel_id, "kept for carol", 2_010)
+        .expect("bob sends a message");
+    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, bob_account, bob_grant),
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob_account, 3_000)
+        .expect("owner kicks bob");
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 94, 95).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &carol.app,
+            Arc::clone(&dialer_link),
+            room_id,
+            &carol.device,
+            4_000
+        ),
+        scoped_session_accept(&owner.app, Arc::clone(&acceptor_link), &owner.device, 4_000),
+    );
+    let carol_handle = sync::spawn_scoped_sync(
+        Arc::clone(&carol.app),
+        dialer_link,
+        init.expect("carol initiates"),
+        Arc::clone(&carol.device),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        Arc::clone(&owner.device),
+    );
+
+    // Settled once carol holds the kick and still shows the message: in
+    // between, it may show before the kick arrives or wait on the record.
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| {
+            !space_state(&carol, room_id).is_member(bob_account)
+                && shows_text(&carol, room_id, channel_id, bob_account, "kept for carol")
+        }),
+    )
+    .await
+    .expect("carol admits the kick and shows bob's kept message within 30 virtual seconds");
+
+    let _ = carol_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// The runtime ends a live session within one reconcile pass of this
+/// device admitting a kick of its peer, and never dials the kicked member
+/// again.
+#[tokio::test(start_paused = true)]
+async fn kicked_members_session_ends_and_is_never_redialed() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s31b-teardown-owner").await;
+    let bob = TestAccount::create("s31b-teardown-bob").await;
+    let bob_account = bob.account_id();
+    let (room_id, _channel_id) = room_with_members(&owner, &[&bob], base);
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        network.listen(bob.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dial_count),
+    );
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    wait_for_connected_peers(&owner_runtime, room_id, &[bob_account]).await;
+    assert_eq!(dial_count.load(Ordering::SeqCst), 1);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob_account, test_now_ms())
+        .expect("owner kicks bob");
+    wait_for_connected_peers(&owner_runtime, room_id, &[]).await;
+
+    // Ten reconcile passes later, still no dial.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        1,
+        "a kicked member must never be dialed again"
+    );
+    assert!(owner_runtime.connected_peers(room_id).await.is_empty());
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// A kicked device that never learned of its kick -- no member serves a
+/// removed account anything -- still reads itself a member, yet redeeming a
+/// fresh invite runs the join exchange: its acceptance continues its own
+/// Space-scope chain, the issuer admits it as a new membership, and the
+/// device then catches up on its own kick and its new membership.
+#[tokio::test(start_paused = true)]
+async fn kicked_device_rejoins_through_a_fresh_invite_over_the_runtimes() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s31b-rejoin-owner").await;
+    let bob = TestAccount::create("s31b-rejoin-bob").await;
+    let bob_account = bob.account_id();
+    let (room_id, _channel_id) = room_with_members(&owner, &[&bob], base);
+    let first_membership = space_state(&owner, room_id)
+        .membership(bob_account)
+        .expect("bob is a member");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, bob_account, base + 1_000)
+        .expect("owner kicks bob");
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, bob_account, base + 1_010)
+        .expect("owner invites bob again");
+    assert_eq!(
+        space_state(&bob, room_id).membership(bob_account),
+        Some(first_membership),
+        "bob's own device has not heard of its kick"
+    );
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let bob_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&bob.app),
+        bob.identity,
+        Arc::clone(&bob.device),
+        network.dialer(bob.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(bob.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let joined = tokio::time::timeout(Duration::from_secs(60), bob_runtime.redeem_invite(ticket))
+        .await
+        .expect("the redemption finishes within 60 virtual seconds")
+        .expect("bob rejoins through the fresh invite");
+    assert_eq!(joined, room_id);
+
+    let rejoined = |account: &TestAccount| {
+        space_state(account, room_id)
+            .membership(bob_account)
+            .is_some_and(|membership| membership != first_membership)
+    };
+    wait_for(|| rejoined(&owner)).await;
+    wait_for(|| rejoined(&bob)).await;
+
+    let _ = bob_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}

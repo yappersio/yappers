@@ -149,6 +149,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -232,8 +233,12 @@ impl ScopedRoomUseCases {
     ///
     /// Refuses [`ScopedJoinRequestError::AlreadyMember`] when
     /// `requester_account_id` already holds Space membership, checked before
-    /// policy is even read -- a member never needs a join request. Otherwise
-    /// branches on [`hub_room::ScopedSpaceState::join_policy`]:
+    /// policy is even read -- a member never needs a join request -- and
+    /// [`ScopedRoomError::AccountBanned`] (wrapped in
+    /// [`ScopedJoinRequestError::Room`]) while an effective ban holds it
+    /// (ADR 0055 plan slice S31b): a banned account's request is never
+    /// stored or approved, whatever the policy. Otherwise branches on
+    /// [`hub_room::ScopedSpaceState::join_policy`]:
     /// [`RoomScopedJoinPolicy::INVITE_ONLY`] refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
     /// [`RoomScopedJoinPolicy::APPROVAL`] stores the request durably
@@ -258,6 +263,13 @@ impl ScopedRoomUseCases {
                 room_id,
                 account_id: requester_account_id,
             });
+        }
+        if state.is_banned(requester_account_id) {
+            return Err(ScopedRoomError::AccountBanned {
+                room_id,
+                account_id: requester_account_id,
+            }
+            .into());
         }
         match state.join_policy() {
             RoomScopedJoinPolicy::INVITE_ONLY => {

@@ -338,13 +338,14 @@
 //! ([`super::ScopedRoomUseCases::resolve_authority`]), paged as
 //! [`RoomScopedFrameKind::AuthorityResponsePage`] frames
 //! ([`send_authority_response_pages`]), but *only* when this session's own
-//! peer and the requested account are each a member of this room's Space
-//! ([`hub_room::ScopedSpaceState::is_member`]) -- so the relay never
-//! discloses an unrelated account's authority to a peer with no standing to
-//! ask about it. No membership *removal* exists yet in this MVP (M05), so
-//! "is a member" already covers "is or was a member". Every other case --
-//! not a member, or this device simply does not hold the authority --
-//! answers [`RoomScopedFrameKind::AuthorityUnavailable`]
+//! peer is a current member of this room's Space
+//! ([`hub_room::ScopedSpaceState::is_member`]) and the requested account
+//! ever joined it -- so the relay never discloses an unrelated account's
+//! authority to a peer with no standing to ask about it, while an account
+//! a kick, ban or leave removed (ADR 0055 plan slice S31b) stays
+//! verifiable: the prefix its cutoff keeps is still the Space's history.
+//! Every other case -- not a member, or this device simply does not hold
+//! the authority -- answers [`RoomScopedFrameKind::AuthorityUnavailable`]
 //! ([`send_authority_unavailable`]) instead; the requester cannot tell
 //! "you may not ask" apart from "I cannot answer", and does not need to.
 //! Both answers are must-deliver ([`WriterQueue::enqueue_required`]), never
@@ -1833,17 +1834,19 @@ async fn serve_attachment_permit_request(
 /// device's own local authority, or a durable/registered peer authority it
 /// already holds ([`super::ScopedRoomUseCases::resolve_authority`]) -- as
 /// paged `AuthorityResponsePage` frames, but *only* when this session's own
-/// peer and the requested account are each a member of this room's Space
-/// (no membership *removal* exists yet in this MVP -- M05 -- so "is a
-/// member" already covers "is or was a member"): the relay must never
-/// disclose an unrelated account's authority to a peer with no standing to
-/// ask about it. Every other case -- the peer is not a member, the
-/// requested account is not a member, or this device simply does not hold
-/// that account's authority -- answers `AuthorityUnavailable` instead: the
-/// requester does not need to tell "you may not ask" apart from "I cannot
-/// answer" (either way it falls back to a bounded retry, another connected
-/// session, or gives up -- see the module doc). `pub(super)` so
-/// `sync_tests` can exercise the membership/availability decision directly.
+/// peer is a current member of this room's Space and the requested account
+/// ever joined it (`authoring::space_joined_accounts`): the relay must
+/// never disclose an unrelated account's authority to a peer with no
+/// standing to ask about it, yet an account a kick, ban or leave removed
+/// (ADR 0055 plan slice S31b) still authored the prefix its cutoff keeps,
+/// which a member catching up can admit only with that authority. Every
+/// other case -- the peer is not a member, the requested account never
+/// joined, or this device simply does not hold that account's authority --
+/// answers `AuthorityUnavailable` instead: the requester does not need to
+/// tell "you may not ask" apart from "I cannot answer" (either way it falls
+/// back to a bounded retry, another connected session, or gives up -- see
+/// the module doc). `pub(super)` so `sync_tests` can exercise the
+/// membership/availability decision directly.
 pub(super) async fn serve_authority_request(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -1854,7 +1857,8 @@ pub(super) async fn serve_authority_request(
 ) -> Result<(), ScopedSyncError> {
     let space_scope = authoring::space_scope(room_id);
     let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
-    if !space_state.is_member(peer_account_id) || !space_state.is_member(account_id) {
+    let joined = authoring::space_joined_accounts(app.store(), room_id)?;
+    if !space_state.is_member(peer_account_id) || !joined.contains(&account_id) {
         return send_authority_unavailable(queue, account_id, nonce);
     }
 
@@ -2179,7 +2183,13 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// G12 visibility filter: every scope `peer_account_id` may currently see,
 /// from this device's own local state alone -- never the peer's own claims.
 /// Empty when the peer is not (per local state) a current Space member at
-/// all. `pub(super)` so `sync_tests` can assert the filter directly.
+/// all, which a kick, ban or leave ends (ADR 0055 plan slice S31b). A
+/// channel the peer holds current access to shows with every writer lane
+/// [`authoring::channel_writer_scopes`] names, a removed member's included:
+/// what that member wrote at or below its lane's cutoff is still the
+/// channel's history, which a member that has not caught up on it yet must
+/// still be able to fetch. `pub(super)` so `sync_tests` can assert the
+/// filter directly.
 pub(super) fn visible_scopes_for_peer(
     app: &HubApp,
     room_id: RoomId,
@@ -2203,16 +2213,7 @@ pub(super) fn visible_scopes_for_peer(
             continue;
         }
         scopes.push(channel_scope);
-        for member_account_id in authoring::channel_member_accounts(store, room_id, channel_id)? {
-            if let Some(grant_id) = state.channel_access_grant(channel_id, member_account_id) {
-                scopes.push(authoring::writer_scope(
-                    room_id,
-                    channel_id,
-                    member_account_id,
-                    grant_id,
-                ));
-            }
-        }
+        scopes.extend(authoring::channel_writer_scopes(app, room_id, channel_id)?);
     }
     Ok(scopes)
 }
@@ -2278,10 +2279,11 @@ pub(super) fn scope_id_set(
 /// immediately preceding state, never a stale one several batches back.
 /// Returns whether `current` names anything `known` did not.
 ///
-/// A strict superset is exactly "grew" in this slice's own model: no
-/// revocation exists yet (deferred to M05), so one session's own
-/// `visible_scopes_for_peer` result only ever grows, never shrinks or
-/// changes shape at the same size. [`send_live_admission`] gates its own
+/// A strict superset is exactly "grew" in this slice's own model: one
+/// session's own `visible_scopes_for_peer` result only ever grows while its
+/// peer stays a member -- a removed member's lanes stay visible (ADR 0055
+/// plan slice S31b), and the peer's own removal ends its session instead
+/// (`super::session_runtime`'s teardown). [`send_live_admission`] gates its own
 /// immediate heads round on exactly this -- not on "did this batch contain
 /// a control operation", a looser proxy that would both fire on a control
 /// operation that does not actually widen *this* peer's own visibility (a
@@ -2763,7 +2765,7 @@ pub(super) fn process_inbound_ops_push(
 /// side can only ever fire again for a *further* increase, and
 /// `visible_scopes_for_peer`'s result is bounded above by this room's own
 /// total scope count (one Space scope, plus one channel scope and one
-/// writer scope per member for every channel) -- a fixed quantity that
+/// writer scope per access grant for every channel) -- a fixed quantity that
 /// grows only when a genuinely new `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`
 /// admits, never merely because history now flows. The catch-up traffic
 /// these rounds themselves cause (ordinary `MESSAGE` operations) never

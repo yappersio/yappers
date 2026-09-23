@@ -153,6 +153,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
 
         let precheck_state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&precheck_state, room_id, account_id)?;
         match precheck_state.permission_of(account_id) {
             Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {}
             _ => {
@@ -283,6 +284,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,

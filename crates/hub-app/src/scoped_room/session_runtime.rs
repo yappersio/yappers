@@ -15,10 +15,9 @@
 //! - **On start**, and again every [`RECONCILE_TICK`], it lists every Space
 //!   this store knows about ([`hub_store::Store::room_scoped_known_rooms`])
 //!   that the local account is a current member of, and every *other*
-//!   current member of each ([`super::authoring::space_member_accounts`] --
-//!   `ScopedSpaceState` folds membership internally but exposes lookup only
-//!   by exact account id, never enumeration, exactly the gap that helper's
-//!   own doc comment records). A room authored or joined after this runtime
+//!   current member of each (`hub_room::ScopedSpaceState::members`, so an
+//!   account a kick, ban or leave removed is never dialed -- ADR 0055 plan
+//!   slice S31b). A room authored or joined after this runtime
 //!   already started is picked up on the very next tick, with no separate
 //!   "new room" event needed; the same is true of a peer whose endpoint
 //!   only just became resolvable.
@@ -68,6 +67,11 @@
 //!   [`RECONCILE_TICK`], never tighter than the poll cadence this whole
 //!   loop already runs at) is removed, how it ended is logged at debug
 //!   level, and its pair's retry clock starts.
+//! - A session whose peer this device's own state says a kick, ban or leave
+//!   removed from the Space is stopped on the same pass, with no retry
+//!   (ADR 0055 plan slice S31b; see [`stop_removed_member_sessions`]), so a
+//!   denied member stops receiving anything within one [`RECONCILE_TICK`]
+//!   of this device admitting its denial.
 //!
 //! ## Endpoint resolution
 //!
@@ -208,8 +212,8 @@ use crate::{HubApp, ScopedJoinLink, sync::RoomRecoveryRetrySchedule};
 
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedInviteTicket, ScopedJoinError, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSyncHandle, authoring, establish_and_join_scoped_session,
+    ScopedInviteTicket, ScopedJoinError, ScopedRoomError, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSyncHandle, authoring, establish_and_join_scoped_session,
     join::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
         establish_and_redeem_join_link,
@@ -1037,6 +1041,7 @@ async fn run(
             reconcile_needed = false;
             reap_finished_sessions(local_account_id, &mut sessions, &mut retries, &mut recent)
                 .await;
+            stop_removed_member_sessions(&app, local_account_id, &mut sessions).await;
             let session_keys: BTreeSet<(RoomId, AccountId)> = sessions.keys().copied().collect();
             let outbound_session_keys: BTreeSet<(RoomId, AccountId)> = sessions
                 .iter()
@@ -1550,6 +1555,78 @@ async fn reap_finished_sessions(
     }
 }
 
+/// Stops every tracked session whose peer this device's own state says a
+/// kick, ban or leave removed from the session's Space (ADR 0055 plan slice
+/// S31b) -- an account that joined there
+/// (`authoring::space_joined_accounts`) and is no current member -- so a
+/// denied member stops receiving anything within one [`RECONCILE_TICK`] of
+/// this device admitting its denial; [`reconcile_targets`] never dials it
+/// again. The stop is the session's own clean `DONE` close, and the pair
+/// gets no retry. Only a removal this device has admitted counts: a peer it
+/// has not seen join yet -- the issuer a freshly redeemed invite is still
+/// catching up from -- keeps its session. So does every session of a Space
+/// this device's own account left or was removed from: its peers end those
+/// once they admit the denial, which that very session may be what carries
+/// to them.
+async fn stop_removed_member_sessions(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    sessions: &mut BTreeMap<(RoomId, AccountId), SessionEntry>,
+) {
+    let rooms: BTreeSet<RoomId> = sessions.keys().map(|(room_id, _)| *room_id).collect();
+    let mut removed = Vec::new();
+    for room_id in rooms {
+        match removed_member_sessions(app, room_id, sessions) {
+            Ok(room_removed) => removed.extend(room_removed),
+            Err(error) => {
+                tracing::warn!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?error,
+                    "scoped session runtime: reading space membership failed; keeping its sessions"
+                );
+            }
+        }
+    }
+    for key in removed {
+        if let Some(entry) = sessions.remove(&key) {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?key.0,
+                peer = ?key.1,
+                "scoped session runtime: the peer is no longer a member; ending its session"
+            );
+            let _ = entry.handle.stop().await;
+        }
+    }
+}
+
+/// Every session in `room_id` whose peer joined that Space and is no
+/// current member of it, per this device's own state: see
+/// [`stop_removed_member_sessions`]. The joined accounts are decoded only
+/// when some peer is not a current member, so a pass with nothing to end
+/// costs one cached fold.
+fn removed_member_sessions(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    sessions: &BTreeMap<(RoomId, AccountId), SessionEntry>,
+) -> Result<Vec<(RoomId, AccountId)>, ScopedRoomError> {
+    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let mut not_members: Vec<(RoomId, AccountId)> = sessions
+        .keys()
+        .filter(|(session_room_id, peer_account_id)| {
+            *session_room_id == room_id && !state.is_member(*peer_account_id)
+        })
+        .copied()
+        .collect();
+    if not_members.is_empty() {
+        return Ok(not_members);
+    }
+    let joined = authoring::space_joined_accounts(app.store(), room_id)?;
+    not_members.retain(|(_, peer_account_id)| joined.contains(peer_account_id));
+    Ok(not_members)
+}
+
 /// Every `(room, peer)` pair that should start a fresh outbound attempt
 /// this pass: a current member pairing with no active session, no attempt
 /// already in flight, and no still-cooling-down retry, now additionally
@@ -1619,20 +1696,10 @@ fn reconcile_targets(
         if !state.is_member(local_account_id) {
             continue;
         }
-        let members = match authoring::space_member_accounts(store, room_id) {
-            Ok(members) => members,
-            Err(error) => {
-                tracing::warn!(
-                    account = ?local_account_id,
-                    room = ?room_id,
-                    ?error,
-                    "scoped session runtime: reading space members failed; skipping this room"
-                );
-                continue;
-            }
-        };
         let mut candidates = Vec::new();
-        for peer_account_id in members {
+        // Current members only (ADR 0055 plan slice S31b): an account a
+        // kick, ban or leave removed is never dialed again.
+        for (peer_account_id, _) in state.members() {
             if peer_account_id == local_account_id {
                 continue;
             }

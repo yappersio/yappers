@@ -85,6 +85,7 @@ use hub_core::{
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
     room_scoped_support::RoomScopedSupportOperation,
     wire::WireVersion,
@@ -552,12 +553,18 @@ impl ScopedRoomUseCases {
     /// operation is enough -- no need for
     /// `authoring::relevant_scopes_for_operation`, whose wider,
     /// proof-derived scopes would also name a genesis scope a candidate
-    /// only *depended on* for admission, not one this commit changed. This
-    /// deliberately never adds `StateInvalidationScope::SpaceList`:
-    /// admitting someone else's operation cannot add or remove a room from
-    /// *this* local account's own Space list (the room must already be
-    /// locally known for admission to reach this far), unlike this
-    /// account's own `create_space`/`accept_join` in `mod.rs`. It also
+    /// only *depended on* for admission, not one this commit changed. The
+    /// one exception (ADR 0055 plan slice S31b) is a Space-scope kick, ban,
+    /// leave or unban: it carries no channel, yet it changes what every
+    /// channel shows (a denial holds its subject's content there back until
+    /// that channel's cutoff record arrives, then judges it against it; an
+    /// unban releases content only a ban held back), so every locally known
+    /// channel is named. `StateInvalidationScope::SpaceList`
+    /// is added only when such a denial names the local account itself --
+    /// the one way admitting an operation from elsewhere takes a room off
+    /// *this* account's own Space list; otherwise the room must already be
+    /// locally known for admission to reach this far, unlike this account's
+    /// own `create_space`/`accept_join` in `mod.rs`. It also
     /// never adds `StateInvalidationScope::SpaceAuthority`: that scope
     /// doubles as the *legacy* room path's own authority-revision counter
     /// (see `StateInvalidationPublisher::publish`'s own
@@ -595,10 +602,33 @@ impl ScopedRoomUseCases {
             return;
         };
         let mut channel_ids: BTreeSet<RoomChannelId> = BTreeSet::new();
+        let mut every_channel = false;
+        let mut local_account_denied = false;
         for operation in newly_admitted {
             if let Some(channel_id) = operation.unsigned.id_body.scope.channel_id {
                 channel_ids.insert(channel_id);
+                continue;
             }
+            match decode_room_scoped_control_action(operation) {
+                Ok(DecodedRoomScopedControlAction::Denial(action)) => {
+                    every_channel = true;
+                    local_account_denied |= action.subject_account_id == local_account_id;
+                }
+                Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
+                _ => {}
+            }
+        }
+        // Best-effort, like the rest of this publish: a registry read that
+        // fails here only means fewer channels are woken.
+        if every_channel
+            && let Ok(known) = super::projection::known_channel_ids(self.app.store(), room_id)
+        {
+            channel_ids.extend(known);
+        }
+        if local_account_denied {
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
         }
         if channel_ids.is_empty() {
             let scopes = [StateInvalidationScope::Space { room_id }];

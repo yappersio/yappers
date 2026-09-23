@@ -10,7 +10,7 @@
 //! That keeps `create_channel`'s own contract -- and every test built on
 //! it -- unchanged.
 
-use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
+use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedRejectReason;
 
@@ -44,15 +44,10 @@ impl ScopedRoomUseCases {
                 authoring::channel_scope(room_id, channel_id),
             ],
         )?;
-        let mut ungranted = Vec::new();
-        for account_id in authoring::space_member_accounts(self.app.store(), room_id)? {
-            if state.channel_access_grant(channel_id, account_id).is_some() {
-                continue;
-            }
-            if let Some(membership_operation_id) = state.membership(account_id) {
-                ungranted.push((account_id, membership_operation_id));
-            }
-        }
+        let ungranted: Vec<(AccountId, RoomOperationId)> = state
+            .members()
+            .filter(|(member, _)| state.channel_access_grant(channel_id, *member).is_none())
+            .collect();
 
         let mut granted = Vec::with_capacity(ungranted.len());
         for (account_id, membership_operation_id) in ungranted {

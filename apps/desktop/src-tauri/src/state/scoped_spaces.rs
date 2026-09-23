@@ -421,6 +421,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AccountNotInitialized | E::AccountAuthorityUnavailable => ScopedErrorKind::Internal,
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
+        | E::NotBanned { .. }
         | E::MessageNotFound { .. }
         | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
@@ -447,6 +448,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::SpaceAvatarNotDownloaded { .. } => ScopedErrorKind::Internal,
         E::Pending { .. }
         | E::Rejected(_)
+        | E::AccountBanned { .. }
         | E::MessageAlreadyDeleted { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
         E::Store(_)

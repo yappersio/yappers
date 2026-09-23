@@ -58,9 +58,13 @@
 //! the existing S3 reducer (`hub_room::reduce_scoped_space`, via
 //! `authoring::fetch_state`) over local state only -- never the peer's own
 //! claims. The acceptor admits a peer's session as [`ScopedSessionVisibility::Member`]
-//! when the reducer's `ScopedSpaceState::is_member` says so. A non-member is
-//! classified [`ScopedSessionVisibility::Invitee`] only when the room's
-//! genesis is locally known *and* [`active_invite_operation`] finds a locally
+//! when the reducer's `ScopedSpaceState::is_member` says so -- never, since
+//! ADR 0055 plan slice S31b, for an account a kick, ban or leave removed,
+//! which gets no Space data, content or keys. A banned account is closed
+//! `UNAUTHORIZED` outright, whatever invite it holds or policy the Space
+//! has. Any other non-member is classified
+//! [`ScopedSessionVisibility::Invitee`] only when the room's genesis is
+//! locally known *and* [`active_invite_operation`] finds a locally
 //! admitted `TARGET_INVITE_CREATED` addressed to the peer's account that no
 //! admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED` has resolved
 //! and that has not expired. `RoomScopedHello` carries no invite-ticket
@@ -68,8 +72,8 @@
 //! post-handshake `JoinRequest` frame, a later slice's session driver), so
 //! this slice cannot have the peer *present* its ticket at handshake time;
 //! instead the acceptor looks the invite up itself, the same way
-//! `authoring::channel_member_accounts`'s own doc comment already records
-//! doing for channel membership -- `ScopedSpaceState` folds exactly this
+//! `authoring::channel_access_grants`'s own doc comment already records
+//! doing for channel grants -- `ScopedSpaceState` folds exactly this
 //! internally but exposes lookup only by exact invite operation id, never by
 //! target account, so [`active_invite_operation`] recomputes it directly from
 //! the scope's own admitted operations. ADR 0055 plan slice S25b2, owner
@@ -82,7 +86,10 @@
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
 //! itself); if that local lookup fails outright (for example, a first-time
 //! joiner with no local room state yet), it defaults to `Invitee` rather
-//! than failing an otherwise-successful handshake.
+//! than failing an otherwise-successful handshake. A redemption runs the
+//! join exchange whenever it holds a ticket, whatever this reports -- a
+//! removed device that never learned of its removal still reads itself a
+//! member (see `join.rs`'s "Who runs which side").
 //!
 //! ## Timeouts
 //!
@@ -532,7 +539,10 @@ fn classify_visibility(
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }
-    if state.genesis_operation_id().is_none() {
+    // ADR 0055 plan slice S31b: a banned account may neither join through an
+    // invite nor ask to join, so it is refused before either is considered;
+    // a kicked or departed one is simply no member any more.
+    if state.genesis_operation_id().is_none() || state.is_banned(peer_account_id) {
         return Err(ScopedSessionError::Unauthorized);
     }
     if active_invite_operation(app, room_id, peer_account_id, now_ms)?.is_some() {

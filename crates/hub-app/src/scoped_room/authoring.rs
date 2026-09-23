@@ -506,88 +506,121 @@ pub(super) fn causal_parents_excluding(
     Ok(hub_core::bounded::BoundedVec::new(heads)?)
 }
 
-/// Every account with a currently admitted `CHANNEL_ACCESS_GRANTED` for
-/// `channel_id`, decoded directly from the channel scope's own durable
-/// operations. This slice's reducer never revokes a channel-access grant
-/// (revocation is `Unsupported`/rejected, M05 territory), so "appears here"
-/// and "is a current member" coincide; a later slice that adds revocation
-/// must stop relying on that coincidence. This sidesteps a real gap:
-/// `ScopedSpaceState` folds exactly this membership internally but exposes
-/// no accessor to enumerate it (only a single `(channel, account)` lookup),
-/// so recipient-device resolution (G10) cannot be read back out of the
-/// reducer's own state and is recomputed here instead. See the S6 report.
-pub(super) fn channel_member_accounts(
-    store: &Store,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
-    let mut members = BTreeSet::new();
-    for operation in fetch_scope_operations(store, channel_scope(room_id, channel_id))? {
+/// Every `CHANNEL_ACCESS_GRANTED` among `channel_operations` -- one channel
+/// scope's admitted operations, as [`fetch_scope_operations`] reads them --
+/// as (grant operation id, subject account) pairs, current or not: a kick,
+/// ban or leave ends a grant's membership incarnation without removing the
+/// grant, whose lanes keep everything at or below their cutoff (ADR 0055
+/// owner decision 28). `ScopedSpaceState` answers only one exact
+/// (channel, account) pair's *current* grant
+/// (`ScopedSpaceState::channel_access_grant`) and enumerates none, so the
+/// grants are decoded from the scope's own operations and each caller
+/// filters them against its own fold -- `is_effective` for every grant whose
+/// lanes still count, `channel_access_grant` for the current ones.
+pub(super) fn channel_access_grants(
+    channel_operations: &[SignedRoomScopedOperation],
+) -> Vec<(RoomOperationId, AccountId)> {
+    let mut grants = Vec::new();
+    for operation in channel_operations {
         if let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) =
-            decode_room_scoped_control_action(&operation)
+            decode_room_scoped_control_action(operation)
         {
-            members.insert(action.subject_account_id);
+            grants.push((operation.unsigned.operation_id, action.subject_account_id));
         }
     }
-    Ok(members)
+    grants
 }
 
-/// Every current member's own `WRITER_LANE` scope for `channel_id` (ADR
-/// 0055 plan slice S21): resolves each account [`channel_member_accounts`]
-/// names to its current channel-access grant
-/// (`ScopedSpaceState::channel_access_grant`) and builds that account's own
-/// [`writer_scope`] from it. Skips an account this cannot resolve a grant
-/// for (unreachable in practice -- `channel_member_accounts` itself only
-/// ever names an account by decoding its own `CHANNEL_ACCESS_GRANTED`, so
-/// the grant this looks up always exists -- kept total rather than
-/// panicking).
+/// Every `WRITER_LANE` scope of `channel_id` under an access grant with
+/// effect (ADR 0055 plan slices S21 and S31b): one [`writer_scope`] per
+/// (account, grant) [`channel_access_grants`] names that `is_effective` in
+/// the Space and channel fold. That includes a removed member's lanes: a
+/// kick, ban or leave cuts a lane at its channel record's cutoff rather
+/// than erasing it, so what the member wrote at or below that cutoff is
+/// still the channel's history, shown with its author. A grant without
+/// effect is left out, since nothing in its lanes can take effect either.
 ///
 /// A writer lane is not a Space-wide singleton the way `space_scope`/
-/// `channel_scope` are: there is one per (channel, account), so a caller
-/// that needs to see *every* member's own message history for this
+/// `channel_scope` are: there is one per (channel, account, grant), so a
+/// caller that needs to see *every* member's own message history for this
 /// channel -- not only one particular account's -- must fold state or read
 /// raw operations over this whole set, never over one `writer_scope`
-/// alone. `super::projection::ScopedRoomUseCases`'s own
-/// `channel_message_operations` (every admitted message in a channel) and
-/// [`super::ScopedRoomUseCases::edit_text`]/
+/// alone. [`fetch_channel_content_state`] (the fold behind every message
+/// read), [`super::ScopedRoomUseCases::edit_text`]/
 /// [`super::ScopedRoomUseCases::delete_message`] (whose own candidate
 /// operation can reference *any* member's create, not only the acting
-/// account's -- see each method's own doc) all need exactly this set.
+/// account's -- see each method's own doc) and `super::sync`'s visibility
+/// filter all need exactly this set.
 pub(super) fn channel_writer_scopes(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    let context_state = fetch_state(
-        app,
-        room_id,
-        &[space_scope(room_id), channel_scope(room_id, channel_id)],
-    )?;
-    let member_accounts = channel_member_accounts(app.store(), room_id, channel_id)?;
-    let mut scopes = Vec::with_capacity(member_accounts.len());
-    for account_id in member_accounts {
-        if let Some(grant_id) = context_state.channel_access_grant(channel_id, account_id) {
-            scopes.push(writer_scope(room_id, channel_id, account_id, grant_id));
-        }
-    }
-    Ok(scopes)
+    let channel = channel_scope(room_id, channel_id);
+    let context_state = fetch_state(app, room_id, &[space_scope(room_id), channel])?;
+    let channel_operations = fetch_scope_operations(app.store(), channel)?;
+    Ok(channel_access_grants(&channel_operations)
+        .into_iter()
+        .filter(|(grant_operation_id, _)| context_state.is_effective(*grant_operation_id))
+        .map(|(grant_operation_id, account_id)| {
+            writer_scope(room_id, channel_id, account_id, grant_operation_id)
+        })
+        .collect())
 }
 
-/// Every account currently a member of `room_id`'s Space: the owner (named
-/// by the admitted `SPACE_CREATED` genesis) plus every account whose
-/// `TARGET_INVITE_ACCEPTED` is admitted into the space-governance scope.
-/// Mirrors [`channel_member_accounts`]'s own membership-by-decoding
-/// technique and the same reasoning for why: `ScopedSpaceState` folds this
-/// membership internally (`memberships`) but exposes lookup only by exact
-/// account id (`is_member`/`membership`), never enumeration, so a caller
-/// that needs the full member set -- `scoped_room::session_runtime`'s own
-/// dial-out reconciliation, listing who to keep a session alive with --
-/// recomputes it directly from the scope's own admitted operations instead.
-/// This slice's reducer never revokes Space membership once accepted, so
-/// "appears here" and "is a current member" coincide, exactly as
-/// `channel_member_accounts`'s own doc comment already records for channel
-/// membership.
-pub(super) fn space_member_accounts(
+/// `channel_id`'s whole content fold (ADR 0055 plan slice S31b): its Space
+/// and channel scopes plus every writer lane [`channel_writer_scopes`]
+/// names. It decides whether one of the channel's messages shows (admitted
+/// with effect), waits (not admitted, until a denial's channel record for
+/// its lane arrives) or never shows (admitted without effect), and it folds
+/// every edit and tombstone of it.
+pub(super) fn fetch_channel_content_state(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
+    let mut scopes = vec![space_scope(room_id), channel_scope(room_id, channel_id)];
+    scopes.extend(channel_writer_scopes(app, room_id, channel_id)?);
+    fetch_state(app, room_id, &scopes)
+}
+
+/// Refuses anything `account_id` would author in `room_id` unless the
+/// Space's genesis is admitted here ([`ScopedRoomError::SpaceNotFound`])
+/// and `account_id` is currently a member of it
+/// ([`ScopedRoomError::NotSpaceMember`]) -- ADR 0055 plan slice S31b: a
+/// device whose account a kick, ban or leave removed authors nothing more
+/// there, refused before anything is signed.
+pub(super) fn require_space_member(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<(), ScopedRoomError> {
+    if state.genesis_operation_id().is_none() {
+        return Err(ScopedRoomError::SpaceNotFound { room_id });
+    }
+    if !state.is_member(account_id) {
+        return Err(ScopedRoomError::NotSpaceMember {
+            room_id,
+            account_id,
+        });
+    }
+    Ok(())
+}
+
+/// Every account that ever joined `room_id`'s Space: the owner (named by the
+/// admitted `SPACE_CREATED` genesis) plus every account with an admitted
+/// `TARGET_INVITE_ACCEPTED` in the space-governance scope, whether or not a
+/// kick, ban or leave has since ended that membership (ADR 0055 plan slice
+/// S31b). `ScopedSpaceState` enumerates only current members
+/// (`ScopedSpaceState::members`), which is what a caller asking "who is a
+/// member now" uses; this answers "who ever was", decoded from the scope's
+/// own admitted operations, which is what tells a removed member (joined
+/// here, no current membership) apart from an account this device has
+/// simply not seen join yet -- `scoped_room::session_runtime`'s own teardown
+/// of a removed member's session, and `super::sync`'s authority relay,
+/// which keeps relaying a removed author's authority so its accepted prefix
+/// stays verifiable.
+pub(super) fn space_joined_accounts(
     store: &Store,
     room_id: RoomId,
 ) -> Result<BTreeSet<AccountId>, ScopedRoomError> {

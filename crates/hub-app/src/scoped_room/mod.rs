@@ -47,6 +47,11 @@ mod b1_measurement_tests;
 // ADR 0055 plan slice S7b1a: opening a new channel to every current member,
 // which `create_channel` itself leaves to its caller.
 mod channel_members;
+// ADR 0055 plan slice S31b, owner decision 28: kick, ban, unban and leave --
+// a Space denial and its channel cutoff records authored as one batch.
+mod denial;
+#[cfg(test)]
+mod denial_tests;
 #[cfg(test)]
 mod end_to_end_tests;
 mod join;
@@ -229,7 +234,7 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason};
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
-use crate::{HubApp, StateInvalidationScope};
+use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 const GOVERNANCE_PAGE_SIZE: usize = 512;
 
@@ -363,9 +368,34 @@ pub enum ScopedRoomError {
     /// a member of this Space, per [`hub_room::ScopedSpaceState::is_member`].
     /// Used by [`ScopedRoomUseCases::space_members`], the same typed-refusal
     /// shape [`Self::NoChannelAccess`] already gives a channel-level query
-    /// with no standing to ask.
+    /// with no standing to ask. Since ADR 0055 plan slice S31b also every
+    /// authoring method's own refusal, before anything is signed, for a
+    /// device whose account a kick, ban or leave removed
+    /// (`authoring::require_space_member`), and the refusal to kick, or grant
+    /// channel access to, an account that is not currently a member -- then
+    /// naming that account rather than the local one.
     #[error("room {room_id:?} account {account_id:?} is not a member of the Space")]
     NotSpaceMember {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S31b, owner decision 28: an effective ban holds
+    /// `account_id` (`hub_room::ScopedSpaceState::is_banned`) -- refused,
+    /// before anything is signed, for an invite naming it, its own
+    /// acceptance, a join request it makes, and a second ban of it. Only an
+    /// unban observing every such ban ([`ScopedRoomUseCases::unban_member`])
+    /// lets the account be invited again.
+    #[error("room {room_id:?} account {account_id:?} is banned from the Space")]
+    AccountBanned {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S31b: [`ScopedRoomUseCases::unban_member`]'s own
+    /// refusal when no ban of `account_id` is in force in this device's
+    /// local state -- there is nothing to lift, the same "names nothing to
+    /// act on" shape [`Self::InviteNotFound`] gives a cancellation.
+    #[error("room {room_id:?} account {account_id:?} has no ban in force to lift")]
+    NotBanned {
         room_id: RoomId,
         account_id: AccountId,
     },
@@ -792,6 +822,7 @@ impl ScopedRoomUseCases {
             let genesis_operation_id = space_state
                 .genesis_operation_id()
                 .ok_or(ScopedRoomError::SpaceNotFound { room_id })?;
+            authoring::require_space_member(&space_state, room_id, account_id)?;
 
             let mut entropy = OsEntropy;
             let mut nonce = [0_u8; 32];
@@ -968,12 +999,17 @@ impl ScopedRoomUseCases {
         let epoch_key = ChannelEpochKey::try_from_bytes(key_bytes)?;
 
         let mut grants = Vec::new();
-        for member_account_id in authoring::channel_member_accounts(store, room_id, channel_id)? {
-            let Some(recipient_access_grant_operation_id) =
-                state.channel_access_grant(channel_id, member_account_id)
-            else {
+        let channel_operations = authoring::fetch_scope_operations(store, channel)?;
+        for (recipient_access_grant_operation_id, member_account_id) in
+            authoring::channel_access_grants(&channel_operations)
+        {
+            // Only each member's current grant: a removed member's, or an
+            // earlier incarnation's, is sealed nothing new.
+            if state.channel_access_grant(channel_id, member_account_id)
+                != Some(recipient_access_grant_operation_id)
+            {
                 continue;
-            };
+            }
             let member_authority = self.resolve_authority(room_id, member_account_id)?;
             let member_manifest_id = member_authority.current_manifest().manifest_id;
             for entry in member_authority
@@ -1073,6 +1109,13 @@ impl ScopedRoomUseCases {
     /// yet (never reachable through this slice's own `create_channel`,
     /// which always announces one first) simply seals none -- the grant
     /// operation itself still succeeds.
+    ///
+    /// ADR 0055 plan slice S31b: refused with
+    /// [`ScopedRoomError::NotSpaceMember`] naming the subject unless
+    /// `subject_membership_operation_id` is the subject's current membership
+    /// incarnation -- a grant under an incarnation a kick, ban or leave
+    /// ended would be admitted and give nothing, since that denial's
+    /// channel record cuts every lane it did not list.
     pub fn grant_channel_access(
         &self,
         device: &DeviceKeyBundle,
@@ -1094,6 +1137,13 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        if state.membership(subject_account_id) != Some(subject_membership_operation_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -1320,6 +1370,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1431,6 +1482,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1522,6 +1574,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1650,6 +1703,7 @@ impl ScopedRoomUseCases {
             }
         }
         let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         let order_key = authoring::resolve_move_order_key(&state, room_id, category_id, neighbors)?;
 
         let (author_seq, previous) = authoring::next_author_step(
@@ -1717,7 +1771,12 @@ impl ScopedRoomUseCases {
     }
 
     /// Issues `TARGET_INVITE_CREATED` for `target_account_id` and returns an
-    /// out-of-band ticket carrying it (G15).
+    /// out-of-band ticket carrying it (G15). ADR 0055 plan slice S31b:
+    /// refused with [`ScopedRoomError::AccountBanned`] while an effective
+    /// ban holds the target -- an invite authored now would admit no join,
+    /// so the account must be unbanned first, and an invite authored after
+    /// that unban names it among the Space's heads, which is exactly what
+    /// lets the target's join through it take effect.
     pub fn invite(
         &self,
         device: &DeviceKeyBundle,
@@ -1740,6 +1799,13 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        if state.is_banned(target_account_id) {
+            return Err(ScopedRoomError::AccountBanned {
+                room_id,
+                account_id: target_account_id,
+            });
+        }
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1884,6 +1950,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
         state
             .invite(invite_operation_id)
             .ok_or(ScopedRoomError::InviteNotFound {
@@ -1983,7 +2050,14 @@ impl ScopedRoomUseCases {
     /// operation, carrying `request` inline (G3). The invitee's store must
     /// already have admitted `ticket.invite_operation` (typically through
     /// [`Self::import_operations`]) or this returns
-    /// [`ScopedRoomError::Pending`].
+    /// [`ScopedRoomError::Pending`]. ADR 0055 plan slice S31b: refused with
+    /// [`ScopedRoomError::AccountBanned`], before anything is signed, while
+    /// this device's own state holds an effective ban of the local account.
+    /// A rejoin after a kick, leave or lifted ban continues this device's
+    /// own Space-scope chain and names the Space's current heads -- the
+    /// denial and any unban among their past -- which is exactly what lets
+    /// the new membership, and every later operation of this account, take
+    /// effect.
     pub fn accept_join(
         &self,
         device: &DeviceKeyBundle,
@@ -2002,6 +2076,12 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        if state.is_banned(account_id) {
+            return Err(ScopedRoomError::AccountBanned {
+                room_id,
+                account_id,
+            });
+        }
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -2068,25 +2148,29 @@ impl ScopedRoomUseCases {
 
     /// Builds and signs the invited account's own `TARGET_INVITE_ACCEPTED`
     /// operation from `ticket` and `request` (G3/owner decision 16: the
-    /// invited account authors its own acceptance), without reading or
+    /// invited account authors its own acceptance), without folding or
     /// mutating any local scoped-room state and without committing
     /// anything. Unlike [`Self::accept_join`], this never calls
-    /// `require_admit`: this is the S11b2 join exchange's own builder for a
-    /// first-time joiner, who has no local Space state yet to authorize
-    /// against -- this operation's own admission is entirely the issuer's
-    /// responsibility (`admit_batch`, over the wire), and this device's own
-    /// copy is admitted later, the same way any other catch-up history is,
-    /// once the ordinary sync loop delivers it back.
+    /// `require_admit`: this is the S11b2 join exchange's own builder, for a
+    /// joiner that may hold no local Space state to authorize against -- this
+    /// operation's own admission is entirely the issuer's responsibility
+    /// (`admit_batch`, over the wire), and this device's own copy is
+    /// admitted later, the same way any other catch-up history is, once the
+    /// ordinary sync loop delivers it back.
     ///
-    /// `author_seq` is fixed at `1` with no predecessor or causal parents:
-    /// this is necessarily this device's first operation in the Space's
-    /// governance scope (a device with any earlier local history there
-    /// would already be a member and would not need to join). The S3
-    /// reducer's own admission of a target-invite acceptance
-    /// (`hub_room::scoped_space::authorize_target_invite_accepted`) depends
-    /// only on the action's explicit `invite_operation_id` field, never on
-    /// `causal_parents`, so omitting them here does not weaken admission --
-    /// recorded as a decided S11b2 protocol rule in that slice's report.
+    /// The operation continues this device's own Space-scope chain
+    /// ([`authoring::next_author_step`] over the local store): `author_seq`
+    /// 1 with no predecessor for a first-time joiner, the step after its last
+    /// operation for a device rejoining after a kick, leave or lifted ban
+    /// (ADR 0055 plan slice S31b), whose earlier chain that denial's cutoff
+    /// already names -- restarting at 1 would fork it. Its one causal parent
+    /// is the ticket's invite: the joiner cannot know the issuer's heads, and
+    /// the invite, authored after any denial or unban it must follow, brings
+    /// them into the acceptance's causal past, which is what lets a rejoined
+    /// member's later operations take effect again. The reducer admits the
+    /// acceptance itself on its explicit `invite_operation_id`
+    /// (`hub_room::scoped_space::authorize_target_invite_accepted`), so the
+    /// parent adds a dependency the issuer always holds and nothing more.
     pub fn sign_target_invite_acceptance(
         &self,
         device: &DeviceKeyBundle,
@@ -2098,24 +2182,33 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
         let manifest_id = local_authority.current_manifest().manifest_id;
+        let space = authoring::space_scope(room_id);
+        let (author_seq, previous) = authoring::next_author_step(
+            self.app.store(),
+            space,
+            account_id,
+            device.device_id(),
+            device.generation(),
+        )?;
+        let invite_operation_id = ticket.invite_operation.unsigned.operation_id;
 
         let action = RoomTargetInviteAcceptanceAction {
             version: WireVersion::new(),
-            invite_operation_id: ticket.invite_operation.unsigned.operation_id,
+            invite_operation_id,
             target_account_id: account_id,
             request,
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
-            scope: authoring::space_scope(room_id),
+            scope: space,
             author_account_id: account_id,
             author_device_id: device.device_id(),
             author_device_generation: device.generation(),
             author_manifest_id: manifest_id,
-            author_seq: 1,
-            previous_operation_id: None,
-            causal_parents: BoundedVec::new(Vec::new())?,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents: BoundedVec::new(vec![invite_operation_id])?,
             authority: authoring::space_authority(room_id)?,
             created_at_ms: now_ms,
             operation_kind: RoomOperationKind::GOVERNANCE,
@@ -2156,6 +2249,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2288,6 +2382,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2484,6 +2579,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2688,6 +2784,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -3278,11 +3375,14 @@ impl ScopedRoomUseCases {
         );
         // ADR 0055 plan slice S18: wake this device's own query layer, the
         // scoped-path counterpart of what every legacy room write already
-        // does (see this method's own doc comment above).
-        if !invalidation_scopes.is_empty() {
+        // does (see this method's own doc comment above). One event holds
+        // at most `MAX_STATE_INVALIDATION_SCOPES`, so a batch touching more
+        // -- a denial's records across many channels (ADR 0055 plan slice
+        // S31b) -- publishes several rather than failing the publish.
+        for scopes in invalidation_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
             let _ = self
                 .app
-                .publish_state_invalidation(author_account_id, invalidation_scopes);
+                .publish_state_invalidation(author_account_id, scopes.iter().copied());
         }
         Ok(())
     }

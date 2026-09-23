@@ -15,10 +15,14 @@
 //! must act as the *issuer*); for a
 //! [`RoomScopedSessionRole::INITIATOR`], it is this side's own best-effort
 //! self-classification, and [`ScopedSessionVisibility::Invitee`] there
-//! means this side must act as the *invitee*. A session where either side
-//! is already a member skips this module entirely and goes straight to
-//! the ordinary sync loop -- exactly [`super::sync::spawn_scoped_sync`]'s
-//! existing behaviour, unchanged.
+//! means this side must act as the *invitee* -- as does an initiator
+//! holding an invite ticket, whatever it classified itself (ADR 0055 plan
+//! slice S31b): a device whose account was kicked or banned never learns of
+//! it from a member, since a member serves a removed account nothing, so
+//! its own state still reads it a member, and only the ticket says it is
+//! joining again. A session where neither side is joining skips this module
+//! entirely and goes straight to the ordinary sync loop -- exactly
+//! [`super::sync::spawn_scoped_sync`]'s existing behaviour, unchanged.
 //!
 //! ## The join sequence
 //!
@@ -50,9 +54,13 @@
 //! 4. **Issuer, locally:** checks the acceptance's author against this
 //!    session's authenticated peer (an operation genuinely signed by a
 //!    *different* account must never be admitted just because a connected
-//!    peer relayed it), then runs it through the full inbound admission
-//!    pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly as any
-//!    other inbound operation. On success, grants the new member access to
+//!    peer relayed it), checks that the reducer would admit it with effect
+//!    against this side's own Space state (ADR 0055 plan slice S31b: a join
+//!    through an invite that predates a denial of the joiner, or a ban it
+//!    does not follow an unban of, is refused here rather than stored as
+//!    evidence without effect), then runs it through the full inbound
+//!    admission pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly
+//!    as any other inbound operation. On success, grants the new member access to
 //!    every channel of the Space ([`super::ScopedRoomUseCases::grant_channel_access`]
 //!    -- this slice has no private/restricted channels yet, so that is
 //!    every channel [`super::projection::known_channel_ids`] names),
@@ -115,9 +123,11 @@
 //!
 //! An issuer that locally detects the peer is not authorized to join --
 //! an unknown, cancelled, already-accepted or expired invite reference; a
-//! join request or acceptance whose claimed identity does not match this
-//! session's own authenticated peer; or an acceptance `admit_batch` itself
-//! does not admit -- closes the session with `UNAUTHORIZED`
+//! joiner under an effective ban (ADR 0055 plan slice S31b); a join request
+//! or acceptance whose claimed identity does not match this session's own
+//! authenticated peer; an acceptance the reducer would not admit with
+//! effect; or an acceptance `admit_batch` itself does not admit -- closes
+//! the session with `UNAUTHORIZED`
 //! ([`ScopedJoinError::Unauthorized`]) and never proceeds to the ordinary
 //! sync loop. The invitee observes this as
 //! [`ScopedJoinError::ClosedByPeer`] carrying that same code. Neither side
@@ -149,7 +159,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{GenericFrameIoError, ScopedLink, ScopedRecvStream, ScopedSendStream};
-use hub_room::ScopedRejectReason;
+use hub_room::{ScopedAuthorization, ScopedRejectReason};
 
 use crate::HubApp;
 
@@ -212,12 +222,14 @@ pub enum ScopedJoinError {
     LinkRefused(RoomScopedJoinLinkRefusal),
 }
 
-/// Runs the S11b2 join exchange (if `session`'s visibility calls for one)
-/// over the exact stream [`sync::establish_sync_stream`] establishes, then
-/// falls through to the ordinary S11b1 sync loop on the same stream --
-/// see the module doc. `invite_ticket` is required exactly when this side
-/// is a self-classified invitee (`local_role == INITIATOR` and
-/// `visibility == Invitee`) and ignored otherwise.
+/// Runs the S11b2 join exchange (if `session`'s visibility or a ticket calls
+/// for one) over the exact stream [`sync::establish_sync_stream`]
+/// establishes, then falls through to the ordinary S11b1 sync loop on the
+/// same stream -- see the module doc. `invite_ticket` is required when this
+/// side is a self-classified invitee (`local_role == INITIATOR` and
+/// `visibility == Invitee`), makes an initiator run the invitee side
+/// whatever it classified itself (see the module doc's "Who runs which
+/// side"), and is ignored by a responder.
 /// `device` -- ADR 0055 plan slice S23c2a -- is taken by owned `Arc` rather
 /// than by reference: this function's own last step,
 /// [`sync::spawn_from_established_stream`], spawns this session's dedicated
@@ -253,14 +265,16 @@ pub async fn establish_and_join_scoped_session(
             now_ms,
         )
         .await?;
-    } else if local_role == RoomScopedSessionRole::INITIATOR && is_invitee {
+    } else if local_role == RoomScopedSessionRole::INITIATOR
+        && (is_invitee || invite_ticket.is_some())
+    {
         let ticket = invite_ticket.ok_or(ScopedJoinError::Protocol(
             "an invitee-visibility session requires an invite ticket to join",
         ))?;
         run_invitee_join(&app, &mut send, &mut recv, ticket, &device, now_ms).await?;
     }
-    // Otherwise either side is already a member: no join exchange to run,
-    // exactly `spawn_scoped_sync`'s own existing behaviour.
+    // Otherwise neither side is joining: no join exchange to run, exactly
+    // `spawn_scoped_sync`'s own existing behaviour.
 
     Ok(sync::spawn_from_established_stream(
         app,
@@ -433,6 +447,16 @@ async fn finish_ticket_join(
     if operation.unsigned.id_body.author_account_id != peer_account_id {
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
+    // ADR 0055 plan slice S31b: only a join that founds a membership is
+    // admitted here. The reducer would still admit, without effect, one
+    // through an invite that predates a kick, ban or leave of the joiner (or
+    // a ban it follows no unban of) -- refused instead, before anything is
+    // stored, and so is one still missing evidence.
+    let space_state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let verdict = hub_room::authorize_scoped_operation(&space_state, &operation);
+    if verdict != ScopedAuthorization::Admit {
+        return Err(abort(send, ScopedJoinError::Unauthorized).await);
+    }
 
     let use_cases = app.scoped_rooms();
     // ADR 0055 plan slice S26: this session's own authenticated peer is
@@ -486,7 +510,8 @@ async fn finish_ticket_join(
 /// module doc's step 2): resolves `invite_operation_id` against this
 /// device's own locally admitted Space state -- never the wire ticket --
 /// and cross-checks every identity involved against `peer_account_id`,
-/// this session's own cryptographically authenticated peer.
+/// this session's own cryptographically authenticated peer. A peer under an
+/// effective ban is refused whatever it presents (ADR 0055 plan slice S31b).
 fn validate_join_request(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -500,6 +525,9 @@ fn validate_join_request(
     }
     let space_scope = authoring::space_scope(room_id);
     let state = authoring::fetch_state(app, room_id, &[space_scope])?;
+    if state.is_banned(peer_account_id) {
+        return Err(ScopedJoinError::Unauthorized);
+    }
     let Some(invite) = state.invite(invite_operation_id) else {
         return Err(ScopedJoinError::Unauthorized);
     };

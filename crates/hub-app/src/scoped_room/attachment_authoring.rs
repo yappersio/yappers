@@ -285,6 +285,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -449,6 +450,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&context_state, room_id, account_id)?;
         let current_grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {

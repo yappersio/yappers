@@ -316,7 +316,7 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
     let state = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
 
     let mut ascending = use_cases
-        .channel_message_operations(room_id, channel_id)
+        .channel_message_operations(room_id, channel_id, &state)
         .unwrap();
     ascending.sort_by_key(message_cursor_key);
     assert_eq!(ascending.len(), 4);

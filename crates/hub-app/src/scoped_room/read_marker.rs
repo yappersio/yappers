@@ -157,10 +157,9 @@ impl ScopedRoomUseCases {
     /// Does not itself require channel access: a marker set while access
     /// was held simply keeps reading back afterwards, the same way every
     /// other durable row in this crate separates "does the data exist
-    /// locally" from "may this account act on it right now" -- and access
-    /// to a scoped channel is never revoked in this slice in the first
-    /// place (M05 territory), so the distinction is precautionary rather
-    /// than load-bearing today.
+    /// locally" from "may this account act on it right now" -- a kick, ban
+    /// or leave (ADR 0055 plan slice S31b) ends channel access, never the
+    /// marker set while it lasted.
     pub fn channel_read_marker(
         &self,
         room_id: RoomId,
