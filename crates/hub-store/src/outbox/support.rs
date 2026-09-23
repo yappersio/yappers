@@ -216,7 +216,6 @@ where
 
 pub(super) fn allocate_delivery_id(
     outbox: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    ownerships: &impl ReadableTable<&'static [u8], &'static [u8]>,
     entropy: &mut impl EntropySource,
 ) -> Result<DeliveryId, OutboxStoreError> {
     for _ in 0..MAX_DELIVERY_ID_ATTEMPTS {
@@ -227,9 +226,7 @@ pub(super) fn allocate_delivery_id(
             .get(id.as_bytes().as_slice())
             .map_err(StoreError::from)?
             .is_some();
-        let retained =
-            crate::room_invite_delivery::delivery_ownership_from_table(ownerships, id)?.is_some();
-        if !live && !retained {
+        if !live {
             return Ok(id);
         }
     }
@@ -279,38 +276,15 @@ pub(super) fn durable_write(
 }
 
 pub(super) fn prune_terminal_history(
-    write: &redb::WriteTransaction,
     outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
-    prune_terminal_history_inner(write, outbox, receipts, attempts, revisions, false).map(|_| ())
-}
-
-pub(super) fn prune_terminal_generic_for_capacity(
-    write: &redb::WriteTransaction,
-    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
-) -> Result<bool, OutboxStoreError> {
-    prune_terminal_history_inner(write, outbox, receipts, attempts, revisions, true)
-}
-
-fn prune_terminal_history_inner(
-    write: &redb::WriteTransaction,
-    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
-    revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
-    generic_capacity: bool,
-) -> Result<bool, OutboxStoreError> {
     // Total rows upper-bound terminal rows; below the limit there is no history
-    // to prune. Capacity recovery still scans for eligible generic deliveries.
-    if !generic_capacity && outbox.len().map_err(StoreError::from)? < MAX_TERMINAL_DELIVERIES as u64
-    {
-        return Ok(false);
+    // to prune.
+    if outbox.len().map_err(StoreError::from)? < MAX_TERMINAL_DELIVERIES as u64 {
+        return Ok(());
     }
     let mut terminal_count = 0_usize;
     let mut oldest = None::<(u64, DeliveryId, DeliveryMeta)>;
@@ -328,9 +302,6 @@ fn prune_terminal_history_inner(
                 "terminal delivery history exceeds quota",
             ));
         }
-        if generic_capacity && meta.owner != DeliveryOwner::Generic {
-            continue;
-        }
         let delivery_id = DeliveryId::from_bytes(
             key.value()
                 .try_into()
@@ -343,10 +314,8 @@ fn prune_terminal_history_inner(
             oldest = Some((terminal_at_ms, delivery_id, meta));
         }
     }
-    if (!generic_capacity && terminal_count < MAX_TERMINAL_DELIVERIES)
-        || (generic_capacity && oldest.is_none())
-    {
-        return Ok(false);
+    if terminal_count < MAX_TERMINAL_DELIVERIES {
+        return Ok(());
     }
     let (_, delivery_id, meta) = oldest.ok_or(OutboxStoreError::Corrupt(
         "terminal history count has no oldest row",
@@ -396,19 +365,6 @@ fn prune_terminal_history_inner(
             "terminal delivery receipt archive count is invalid",
         ));
     }
-    room_invite::prune_terminal_in_write(write, meta.owner, meta.sender.account_id, delivery_id)?;
-    room_join_request::prune_terminal_in_write(
-        write,
-        meta.owner,
-        meta.sender.account_id,
-        delivery_id,
-    )?;
-    room_join_grant::prune_terminal_in_write(
-        write,
-        meta.owner,
-        meta.sender.account_id,
-        delivery_id,
-    )?;
     for key in receipt_keys {
         receipts.remove(key.as_slice()).map_err(StoreError::from)?;
     }
@@ -431,7 +387,7 @@ fn prune_terminal_history_inner(
         .ok_or(OutboxStoreError::Corrupt(
             "terminal delivery disappeared during pruning",
         ))?;
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn remove_revisions(
@@ -475,53 +431,4 @@ pub(super) fn remove_revisions(
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-
-    use hub_core::ids::{AccountId, DeliveryId, RoomId, RoomOperationId};
-    use hub_crypto::EntropyError;
-
-    use super::*;
-
-    struct ScriptedEntropy(VecDeque<u8>);
-
-    impl EntropySource for ScriptedEntropy {
-        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-            let byte = self.0.pop_front().expect("scripted entropy exhausted");
-            destination.fill(byte);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn allocator_retries_retained_typed_owner_collision() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let write = store.database().begin_write().unwrap();
-        let retained_id = DeliveryId::from_bytes([41; DeliveryId::BYTE_LEN]);
-        crate::room_invite_delivery::claim_delivery_in_write(
-            &write,
-            crate::room_invite_delivery::DeliveryOwnership {
-                owner: DeliveryOwner::RoomInvite,
-                local_account_id: AccountId::from_bytes([1; AccountId::BYTE_LEN]),
-                delivery_id: retained_id,
-                room_id: RoomId::from_bytes([2; RoomId::BYTE_LEN]),
-                invite_operation_id: RoomOperationId::from_bytes([3; RoomOperationId::BYTE_LEN]),
-            },
-        )
-        .unwrap();
-        let outbox = write.open_table(schema::OUTBOX).unwrap();
-        let ownerships = write.open_table(schema::ROOM_INVITE_DELIVERIES).unwrap();
-        let mut entropy = ScriptedEntropy(VecDeque::from([41, 42]));
-
-        let allocated = allocate_delivery_id(&outbox, &ownerships, &mut entropy).unwrap();
-
-        assert_eq!(
-            allocated,
-            DeliveryId::from_bytes([42; DeliveryId::BYTE_LEN])
-        );
-    }
 }

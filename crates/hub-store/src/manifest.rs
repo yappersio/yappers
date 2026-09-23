@@ -91,10 +91,6 @@ impl PreparedTrustedManifestGuard {
     pub const fn digest(&self) -> [u8; 32] {
         self.digest
     }
-
-    pub(crate) fn manifest(&self) -> Result<DeviceManifest, ManifestStoreError> {
-        decode_value(self.manifest.as_slice(), self.account_id, self.manifest_id)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,19 +120,6 @@ impl<'store> ManifestRepository<'store> {
     #[must_use]
     pub const fn new(store: &'store Store) -> Self {
         Self { store }
-    }
-
-    /// Freezes one exact trusted manifest row and its account aggregate for a later writer CAS.
-    pub fn prepare_trusted_guard(
-        &self,
-        manifest: &DeviceManifest,
-    ) -> Result<PreparedTrustedManifestGuard, ManifestStoreError> {
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        prepare_trusted_manifest_guard_in_read(&read, manifest)
     }
 
     pub fn put_trusted(

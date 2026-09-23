@@ -1,17 +1,10 @@
 use std::collections::BTreeSet;
 
-use hub_core::{
-    ids::{CiphertextBlobHash, ContentId},
-    room_metadata::{
-        RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
-        derive_room_branding_id,
-    },
-    wire::WireVersion,
-};
+use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CURRENT_SCHEMA_VERSION, ContentPinOwnerId, ContentPinReason, ContentPinReference,
     PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-    PhysicalBlobOwnerKind, RoomBrandingBinding, RoomBrandingPreparationId, Store, StoreError,
+    PhysicalBlobOwnerKind, Store, StoreError,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 
@@ -38,8 +31,6 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
         .collect();
     let mut records = Vec::new();
     for name in [
-        "room_join_grants",
-        "room_branding_records",
         "content_pins",
         "physical_blob_records",
         "physical_blob_owners",
@@ -79,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 176] = [
+const EXPECTED_TABLES: [&str; 114] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -174,62 +165,11 @@ const EXPECTED_TABLES: [&str; 176] = [
     "peer_governance_usage",
     "peer_governance_directory_usage",
     "hub_card_current",
-    "room_core",
-    "room_core_generations",
-    "room_sibling_bootstrap_completions",
-    "room_joined_bootstrap_provider_completions",
-    "room_branding_records",
-    "room_member_profile_cards",
-    "room_freeze_openings",
-    "room_genesis_freeze_openings",
-    "room_channel_index",
-    "room_retention",
-    "room_retention_pending",
-    "room_retention_quarantine",
-    "room_segment",
-    "room_peer_sync_states",
-    "room_provider_books",
-    "room_branding_provider_books",
-    "room_network_health",
-    "room_durability_books",
-    "room_outbox",
-    "room_join_requests",
-    "room_join_grants",
-    "room_join_grant_commitments",
-    "room_join_grant_intents",
-    "room_open_join_results",
-    "room_open_join_attempt_rows",
-    "room_open_join_attempt_tuples",
-    "room_open_join_attempt_usage",
-    "room_approval_join_attempt_rows",
-    "room_approval_join_attempt_tuples",
-    "room_approval_join_attempt_usage",
-    "room_join_intake_rows",
-    "room_join_intake_tuples",
-    "room_join_intake_room_page",
-    "room_join_intake_pending_room_page",
-    "room_join_intake_pending_room_count",
-    "room_join_intake_pending_room_epoch",
-    "room_join_intake_pending_link_count",
-    "room_join_intake_expiry",
-    "room_join_intake_authorities",
-    "room_join_intake_usage",
-    "room_approval_bootstrap_intents",
-    "room_terminal_governance_notices",
-    "room_terminal_governance_obligations",
-    "room_terminal_governance_frozen_core",
-    "room_terminal_governance_acceptance_outbox",
-    "room_invite_deliveries",
-    "room_account_authority_state",
-    "room_account_authority_governance",
-    "room_account_authority_manifests",
-    "room_device_routes",
     "content_transfers",
     "content_pins",
     "content_leases",
     "content_quarantines",
     "content_provider_books",
-    "room_attachment_provider_book_index",
     "content_resource_policy",
     "physical_blob_records",
     "physical_blob_owners",
@@ -245,22 +185,11 @@ const EXPECTED_TABLES: [&str; 176] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
-    "space_read_markers",
-    "space_attachment_records",
-    "space_attachment_hash_index",
-    "space_attachment_message_index",
-    "space_attachment_preparations",
-    "space_attachment_accepted_grants",
-    "space_attachment_key_grants",
-    "space_attachment_publication_groups",
-    "space_attachment_publication_messages",
-    "space_attachment_publication_preparations",
-    "space_attachment_recovery_cursors",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 59);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 60);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -902,6 +831,50 @@ fn baseline_fifty_eight_with_epoch_key_grants_preserves_database_and_vault() {
     assert_eq!(std::fs::read(vault).unwrap(), b"schema58-test-vault");
 }
 
+#[test]
+fn baseline_fifty_nine_with_legacy_room_tables_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema59-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 59)
+        .unwrap();
+    // Schema 59 still carries the legacy room protocol's tables, which
+    // schema 60 drops without migration: a genuine schema-59 database has
+    // all of them, even though a fresh store at the current schema no longer
+    // creates any.
+    for name in [
+        "room_core",
+        "room_outbox",
+        "room_invite_deliveries",
+        "room_account_authority_state",
+        "room_attachment_provider_book_index",
+        "space_read_markers",
+        "space_attachment_records",
+    ] {
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema59-test-vault");
+}
+
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
     let start = source.find(signature).unwrap();
     let body_start = start + source[start..].find('{').unwrap();
@@ -1082,38 +1055,6 @@ fn baseline_thirty_eight_same_table_set_is_rejected_before_current_decode() {
 }
 
 #[test]
-fn baseline_thirty_nine_without_completion_table_is_rejected_without_reset() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 39)
-        .unwrap();
-    assert!(
-        write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
-                "room_joined_bootstrap_provider_completions",
-            ))
-            .unwrap()
-    );
-    write.commit().unwrap();
-    drop(database);
-
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-}
-
-#[test]
 fn baseline_twenty_six_is_rejected_before_approval_intent_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -1138,40 +1079,6 @@ fn baseline_twenty_six_is_rejected_before_approval_intent_decode() {
             supported: CURRENT_SCHEMA_VERSION,
         })
     ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-}
-
-#[test]
-fn baseline_twenty_four_admin_grants_are_rejected_before_origin_decode() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(&path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 24)
-        .unwrap();
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
-        .unwrap()
-        .insert(&[0x24][..], &[0x24][..])
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::UnsupportedSchema {
-            found: 24,
-            supported: CURRENT_SCHEMA_VERSION,
-        })
-    ));
-
     assert_eq!(schema_snapshot(temp.path()), before);
 }
 
@@ -1291,67 +1198,6 @@ fn baseline_two_content_pin_without_physical_owner_is_rejected_before_cross_audi
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 2,
-            supported: CURRENT_SCHEMA_VERSION
-        })
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-}
-
-#[test]
-fn baseline_three_branding_preparation_without_physical_owner_is_rejected_before_cross_audit() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let encoded = b"baseline three room avatar";
-    let binding: RoomBrandingBinding = RoomAvatarContentRef {
-        version: WireVersion::new(),
-        branding_id: derive_room_branding_id(encoded),
-        blob_hash: derive_room_branding_blob_hash(encoded),
-        encoded_bytes: encoded.len() as u32,
-        media_type: RoomAvatarMediaType::PNG,
-        pixel_width: 2,
-        pixel_height: 3,
-    }
-    .into();
-    let preparation_id = RoomBrandingPreparationId::from_bytes([64; 16]);
-    let owner = PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::BrandingPreparation {
-            branding_id: binding.branding_id,
-            preparation_id,
-        },
-    };
-    let now_ms = 1_784_067_202_000;
-
-    store
-        .room_branding()
-        .prepare(None, preparation_id, binding.clone(), now_ms)
-        .unwrap();
-    store
-        .physical_blobs()
-        .remove_owner(
-            PhysicalBlobKey::from_bytes(*binding.blob_hash.as_bytes()),
-            u64::from(binding.encoded_bytes),
-            &owner,
-            now_ms + 1,
-        )
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 3)
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::UnsupportedSchema {
-            found: 3,
             supported: CURRENT_SCHEMA_VERSION
         })
     ));
@@ -1541,43 +1387,6 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
 }
 
 #[test]
-fn baseline_forty_two_is_rejected_before_generation_storage_baseline() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    write
-        .open_table(TableDefinition::<&str, u64>::new("meta"))
-        .unwrap()
-        .insert("schema_version", 42)
-        .unwrap();
-    assert!(
-        write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
-                "room_core_generations",
-            ))
-            .unwrap()
-    );
-    write.commit().unwrap();
-    drop(database);
-    std::fs::write(temp.path().join("generation-baseline.marker"), b"preserve").unwrap();
-
-    let before = schema_snapshot(temp.path());
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-    assert_eq!(schema_snapshot(temp.path()), before);
-    assert_eq!(
-        std::fs::read(temp.path().join("generation-baseline.marker")).unwrap(),
-        b"preserve"
-    );
-}
-
-#[test]
 fn stale_baseline_without_document_recovery_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
@@ -1591,36 +1400,6 @@ fn stale_baseline_without_document_recovery_is_rejected() {
             .delete_table(TableDefinition::<&[u8], u64>::new("document_recovery"))
             .unwrap()
     );
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::TableSetMismatch)
-    ));
-}
-
-#[test]
-fn stale_room_member_profile_cache_baseline_is_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    assert!(
-        write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
-                "room_member_profile_cards",
-            ))
-            .unwrap()
-    );
-    write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new(
-            "room_member_profile_cache",
-        ))
-        .unwrap();
     write.commit().unwrap();
     drop(database);
 
@@ -1745,9 +1524,9 @@ fn missing_schema_repeatedly_rejects_without_moving_identity_or_pairing_data() {
             .is_some()
     );
     write
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
         .unwrap()
-        .insert(&b"retained"[..], &b"legacy record"[..])
+        .insert(&b"retained"[..], &b"unaudited record"[..])
         .unwrap();
     write.commit().unwrap();
     drop(database);

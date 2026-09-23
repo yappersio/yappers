@@ -1,17 +1,14 @@
 use core::fmt;
 
-use hub_core::ids::{
-    CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
-    RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
-};
+use hub_core::ids::{ContentId, RoomAttachmentId, RoomBrandingId};
 use serde::{Deserialize, Serialize};
 
-use crate::{RoomBrandingPreparationId, StoreError};
+use crate::StoreError;
 
 pub const MAX_PHYSICAL_BLOB_RECORDS: usize = 12_256;
 pub const MAX_PHYSICAL_BLOB_OWNERS: usize = 200_000;
 pub const MAX_PHYSICAL_BLOB_LEASES: usize = 100_000;
-pub const MAX_PHYSICAL_BLOB_LEASES_PER_BLOB: usize = 64;
+pub(crate) const MAX_PHYSICAL_BLOB_LEASES_PER_BLOB: usize = 64;
 pub const MAX_PHYSICAL_BLOB_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 pub const PHYSICAL_BLOB_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -66,38 +63,10 @@ macro_rules! local_id {
 }
 local_id!(PhysicalBlobLeaseToken);
 local_id!(PhysicalBlobGcClaimToken);
-local_id!(SpaceAttachmentPreparationId);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobOwnerKind {
     Content(ContentId),
-    BrandingPreparation {
-        branding_id: RoomBrandingId,
-        preparation_id: RoomBrandingPreparationId,
-    },
-    BrandingPin {
-        branding_id: RoomBrandingId,
-        room_id: RoomId,
-        accepted_room_revision: u64,
-        promoted_at_ms: u64,
-    },
-    SpaceAttachmentPreparation {
-        attachment_id: RoomAttachmentId,
-        descriptor_commitment: RoomAttachmentDescriptorCommitment,
-        preparation_id: SpaceAttachmentPreparationId,
-    },
-    SpaceAttachmentPin {
-        accepted_message_operation_id: RoomOperationId,
-        attachment_id: RoomAttachmentId,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        message_id: RoomMessageId,
-        descriptor_commitment: RoomAttachmentDescriptorCommitment,
-        content_id: ContentId,
-        ciphertext_blob_hash: CiphertextBlobHash,
-        ciphertext_bytes: u64,
-        promoted_at_ms: u64,
-    },
     /// ADR 0055 plan slice S23b2, owner decision 21: custody for one scoped
     /// ATTACHMENT channel object's imported ciphertext blob. Keyed by the
     /// object's own [`ContentId`] rather than its `RoomOperationId` origin
@@ -123,8 +92,6 @@ pub struct PhysicalBlobOwner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalBlobLeaseScope {
     Content(ContentId),
-    Branding(RoomBrandingId),
-    SpaceAttachment(RoomAttachmentId),
     /// ADR 0055 plan slice S23c1, owner decision 21: mirrors
     /// [`PhysicalBlobOwnerKind::ScopedAttachment`]/[`PhysicalBlobTag::ScopedAttachment`].
     ScopedAttachment(ContentId),

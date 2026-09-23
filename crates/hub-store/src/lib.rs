@@ -85,48 +85,10 @@ mod pins;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
-mod room_account_authority;
-mod room_approval_join_attempt;
 mod room_authority_guard;
-mod room_branding;
-mod room_branding_fetch_store;
-mod room_branding_provider_store;
-mod room_channel_catch_up;
-mod room_channel_index;
-mod room_core;
-mod room_core_branding;
-mod room_core_generation;
-mod room_device_route;
-mod room_durability_store;
-mod room_existing_recovery;
-mod room_freeze;
-mod room_genesis_freeze;
-mod room_invite_delivery;
-mod room_join_grant;
-mod room_join_intake;
-mod room_join_request;
-mod room_joined_closure;
-mod room_lifecycle_health;
-mod room_member_profile_cache;
-mod room_open_join;
-mod room_open_join_attempt;
-mod room_outbox_store;
-mod room_peer_sync_state;
-mod room_provider_store;
-mod room_retention_compaction;
-mod room_retention_quarantine;
-mod room_retention_store;
-mod room_revision_audit;
-mod room_segment;
-mod room_sibling_authority_audit;
-mod room_sibling_completion;
-mod room_sibling_provider_route;
-mod room_terminal_governance;
 mod schema;
 mod schema_init;
 mod source_log;
-mod space_attachment;
-mod space_read_marker;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
@@ -142,8 +104,7 @@ pub use accepted_contact_route::{
 pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
     AppendRevokeWithManifestAndFreezesInput, GovernanceManifestCommit,
-    GovernanceManifestCommitError, RelationshipFreezePublication, RoomFreezePublication,
-    RoomGenesisFreezePublication,
+    GovernanceManifestCommitError, RelationshipFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_meta::{
@@ -164,8 +125,7 @@ pub use content_resource_policy::{
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
 };
 pub use content_staging::{
-    ContentSourceFile, ContentStagingCleanup, ContentStagingError, ContentStagingFailure,
-    ContentStagingFile, PublishedContent, VerifiedContentStagingFile,
+    ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
@@ -239,19 +199,9 @@ pub use message_archive::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
-    AppliedOutboxDelivery, AppliedOutboxDeliveryOwner, MAX_ROOM_INVITE_PACKET_REVISIONS,
-    MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS, MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation,
-    OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
-    OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError,
-    OutgoingRoomInviteDispatch, OutgoingRoomInviteDispatchStatus, OutgoingRoomInviteReceipt,
-    OutgoingRoomInviteRevisionBinding, OutgoingRoomJoinGrantDispatch,
-    OutgoingRoomJoinGrantDispatchStatus, OutgoingRoomJoinGrantReceipt,
-    OutgoingRoomJoinGrantRevisionBinding, OutgoingRoomJoinRequestDispatch,
-    OutgoingRoomJoinRequestDispatchStatus, OutgoingRoomJoinRequestReceipt,
-    OutgoingRoomJoinRequestRevisionBinding, PendingRoomInviteDelivery,
-    PendingRoomJoinGrantDelivery, PendingRoomJoinRequestDelivery, RoomInviteRefreshOutcome,
-    RoomJoinGrantRefreshOutcome, RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite,
-    RoomJoinRequestDeliveryState, RoomJoinRequestRefreshOutcome, SenderSelector,
+    AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
+    OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
+    OutboxStatus, OutboxStoreError, SenderSelector,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{
@@ -280,13 +230,13 @@ pub use peer_governance_refresh::{
 };
 pub use physical_blobs::{
     MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS,
-    MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL,
-    PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobClaimInput, PhysicalBlobGcClaim,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-    PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass,
-    PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
+    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
+    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobApply, PhysicalBlobClaimInput, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind,
+    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError,
+    PhysicalBlobTag,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
@@ -316,262 +266,13 @@ pub use relationship::{
     RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
     RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
-pub use room_account_authority::{
-    MAX_ROOM_ACCOUNT_AUTHORITIES_PER_ROOM, MAX_ROOM_ACCOUNT_AUTHORITY_GOVERNANCE_ROWS_TOTAL,
-    MAX_ROOM_ACCOUNT_AUTHORITY_MANIFEST_ROWS_TOTAL, MAX_ROOM_ACCOUNT_AUTHORITY_STATE_ROWS,
-    MAX_ROOM_ACCOUNT_AUTHORITY_STORED_BYTES_TOTAL, PreparedRoomAccountAuthorityCommit,
-    RoomAccountAuthorityApplyOutcome, RoomAccountAuthorityRepository, RoomAccountAuthoritySnapshot,
-    RoomAccountAuthorityStateToken, RoomAccountAuthorityStoreError,
-};
-pub use room_approval_join_attempt::{
-    RoomApprovalJoinAttemptRecord, RoomApprovalJoinAttemptRecordOutcome,
-    RoomApprovalJoinAttemptRepository, RoomApprovalJoinAttemptStoreError,
-};
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
-pub use room_branding::{
-    MAX_ROOM_BRANDING_ENCODED_BYTES_TOTAL, MAX_ROOM_BRANDING_METADATA_BYTES_TOTAL,
-    MAX_ROOM_BRANDING_PIN_OWNERS, MAX_ROOM_BRANDING_PREPARATIONS, MAX_ROOM_BRANDING_PREPARED_PAGE,
-    MAX_ROOM_BRANDING_RECONCILIATION_PAGE, MAX_ROOM_BRANDING_RECORD_BYTES,
-    MAX_ROOM_BRANDING_RECORDS, MAX_ROOM_BRANDING_RELEASE_INTENTS, RoomBrandingApply,
-    RoomBrandingBinding, RoomBrandingPinOwner, RoomBrandingPreparation, RoomBrandingPreparationId,
-    RoomBrandingPreparationState, RoomBrandingPreparedEntry, RoomBrandingReconciliationCursor,
-    RoomBrandingReconciliationEntry, RoomBrandingReconciliationPage, RoomBrandingRecord,
-    RoomBrandingReleaseIntent, RoomBrandingReleaseIntentId, RoomBrandingReleaseTarget,
-    RoomBrandingRepository, RoomBrandingStoreError,
-};
-pub use room_branding_fetch_store::{
-    RoomBrandingFetchPromotion, RoomBrandingFetchPromotionOutcome, RoomBrandingFetchRepository,
-    RoomBrandingFetchStoreError,
-};
-pub use room_branding_provider_store::{
-    MAX_ROOM_BRANDING_PROVIDER_BOOK_BYTES, MAX_ROOM_BRANDING_PROVIDER_BOOK_BYTES_TOTAL,
-    MAX_ROOM_BRANDING_PROVIDER_BOOK_PAGE, MAX_ROOM_BRANDING_PROVIDER_BOOKS,
-    MAX_ROOM_BRANDING_PROVIDER_BOOKS_PER_ROOM, PersistedRoomBrandingProviderBook,
-    RoomBrandingProviderBookKey, RoomBrandingProviderRepository, RoomBrandingProviderStoreError,
-};
-pub use room_channel_catch_up::{
-    RoomChannelCatchUpCommit, RoomChannelCatchUpPeerCommitInput,
-    RoomChannelCatchUpPeerCommitWithFreezesInput, RoomChannelCatchUpPreparedPeerCommitInput,
-    RoomChannelCatchUpPreparedPeerCommitWithGenesisFreezesInput, RoomChannelCatchUpRepository,
-    RoomChannelCatchUpStableState, RoomChannelCatchUpStoreError,
-};
-pub use room_channel_index::{
-    MAX_ROOM_CHANNEL_INDEX_RECORDS, MAX_ROOM_CHANNEL_INDEX_STORED_BYTES_TOTAL,
-    PersistedRoomChannelIndexSnapshot, RoomChannelIndexPeerCommitInput,
-    RoomChannelIndexPeerCommitWithFreezesInput, RoomChannelIndexPendingRetentionCommitInput,
-    RoomChannelIndexPreparedPeerCommitInput,
-    RoomChannelIndexPreparedPeerCommitWithGenesisFreezesInput, RoomChannelIndexRepository,
-    RoomChannelIndexStableState, RoomChannelIndexStoreError, RoomPendingRetentionCommit,
-};
-pub use room_core::{
-    MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
-    RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority,
-    RoomAuthorityRebindStableState, RoomCoreCommitAuthority, RoomCoreRepository, RoomCoreScanEntry,
-    RoomCoreScanPage, RoomCoreStoreError, RoomDocumentSyncStateSnapshot,
-};
-pub use room_core_branding::{
-    RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
-};
-pub use room_core_generation::{
-    AdmittedRoomCoreCheckpointAuthoring, MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES,
-    PreparedRoomCoreCheckpointAuthoring, PreparedRoomCoreGenerationHistory,
-    RoomCoreCheckpointAuthorFacts, RoomCoreCheckpointAuthoringContext,
-    RoomCoreCheckpointAuthoringError, RoomCoreCheckpointAuthoringGuard,
-    RoomCoreGenerationDocumentSummary, RoomCoreGenerationHistoryEntryInput,
-    RoomCoreGenerationHistoryIndex, RoomCoreGenerationHistoryInput,
-    RoomCoreGenerationHistoryRepository, RoomCoreGenerationHistoryStoreError,
-    RoomCoreGenerationSyncDocument, StagedRoomCoreCheckpointAuthoring,
-};
-pub use room_device_route::{
-    MAX_ROOM_DEVICE_ROUTE_BYTES_TOTAL, MAX_ROOM_DEVICE_ROUTES_PER_AUTHORITY,
-    MAX_ROOM_DEVICE_ROUTES_TOTAL, RoomDeviceRouteAdmission, RoomDeviceRouteAvailability,
-    RoomDeviceRouteInstallOutcome, RoomDeviceRouteRepository, RoomDeviceRouteSelection,
-    RoomDeviceRouteStoreError,
-};
-pub use room_durability_store::{
-    MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
-    MAX_ROOM_DURABILITY_BOOK_RECORDS, PersistedRoomDurabilityBook, RoomDurabilityCommitContext,
-    RoomDurabilityRepository, RoomDurabilityStoreError,
-};
-pub use room_existing_recovery::{
-    MAX_ROOM_EXISTING_RECOVERY_CLOSURE_DOCUMENTS, RoomExistingRecoveryAdmittedTarget,
-    RoomExistingRecoveryClosure, RoomExistingRecoveryCommittedDocument,
-    RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryInput,
-    RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
-    RoomExistingRecoverySealedBundle, RoomExistingRecoveryStableState,
-    RoomExistingRecoveryStoreError, RoomOrdinaryAtomicInput, RoomOrdinaryAtomicResult,
-    RoomOrdinaryAtomicSelection, RoomSyncAtomicStableResult, RoomSyncAttachmentAdmissionBatch,
-    RoomSyncAttachmentAdmissionResult, RoomSyncAttachmentAuthority, RoomSyncCommittedDocumentRow,
-    RoomSyncReadOnlyStableResult, RoomSyncRecoveryEvidenceReceiptId,
-    RoomSyncRecoveryEvidenceReceiptKind, RoomSyncServedDocumentExpectation,
-    RoomTerminalOrdinaryAtomicInput,
-};
-pub use room_freeze::{
-    MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
-    MAX_ROOM_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomFreezeCommit, RoomFreezeRepository,
-    RoomFreezeStoreError,
-};
-pub use room_genesis_freeze::{
-    MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS, MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS_PER_ROOM,
-    MAX_ROOM_GENESIS_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomGenesisFreezeCommit,
-    RoomGenesisFreezeRepository, RoomGenesisFreezeStoreError,
-};
-pub use room_invite_delivery::{
-    AcceptedIncomingRoomInviteTargetCursor, AcceptedIncomingRoomInviteTargetPage,
-    IncomingRoomInviteCursor, IncomingRoomInvitePage, MAX_ROOM_INVITE_DELIVERY_BYTES_TOTAL,
-    MAX_ROOM_INVITE_DELIVERY_PAGE, MAX_ROOM_INVITE_DELIVERY_RECORD_BYTES,
-    MAX_ROOM_INVITE_DELIVERY_RECORDS, OutgoingRoomInviteCursor, OutgoingRoomInviteIntent,
-    OutgoingRoomInvitePage, OutgoingRoomInviteTargetCursor, OutgoingRoomInviteTargetPage,
-    RoomInviteDeliveryRecord, RoomInviteDeliveryRepository, RoomInviteDeliveryStatus,
-    RoomInviteDeliveryStoreError,
-};
-pub use room_join_grant::{
-    MAX_OUTGOING_ROOM_JOIN_GRANT_INTENT_BYTES_TOTAL, MAX_OUTGOING_ROOM_JOIN_GRANT_INTENTS,
-    MAX_ROOM_JOIN_BOOTSTRAP_CLAIMS, MAX_ROOM_JOIN_BOOTSTRAP_LEASE_MS,
-    MAX_ROOM_JOIN_GRANT_BYTES_TOTAL, MAX_ROOM_JOIN_GRANT_RECORDS, MAX_ROOM_JOIN_GRANT_RESULTS,
-    OutgoingRoomJoinGrantIntent, OutgoingRoomJoinGrantTargetCursor,
-    OutgoingRoomJoinGrantTargetPage, RoomJoinBootstrapClaim, RoomJoinBootstrapRouteEvidence,
-    RoomJoinBootstrapState, RoomJoinGrantCursor, RoomJoinGrantDirection,
-    RoomJoinGrantInsertOutcome, RoomJoinGrantPage, RoomJoinGrantRecord, RoomJoinGrantRepository,
-    RoomJoinGrantStoreError,
-};
-pub use room_join_intake::{
-    MAX_ROOM_APPROVAL_BOOTSTRAP_LEASE_MS, PreparedRoomJoinIntakeAccept,
-    PreparedRoomJoinIntakeRequesterAuthority, RoomApprovalBootstrapClaim,
-    RoomApprovalBootstrapIntent, RoomApprovalBootstrapState, RoomJoinIntakeAdmitOutcome,
-    RoomJoinIntakeAdmittingGuard, RoomJoinIntakeDenyOutcome, RoomJoinIntakeHistoricalResolution,
-    RoomJoinIntakeMaintenance, RoomJoinIntakePage, RoomJoinIntakePendingCount,
-    RoomJoinIntakePendingCursor, RoomJoinIntakePendingPage, RoomJoinIntakePendingRecord,
-    RoomJoinIntakeRecord, RoomJoinIntakeRepository, RoomJoinIntakeResolverGuard,
-    RoomJoinIntakeStoreError,
-};
-pub use room_join_request::{
-    MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
-    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinApprovalCommit, RoomJoinRequestCursor,
-    RoomJoinRequestInsertOutcome, RoomJoinRequestPage, RoomJoinRequestRecord,
-    RoomJoinRequestRepository, RoomJoinRequestStatus, RoomJoinRequestStoreError,
-};
-pub use room_joined_closure::{
-    InstalledJoinedRoomClosure, InstalledSiblingRoomClosure, RoomJoinedClosureRepository,
-    RoomJoinedClosureStoreError, RoomRetentionTransitionState,
-};
-pub use room_lifecycle_health::{
-    MAX_ROOM_LIFECYCLE_HEALTH_BYTES_TOTAL, MAX_ROOM_LIFECYCLE_HEALTH_RECORD_BYTES,
-    RoomLifecycleHealthAuthority, RoomLifecycleHealthRepository, RoomLifecycleHealthSnapshot,
-    RoomLifecycleHealthStoreError, RoomLifecycleHealthSweep, RoomLifecycleHealthUpdate,
-};
-pub use room_member_profile_cache::{
-    MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_PER_ROOM, MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_TOTAL,
-    MAX_ROOM_MEMBER_PROFILE_CACHE_STORED_BYTES_TOTAL, RoomMemberProfileCachePruneOutcome,
-    RoomMemberProfileCachePutOutcome, RoomMemberProfileCacheRepository,
-    RoomMemberProfileCacheSnapshot, RoomMemberProfileCacheStoreError,
-};
-pub use room_open_join::{
-    MAX_ROOM_OPEN_JOIN_BYTES_TOTAL, MAX_ROOM_OPEN_JOIN_RESULT_BYTES, MAX_ROOM_OPEN_JOIN_RESULTS,
-    MAX_ROOM_OPEN_JOIN_RESULTS_PER_ROOM, RoomOpenJoinResultRecord, RoomOpenJoinResultRepository,
-    RoomOpenJoinStoreError,
-};
-pub use room_open_join_attempt::{
-    MAX_ROOM_OPEN_JOIN_ATTEMPT_BYTES, MAX_ROOM_OPEN_JOIN_ATTEMPT_RECORDS,
-    RoomOpenJoinAttemptRecord, RoomOpenJoinAttemptRecordOutcome, RoomOpenJoinAttemptRepository,
-    RoomOpenJoinAttemptStoreError,
-};
-pub use room_outbox_store::{
-    MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
-    MAX_ROOM_OUTBOX_RECORDS, RoomOutboxEnqueueOutcome, RoomOutboxReconciliationCursor,
-    RoomOutboxReconciliationPage, RoomOutboxRecord, RoomOutboxRepository, RoomOutboxState,
-    RoomOutboxStoreError,
-};
-pub use room_peer_sync_state::{
-    MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,
-    MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncCommitError, RoomPeerSyncKey,
-    RoomPeerSyncRepository, RoomPeerSyncStableBatchDisposition, RoomPeerSyncStableBatchResult,
-    RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate, RoomPeerSyncStoreError,
-};
-pub use room_provider_store::{
-    MAX_ROOM_PROVIDER_BOOK_BYTES_TOTAL, MAX_ROOM_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_ROOM_PROVIDER_BOOK_RECORDS, PersistedRoomProviderBook, RoomProviderHintApplyOutcome,
-    RoomProviderRepository, RoomProviderRouteRejection, RoomProviderStoreError,
-};
-pub use room_retention_compaction::{
-    RoomRetentionCompactionError, RoomRetentionCompactionInput, RoomRetentionCompactionResult,
-    RoomRetentionDurabilityPolicy,
-};
-pub use room_retention_quarantine::{
-    MAX_ROOM_RETENTION_CHECKPOINT_OBSERVATIONS, MAX_ROOM_RETENTION_QUARANTINE_BYTES_TOTAL,
-    RoomRetentionCheckpointObservationSnapshot, RoomRetentionCheckpointStep,
-    RoomRetentionObservationOutcome, RoomRetentionQuarantineError,
-};
-pub use room_retention_store::{
-    MAX_ROOM_RETENTION_BYTES_TOTAL, MAX_ROOM_RETENTION_RECORD_BYTES, MAX_ROOM_RETENTION_RECORDS,
-    PersistedRoomRetentionSnapshot, RoomRetentionRepository, RoomRetentionStoreError,
-};
-pub use room_segment::{
-    MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
-    RoomOperationPresence, RoomOperationPresenceSnapshot, RoomSegmentOutboxCommit,
-    RoomSegmentPeerCommitInput, RoomSegmentPeerCommitWithFreezesInput,
-    RoomSegmentPreparedPeerCommitInput, RoomSegmentPreparedPeerCommitWithGenesisFreezesInput,
-    RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
-};
-pub use room_sibling_completion::{
-    MAX_ROOM_SIBLING_COMPLETION_BYTES_TOTAL, RoomSiblingCompletionInsertOutcome,
-    RoomSiblingCompletionRepository, RoomSiblingCompletionStoreError,
-};
-pub use room_sibling_provider_route::{
-    RoomSiblingProviderRouteAdmission, RoomSiblingProviderRouteAdmitOutcome,
-    RoomSiblingProviderRouteRecheck, RoomSiblingProviderRouteRepository,
-    RoomSiblingProviderRouteSelection, RoomSiblingProviderRouteStale,
-    RoomSiblingProviderRouteStoreError,
-};
-pub use room_terminal_governance::{
-    DueRoomTerminalGovernanceAcceptanceRetryCursor, DueRoomTerminalGovernanceAcceptanceRetryPage,
-    DueRoomTerminalGovernanceAcceptanceWork, IncomingRoomTerminalGovernanceAcceptanceInput,
-    IncomingRoomTerminalGovernanceNotice, MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL,
-    MAX_ROOM_TERMINAL_GOVERNANCE_PAGE, MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS,
-    OutgoingRoomTerminalGovernanceObligation, PendingRoomTerminalGovernanceRetryCursor,
-    PendingRoomTerminalGovernanceRetryPage, PendingRoomTerminalGovernanceRetryWork,
-    PreparedIncomingRoomTerminalGovernanceAcceptance, PreparedRoomTerminalGovernanceObligations,
-    RoomTerminalGovernanceAcceptanceAuthorization,
-    RoomTerminalGovernanceAcceptanceAuthorizationQuery, RoomTerminalGovernanceAcceptanceOutbox,
-    RoomTerminalGovernanceFrozenCoreDescriptor, RoomTerminalGovernanceObligationState,
-    RoomTerminalGovernanceObligationsInput, RoomTerminalGovernanceOutgoingRetryToken,
-    RoomTerminalGovernancePeerCapability, RoomTerminalGovernanceRepository,
-    RoomTerminalGovernanceStoreError,
-};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
-};
-pub use space_attachment::{
-    AcceptedSpaceAttachmentInitialGrant, AcceptedSpaceAttachmentPublication,
-    AcceptedSpaceAttachmentPublicationLookup, MAX_SPACE_ATTACHMENT_GRANT_BYTES_TOTAL,
-    MAX_SPACE_ATTACHMENT_GRANT_CANDIDATES, MAX_SPACE_ATTACHMENT_GRANT_HIGH_WATERS,
-    MAX_SPACE_ATTACHMENT_GRANT_PAGE, MAX_SPACE_ATTACHMENT_GRANT_PAGE_BYTES,
-    MAX_SPACE_ATTACHMENT_GRANT_RECORDS, MAX_SPACE_ATTACHMENT_KEY_GRANT_BYTES_TOTAL,
-    MAX_SPACE_ATTACHMENT_KEY_GRANT_RECORDS, MAX_SPACE_ATTACHMENT_METADATA_BYTES_TOTAL,
-    MAX_SPACE_ATTACHMENT_PAGE, MAX_SPACE_ATTACHMENT_PUBLICATION_GROUP_BYTES_TOTAL,
-    MAX_SPACE_ATTACHMENT_PUBLICATION_GROUP_RECORD_BYTES, MAX_SPACE_ATTACHMENT_PUBLICATION_GROUPS,
-    MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS,
-    MAX_SPACE_ATTACHMENT_RECOVERY_PAGE, PendingSpaceAttachmentPublication,
-    PersistedSpaceAttachmentGrant, SpaceAttachmentCursor, SpaceAttachmentDownloadAuthority,
-    SpaceAttachmentDownloadPromotion, SpaceAttachmentGrantApply, SpaceAttachmentGrantCursor,
-    SpaceAttachmentGrantKey, SpaceAttachmentGrantPage, SpaceAttachmentGrantStoreError,
-    SpaceAttachmentPage, SpaceAttachmentPreparation, SpaceAttachmentPreparationApply,
-    SpaceAttachmentPreparationInput, SpaceAttachmentPreparationState,
-    SpaceAttachmentPublicationAttemptClaim, SpaceAttachmentPublicationAttemptOutcome,
-    SpaceAttachmentPublicationGroup, SpaceAttachmentPublicationGroupApply,
-    SpaceAttachmentPublicationGroupInput, SpaceAttachmentPublicationGroupState,
-    SpaceAttachmentPublicationTerminalReason, SpaceAttachmentRecord,
-    SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage, SpaceAttachmentRecoveryRecord,
-    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentServeAuthority,
-    SpaceAttachmentState, SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
-};
-pub use space_read_marker::{
-    MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,
-    SpaceReadMarkerStoreError, SpaceReadMarkerWriteOutcome, SpaceReadScope,
 };
 pub use stream_resume::{
     MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,
@@ -600,10 +301,9 @@ pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundar
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
-    AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentSiblingRoomIntentInput,
+    AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedActivityRetentionAdmission, PreparedCurrentSiblingRoomIntent,
-    PreparedCurrentSiblingRoomIntentError, PreparedRevokeAccountEvidence,
+    PreparedActivityRetentionAdmission, PreparedRevokeAccountEvidence,
     UntrustedAccountViewEvidence,
 };
 pub use activity_publication::{

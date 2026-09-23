@@ -6,9 +6,8 @@
 //! position are literally the same coordinate, never two independent
 //! notions of "where am I".
 //!
-//! This is not [`crate::space_read_marker`], the legacy room path's own
-//! read-marker table (see that module's own doc comment): this table is
-//! neither encrypted nor sealed to a device key. The owner decided (ADR
+//! Unlike the removed legacy room path's read markers, this table is neither
+//! encrypted nor sealed to a device key. The owner decided (ADR
 //! 0055 plan doc, "S7 decisions") that a *scoped* read marker is local to
 //! this device and never travels anywhere -- syncing one to an account's
 //! other devices would need a whole new signed operation kind, and
@@ -39,9 +38,7 @@ const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId
 /// Generous per-store cap on distinct (local account, room, channel) read
 /// markers, matching the defensive-quota convention every other table in
 /// this store follows. The scoped protocol has no per-store "how many
-/// Spaces/channels" limit yet to derive this precisely from (unlike the
-/// legacy path's `space_read_marker::MAX_SPACE_READ_MARKERS`, which
-/// multiplies the legacy room cap by the per-room channel cap); this is
+/// Spaces/channels" limit yet to derive this precisely from; this is
 /// simply a round number far above any real device's actual Space and
 /// channel count at MVP scale, kept as a hard ceiling so a runaway caller
 /// cannot grow this table without bound.

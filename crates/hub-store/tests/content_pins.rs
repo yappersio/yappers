@@ -286,12 +286,7 @@ fn timed_reference_expiry_releases_physical_owner_with_retention_floor() {
             content_id,
             blob_hash,
             100,
-            reference(
-                36,
-                ContentPinReason::RoomHistory,
-                Some(expires_at),
-                retain_until,
-            ),
+            reference(36, ContentPinReason::Reseed, Some(expires_at), retain_until),
             NOW_MS,
         )
         .unwrap();
@@ -314,7 +309,7 @@ fn removing_final_live_reference_prunes_expired_floor_and_reopens() {
     let expired_floor = NOW_MS + PHYSICAL_BLOB_GC_GRACE_MS + 500;
     let expired = reference(
         42,
-        ContentPinReason::RoomHistory,
+        ContentPinReason::Reseed,
         Some(NOW_MS + 1),
         expired_floor,
     );
@@ -671,7 +666,7 @@ fn retention_may_outlive_reference_expiry() {
             content(1),
             hash(2),
             1_024,
-            reference(1, ContentPinReason::RoomHistory, Some(expires), retained),
+            reference(1, ContentPinReason::Reseed, Some(expires), retained),
             NOW_MS,
         )
         .unwrap();

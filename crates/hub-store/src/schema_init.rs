@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 59;
+pub const CURRENT_SCHEMA_VERSION: u64 = 60;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -33,22 +33,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     initialize_or_audit_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     crate::message_archive::initialize_or_audit_usage(&write, fresh)?;
-    crate::room_approval_join_attempt::initialize_in_write(&write, fresh).map_err(|error| {
-        match error {
-            crate::RoomApprovalJoinAttemptStoreError::Store(error) => error,
-            _ => StoreError::Corrupt("room approval join attempt initialization failed"),
-        }
-    })?;
-    crate::room_open_join_attempt::initialize_in_write(&write, fresh).map_err(
-        |error| match error {
-            crate::RoomOpenJoinAttemptStoreError::Store(error) => error,
-            _ => StoreError::Corrupt("room open-join attempt initialization failed"),
-        },
-    )?;
-    crate::room_join_intake::initialize_in_write(&write, fresh).map_err(|error| match error {
-        crate::RoomJoinIntakeStoreError::Store(error) => error,
-        _ => StoreError::Corrupt("room join intake initialization failed"),
-    })?;
     if fresh {
         write.open_table(schema::OUTBOX_USAGE)?.insert(
             "pending",
@@ -127,58 +111,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     }
     write.open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    write.open_table(schema::ROOM_CORE)?;
-    write.open_table(schema::ROOM_CORE_GENERATIONS)?;
-    write.open_table(schema::ROOM_SIBLING_BOOTSTRAP_COMPLETIONS)?;
-    write.open_table(schema::ROOM_JOINED_BOOTSTRAP_PROVIDER_COMPLETIONS)?;
-    write.open_table(schema::ROOM_BRANDING)?;
-    write.open_table(schema::ROOM_MEMBER_PROFILE_CARDS)?;
-    write.open_table(schema::ROOM_FREEZE_OPENINGS)?;
-    write.open_table(schema::ROOM_GENESIS_FREEZE_OPENINGS)?;
-    write.open_table(schema::ROOM_CHANNEL_INDEX)?;
-    write.open_table(schema::ROOM_RETENTION)?;
-    write.open_table(schema::ROOM_RETENTION_PENDING)?;
-    write.open_table(schema::ROOM_RETENTION_QUARANTINE)?;
-    write.open_table(schema::ROOM_SEGMENT)?;
-    write.open_table(schema::ROOM_PEER_SYNC_STATES)?;
-    write.open_table(schema::ROOM_PROVIDER_BOOKS)?;
-    write.open_table(schema::ROOM_BRANDING_PROVIDER_BOOKS)?;
-    write.open_table(schema::ROOM_NETWORK_HEALTH)?;
-    write.open_table(schema::ROOM_DURABILITY_BOOKS)?;
-    write.open_table(schema::ROOM_OUTBOX)?;
-    write.open_table(schema::ROOM_JOIN_REQUESTS)?;
-    write.open_table(schema::ROOM_JOIN_GRANTS)?;
-    write.open_table(schema::ROOM_JOIN_GRANT_COMMITMENTS)?;
-    write.open_table(schema::ROOM_JOIN_GRANT_INTENTS)?;
-    write.open_table(schema::ROOM_OPEN_JOIN_RESULTS)?;
-    write.open_table(schema::ROOM_OPEN_JOIN_ATTEMPT_ROWS)?;
-    write.open_table(schema::ROOM_OPEN_JOIN_ATTEMPT_TUPLES)?;
-    write.open_table(schema::ROOM_OPEN_JOIN_ATTEMPT_USAGE)?;
-    write.open_table(schema::ROOM_APPROVAL_JOIN_ATTEMPT_ROWS)?;
-    write.open_table(schema::ROOM_APPROVAL_JOIN_ATTEMPT_TUPLES)?;
-    write.open_table(schema::ROOM_APPROVAL_JOIN_ATTEMPT_USAGE)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_ROWS)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_TUPLES)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_ROOM_PAGE)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_ROOM_PAGE)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_ROOM_COUNT)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_ROOM_EPOCH)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_LINK_COUNT)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_EXPIRY)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_AUTHORITIES)?;
-    write.open_table(schema::ROOM_JOIN_INTAKE_USAGE)?;
-    write.open_table(schema::ROOM_APPROVAL_BOOTSTRAP_INTENTS)?;
-    write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_NOTICES)?;
-    write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS)?;
-    write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_FROZEN_CORE)?;
-    write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_OUTBOX)?;
-    write.open_table(schema::ROOM_INVITE_DELIVERIES)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;
     write.open_table(schema::CONTENT_LEASES)?;
     write.open_table(schema::CONTENT_QUARANTINES)?;
     write.open_table(schema::CONTENT_PROVIDER_BOOKS)?;
-    write.open_table(schema::ROOM_ATTACHMENT_PROVIDER_BOOK_INDEX)?;
     write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
     write.open_table(schema::PHYSICAL_BLOB_RECORDS)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNERS)?;
@@ -194,29 +131,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_USAGE)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATION_USAGE)?;
     write.open_table(schema::MESSAGE_ARCHIVE_READ_CURSORS)?;
-    write.open_table(schema::SPACE_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
     write.open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_RECORDS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_HASH_INDEX)?;
-    write.open_table(schema::SPACE_ATTACHMENT_MESSAGE_INDEX)?;
-    write.open_table(schema::SPACE_ATTACHMENT_PREPARATIONS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_ACCEPTED_GRANTS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_KEY_GRANTS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_PUBLICATION_GROUPS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_PUBLICATION_MESSAGES)?;
-    write.open_table(schema::SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS)?;
-    write.open_table(schema::SPACE_ATTACHMENT_RECOVERY_CURSORS)?;
-    crate::space_attachment::publication_group::audit_in_write(write)
-        .map_err(|_| StoreError::Corrupt("Space attachment publication-group audit failed"))?;
-    crate::space_attachment::recovery::audit_in_write(write)
-        .map_err(|_| StoreError::Corrupt("Space attachment recovery-cursor audit failed"))?;
-    crate::space_attachment::publication::audit_in_write(write)
-        .map_err(|_| StoreError::Corrupt("Space attachment publication audit failed"))?;
-    crate::space_attachment::grant_registry::audit_in_write(write)
-        .map_err(|_| StoreError::Corrupt("Space attachment key-grant audit failed"))?;
-    crate::room_open_join::audit_in_write(write)
-        .map_err(|_| StoreError::Corrupt("room open-join result audit failed"))?;
     Ok(())
 }
 

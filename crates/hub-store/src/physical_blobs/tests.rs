@@ -2,15 +2,11 @@ use super::{
     GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
     PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey,
     PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS,
-    SpaceAttachmentPreparationId, gc, transaction,
+    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
+    transaction,
 };
-use crate::RoomBrandingPreparationId;
-use hub_core::ids::{
-    CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
-    RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
-};
-use redb::{ReadableDatabase, ReadableTableMetadata};
+use hub_core::ids::{ContentId, RoomAttachmentId, RoomBrandingId};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 fn setup() -> (tempfile::TempDir, redb::Database) {
     let directory = tempfile::tempdir().unwrap();
@@ -30,56 +26,36 @@ fn key(byte: u8) -> PhysicalBlobKey {
 fn content_scope(byte: u8) -> PhysicalBlobLeaseScope {
     PhysicalBlobLeaseScope::Content(ContentId::from_bytes([byte; 32]))
 }
-fn branding_scope(byte: u8) -> PhysicalBlobLeaseScope {
-    PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([byte; 32]))
+fn scoped_scope(byte: u8) -> PhysicalBlobLeaseScope {
+    PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([byte; 32]))
 }
 fn content(byte: u8) -> PhysicalBlobOwner {
     PhysicalBlobOwner {
         kind: PhysicalBlobOwnerKind::Content(ContentId::from_bytes([byte; 32])),
     }
 }
-fn preparation(byte: u8) -> PhysicalBlobOwner {
+fn scoped(byte: u8) -> PhysicalBlobOwner {
     PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::BrandingPreparation {
-            branding_id: RoomBrandingId::from_bytes([byte; 32]),
-            preparation_id: RoomBrandingPreparationId::from_bytes([byte; 16]),
-        },
+        kind: PhysicalBlobOwnerKind::ScopedAttachment(ContentId::from_bytes([byte; 32])),
     }
 }
-fn pin(branding: u8, room: u8) -> PhysicalBlobOwner {
-    PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::BrandingPin {
-            branding_id: RoomBrandingId::from_bytes([branding; 32]),
-            room_id: RoomId::from_bytes([room; 32]),
-            accepted_room_revision: 1,
-            promoted_at_ms: 1,
-        },
-    }
-}
-fn space_preparation(byte: u8) -> PhysicalBlobOwner {
-    PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
-            attachment_id: RoomAttachmentId::from_bytes([byte; 32]),
-            descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([byte + 1; 32]),
-            preparation_id: SpaceAttachmentPreparationId::from_bytes([byte; 16]),
-        },
-    }
-}
-fn space_pin(byte: u8) -> PhysicalBlobOwner {
-    PhysicalBlobOwner {
-        kind: PhysicalBlobOwnerKind::SpaceAttachmentPin {
-            accepted_message_operation_id: RoomOperationId::from_bytes([byte + 1; 32]),
-            attachment_id: RoomAttachmentId::from_bytes([byte; 32]),
-            room_id: RoomId::from_bytes([byte + 2; 32]),
-            channel_id: RoomChannelId::from_bytes([byte + 3; 32]),
-            message_id: RoomMessageId::from_bytes([byte + 4; 32]),
-            descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([byte + 5; 32]),
-            content_id: ContentId::from_bytes([byte + 6; 32]),
-            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([1; 32]),
-            ciphertext_bytes: 100,
-            promoted_at_ms: 1,
-        },
-    }
+fn active_leases(
+    database: &redb::Database,
+    blob: PhysicalBlobKey,
+    now_ms: u64,
+) -> Vec<PhysicalBlobLease> {
+    let read = database.begin_read().unwrap();
+    let table = read.open_table(LEASES).unwrap();
+    table
+        .iter()
+        .unwrap()
+        .map(|row| {
+            let (key, value) = row.unwrap();
+            let token = super::codec::decode_lease_key(key.value()).unwrap();
+            super::codec::decode_lease(token, value.value()).unwrap()
+        })
+        .filter(|lease| lease.key == blob && lease.expires_at_ms > now_ms)
+        .collect()
 }
 
 #[test]
@@ -98,7 +74,7 @@ fn claim_listing_accepts_the_full_physical_record_bound() {
 }
 
 #[test]
-fn preparations_share_custody_but_space_and_non_space_serve_classes_conflict() {
+fn content_owners_share_custody_but_space_and_non_space_serve_classes_conflict() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
     let (record, _) = transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
@@ -106,30 +82,25 @@ fn preparations_share_custody_but_space_and_non_space_serve_classes_conflict() {
         record.serve_class,
         Some(super::PhysicalBlobServeClass::Generic)
     );
-    transaction::add_owner_in_write(&write, key(1), 100, preparation(3), 1).unwrap();
-    transaction::add_owner_in_write(&write, key(1), 100, space_preparation(4), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, content(3), 1).unwrap();
     assert!(matches!(
-        transaction::add_owner_in_write(&write, key(1), 100, space_pin(5), 1),
+        transaction::add_owner_in_write(&write, key(1), 100, scoped(5), 1),
         Err(super::PhysicalBlobStoreError::OwnerConflict)
     ));
     write.commit().unwrap();
     let read = database.begin_read().unwrap();
     assert_eq!(read.open_table(RECORDS).unwrap().len().unwrap(), 1);
     assert_eq!(
-        transaction::owners_in_read(&read, key(1), 3).unwrap().len(),
-        3
+        transaction::owners_in_read(&read, key(1), 2).unwrap().len(),
+        2
     );
 }
 
 #[test]
 fn serve_class_tracks_last_authorizing_owner_and_audit_rejects_drift() {
     let (_directory, database) = setup();
-    let prep = space_preparation(4);
-    let pin = space_pin(5);
+    let pin = scoped(5);
     let write = database.begin_write().unwrap();
-    let (record, _) =
-        transaction::add_owner_in_write(&write, key(1), 100, prep.clone(), 1).unwrap();
-    assert_eq!(record.serve_class, None);
     let (record, _) = transaction::add_owner_in_write(&write, key(1), 100, pin.clone(), 1).unwrap();
     assert_eq!(
         record.serve_class,
@@ -275,29 +246,11 @@ fn orphan_owner_or_lease_rows_never_synthesize_a_record() {
 fn adding_non_space_serve_owner_to_space_hash_conflicts() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
-    transaction::add_owner_in_write(&write, key(1), 100, space_pin(5), 1).unwrap();
-    transaction::add_owner_in_write(&write, key(1), 100, space_pin(6), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, scoped(5), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, scoped(6), 1).unwrap();
     assert!(matches!(
         transaction::add_owner_in_write(&write, key(1), 100, content(2), 1),
         Err(super::PhysicalBlobStoreError::OwnerConflict)
-    ));
-    assert!(matches!(
-        transaction::add_owner_in_write(&write, key(1), 100, pin(2, 3), 1),
-        Err(super::PhysicalBlobStoreError::OwnerConflict)
-    ));
-}
-
-#[test]
-fn space_pin_requires_exact_embedded_hash_and_size() {
-    let (_directory, database) = setup();
-    let write = database.begin_write().unwrap();
-    assert!(matches!(
-        transaction::add_owner_in_write(&write, key(2), 100, space_pin(5), 1),
-        Err(super::PhysicalBlobStoreError::InvalidBinding)
-    ));
-    assert!(matches!(
-        transaction::add_owner_in_write(&write, key(1), 101, space_pin(5), 1),
-        Err(super::PhysicalBlobStoreError::InvalidBinding)
     ));
 }
 
@@ -321,7 +274,7 @@ fn exact_binding_and_logical_owner_conflicts_fail_closed() {
     let write = database.begin_write().unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
     assert!(matches!(
-        transaction::add_owner_in_write(&write, key(1), 99, preparation(3), 1),
+        transaction::add_owner_in_write(&write, key(1), 99, content(3), 1),
         Err(super::PhysicalBlobStoreError::HashSizeConflict)
     ));
     assert!(matches!(
@@ -400,12 +353,12 @@ fn unowned_admission_leaves_expired_lease_rows_for_authoritative_sweep() {
 }
 
 #[test]
-fn one_room_pin_identity_cannot_move_between_physical_hashes() {
+fn one_scoped_attachment_identity_cannot_move_between_physical_hashes() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
-    transaction::add_owner_in_write(&write, key(1), 100, pin(2, 9), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, scoped(9), 1).unwrap();
     assert!(matches!(
-        transaction::add_owner_in_write(&write, key(3), 100, pin(4, 9), 1),
+        transaction::add_owner_in_write(&write, key(3), 100, scoped(9), 1),
         Err(super::PhysicalBlobStoreError::OwnerConflict)
     ));
     write.commit().unwrap();
@@ -457,7 +410,7 @@ fn duplicate_owner_and_global_claim_freeze_are_exact() {
     .unwrap();
     assert_eq!(retry, PhysicalBlobApply::Duplicate);
     assert!(matches!(
-        transaction::add_owner_in_write(&write, key(1), 100, preparation(3), eligible),
+        transaction::add_owner_in_write(&write, key(1), 100, content(3), eligible),
         Err(super::PhysicalBlobStoreError::ClaimConflict)
     ));
     write.commit().unwrap();
@@ -670,7 +623,7 @@ fn active_lease_blocks_collection_until_released() {
             key: key(1),
             exact_bytes: 100,
             token: lease,
-            scope: branding_scope(43),
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Download,
             now_ms: 3,
             ttl_ms: 10,
@@ -700,15 +653,13 @@ fn active_lease_blocks_collection_until_released() {
 fn physical_lease_exclusivity_is_exactly_scoped() {
     let (_directory, database) = setup();
     let content_serve = PhysicalBlobLeaseToken::from_bytes([5; 16]);
-    let branding_serve = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let scoped_serve = PhysicalBlobLeaseToken::from_bytes([6; 16]);
     let import = PhysicalBlobLeaseToken::from_bytes([7; 16]);
     let download = PhysicalBlobLeaseToken::from_bytes([8; 16]);
     let write = database.begin_write().unwrap();
 
     for scope in [
         PhysicalBlobLeaseScope::Content(ContentId::from_bytes([0; 32])),
-        PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([0; 32])),
-        PhysicalBlobLeaseScope::SpaceAttachment(RoomAttachmentId::from_bytes([0; 32])),
         PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes([0; 32])),
     ] {
         assert!(matches!(
@@ -749,8 +700,8 @@ fn physical_lease_exclusivity_is_exactly_scoped() {
         super::PhysicalBlobLeaseInput {
             key: key(1),
             exact_bytes: 100,
-            token: branding_serve,
-            scope: branding_scope(43),
+            token: scoped_serve,
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Serve,
             now_ms: 1,
             ttl_ms: 10,
@@ -781,7 +732,7 @@ fn physical_lease_exclusivity_is_exactly_scoped() {
     }
 
     transaction::release_lease_in_write(&write, content_serve, 2, 2).unwrap();
-    transaction::release_lease_in_write(&write, branding_serve, 2, 2).unwrap();
+    transaction::release_lease_in_write(&write, scoped_serve, 2, 2).unwrap();
     transaction::acquire_lease_in_write(
         &write,
         super::PhysicalBlobLeaseInput {
@@ -826,8 +777,8 @@ fn physical_lease_exclusivity_is_exactly_scoped() {
         super::PhysicalBlobLeaseInput {
             key: key(1),
             exact_bytes: 100,
-            token: branding_serve,
-            scope: branding_scope(43),
+            token: scoped_serve,
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Download,
             now_ms: 2,
             ttl_ms: 10,
@@ -863,7 +814,7 @@ fn expired_writer_does_not_block_a_new_physical_lease() {
             key: key(1),
             exact_bytes: 100,
             token: replacement,
-            scope: branding_scope(43),
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Serve,
             now_ms: 2,
             ttl_ms: 10,
@@ -873,8 +824,7 @@ fn expired_writer_does_not_block_a_new_physical_lease() {
     .unwrap();
     write.commit().unwrap();
 
-    let read = database.begin_read().unwrap();
-    let leases = transaction::leases_in_read(&read, key(1), 2, 2).unwrap();
+    let leases = active_leases(&database, key(1), 2);
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].token, replacement);
 }
@@ -923,7 +873,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
                 key: key(1),
                 exact_bytes: 100,
                 token,
-                scope: branding_scope(43),
+                scope: scoped_scope(43),
                 kind: PhysicalBlobLeaseKind::Download,
                 now_ms: 2,
                 ttl_ms: 10,
@@ -952,8 +902,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
     assert_eq!(reacquired.expires_at_ms, 13);
     write.commit().unwrap();
 
-    let read = database.begin_read().unwrap();
-    let leases = transaction::leases_in_read(&read, key(1), 3, 2).unwrap();
+    let leases = active_leases(&database, key(1), 3);
     assert_eq!(leases, vec![reacquired]);
 }
 
@@ -1266,7 +1215,7 @@ fn expired_lease_sweep_starts_grace_and_reclaims_the_row() {
             key: key(1),
             exact_bytes: 100,
             token: lease,
-            scope: branding_scope(43),
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Download,
             now_ms: 2,
             ttl_ms: 10,
@@ -1301,7 +1250,7 @@ fn claim_freezes_expired_lease_release_and_completion_cleans_it() {
             key: key(1),
             exact_bytes: 100,
             token: lease,
-            scope: branding_scope(43),
+            scope: scoped_scope(43),
             kind: PhysicalBlobLeaseKind::Download,
             now_ms: 2,
             ttl_ms: 1,

@@ -8,10 +8,7 @@ use hub_core::{
 use hub_viewbase::GovernanceAuthoritySnapshot;
 use redb::{ReadableTable, WriteTransaction};
 
-use crate::{
-    RoomAccountAuthoritySnapshot, account_view, governance::AppliedGovernanceAuthority,
-    peer_governance, room_device_route::CurrentRoomCandidateAuthorityProof,
-};
+use crate::{account_view, governance::AppliedGovernanceAuthority, peer_governance};
 
 use super::{
     DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError, decode_record,
@@ -104,34 +101,18 @@ pub(crate) struct CheckedRouteAdmission<'prepared, 'write> {
     write: &'write WriteTransaction,
 }
 
-/// Sealed proof that one scoped authority source was revalidated in the same
-/// write transaction that will consume the canonical route state.
+/// Sealed proof that one accepted contact's authority was revalidated in the
+/// same write transaction that will consume the canonical route state.
 pub(crate) struct ScopedRouteAuthorityProof<'authority, 'write> {
     write: &'write WriteTransaction,
     authority: &'authority GovernanceAuthoritySnapshot,
-    scope: ScopedRouteAuthorityScope,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+    proposed_frontier: hub_core::peer_governance::PeerGovernanceFrontier,
     _seal: ScopedRouteAuthorityProofSeal,
 }
 
 struct ScopedRouteAuthorityProofSeal;
-
-enum ScopedRouteAuthorityScope {
-    AcceptedContact {
-        local_account: hub_core::ids::AccountId,
-        peer_account: hub_core::ids::AccountId,
-        proposed_frontier: hub_core::peer_governance::PeerGovernanceFrontier,
-    },
-    Room,
-    RoomCurrentCandidate,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ScopedCanonicalRoute {
-    Absent,
-    Selected(DeviceRouteEnvelope),
-    Expired,
-    Conflicted,
-}
 
 pub(crate) fn prepare_route_admission_in_read(
     read: &redb::ReadTransaction,
@@ -140,18 +121,6 @@ pub(crate) fn prepare_route_admission_in_read(
     observed_now_ms: u64,
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
     let table = read
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    prepare_route_admission_in_table(&table, authority, route, observed_now_ms)
-}
-
-pub(crate) fn prepare_route_admission_in_write(
-    write: &WriteTransaction,
-    authority: &GovernanceAuthoritySnapshot,
-    route: &DeviceRouteEnvelope,
-    observed_now_ms: u64,
-) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
-    let table = write
         .open_table(crate::schema::DEVICE_ROUTES)
         .map_err(crate::StoreError::from)?;
     prepare_route_admission_in_table(&table, authority, route, observed_now_ms)
@@ -387,86 +356,15 @@ pub(crate) fn prove_accepted_contact_route_authority_in_write<'authority, 'write
     Ok(ScopedRouteAuthorityProof {
         write,
         authority,
-        scope: ScopedRouteAuthorityScope::AcceptedContact {
-            local_account,
-            peer_account,
-            proposed_frontier: governance.proposed_frontier().clone(),
-        },
+        local_account,
+        peer_account,
+        proposed_frontier: governance.proposed_frontier().clone(),
         _seal: ScopedRouteAuthorityProofSeal,
     })
 }
 
-pub(crate) fn prove_room_route_authority_in_write<'authority, 'write>(
-    write: &'write WriteTransaction,
-    room_authority: &RoomAccountAuthoritySnapshot,
-    authority: &'authority GovernanceAuthoritySnapshot,
-) -> Result<ScopedRouteAuthorityProof<'authority, 'write>, DeviceRouteStoreError> {
-    let core = crate::room_core::read_in_write(write, room_authority.room_id())
-        .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?
-        .ok_or(DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
-    if core.revision != room_authority.room_revision() {
-        return Err(DeviceRouteStoreError::GovernanceChanged);
-    }
-    crate::room_authority_guard::assert_room_account_in_write(
-        write,
-        room_authority.local_account_id(),
-        room_authority.room_id(),
-        room_authority.foreign_account_id(),
-        room_authority
-            .authority()
-            .governance()
-            .reduction()
-            .governance_heads
-            .as_slice(),
-        &room_authority.authority_guard(),
-    )
-    .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
-    let scoped_authority = room_authority
-        .authority()
-        .governance()
-        .authority_snapshot()
-        .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
-    if authority_digest(&scoped_authority)? != authority_digest(authority)? {
-        return Err(DeviceRouteStoreError::GovernanceChanged);
-    }
-    Ok(ScopedRouteAuthorityProof {
-        write,
-        authority,
-        scope: ScopedRouteAuthorityScope::Room,
-        _seal: ScopedRouteAuthorityProofSeal,
-    })
-}
-
-/// Converts one exact current-candidate capability into the canonical route
-/// scope proof consumed below. The capability is constructible only after the
-/// current room candidate, membership, and durable foreign authority guard
-/// have been revalidated in this same write transaction.
-pub(crate) fn prove_current_room_candidate_route_authority_in_write<'authority, 'write>(
-    proof: CurrentRoomCandidateAuthorityProof<'_, '_, 'write>,
-    authority: &'authority GovernanceAuthoritySnapshot,
-) -> Result<ScopedRouteAuthorityProof<'authority, 'write>, DeviceRouteStoreError> {
-    if !proof.matches_current_scope() {
-        return Err(DeviceRouteStoreError::GovernanceChanged);
-    }
-    let scoped_authority = proof
-        .authority()
-        .authority()
-        .governance()
-        .authority_snapshot()
-        .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
-    if authority_digest(&scoped_authority)? != authority_digest(authority)? {
-        return Err(DeviceRouteStoreError::GovernanceChanged);
-    }
-    Ok(ScopedRouteAuthorityProof {
-        write: proof.write(),
-        authority,
-        scope: ScopedRouteAuthorityScope::RoomCurrentCandidate,
-        _seal: ScopedRouteAuthorityProofSeal,
-    })
-}
-
-/// Checks a prepared route only after a scoped authority source has been
-/// atomically revalidated by one of the sealed proof constructors above.
+/// Checks a prepared route only after the accepted contact's authority has
+/// been atomically revalidated by the sealed proof constructor above.
 pub(crate) fn check_route_admission_for_scoped_authority_in_write<'prepared, 'write>(
     proof: &ScopedRouteAuthorityProof<'_, 'write>,
     prepared: &'prepared PreparedRouteAdmission,
@@ -478,63 +376,15 @@ pub(crate) fn check_route_admission_for_scoped_authority_in_write<'prepared, 'wr
     check_prepared_in_write(proof.write, proof.authority, prepared)
 }
 
-pub(crate) fn selected_route_for_scoped_authority_in_write(
-    proof: &ScopedRouteAuthorityProof<'_, '_>,
-    selector: DeviceRouteSelector,
-    endpoint_id: IrohEndpointId,
-    observed_now_ms: u64,
-) -> Result<ScopedCanonicalRoute, DeviceRouteStoreError> {
-    validate_scoped_proof_for_use(proof)?;
-    let active = validate_authority_selector(proof.authority, selector)?;
-    if active.iroh_endpoint_id != endpoint_id {
-        return Err(DeviceRouteStoreError::AuthenticatedEndpointMismatch);
-    }
-    let table = proof
-        .write
-        .open_table(crate::schema::DEVICE_ROUTES)
-        .map_err(crate::StoreError::from)?;
-    state::audit_table(&table)?;
-    let Some(record) = table
-        .get(selector_key(selector).as_slice())
-        .map_err(crate::StoreError::from)?
-        .map(|value| value.value().to_vec())
-    else {
-        return Ok(ScopedCanonicalRoute::Absent);
-    };
-    let current = decode_record(&record, selector)?;
-    if !current.conflict_digests().is_empty() {
-        return Ok(ScopedCanonicalRoute::Conflicted);
-    }
-    if current.expired() || route_is_expired(&current, observed_now_ms)? {
-        return Ok(ScopedCanonicalRoute::Expired);
-    }
-    let route = current
-        .selected_envelope()
-        .ok_or(DeviceRouteStoreError::Corrupt(
-            "selected device route is missing",
-        ))?;
-    validate_stored_selection(proof.authority, selector, route)?;
-    Ok(ScopedCanonicalRoute::Selected(route.clone()))
-}
-
 fn validate_scoped_proof_for_use(
     proof: &ScopedRouteAuthorityProof<'_, '_>,
 ) -> Result<(), DeviceRouteStoreError> {
-    match &proof.scope {
-        ScopedRouteAuthorityScope::AcceptedContact {
-            local_account,
-            peer_account,
-            proposed_frontier,
-        } => {
-            let current =
-                peer_governance::frontier_in_write(proof.write, *local_account, *peer_account)
-                    .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?
-                    .ok_or(DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
-            if &current != proposed_frontier {
-                return Err(DeviceRouteStoreError::GovernanceChanged);
-            }
-        }
-        ScopedRouteAuthorityScope::Room | ScopedRouteAuthorityScope::RoomCurrentCandidate => {}
+    let current =
+        peer_governance::frontier_in_write(proof.write, proof.local_account, proof.peer_account)
+            .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?
+            .ok_or(DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
+    if current != proof.proposed_frontier {
+        return Err(DeviceRouteStoreError::GovernanceChanged);
     }
     Ok(())
 }

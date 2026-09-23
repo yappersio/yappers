@@ -32,41 +32,6 @@ fn store_atomic_enqueue_restart() {
 }
 
 #[test]
-fn missing_generic_delivery_owner_blocks_store_reopen() {
-    const OWNERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_invite_deliveries");
-
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let mut entropy = TwoFillEntropy::new(22, 23);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    let database_path = store.database_path();
-    drop(store);
-
-    let database = redb::Database::open(database_path).unwrap();
-    let write = database.begin_write().unwrap();
-    let mut owner_key = [0_u8; 49];
-    owner_key[32] = 4;
-    owner_key[33..].copy_from_slice(queued.envelope.delivery_id.as_bytes());
-    write
-        .open_table(OWNERS)
-        .unwrap()
-        .remove(owner_key.as_slice())
-        .unwrap();
-    write.commit().unwrap();
-    drop(database);
-
-    assert!(matches!(
-        Store::open(Some(temp.path())),
-        Err(StoreError::Corrupt(
-            "generic outbox delivery ownership is missing or mismatched"
-        ))
-    ));
-}
-
-#[test]
 fn failed_build_does_not_advance_sequence_or_leave_delivery() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

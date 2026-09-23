@@ -357,44 +357,6 @@ pub(crate) fn admit_in_write(
     Ok(classified)
 }
 
-pub(crate) fn require_exact_selected_route_in_write(
-    write: &redb::WriteTransaction,
-    authority: &GovernanceAuthoritySnapshot,
-    route: &DeviceRouteEnvelope,
-    observed_now_ms: u64,
-) -> Result<(), DeviceRouteStoreError> {
-    let selector = validate_route_candidate(authority, route, observed_now_ms)?;
-    ensure_current_authority_in_write(write, authority)?;
-    let table = write
-        .open_table(schema::DEVICE_ROUTES)
-        .map_err(StoreError::from)?;
-    state::audit_table(&table)?;
-    let current = table
-        .get(selector_key(selector).as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| decode_record(value.value(), selector))
-        .transpose()?
-        .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
-    if !current.conflict_digests().is_empty() {
-        return Err(DeviceRouteStoreError::RouteGenerationConflicted {
-            generation: current.maximum_generation(),
-        });
-    }
-    if current.expired() || route_is_expired(&current, observed_now_ms)? {
-        return Err(DeviceRouteStoreError::RouteExpired {
-            generation: current.maximum_generation(),
-        });
-    }
-    let selected = current
-        .selected_envelope()
-        .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
-    validate_stored_selection(authority, selector, selected)?;
-    if selected != route {
-        return Err(DeviceRouteStoreError::RouteChanged);
-    }
-    Ok(())
-}
-
 pub(crate) fn recheck_token_in_write(
     write: &WriteTransaction,
     authority: &GovernanceAuthoritySnapshot,

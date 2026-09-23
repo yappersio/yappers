@@ -500,8 +500,6 @@ fn startup_audit_rejects_missing_internal_parent() {
 fn assert_governance_startup_audit_fails(path: &std::path::Path) {
     assert!(matches!(
         Store::open(Some(path)),
-        Err(StoreError::Corrupt(
-            "room genesis freeze opening audit failed"
-        ))
+        Err(StoreError::Corrupt("governance audit failed"))
     ));
 }

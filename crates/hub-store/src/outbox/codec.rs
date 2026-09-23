@@ -1,7 +1,5 @@
 use super::*;
 
-const DELIVERY_OWNER_OFFSET: usize = META_BYTES - 1;
-
 pub(super) fn sender_key(sender: SenderSelector) -> Vec<u8> {
     let mut key = Vec::with_capacity(68);
     key.extend_from_slice(sender.account_id.as_bytes());
@@ -242,12 +240,6 @@ pub(super) fn encode_meta(meta: DeliveryMeta) -> [u8; META_BYTES] {
         bytes[254..262].copy_from_slice(&copy.acknowledged_at_ms.to_be_bytes());
         bytes[262..270].copy_from_slice(&copy.requested_copy_expires_at_ms.to_be_bytes());
     }
-    bytes[DELIVERY_OWNER_OFFSET] = match meta.owner {
-        DeliveryOwner::Generic => 1,
-        DeliveryOwner::RoomInvite => 2,
-        DeliveryOwner::RoomJoinRequest => 3,
-        DeliveryOwner::RoomJoinGrant => 4,
-    };
     bytes
 }
 
@@ -311,12 +303,7 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
     let last_attempt_at_ms = decode_optional_time(bytes[135], &bytes[136..144])?;
     let terminal_at_ms = decode_optional_time(bytes[144], &bytes[145..153])?;
     let mailbox_copy = match bytes[153] {
-        0 if bytes[154..DELIVERY_OWNER_OFFSET]
-            .iter()
-            .all(|byte| *byte == 0) =>
-        {
-            None
-        }
+        0 if bytes[154..].iter().all(|byte| *byte == 0) => None,
         1 => {
             let copy = OutboxMailboxCopyState {
                 delivery_revision: u32::from_be_bytes(
@@ -356,17 +343,6 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
             ));
         }
     };
-    let owner = match bytes[DELIVERY_OWNER_OFFSET] {
-        1 => DeliveryOwner::Generic,
-        2 => DeliveryOwner::RoomInvite,
-        3 => DeliveryOwner::RoomJoinRequest,
-        4 => DeliveryOwner::RoomJoinGrant,
-        _ => {
-            return Err(OutboxStoreError::Corrupt(
-                "outbox delivery owner is invalid",
-            ));
-        }
-    };
     if (attempt_count == 0) != last_attempt_at_ms.is_none()
         || (state == OutboxState::Pending) != terminal_at_ms.is_none()
     {
@@ -376,7 +352,6 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
     }
     Ok(DeliveryMeta {
         state,
-        owner,
         sender,
         to_account: AccountId::from_bytes(bytes[71..103].try_into().expect("fixed slice")),
         active_revision,
@@ -411,54 +386,4 @@ pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelope, OutboxStor
     }
     decode_canonical_body(&bytes[6..])
         .map_err(|_| OutboxStoreError::Corrupt("outbox revision is not canonical"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn meta(owner: DeliveryOwner) -> DeliveryMeta {
-        DeliveryMeta {
-            state: OutboxState::Pending,
-            owner,
-            sender: SenderSelector {
-                account_id: AccountId::from_bytes([1; 32]),
-                device_id: DeviceId::from_bytes([2; 32]),
-                device_generation: 1,
-            },
-            to_account: AccountId::from_bytes([3; 32]),
-            active_revision: 0,
-            created_at_ms: 1,
-            attempt_count: 0,
-            next_retry_at_ms: 1,
-            envelope_bytes: 1,
-            last_attempt_at_ms: None,
-            terminal_at_ms: None,
-            mailbox_copy: None,
-        }
-    }
-
-    #[test]
-    fn delivery_owner_round_trips() {
-        for owner in [
-            DeliveryOwner::Generic,
-            DeliveryOwner::RoomInvite,
-            DeliveryOwner::RoomJoinRequest,
-            DeliveryOwner::RoomJoinGrant,
-        ] {
-            assert_eq!(decode_meta(&encode_meta(meta(owner))).unwrap().owner, owner);
-        }
-    }
-
-    #[test]
-    fn delivery_owner_rejects_unknown_tag() {
-        let mut bytes = encode_meta(meta(DeliveryOwner::Generic));
-        bytes[DELIVERY_OWNER_OFFSET] = 99;
-        assert!(matches!(
-            decode_meta(&bytes),
-            Err(OutboxStoreError::Corrupt(
-                "outbox delivery owner is invalid"
-            ))
-        ));
-    }
 }

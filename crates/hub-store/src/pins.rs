@@ -83,7 +83,6 @@ pub enum ContentPinReason {
     ReceivedCopy,
     User,
     Reseed,
-    RoomHistory,
 }
 
 impl ContentPinReason {
@@ -93,7 +92,6 @@ impl ContentPinReason {
             Self::ReceivedCopy => 2,
             Self::User => 3,
             Self::Reseed => 4,
-            Self::RoomHistory => 5,
         }
     }
 
@@ -103,7 +101,6 @@ impl ContentPinReason {
             2 => Ok(Self::ReceivedCopy),
             3 => Ok(Self::User),
             4 => Ok(Self::Reseed),
-            5 => Ok(Self::RoomHistory),
             _ => Err(ContentPinStoreError::InvalidRecord),
         }
     }

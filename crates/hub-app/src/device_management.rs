@@ -409,8 +409,6 @@ impl<'app> DeviceManagementUseCases<'app> {
                 manifest: &validated,
                 account_evidence: &prepared.account_evidence,
                 relationship_publications: &freeze_publications,
-                room_publications: &[],
-                room_genesis_publications: &[],
             },
         );
         if matches!(

@@ -80,6 +80,7 @@ impl Store {
         crate::profile_cache::audit(&store)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
+        crate::governance::audit(&store.database)?;
         crate::room_support_staging::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
         crate::document_recovery::audit(&store.database)?;
@@ -93,74 +94,6 @@ impl Store {
         crate::device_route::audit_device_routes(&store.database)?;
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
-        crate::room_core::audit(&store.database)?;
-        crate::room_core_generation::audit(&store)?;
-        crate::room_joined_closure::audit(&store.database)?;
-        match crate::room_branding::transaction::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomBrandingStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room branding audit failed")),
-        }
-        match crate::room_branding_provider_store::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomBrandingProviderStoreError::Store(error)) => return Err(error),
-            Err(_) => {
-                return Err(StoreError::Corrupt("room branding provider audit failed"));
-            }
-        }
-        crate::room_member_profile_cache::audit(&store.database)?;
-        crate::room_genesis_freeze::audit(&store.database)?;
-        crate::room_freeze::audit(&store.database)?;
-        crate::room_segment::audit(&store.database)?;
-        crate::room_channel_index::audit(&store.database)?;
-        crate::room_retention_store::audit(&store.database)?;
-        crate::room_peer_sync_state::audit(&store.database)?;
-        match crate::room_provider_store::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomProviderStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room provider audit failed")),
-        }
-        crate::room_lifecycle_health::audit(&store.database)?;
-        match crate::room_durability_store::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomDurabilityStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room durability audit failed")),
-        }
-        match crate::room_outbox_store::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomOutboxStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room outbox audit failed")),
-        }
-        crate::room_revision_audit::audit(&store.database)?;
-        crate::room_join_request::audit(&store.database)?;
-        crate::room_join_grant::audit(&store.database)?;
-        match crate::room_approval_join_attempt::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomApprovalJoinAttemptStoreError::Store(error)) => return Err(error),
-            Err(_) => {
-                return Err(StoreError::Corrupt(
-                    "room approval join attempt audit failed",
-                ));
-            }
-        }
-        match crate::room_open_join_attempt::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomOpenJoinAttemptStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room open-join attempt audit failed")),
-        }
-        match crate::room_join_intake::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::RoomJoinIntakeStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("room join intake audit failed")),
-        }
-        crate::room_terminal_governance::audit(&store.database)?;
-        crate::room_invite_delivery::audit(&store.database)?;
-        crate::outbox::audit_room_invite_dispatch(&store.database)?;
-        crate::outbox::audit_room_join_request_dispatch(&store.database)?;
-        crate::outbox::audit_room_join_grant_dispatch(&store.database)?;
-        crate::room_account_authority::audit(&store.database)?;
-        crate::room_device_route::audit(&store.database)?;
-        crate::room_sibling_completion::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
         crate::pins::persistence::recover_process_leases(&store.database, unix_now_ms())
@@ -199,15 +132,8 @@ impl Store {
             Err(_) => return Err(StoreError::Corrupt("stream resume ticket audit failed")),
         }
         crate::message_archive::audit(&store.database)?;
-        crate::space_read_marker::audit_structure(&store.database)
-            .map_err(|_| StoreError::Corrupt("Space read-marker structural audit failed"))?;
         crate::room_scoped_read_marker::audit(&store.database)?;
         crate::room_scoped_join_request::audit(&store.database)?;
-        match crate::space_attachment::audit(&store.database) {
-            Ok(()) => {}
-            Err(crate::SpaceAttachmentStoreError::Store(error)) => return Err(error),
-            Err(_) => return Err(StoreError::Corrupt("Space attachment audit failed")),
-        }
         Ok(store)
     }
 
@@ -346,16 +272,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn space_read_markers(&self) -> crate::SpaceReadMarkerRepository<'_> {
-        crate::SpaceReadMarkerRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn space_attachments(&self) -> crate::SpaceAttachmentRepository<'_> {
-        crate::SpaceAttachmentRepository::new(self)
-    }
-
-    #[must_use]
     pub fn pairing_bootstraps(&self) -> crate::PairingBootstrapRepository<'_> {
         crate::PairingBootstrapRepository::new(self)
     }
@@ -363,151 +279,6 @@ impl Store {
     #[must_use]
     pub fn pairing_catch_up(&self) -> crate::PairingCatchUpRepository<'_> {
         crate::PairingCatchUpRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_core(&self) -> crate::RoomCoreRepository<'_> {
-        crate::RoomCoreRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_core_generations(&self) -> crate::RoomCoreGenerationHistoryRepository<'_> {
-        crate::RoomCoreGenerationHistoryRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_open_join_results(&self) -> crate::RoomOpenJoinResultRepository<'_> {
-        crate::RoomOpenJoinResultRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_open_join_attempts(&self) -> crate::RoomOpenJoinAttemptRepository<'_> {
-        crate::RoomOpenJoinAttemptRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_branding(&self) -> crate::RoomBrandingRepository<'_> {
-        crate::RoomBrandingRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_branding_fetches(&self) -> crate::RoomBrandingFetchRepository<'_> {
-        crate::RoomBrandingFetchRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_member_profile_cache(&self) -> crate::RoomMemberProfileCacheRepository<'_> {
-        crate::RoomMemberProfileCacheRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_freezes(&self) -> crate::RoomFreezeRepository<'_> {
-        crate::RoomFreezeRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_genesis_freezes(&self) -> crate::RoomGenesisFreezeRepository<'_> {
-        crate::RoomGenesisFreezeRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_segments(&self) -> crate::RoomSegmentRepository<'_> {
-        crate::RoomSegmentRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_channel_indexes(&self) -> crate::RoomChannelIndexRepository<'_> {
-        crate::RoomChannelIndexRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_retentions(&self) -> crate::RoomRetentionRepository<'_> {
-        crate::RoomRetentionRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_channel_catch_up(&self) -> crate::RoomChannelCatchUpRepository<'_> {
-        crate::RoomChannelCatchUpRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_existing_recovery(&self) -> crate::RoomExistingRecoveryRepository<'_> {
-        crate::RoomExistingRecoveryRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_joined_closures(&self) -> crate::RoomJoinedClosureRepository<'_> {
-        crate::RoomJoinedClosureRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_sibling_completions(&self) -> crate::RoomSiblingCompletionRepository<'_> {
-        crate::RoomSiblingCompletionRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_peer_sync_states(&self) -> crate::RoomPeerSyncRepository<'_> {
-        crate::RoomPeerSyncRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_providers(&self) -> crate::RoomProviderRepository<'_> {
-        crate::RoomProviderRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_branding_providers(&self) -> crate::RoomBrandingProviderRepository<'_> {
-        crate::RoomBrandingProviderRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_lifecycle_health(&self) -> crate::RoomLifecycleHealthRepository<'_> {
-        crate::RoomLifecycleHealthRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_durability(&self) -> crate::RoomDurabilityRepository<'_> {
-        crate::RoomDurabilityRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_outbox(&self) -> crate::RoomOutboxRepository<'_> {
-        crate::RoomOutboxRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_join_requests(&self) -> crate::RoomJoinRequestRepository<'_> {
-        crate::RoomJoinRequestRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_join_grants(&self) -> crate::RoomJoinGrantRepository<'_> {
-        crate::RoomJoinGrantRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_approval_join_attempts(&self) -> crate::RoomApprovalJoinAttemptRepository<'_> {
-        crate::RoomApprovalJoinAttemptRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_join_intake(&self) -> crate::RoomJoinIntakeRepository<'_> {
-        crate::RoomJoinIntakeRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_terminal_governance(&self) -> crate::RoomTerminalGovernanceRepository<'_> {
-        crate::RoomTerminalGovernanceRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_invite_deliveries(&self) -> crate::RoomInviteDeliveryRepository<'_> {
-        crate::RoomInviteDeliveryRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn room_account_authorities(&self) -> crate::RoomAccountAuthorityRepository<'_> {
-        crate::RoomAccountAuthorityRepository::new(self)
     }
 
     #[must_use]

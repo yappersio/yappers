@@ -767,7 +767,7 @@ fn serve_class(record: &ContentPinRecord, now_ms: u64) -> Option<ServeClass> {
         }
         match reference.reason {
             ContentPinReason::OutgoingTransfer => return Some(ServeClass::Direct),
-            ContentPinReason::Reseed | ContentPinReason::RoomHistory => policy = true,
+            ContentPinReason::Reseed => policy = true,
             ContentPinReason::ReceivedCopy | ContentPinReason::User => {}
         }
     }
@@ -860,7 +860,7 @@ mod tests {
             Some(ServeClass::Direct)
         );
         assert_eq!(
-            serve_class(&record(ContentPinReason::RoomHistory), 2),
+            serve_class(&record(ContentPinReason::Reseed), 2),
             Some(ServeClass::Policy)
         );
     }

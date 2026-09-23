@@ -327,23 +327,6 @@ pub(crate) fn append_in_write(
     envelope: &RootGovernanceEnvelope,
     expected_frontier: &[GovernanceOpId],
 ) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-    append_in_write_inner(write, envelope, expected_frontier, false)
-}
-
-pub(crate) fn append_room_freeze_in_write(
-    write: &redb::WriteTransaction,
-    envelope: &RootGovernanceEnvelope,
-    expected_frontier: &[GovernanceOpId],
-) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
-    append_in_write_inner(write, envelope, expected_frontier, true)
-}
-
-fn append_in_write_inner(
-    write: &redb::WriteTransaction,
-    envelope: &RootGovernanceEnvelope,
-    expected_frontier: &[GovernanceOpId],
-    allow_room_freeze: bool,
-) -> Result<Vec<GovernanceOpId>, GovernanceStoreError> {
     validate_frontier(
         expected_frontier,
         "expected governance frontier is not sorted and unique",
@@ -355,9 +338,7 @@ fn append_in_write_inner(
     let account_id = body.account_id;
     verify_root_governance(account_id, envelope)
         .map_err(|_| GovernanceStoreError::InvalidOperation)?;
-    if !allow_room_freeze {
-        reject_unpublished_room_freeze(envelope)?;
-    }
+    reject_unpublished_room_freeze(envelope)?;
     let operation_id = envelope.unsigned.governance_op_id;
     let canonical = encode_canonical_body(envelope)?;
     let encoded_operation = encode_operation(&canonical)?;
@@ -656,6 +637,40 @@ pub(crate) fn get_operation_in_read(
         .map_err(StoreError::from)?
         .map(|value| decode_operation(value.value(), account_id, operation_id))
         .transpose()
+}
+
+/// Startup audit of every account's stored governance: each account's
+/// operations, frontier rows and referenced index load as one snapshot, and
+/// its operations validate as one complete governance history (ids, root
+/// signatures, parents and the reduction), so a store whose governance rows
+/// were corrupted or tampered with refuses to open.
+pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
+    let read = database.begin_read()?;
+    let table = read.open_table(schema::GOVERNANCE)?;
+    let mut accounts = std::collections::BTreeSet::new();
+    for row in table.iter()? {
+        let (key, _) = row?;
+        let key = key.value();
+        if key.len() != 64 {
+            return Err(governance_audit_failed());
+        }
+        let account: [u8; 32] = key[..32]
+            .try_into()
+            .map_err(|_| governance_audit_failed())?;
+        accounts.insert(AccountId::from_bytes(account));
+    }
+    drop(table);
+    for account_id in accounts {
+        let snapshot =
+            snapshot_in_read(&read, account_id).map_err(|_| governance_audit_failed())?;
+        validate_complete_governance(account_id, &snapshot.operations)
+            .map_err(|_| governance_audit_failed())?;
+    }
+    Ok(())
+}
+
+fn governance_audit_failed() -> StoreError {
+    StoreError::Corrupt("governance audit failed")
 }
 
 pub(crate) fn snapshot_in_read(

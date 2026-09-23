@@ -45,7 +45,7 @@ fn mailbox_copy() -> OutboxMailboxCopyState {
 }
 
 #[test]
-fn generic_delivery_owner_pruning_allows_more_than_ten_thousand_enqueues_and_restart() {
+fn terminal_history_pruning_allows_more_than_ten_thousand_enqueues_and_restart() {
     struct SequenceEntropy(u128);
     impl hub_crypto::EntropySource for SequenceEntropy {
         fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
@@ -59,7 +59,7 @@ fn generic_delivery_owner_pruning_allows_more_than_ten_thousand_enqueues_and_res
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let mut entropy = SequenceEntropy(0);
-    // Friend requests use DeliveryOwner::Generic too, without requiring an accepted contact.
+    // Friend requests enqueue without requiring an accepted contact.
     let pending = store
         .outbox()
         .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)

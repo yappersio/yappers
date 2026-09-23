@@ -179,102 +179,6 @@ pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> 
     TableDefinition::new("peer_governance_directory_usage");
 pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("hub_card_current");
-pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
-pub(crate) const ROOM_CORE_GENERATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_core_generations");
-pub(crate) const ROOM_SIBLING_BOOTSTRAP_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_sibling_bootstrap_completions");
-pub(crate) const ROOM_JOINED_BOOTSTRAP_PROVIDER_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_joined_bootstrap_provider_completions");
-pub(crate) const ROOM_BRANDING: TableDefinition<&[u8], &[u8]> = crate::room_branding::TABLE;
-pub(crate) const ROOM_MEMBER_PROFILE_CARDS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_member_profile_cards");
-pub(crate) const ROOM_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_freeze_openings");
-pub(crate) const ROOM_GENESIS_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_genesis_freeze_openings");
-pub(crate) const ROOM_CHANNEL_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_channel_index");
-pub(crate) const ROOM_RETENTION: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_retention");
-pub(crate) const ROOM_RETENTION_PENDING: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_retention_pending");
-pub(crate) const ROOM_RETENTION_QUARANTINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_retention_quarantine");
-pub(crate) const ROOM_SEGMENT: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_segment");
-pub(crate) const ROOM_PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_peer_sync_states");
-pub(crate) const ROOM_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_provider_books");
-pub(crate) const ROOM_BRANDING_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_branding_provider_books");
-pub(crate) const ROOM_NETWORK_HEALTH: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_network_health");
-pub(crate) const ROOM_DURABILITY_BOOKS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_durability_books");
-pub(crate) const ROOM_OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_outbox");
-pub(crate) const ROOM_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_requests");
-pub(crate) const ROOM_JOIN_GRANTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_grants");
-pub(crate) const ROOM_JOIN_GRANT_COMMITMENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_grant_commitments");
-pub(crate) const ROOM_JOIN_GRANT_INTENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_grant_intents");
-pub(crate) const ROOM_OPEN_JOIN_RESULTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_open_join_results");
-pub(crate) const ROOM_OPEN_JOIN_ATTEMPT_ROWS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_open_join_attempt_rows");
-pub(crate) const ROOM_OPEN_JOIN_ATTEMPT_TUPLES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_open_join_attempt_tuples");
-pub(crate) const ROOM_OPEN_JOIN_ATTEMPT_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_open_join_attempt_usage");
-pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_ROWS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_approval_join_attempt_rows");
-pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_TUPLES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_approval_join_attempt_tuples");
-pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_approval_join_attempt_usage");
-pub(crate) const ROOM_JOIN_INTAKE_ROWS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_rows");
-pub(crate) const ROOM_JOIN_INTAKE_TUPLES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_tuples");
-pub(crate) const ROOM_JOIN_INTAKE_ROOM_PAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_room_page");
-pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_PAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_pending_room_page");
-pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_COUNT: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_pending_room_count");
-pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_EPOCH: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_pending_room_epoch");
-pub(crate) const ROOM_JOIN_INTAKE_PENDING_LINK_COUNT: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_pending_link_count");
-pub(crate) const ROOM_JOIN_INTAKE_EXPIRY: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_expiry");
-pub(crate) const ROOM_JOIN_INTAKE_AUTHORITIES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_authorities");
-pub(crate) const ROOM_JOIN_INTAKE_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_join_intake_usage");
-pub(crate) const ROOM_APPROVAL_BOOTSTRAP_INTENTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_approval_bootstrap_intents");
-pub(crate) const ROOM_TERMINAL_GOVERNANCE_NOTICES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_terminal_governance_notices");
-pub(crate) const ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_terminal_governance_obligations");
-pub(crate) const ROOM_TERMINAL_GOVERNANCE_FROZEN_CORE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_terminal_governance_frozen_core");
-pub(crate) const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_OUTBOX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_terminal_governance_acceptance_outbox");
-pub(crate) const ROOM_INVITE_DELIVERIES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_invite_deliveries");
-pub(crate) const ROOM_ACCOUNT_AUTHORITY_STATE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_account_authority_state");
-pub(crate) const ROOM_ACCOUNT_AUTHORITY_GOVERNANCE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_account_authority_governance");
-pub(crate) const ROOM_ACCOUNT_AUTHORITY_MANIFESTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_account_authority_manifests");
-pub(crate) const ROOM_DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_device_routes");
 pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_transfers");
 pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
@@ -284,8 +188,6 @@ pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
 pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_provider_books");
-pub(crate) const ROOM_ATTACHMENT_PROVIDER_BOOK_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_attachment_provider_book_index");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
 pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
@@ -316,30 +218,8 @@ pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8
     TableDefinition::new("message_archive_conversation_usage");
 pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
-pub(crate) const SPACE_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_read_markers");
-pub(crate) const SPACE_ATTACHMENT_RECORDS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_records");
-pub(crate) const SPACE_ATTACHMENT_HASH_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_hash_index");
-pub(crate) const SPACE_ATTACHMENT_MESSAGE_INDEX: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_message_index");
-pub(crate) const SPACE_ATTACHMENT_PREPARATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_preparations");
-pub(crate) const SPACE_ATTACHMENT_ACCEPTED_GRANTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_accepted_grants");
-pub(crate) const SPACE_ATTACHMENT_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_key_grants");
-pub(crate) const SPACE_ATTACHMENT_PUBLICATION_GROUPS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_publication_groups");
-pub(crate) const SPACE_ATTACHMENT_PUBLICATION_MESSAGES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_publication_messages");
-pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_publication_preparations");
-pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -374,13 +254,9 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
     PEER_GOVERNANCE_USAGE,
     PEER_GOVERNANCE_DIRECTORY_USAGE,
     HUB_CARD_CURRENT,
-    ROOM_ACCOUNT_AUTHORITY_STATE,
-    ROOM_ACCOUNT_AUTHORITY_GOVERNANCE,
-    ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
-    ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 176] = [
+pub(crate) const TABLE_NAMES: [&str; 114] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -475,62 +351,11 @@ pub(crate) const TABLE_NAMES: [&str; 176] = [
     "peer_governance_usage",
     "peer_governance_directory_usage",
     "hub_card_current",
-    "room_core",
-    "room_core_generations",
-    "room_sibling_bootstrap_completions",
-    "room_joined_bootstrap_provider_completions",
-    "room_branding_records",
-    "room_member_profile_cards",
-    "room_freeze_openings",
-    "room_genesis_freeze_openings",
-    "room_channel_index",
-    "room_retention",
-    "room_retention_pending",
-    "room_retention_quarantine",
-    "room_segment",
-    "room_peer_sync_states",
-    "room_provider_books",
-    "room_branding_provider_books",
-    "room_network_health",
-    "room_durability_books",
-    "room_outbox",
-    "room_join_requests",
-    "room_join_grants",
-    "room_join_grant_commitments",
-    "room_join_grant_intents",
-    "room_open_join_results",
-    "room_open_join_attempt_rows",
-    "room_open_join_attempt_tuples",
-    "room_open_join_attempt_usage",
-    "room_approval_join_attempt_rows",
-    "room_approval_join_attempt_tuples",
-    "room_approval_join_attempt_usage",
-    "room_join_intake_rows",
-    "room_join_intake_tuples",
-    "room_join_intake_room_page",
-    "room_join_intake_pending_room_page",
-    "room_join_intake_pending_room_count",
-    "room_join_intake_pending_room_epoch",
-    "room_join_intake_pending_link_count",
-    "room_join_intake_expiry",
-    "room_join_intake_authorities",
-    "room_join_intake_usage",
-    "room_approval_bootstrap_intents",
-    "room_terminal_governance_notices",
-    "room_terminal_governance_obligations",
-    "room_terminal_governance_frozen_core",
-    "room_terminal_governance_acceptance_outbox",
-    "room_invite_deliveries",
-    "room_account_authority_state",
-    "room_account_authority_governance",
-    "room_account_authority_manifests",
-    "room_device_routes",
     "content_transfers",
     "content_pins",
     "content_leases",
     "content_quarantines",
     "content_provider_books",
-    "room_attachment_provider_book_index",
     "content_resource_policy",
     "physical_blob_records",
     "physical_blob_owners",
@@ -546,17 +371,6 @@ pub(crate) const TABLE_NAMES: [&str; 176] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
-    "space_read_markers",
-    "space_attachment_records",
-    "space_attachment_hash_index",
-    "space_attachment_message_index",
-    "space_attachment_preparations",
-    "space_attachment_accepted_grants",
-    "space_attachment_key_grants",
-    "space_attachment_publication_groups",
-    "space_attachment_publication_messages",
-    "space_attachment_publication_preparations",
-    "space_attachment_recovery_cursors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

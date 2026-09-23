@@ -19,7 +19,7 @@ use super::{
     transaction::{
         active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
         owner_serve_class, physical_lease_set_is_compatible, read_record, validate_binding,
-        validate_lease, validate_owner_binding, validate_record, validate_time,
+        validate_lease, validate_owner, validate_record, validate_time,
     },
 };
 use crate::StoreError;
@@ -542,11 +542,11 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         let (k, v) = row.map_err(StoreError::from)?;
         let (blob, locator) = decode_owner_key(k.value())?;
         let owner = decode_owner(blob, v.value())?;
-        let record = known
-            .get(&blob)
-            .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
-        validate_owner_binding(blob, record.exact_bytes, &owner)?;
-        if owner_key(blob, &owner)? != k.value() || !ids.insert(locator) {
+        validate_owner(&owner)?;
+        if !known.contains_key(&blob)
+            || owner_key(blob, &owner)? != k.value()
+            || !ids.insert(locator)
+        {
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
         let count = owner_counts.entry(blob).or_default();

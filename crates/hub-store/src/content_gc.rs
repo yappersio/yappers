@@ -247,16 +247,9 @@ mod tests {
     use super::*;
     use crate::{
         ContentPinOwnerId, ContentPinReason, ContentPinReference, PhysicalBlobGcClaimToken,
-        PhysicalBlobTag, RoomBrandingPreparationId, RoomBrandingReleaseIntentId,
+        PhysicalBlobTag,
     };
     use hub_core::ids::CiphertextBlobHash;
-    use hub_core::{
-        room_metadata::{
-            RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
-            derive_room_branding_id,
-        },
-        wire::WireVersion,
-    };
 
     fn content(byte: u8) -> ContentId {
         ContentId::from_bytes([byte; 32])
@@ -403,110 +396,5 @@ mod tests {
         assert!(store.content_pins().get(content(2)).unwrap().is_none());
         assert!(store.physical_blobs().get(key).unwrap().is_none());
         assert!(store.physical_blobs().claims(1).unwrap().is_empty());
-    }
-
-    #[test]
-    fn physical_completion_preserves_release_pending_branding_evidence() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let encoded = b"shared physical avatar bytes";
-        let binding: crate::RoomBrandingBinding = RoomAvatarContentRef {
-            version: WireVersion::new(),
-            branding_id: derive_room_branding_id(encoded),
-            blob_hash: derive_room_branding_blob_hash(encoded),
-            encoded_bytes: encoded.len() as u32,
-            media_type: RoomAvatarMediaType::PNG,
-            pixel_width: 2,
-            pixel_height: 3,
-        }
-        .into();
-        let content_id = content(8);
-        let ciphertext_hash = CiphertextBlobHash::from_bytes(*binding.blob_hash.as_bytes());
-        let reference = ContentPinReference {
-            owner_id: ContentPinOwnerId::from_bytes([9; 16]),
-            reason: ContentPinReason::User,
-            created_at_ms: 10,
-            expires_at_ms: None,
-            retain_until_ms: 10,
-        };
-        store
-            .content_pins()
-            .add_reference(
-                content_id,
-                ciphertext_hash,
-                u64::from(binding.encoded_bytes),
-                reference.clone(),
-                10,
-            )
-            .unwrap();
-        let preparation_id = RoomBrandingPreparationId::from_bytes([10; 16]);
-        let (prepared, _) = store
-            .room_branding()
-            .prepare(None, preparation_id, binding.clone(), 10)
-            .unwrap();
-        store
-            .content_pins()
-            .remove_reference(content_id, &reference, 20)
-            .unwrap();
-        let intent_id = RoomBrandingReleaseIntentId::from_bytes([11; 16]);
-        store
-            .room_branding()
-            .schedule_preparation_release(
-                binding.branding_id,
-                prepared.revision,
-                preparation_id,
-                intent_id,
-                20,
-            )
-            .unwrap();
-
-        let key = PhysicalBlobKey::from_bytes(*binding.blob_hash.as_bytes());
-        let eligible = store
-            .physical_blobs()
-            .get(key)
-            .unwrap()
-            .unwrap()
-            .eligible_after_ms
-            .unwrap();
-        let candidate = store
-            .physical_blobs()
-            .candidates(eligible, 1)
-            .unwrap()
-            .remove(0);
-        let token = PhysicalBlobGcClaimToken::from_bytes([12; 16]);
-        store
-            .physical_blobs()
-            .claim(
-                key,
-                u64::from(binding.encoded_bytes),
-                candidate.revision,
-                token,
-                vec![
-                    PhysicalBlobTag::Branding(binding.branding_id),
-                    PhysicalBlobTag::Content(content_id),
-                ],
-                eligible,
-            )
-            .unwrap();
-
-        let completion = store
-            .content_gc()
-            .complete_physical_claim(key, token, eligible)
-            .unwrap();
-        assert_eq!(completion.removed_content_ids, vec![content_id]);
-        assert!(
-            store
-                .room_branding()
-                .get(binding.branding_id)
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(
-            store.room_branding().pending_releases(1).unwrap()[0]
-                .1
-                .intent_id,
-            intent_id
-        );
-        assert!(store.physical_blobs().get(key).unwrap().is_none());
     }
 }
