@@ -388,31 +388,29 @@ fn publish_staged_relationship_live(
     publish_staged_relationship(app, local_account, packet_id, lane)
 }
 
+/// Packets whose next live publication fails. Tests in one process arm it
+/// concurrently, so each armed packet keeps its own entry until it fires.
 #[cfg(test)]
-static LIVE_PUBLICATION_FAILURE: std::sync::OnceLock<
-    std::sync::Mutex<Option<hub_core::ids::PacketId>>,
+static LIVE_PUBLICATION_FAILURES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeSet<hub_core::ids::PacketId>>,
 > = std::sync::OnceLock::new();
 
 #[cfg(test)]
 pub(crate) fn fail_next_live_publication(packet_id: hub_core::ids::PacketId) {
-    *LIVE_PUBLICATION_FAILURE
-        .get_or_init(|| std::sync::Mutex::new(None))
+    LIVE_PUBLICATION_FAILURES
+        .get_or_init(Default::default)
         .lock()
-        .expect("friend publication failure hook lock") = Some(packet_id);
+        .expect("friend publication failure hook lock")
+        .insert(packet_id);
 }
 
 #[cfg(test)]
 fn fail_live_publication(packet_id: hub_core::ids::PacketId) -> bool {
-    let mut target = LIVE_PUBLICATION_FAILURE
-        .get_or_init(|| std::sync::Mutex::new(None))
+    LIVE_PUBLICATION_FAILURES
+        .get_or_init(Default::default)
         .lock()
-        .expect("friend publication failure hook lock");
-    if target.is_some_and(|target| target == packet_id) {
-        target.take();
-        true
-    } else {
-        false
-    }
+        .expect("friend publication failure hook lock")
+        .remove(&packet_id)
 }
 
 fn control_ciphertext_bytes(body: &FriendControlBody) -> u64 {
