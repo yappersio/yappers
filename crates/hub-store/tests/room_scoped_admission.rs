@@ -358,6 +358,11 @@ fn admission_commits_operations_heads_objects_grants_and_revision_once() {
 
     let object_id = derive_channel_object_commitment_digest(&encrypted.commitment).unwrap();
     assert_eq!(store.room_scoped_object(object_id).unwrap(), Some(object));
+    assert!(store.room_scoped_object_exists(object_id).unwrap());
+    let never_admitted = channel_object(&account, 41, 41);
+    let never_admitted_id =
+        derive_channel_object_commitment_digest(&never_admitted.commitment).unwrap();
+    assert!(!store.room_scoped_object_exists(never_admitted_id).unwrap());
     assert_eq!(
         store
             .room_scoped_key_grant(object_id, account.device.device_id())

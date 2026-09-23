@@ -452,10 +452,18 @@ impl ScopedRoomUseCases {
         // Sourced from the full carried pool (this call's own objects plus
         // whatever an earlier call buffered alongside a now-admitted
         // pending operation), not only what this exact call was handed --
-        // see the module doc.
+        // see the module doc. An object this store already holds is left
+        // out (ADR 0055 plan slice S27d): a session floods every operation
+        // it admits with its object to its other sessions, so at fifty
+        // members an operation reached a device about nine times, and
+        // re-storing its object made each duplicate a full write
+        // transaction. A batch of nothing but duplicates now commits
+        // nothing at all.
         let mut objects_to_commit = Vec::new();
         for (digest, object) in &carried_objects {
-            if admitted_object_digests.contains(digest) {
+            if admitted_object_digests.contains(digest)
+                && !store.room_scoped_object_exists(*digest)?
+            {
                 objects_to_commit.push(object.clone());
             }
         }

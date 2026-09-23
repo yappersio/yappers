@@ -828,6 +828,23 @@ impl Store {
         }))
     }
 
+    /// Whether a durable channel object with this commitment digest exists,
+    /// without reading or decoding its ciphertext: admission's check for an
+    /// object a duplicate push carries again (ADR 0055 plan slice S27d).
+    pub fn room_scoped_object_exists(
+        &self,
+        object_id: ChannelObjectCommitmentDigest,
+    ) -> Result<bool, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
+            .map_err(StoreError::from)?;
+        Ok(table
+            .get(object_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .is_some())
+    }
+
     /// One detached key grant by its exact `(object, target device)` key.
     pub fn room_scoped_key_grant(
         &self,
