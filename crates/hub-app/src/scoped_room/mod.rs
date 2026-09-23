@@ -103,6 +103,11 @@ mod reduced_state_cache;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
+// ADR 0055 plan slice S33b, owner decision 30: defining, assigning and
+// removing roles, and appointing and removing system Admins.
+mod roles;
+#[cfg(test)]
+mod roles_tests;
 // ADR 0055 plan slice S22: local per-channel message search over the
 // projection -- its own sibling like `read_marker`, since it only reads.
 mod search;
@@ -152,8 +157,8 @@ pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
     ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageView, ScopedProjectionError, ScopedSpaceAvatarSummary, ScopedSpaceMember,
-    ScopedSpaceSummary,
+    ScopedMessageView, ScopedProjectionError, ScopedRoleSummary, ScopedSpaceAvatarSummary,
+    ScopedSpaceMember, ScopedSpaceSummary,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use search::{
@@ -378,7 +383,8 @@ pub enum ScopedRoomError {
     /// device whose account a kick, ban or leave removed
     /// (`authoring::require_space_member`), and the refusal to kick, or grant
     /// channel access to, an account that is not currently a member -- then
-    /// naming that account rather than the local one.
+    /// naming that account rather than the local one, as ADR 0055 plan slice
+    /// S33b's role and Admin use cases do for a subject that is no member.
     #[error("room {room_id:?} account {account_id:?} is not a member of the Space")]
     NotSpaceMember {
         room_id: RoomId,
@@ -401,6 +407,47 @@ pub enum ScopedRoomError {
     /// act on" shape [`Self::InviteNotFound`] gives a cancellation.
     #[error("room {room_id:?} account {account_id:?} has no ban in force to lift")]
     NotBanned {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S33b, owner decision 30: `role_id` names no role
+    /// that stands in this device's local state -- never defined here, its
+    /// definition without effect, or deleted -- refused before anything is
+    /// signed by every role use case that names a role, the same "names
+    /// nothing to act on" shape [`Self::InviteNotFound`] gives a cancellation.
+    #[error("room {room_id:?} has no role {role_id:?}")]
+    RoleNotFound {
+        room_id: RoomId,
+        role_id: RoomOperationId,
+    },
+    /// ADR 0055 plan slice S33b: [`ScopedRoomUseCases::assign_role`]'s own
+    /// refusal when `account_id` already holds the role. The reducer would
+    /// admit a second assignment, which changes nothing, so refusing it is
+    /// the use case's own job, like a second ban's [`Self::AccountBanned`].
+    #[error("room {room_id:?} account {account_id:?} already holds the role")]
+    RoleAlreadyAssigned {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S33b: [`ScopedRoomUseCases::unassign_role`]'s own
+    /// refusal when `account_id` holds the role through no assignment in
+    /// force here -- there is nothing to take away, as for [`Self::NotBanned`].
+    #[error("room {room_id:?} account {account_id:?} does not hold the role")]
+    RoleNotAssigned {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S33b: [`ScopedRoomUseCases::appoint_admin`]'s own
+    /// refusal when `account_id` already is a system Admin here.
+    #[error("room {room_id:?} account {account_id:?} is already an Admin")]
+    AlreadyAdmin {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S33b: [`ScopedRoomUseCases::remove_admin`]'s own
+    /// refusal when `account_id` is no system Admin here.
+    #[error("room {room_id:?} account {account_id:?} is not an Admin")]
+    NotAdmin {
         room_id: RoomId,
         account_id: AccountId,
     },

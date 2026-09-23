@@ -202,6 +202,22 @@ fn object_for_operation(
     carried_objects.get(&digest).cloned().into_iter().collect()
 }
 
+/// Whether `action` defines, updates or deletes a role, assigns or unassigns
+/// one, or appoints or removes a system Admin (ADR 0055 plan slice S33a,
+/// owner decision 30): what changes a member's permissions.
+fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
+    matches!(
+        action,
+        DecodedRoomScopedControlAction::RoleDefined(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::RoleDeleted(_)
+            | DecodedRoomScopedControlAction::RoleAssigned(_)
+            | DecodedRoomScopedControlAction::RoleUnassigned(_)
+            | DecodedRoomScopedControlAction::AdminAppointed(_)
+            | DecodedRoomScopedControlAction::AdminRemoved(_)
+    )
+}
+
 impl ScopedRoomUseCases {
     /// The full S10 inbound admission pipeline, with no known origin
     /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
@@ -572,7 +588,10 @@ impl ScopedRoomUseCases {
     /// the one way admitting an operation from elsewhere takes a room off
     /// *this* account's own Space list; otherwise the room must already be
     /// locally known for admission to reach this far, unlike this account's
-    /// own `create_space`/`accept_join` in `mod.rs`. It also
+    /// own `create_space`/`accept_join` in `mod.rs` -- or when a role or
+    /// Admin operation lands (ADR 0055 plan slice S33b): the Space list's
+    /// summary carries the local account's own permission mask and Admin
+    /// flag, which any of them can change. It also
     /// never adds `StateInvalidationScope::SpaceAuthority`: that scope
     /// doubles as the *legacy* room path's own authority-revision counter
     /// (see `StateInvalidationPublisher::publish`'s own
@@ -612,6 +631,7 @@ impl ScopedRoomUseCases {
         let mut channel_ids: BTreeSet<RoomChannelId> = BTreeSet::new();
         let mut every_channel = false;
         let mut local_account_denied = false;
+        let mut roles_changed = false;
         for operation in newly_admitted {
             if let Some(channel_id) = operation.unsigned.id_body.scope.channel_id {
                 channel_ids.insert(channel_id);
@@ -623,7 +643,8 @@ impl ScopedRoomUseCases {
                     local_account_denied |= action.subject_account_id == local_account_id;
                 }
                 Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
-                _ => {}
+                Ok(action) => roles_changed |= is_role_action(&action),
+                Err(_) => {}
             }
         }
         // Best-effort, like the rest of this publish: a registry read that
@@ -633,7 +654,7 @@ impl ScopedRoomUseCases {
         {
             channel_ids.extend(known);
         }
-        if local_account_denied {
+        if local_account_denied || roles_changed {
             let _ = self
                 .app
                 .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);

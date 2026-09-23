@@ -424,6 +424,9 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::SpaceNotFound { .. }
         | E::InviteNotFound { .. }
         | E::NotBanned { .. }
+        | E::RoleNotFound { .. }
+        | E::RoleNotAssigned { .. }
+        | E::NotAdmin { .. }
         | E::MessageNotFound { .. }
         | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
@@ -451,6 +454,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Pending { .. }
         | E::Rejected(_)
         | E::AccountBanned { .. }
+        | E::RoleAlreadyAssigned { .. }
+        | E::AlreadyAdmin { .. }
         | E::MessageAlreadyDeleted { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
         E::Store(_)

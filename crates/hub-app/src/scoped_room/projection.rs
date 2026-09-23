@@ -69,7 +69,10 @@
 //! [`hub_room::ScopedSpaceState`] already folds
 //! ([`hub_room::ScopedSpaceState::members`]), not new protocol, so an
 //! account a kick, ban or leave removed (ADR 0055 plan slice S31b) is simply
-//! no longer listed.
+//! no longer listed. Since ADR 0055 plan slice S33b each member also carries
+//! the roles it holds and whether it is a system Admin, and
+//! [`ScopedRoomUseCases::space_roles`] lists the roles themselves, from the
+//! same fold.
 //!
 //! # Denied content (ADR 0055 plan slice S31b)
 //!
@@ -95,6 +98,8 @@
 //! why counting stops there rather than walking a long channel's entire
 //! history just to paint a badge.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hub_core::{
     channel_message_payload::{ChannelMessageAttachmentReference, ChannelMessagePayload},
     channel_object::{
@@ -111,11 +116,12 @@ use hub_core::{
     room::RoomName,
     room_channel::RoomChannelName,
     room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::ScopedSpaceState;
+use hub_room::{ScopedSpaceRole, ScopedSpaceState};
 use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
@@ -158,6 +164,14 @@ pub struct ScopedSpaceSummary {
     pub owner_account_id: Option<AccountId>,
     pub is_owner: bool,
     pub is_member: bool,
+    /// The local account's own permission mask (ADR 0055 plan slice S33b,
+    /// owner decision 30): the Space's default member mask united with its
+    /// roles', every assignable bit for the owner and for an Admin
+    /// (`hub_room::ScopedSpaceState::permission_of`), empty for a
+    /// non-member.
+    pub permissions: RoomPermissions,
+    /// Whether the local account is a system Admin of the Space.
+    pub is_admin: bool,
     pub channel_count: usize,
     pub avatar: Option<ScopedSpaceAvatarSummary>,
 }
@@ -189,16 +203,35 @@ pub struct ScopedSpaceAvatarSummary {
 /// which already folds it for the S3 reducer's own use; included here
 /// because it is cheap (a map lookup on state this method already folds)
 /// and genuinely useful to a caller (for example, to resolve "when/how did
-/// this member join"), not because the reducer affords anything richer --
-/// no join timestamp, role or display metadata exists on this slice's data
-/// model yet (RBAC roles are M05, per the plan's decided-gaps table, G5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// this member join"). No join timestamp or display metadata exists on the
+/// data model; roles do since ADR 0055 plan slice S33b (owner decision 30),
+/// read from the same fold.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMember {
     pub account_id: AccountId,
     pub is_owner: bool,
     /// Whether `account_id` is the local account viewing this list.
     pub is_local: bool,
     pub membership_operation_id: RoomOperationId,
+    /// Whether `account_id` is a system Admin: every assignable permission.
+    /// The owner is a class of its own, never an Admin.
+    pub is_admin: bool,
+    /// Every role `account_id` holds, by role id in ascending order (see
+    /// [`ScopedRoomUseCases::space_roles`]).
+    pub role_ids: Vec<RoomOperationId>,
+}
+
+/// One of a Space's roles, summarised for a role list (ADR 0055 plan slice
+/// S33b, owner decision 30): its id -- its definition's operation id, which
+/// every assignment names -- its name and mask as its concurrent updates
+/// resolve them (`hub_room::ScopedSpaceRole`), and how many current members
+/// hold it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedRoleSummary {
+    pub role_id: RoomOperationId,
+    pub name: RoomChannelName,
+    pub permissions: RoomPermissions,
+    pub member_count: usize,
 }
 
 /// One of a Space's channel categories, summarised for a category list (ADR
@@ -686,6 +719,10 @@ impl ScopedRoomUseCases {
                 owner_account_id,
                 is_owner: owner_account_id == Some(local_account_id),
                 is_member: true,
+                permissions: state
+                    .permission_of(local_account_id)
+                    .unwrap_or(RoomPermissions::NONE),
+                is_admin: state.is_admin(local_account_id),
                 channel_count,
                 avatar,
             });
@@ -832,9 +869,10 @@ impl ScopedRoomUseCases {
     /// owner plus every accepted invitee whose membership no kick, ban or
     /// leave has ended (ADR 0055 plan slice S31b), in ascending account
     /// order, each flagged for whether they are the Space owner and whether
-    /// they are the account viewing this list. Requires the local account to
-    /// currently be a Space member -- the same typed refusal
-    /// [`Self::messages`] already gives a channel-level query with no
+    /// they are the account viewing this list, and (ADR 0055 plan slice
+    /// S33b) with whether it is an Admin and the roles it holds. Requires the
+    /// local account to currently be a Space member -- the same typed
+    /// refusal [`Self::messages`] already gives a channel-level query with no
     /// standing to ask, here raised one level to the Space itself
     /// ([`ScopedRoomError::NotSpaceMember`]) -- rather than a silently empty
     /// list, matching this file's own convention for "you have no standing
@@ -862,8 +900,71 @@ impl ScopedRoomUseCases {
                 is_owner: owner_account_id == Some(account_id),
                 is_local: account_id == local_account_id,
                 membership_operation_id,
+                is_admin: state.is_admin(account_id),
+                role_ids: state.member_roles(account_id).into_iter().collect(),
             })
             .collect())
+    }
+
+    /// `room_id`'s roles (ADR 0055 plan slice S33b, owner decision 30) in the
+    /// order they were defined -- by their defining operation's
+    /// `(created_at_ms, operation_id)`, the G9 order messages are listed in
+    /// -- each with its current name and mask and how many current members
+    /// hold it. A deleted role is left out. Requires the local account to
+    /// currently be a Space member, the same refusal [`Self::space_members`]
+    /// gives ([`ScopedRoomError::NotSpaceMember`]).
+    pub fn space_roles(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<ScopedRoleSummary>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let space_scope = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        let roles: Vec<ScopedSpaceRole> = state.roles().collect();
+        if roles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut member_counts: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
+        for (account_id, _) in state.members() {
+            for role_id in state.member_roles(account_id) {
+                *member_counts.entry(role_id).or_default() += 1;
+            }
+        }
+        // The fold keeps no clock of a role's definition, so each is read off
+        // the Space scope's own admitted operations, which hold every one.
+        let role_ids: BTreeSet<RoomOperationId> = roles.iter().map(|role| role.role_id).collect();
+        let space_operations = authoring::fetch_scope_operations(self.app.store(), space_scope)?;
+        let defined_at_ms: BTreeMap<RoomOperationId, u64> = space_operations
+            .iter()
+            .filter(|operation| role_ids.contains(&operation.unsigned.operation_id))
+            .map(|operation| {
+                let body = &operation.unsigned.id_body;
+                (operation.unsigned.operation_id, body.created_at_ms)
+            })
+            .collect();
+        let mut listed: Vec<((u64, RoomOperationId), ScopedRoleSummary)> = roles
+            .into_iter()
+            .map(|role| {
+                let role_id = role.role_id;
+                let defined_at = defined_at_ms.get(&role_id).copied().unwrap_or(0);
+                let summary = ScopedRoleSummary {
+                    role_id,
+                    name: role.name,
+                    permissions: role.permissions,
+                    member_count: member_counts.get(&role_id).copied().unwrap_or(0),
+                };
+                ((defined_at, role_id), summary)
+            })
+            .collect();
+        listed.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(listed.into_iter().map(|(_, summary)| summary).collect())
     }
 
     /// One newest-first page of `channel_id`'s admitted text messages, from

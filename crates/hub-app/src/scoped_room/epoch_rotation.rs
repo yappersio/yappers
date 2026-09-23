@@ -27,13 +27,17 @@
 //!   channel's rotation chained right after its record when it has one.
 //! - **The send path, lazily.** A leave is authored by the leaver, which
 //!   holds no `manage_channels` (the owner cannot leave), so nothing rotates
-//!   with it. Instead every use case that encrypts new content in a channel
+//!   with it, and neither does a kick or ban by a moderator whose roles give
+//!   it `kick` or `ban` without `manage_channels` (ADR 0055 plan slice S33b).
+//!   Instead every use case that encrypts new content in a channel
 //!   -- a message, an edit, attachments -- first runs
 //!   [`ScopedRoomUseCases::refresh_channel_epoch`] under the room lock, and
 //!   on a `manage_channels` holder's device a channel its state shows
 //!   exposed is rotated right there, before anything is encrypted. So the
 //!   first time such a device writes in a channel after it admitted a loss
-//!   there, the loss is rotated away first. The hook sits in the send path
+//!   there, the loss is rotated away first -- after the device records, in
+//!   that channel, every denial whose author could not (see `super::denial`,
+//!   "Channels the author cannot see"). The hook sits in the send path
 //!   rather than the session runtime because only the send path is sure to
 //!   run before this device encrypts anything new, under the one lock that
 //!   also keeps an admission from landing in between; a runtime hook would
@@ -286,11 +290,14 @@ impl ScopedRoomUseCases {
     /// reached an account without access gets a new epoch, and one whose
     /// current epoch a member with access holds no key for gets that key
     /// sealed to it -- either committed in its own batch, before the caller
-    /// reads the channel's current epoch. Does nothing unless the local
-    /// account holds `manage_channels`, since only such a holder announces
-    /// or seals an epoch; for any other account it costs one state read.
-    /// The caller holds the room lock, so nothing is admitted between this
-    /// refresh and the write it precedes.
+    /// reads the channel's current epoch. First, every denial whose author
+    /// could not record it in the channel gets its record there (ADR 0055
+    /// plan slice S33b, [`Self::complete_denial_records`]), in a batch of
+    /// its own. Does nothing unless the local account holds
+    /// `manage_channels`, since only such a holder announces or seals an
+    /// epoch; for any other account it costs one state read. The caller
+    /// holds the room lock, so nothing is admitted between this refresh and
+    /// the write it precedes.
     pub(super) fn refresh_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -300,12 +307,15 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let mut state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let manages_channels = state
             .permission_of(self.local_account_id()?)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         if !manages_channels {
             return Ok(());
+        }
+        if self.complete_denial_records(device, &state, channel_id, now_ms)? {
+            state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         }
         match epoch_refresh(&state, channel_id) {
             EpochRefresh::Fresh => Ok(()),

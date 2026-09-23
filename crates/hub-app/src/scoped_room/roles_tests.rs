@@ -1,0 +1,1147 @@
+//! In-process tests for ADR 0055 plan slice S33b: the role and Admin use
+//! cases on [`super::ScopedRoomUseCases`], their refusals, what the
+//! projection shows of roles, and a kick by a moderator whose role gives it
+//! `kick` alone -- the channel records it writes, and a `manage_channels`
+//! holder's device completing the one it could not.
+//!
+//! Every test moves data between accounts with
+//! [`super::ScopedRoomUseCases::import_operations`], exactly like most of
+//! `denial_tests.rs`, so every admission step is explicit and two operations
+//! are made concurrent by withholding each side's scope from the other until
+//! both are authored; no session runs, so every test authors against small
+//! constants. `TestAccount` and the fixtures are trimmed copies of
+//! `denial_tests.rs`' and `projection_tests.rs`' own, per their doc comments
+//! about copying rather than sharing helpers across sibling test modules.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    room_channel::RoomChannelName,
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scope::RoomScopeIdBody,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
+
+use super::{
+    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedRoleSummary,
+    ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, authoring,
+};
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`: `projection_tests.rs`' own, trimmed.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel object of
+/// every message in it, and requires nothing to be rejected. Copied from
+/// `denial_tests.rs`.
+fn import_scope(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+) -> ScopedImportReport {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    report
+}
+
+/// Imports `from`'s whole Space scope into `to`.
+fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+}
+
+/// Creates a Space and its channel `general` as `owner`, then admits every
+/// account in `members` as a member holding access to that channel, and
+/// finally imports the owner's Space and channel scopes into every member.
+/// Every pair registers the other's account authority first. `denial_tests.rs`'
+/// own fixture, on this file's synchronous accounts. Consumes
+/// `base_ms ..= base_ms + 20 + 40 * members.len()`.
+fn room_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+
+    let mut step_ms = base_ms + 20;
+    for member in members {
+        let member_rooms = member.app.scoped_rooms();
+        let ticket = owner_rooms
+            .invite(owner.device(), room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_space(owner, member, room_id);
+        let request = member_rooms
+            .request_join(member.device(), &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member_rooms
+            .accept_join(member.device(), &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner_rooms
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        owner_rooms
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                member.account_id(),
+                acceptance.unsigned.operation_id,
+                step_ms + 30,
+            )
+            .expect("grant channel access");
+        step_ms += 40;
+    }
+    for member in members {
+        import_space(owner, member, room_id);
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+    (room_id, channel_id)
+}
+
+/// Creates channel `name` as `owner`, grants it to every one of `members`
+/// and imports it into each. Consumes `at_ms ..= at_ms + 10`.
+fn channel_for(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    room_id: RoomId,
+    name: &str,
+    at_ms: u64,
+) -> RoomChannelId {
+    let owner_rooms = owner.app.scoped_rooms();
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, name, at_ms)
+        .expect("create channel");
+    let state = space_state(owner, room_id);
+    for member in members {
+        let account_id = member.account_id();
+        let membership = state.membership(account_id).expect("a current member");
+        owner_rooms
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                account_id,
+                membership,
+                at_ms + 10,
+            )
+            .expect("grant channel access");
+    }
+    for member in members {
+        import_scope(
+            owner,
+            member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+    channel_id
+}
+
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<ScopedSpaceState> {
+    authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("fold the Space scope")
+}
+
+fn channel_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Arc<ScopedSpaceState> {
+    authoring::fetch_state(
+        &account.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold the Space and channel scopes")
+}
+
+fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
+    authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
+        .expect("read the Space scope")
+        .len()
+}
+
+/// `subject`'s writer lane in `channel_id`, under the access grant `account`
+/// sees it hold there.
+fn lane_of(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    subject: AccountId,
+) -> RoomScopeIdBody {
+    let grant = channel_state(account, room_id, channel_id)
+        .channel_access_grant(channel_id, subject)
+        .expect("the subject holds channel access");
+    authoring::writer_scope(room_id, channel_id, subject, grant)
+}
+
+/// `author` opens its writer lane in `channel_id` and sends `text` there.
+/// Consumes `at_ms ..= at_ms + 1`.
+fn send(author: &TestAccount, room_id: RoomId, channel_id: RoomChannelId, text: &str, at_ms: u64) {
+    let rooms = author.app.scoped_rooms();
+    rooms
+        .ensure_writer_lane(author.device(), room_id, channel_id, at_ms)
+        .expect("open the writer lane");
+    rooms
+        .send_text(author.device(), room_id, channel_id, text, at_ms + 1)
+        .expect("send a message");
+}
+
+/// `channel_id`'s current key epoch, as `account` sees it.
+fn current_epoch(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Option<ChannelKeyEpochId> {
+    account
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .expect("read the channel's current epoch")
+}
+
+/// Every message `account` lists in `channel_id`, oldest first.
+fn channel_contents(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<ScopedMessageContent> {
+    let mut page = account
+        .app
+        .scoped_rooms()
+        .messages(
+            account.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .expect("read the channel's messages")
+        .messages;
+    page.reverse();
+    page.into_iter().map(|view| view.content).collect()
+}
+
+fn available(text: &str) -> ScopedMessageContent {
+    ScopedMessageContent::Available {
+        text: Some(text.to_owned()),
+        attachments: Vec::new(),
+    }
+}
+
+/// `account`'s own summary of `room_id`'s Space.
+fn summary_of(account: &TestAccount, room_id: RoomId) -> ScopedSpaceSummary {
+    account
+        .app
+        .scoped_rooms()
+        .list_spaces()
+        .expect("list the Spaces")
+        .into_iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("the Space is listed")
+}
+
+/// `subject` as `account`'s member list of `room_id` shows it.
+fn member_of(account: &TestAccount, room_id: RoomId, subject: AccountId) -> ScopedSpaceMember {
+    account
+        .app
+        .scoped_rooms()
+        .space_members(room_id)
+        .expect("list the Space's members")
+        .into_iter()
+        .find(|member| member.account_id == subject)
+        .expect("the subject is listed")
+}
+
+fn roles_of(account: &TestAccount, room_id: RoomId) -> Vec<ScopedRoleSummary> {
+    account
+        .app
+        .scoped_rooms()
+        .space_roles(room_id)
+        .expect("list the Space's roles")
+}
+
+fn role_name(name: &str) -> RoomChannelName {
+    RoomChannelName::new(name.to_owned()).expect("a valid role name")
+}
+
+/// Whether `result` is a refusal with the reducer's own `reason`.
+fn is_rejected<T>(result: Result<T, ScopedRoomError>, reason: ScopedRejectReason) -> bool {
+    matches!(result, Err(ScopedRoomError::Rejected(actual)) if actual == reason)
+}
+
+/// Whether `result` refuses `account_id` as no member of the Space.
+fn is_not_member<T>(result: Result<T, ScopedRoomError>, account_id: AccountId) -> bool {
+    matches!(
+        result,
+        Err(ScopedRoomError::NotSpaceMember { account_id: refused, .. }) if refused == account_id
+    )
+}
+
+/// Whether `result` refuses `role_id` as no role that stands.
+fn is_role_not_found<T>(result: Result<T, ScopedRoomError>, role_id: RoomOperationId) -> bool {
+    matches!(
+        result,
+        Err(ScopedRoomError::RoleNotFound { role_id: refused, .. }) if refused == role_id
+    )
+}
+
+/// Defines `Managers` -- `manage_roles` and `kick` -- as `owner`, assigns it
+/// to `manager` and imports the Space scope into every one of `members`.
+/// Returns the role's id. Consumes `at_ms ..= at_ms + 10`.
+fn make_manager(
+    owner: &TestAccount,
+    manager: &TestAccount,
+    members: &[&TestAccount],
+    room_id: RoomId,
+    at_ms: u64,
+) -> RoomOperationId {
+    let owner_rooms = owner.app.scoped_rooms();
+    let managers = owner_rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Managers",
+            RoomPermissions::MANAGE_ROLES.union(RoomPermissions::KICK),
+            at_ms,
+        )
+        .expect("define the managers' role");
+    owner_rooms
+        .assign_role(
+            owner.device(),
+            room_id,
+            managers,
+            manager.account_id(),
+            at_ms + 10,
+        )
+        .expect("assign it to the manager");
+    for member in members {
+        import_space(owner, member, room_id);
+    }
+    managers
+}
+
+/// Defines `Moderators` -- `kick` alone -- as `owner`, assigns it to
+/// `moderator` and imports the Space scope into it: a moderator without
+/// `manage_channels`. Consumes `at_ms ..= at_ms + 10`.
+fn make_moderator(owner: &TestAccount, moderator: &TestAccount, room_id: RoomId, at_ms: u64) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let moderators = owner_rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Moderators",
+            RoomPermissions::KICK,
+            at_ms,
+        )
+        .expect("define the moderators' role");
+    owner_rooms
+        .assign_role(
+            owner.device(),
+            room_id,
+            moderators,
+            moderator.account_id(),
+            at_ms + 10,
+        )
+        .expect("assign it to the moderator");
+    import_space(owner, moderator, room_id);
+}
+
+/// The owner defines, updates and deletes roles, and every member lists the
+/// ones that stand in the order they were defined, with their current names
+/// and masks and how many members hold each.
+#[test]
+fn roles_are_defined_updated_deleted_and_listed_in_definition_order() {
+    let owner = TestAccount::create("s33b-list-owner");
+    let bob = TestAccount::create("s33b-list-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let kick = RoomPermissions::KICK;
+    let invite = RoomPermissions::INVITE;
+    let kick_and_ban = kick.union(RoomPermissions::BAN);
+    assert!(roles_of(&owner, room_id).is_empty());
+
+    let helpers = owner_rooms
+        .define_role(device, room_id, "Helpers", kick, 2_000)
+        .expect("define helpers");
+    let greeters = owner_rooms
+        .define_role(device, room_id, "Greeters", invite, 2_010)
+        .expect("define greeters");
+    let scribes = owner_rooms
+        .define_role(device, room_id, "Scribes", RoomPermissions::NONE, 2_020)
+        .expect("define scribes");
+    owner_rooms
+        .assign_role(device, room_id, greeters, bob_account, 2_030)
+        .expect("assign greeters to bob");
+    assert_eq!(
+        roles_of(&owner, room_id),
+        vec![
+            ScopedRoleSummary {
+                role_id: helpers,
+                name: role_name("Helpers"),
+                permissions: kick,
+                member_count: 0,
+            },
+            ScopedRoleSummary {
+                role_id: greeters,
+                name: role_name("Greeters"),
+                permissions: invite,
+                member_count: 1,
+            },
+            ScopedRoleSummary {
+                role_id: scribes,
+                name: role_name("Scribes"),
+                permissions: RoomPermissions::NONE,
+                member_count: 0,
+            },
+        ]
+    );
+
+    let update = owner_rooms
+        .update_role(device, room_id, helpers, "Moderators", kick_and_ban, 2_040)
+        .expect("update helpers");
+    assert_ne!(update, helpers, "an update is its own operation");
+    owner_rooms
+        .delete_role(device, room_id, greeters, 2_050)
+        .expect("delete greeters");
+    let listed = vec![
+        ScopedRoleSummary {
+            role_id: helpers,
+            name: role_name("Moderators"),
+            permissions: kick_and_ban,
+            member_count: 0,
+        },
+        ScopedRoleSummary {
+            role_id: scribes,
+            name: role_name("Scribes"),
+            permissions: RoomPermissions::NONE,
+            member_count: 0,
+        },
+    ];
+    assert_eq!(roles_of(&owner, room_id), listed);
+
+    import_space(&owner, &bob, room_id);
+    assert_eq!(roles_of(&bob, room_id), listed);
+    assert!(member_of(&bob, room_id, bob_account).role_ids.is_empty());
+}
+
+/// An assignment gives its subject the role's bits beside the Space's
+/// default mask -- in the subject's own Space summary and in every member
+/// list -- and an unassignment takes them back. Each wakes the author's
+/// Space list and Space queries, and the subject's Space list once its
+/// device admits it; each is refused when it would change nothing.
+#[test]
+fn summary_permissions_follow_an_assignment_and_an_unassignment() {
+    let owner = TestAccount::create("s33b-assign-owner");
+    let bob = TestAccount::create("s33b-assign-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let default = authoring::DEFAULT_MEMBER_PERMISSIONS;
+    let owner_summary = summary_of(&owner, room_id);
+    assert_eq!(owner_summary.permissions, RoomPermissions::ALL_ASSIGNABLE);
+    assert!(!owner_summary.is_admin);
+    assert_eq!(summary_of(&bob, room_id).permissions, default);
+
+    let kickers = owner_rooms
+        .define_role(device, room_id, "Kickers", RoomPermissions::KICK, 2_000)
+        .expect("define kickers");
+    let mut owner_invalidations = owner.app.subscribe_state_invalidations();
+    let assignment = owner_rooms
+        .assign_role(device, room_id, kickers, bob_account, 2_010)
+        .expect("assign kickers to bob");
+    let published = owner_invalidations
+        .try_recv()
+        .expect("the assignment's invalidation");
+    assert_eq!(
+        published.scopes.as_ref(),
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ]
+    );
+    let owner_state = space_state(&owner, room_id);
+    assert_eq!(
+        owner_state.role_assignments(bob_account, kickers),
+        BTreeSet::from([assignment])
+    );
+    let bob_seen_by_owner = member_of(&owner, room_id, bob_account);
+    assert_eq!(bob_seen_by_owner.role_ids, vec![kickers]);
+    assert!(!bob_seen_by_owner.is_admin);
+
+    let mut bob_invalidations = bob.app.subscribe_state_invalidations();
+    import_space(&owner, &bob, room_id);
+    let bob_published = bob_invalidations
+        .try_recv()
+        .expect("the admitted assignment's invalidation");
+    assert_eq!(
+        bob_published.scopes.as_ref(),
+        &[StateInvalidationScope::SpaceList]
+    );
+    assert_eq!(
+        summary_of(&bob, room_id).permissions,
+        default.union(RoomPermissions::KICK)
+    );
+    assert!(matches!(
+        owner_rooms.assign_role(device, room_id, kickers, bob_account, 2_020),
+        Err(ScopedRoomError::RoleAlreadyAssigned { account_id, .. }) if account_id == bob_account
+    ));
+
+    let removals = owner_rooms
+        .unassign_role(device, room_id, kickers, bob_account, 2_030)
+        .expect("unassign kickers from bob");
+    assert_eq!(removals.len(), 1);
+    assert!(member_of(&owner, room_id, bob_account).role_ids.is_empty());
+    import_space(&owner, &bob, room_id);
+    assert_eq!(summary_of(&bob, room_id).permissions, default);
+    assert!(matches!(
+        owner_rooms.unassign_role(device, room_id, kickers, bob_account, 2_040),
+        Err(ScopedRoomError::RoleNotAssigned { account_id, .. }) if account_id == bob_account
+    ));
+}
+
+/// Only the owner appoints a system Admin -- every assignable bit, in its
+/// own summary and in every member list -- and removes one: each is refused
+/// when it would change nothing, the owner is never appointed, and any other
+/// member is refused both.
+#[test]
+fn only_the_owner_appoints_and_removes_an_admin() {
+    let owner = TestAccount::create("s33b-admin-owner");
+    let bob = TestAccount::create("s33b-admin-bob");
+    let carol = TestAccount::create("s33b-admin-carol");
+    let owner_account = owner.account_id();
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let carol_rooms = carol.app.scoped_rooms();
+    let device = owner.device();
+    let owner_only = ScopedRejectReason::AdminPermissionDenied;
+    assert!(is_rejected(
+        carol_rooms.appoint_admin(carol.device(), room_id, bob_account, 2_000),
+        owner_only
+    ));
+
+    let appointment = owner_rooms
+        .appoint_admin(device, room_id, bob_account, 2_010)
+        .expect("appoint bob");
+    let owner_state = space_state(&owner, room_id);
+    assert_eq!(
+        owner_state.admin_appointments(bob_account),
+        BTreeSet::from([appointment])
+    );
+    assert!(member_of(&owner, room_id, bob_account).is_admin);
+    assert!(!member_of(&owner, room_id, owner_account).is_admin);
+    import_space(&owner, &bob, room_id);
+    let bob_summary = summary_of(&bob, room_id);
+    assert!(bob_summary.is_admin);
+    assert_eq!(bob_summary.permissions, RoomPermissions::ALL_ASSIGNABLE);
+    assert!(matches!(
+        owner_rooms.appoint_admin(device, room_id, bob_account, 2_020),
+        Err(ScopedRoomError::AlreadyAdmin { account_id, .. }) if account_id == bob_account
+    ));
+    assert!(is_rejected(
+        owner_rooms.appoint_admin(device, room_id, owner_account, 2_030),
+        ScopedRejectReason::PrivilegedSubject
+    ));
+    import_space(&owner, &carol, room_id);
+    assert!(is_rejected(
+        carol_rooms.remove_admin(carol.device(), room_id, bob_account, 2_040),
+        owner_only
+    ));
+
+    let removals = owner_rooms
+        .remove_admin(device, room_id, bob_account, 2_050)
+        .expect("remove bob's appointment");
+    assert_eq!(removals.len(), 1);
+    assert!(!member_of(&owner, room_id, bob_account).is_admin);
+    import_space(&owner, &bob, room_id);
+    let bob_summary = summary_of(&bob, room_id);
+    assert!(!bob_summary.is_admin);
+    assert_eq!(
+        bob_summary.permissions,
+        authoring::DEFAULT_MEMBER_PERMISSIONS
+    );
+    assert!(matches!(
+        owner_rooms.remove_admin(device, room_id, bob_account, 2_060),
+        Err(ScopedRoomError::NotAdmin { account_id, .. }) if account_id == bob_account
+    ));
+}
+
+/// Every refusal of a role or Admin use case is typed and decided before
+/// anything is signed: nothing reaches the Space scope. A role that does
+/// not stand -- unknown or deleted -- a subject that is no member, and a
+/// member without `manage_roles` are refused; so is every use case on a
+/// device whose own account left.
+#[test]
+fn role_refusals_are_typed_and_author_nothing() {
+    let owner = TestAccount::create("s33b-refuse-owner");
+    let bob = TestAccount::create("s33b-refuse-bob");
+    let owner_account = owner.account_id();
+    let bob_account = bob.account_id();
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    let unknown_role = RoomOperationId::from_bytes([0xab; 32]);
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let bob_rooms = bob.app.scoped_rooms();
+    let owner_device = owner.device();
+    let bob_device = bob.device();
+    let kick = RoomPermissions::KICK;
+    let kickers = owner_rooms
+        .define_role(owner_device, room_id, "Kickers", kick, 2_000)
+        .expect("define kickers");
+    let deleted = owner_rooms
+        .define_role(owner_device, room_id, "Gone", kick, 2_010)
+        .expect("define a role to delete");
+    owner_rooms
+        .delete_role(owner_device, room_id, deleted, 2_020)
+        .expect("delete it");
+    import_space(&owner, &bob, room_id);
+    let owner_before = space_operation_count(&owner, room_id);
+    let bob_before = space_operation_count(&bob, room_id);
+
+    for role_id in [unknown_role, deleted] {
+        assert!(is_role_not_found(
+            owner_rooms.update_role(owner_device, room_id, role_id, "Renamed", kick, 3_000),
+            role_id
+        ));
+        assert!(is_role_not_found(
+            owner_rooms.delete_role(owner_device, room_id, role_id, 3_010),
+            role_id
+        ));
+        assert!(is_role_not_found(
+            owner_rooms.assign_role(owner_device, room_id, role_id, bob_account, 3_020),
+            role_id
+        ));
+        assert!(is_role_not_found(
+            owner_rooms.unassign_role(owner_device, room_id, role_id, bob_account, 3_030),
+            role_id
+        ));
+    }
+    assert!(is_not_member(
+        owner_rooms.assign_role(owner_device, room_id, kickers, stranger, 3_040),
+        stranger
+    ));
+    assert!(is_not_member(
+        owner_rooms.unassign_role(owner_device, room_id, kickers, stranger, 3_050),
+        stranger
+    ));
+    assert!(is_not_member(
+        owner_rooms.appoint_admin(owner_device, room_id, stranger, 3_060),
+        stranger
+    ));
+    assert!(is_not_member(
+        owner_rooms.remove_admin(owner_device, room_id, stranger, 3_070),
+        stranger
+    ));
+
+    let denied = ScopedRejectReason::RolePermissionDenied;
+    assert!(is_rejected(
+        bob_rooms.define_role(bob_device, room_id, "Mine", RoomPermissions::NONE, 3_100),
+        denied
+    ));
+    assert!(is_rejected(
+        bob_rooms.update_role(bob_device, room_id, kickers, "Kickers", kick, 3_110),
+        denied
+    ));
+    assert!(is_rejected(
+        bob_rooms.delete_role(bob_device, room_id, kickers, 3_120),
+        denied
+    ));
+    assert!(is_rejected(
+        bob_rooms.assign_role(bob_device, room_id, kickers, owner_account, 3_130),
+        denied
+    ));
+    assert!(is_rejected(
+        bob_rooms.unassign_role(bob_device, room_id, kickers, bob_account, 3_140),
+        denied
+    ));
+    let owner_only = ScopedRejectReason::AdminPermissionDenied;
+    assert!(is_rejected(
+        bob_rooms.appoint_admin(bob_device, room_id, bob_account, 3_150),
+        owner_only
+    ));
+    assert!(is_rejected(
+        bob_rooms.remove_admin(bob_device, room_id, bob_account, 3_160),
+        owner_only
+    ));
+    assert_eq!(space_operation_count(&owner, room_id), owner_before);
+    assert_eq!(space_operation_count(&bob, room_id), bob_before);
+
+    bob_rooms
+        .leave_space(bob_device, room_id, 3_200)
+        .expect("bob leaves");
+    assert!(is_not_member(
+        bob_rooms.define_role(bob_device, room_id, "Mine", RoomPermissions::NONE, 3_210),
+        bob_account
+    ));
+    assert!(is_not_member(
+        bob_rooms.remove_admin(bob_device, room_id, owner_account, 3_220),
+        bob_account
+    ));
+}
+
+/// Escalation is refused before anything is signed (ADR 0055 owner decision
+/// 30): a manager whose role gives it `manage_roles` and `kick` defines and
+/// hands out roles within those bits and renames its own role, but may not
+/// put or hand out a bit it lacks, raise its own role, assign itself, touch
+/// the owner, or assign to, unassign from or kick an Admin -- which the
+/// owner may still clear of a role.
+#[test]
+fn escalation_is_refused_before_signing() {
+    let owner = TestAccount::create("s33b-escalate-owner");
+    let manager = TestAccount::create("s33b-escalate-manager");
+    let bob = TestAccount::create("s33b-escalate-bob");
+    let owner_account = owner.account_id();
+    let manager_account = manager.account_id();
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&manager, &bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let manager_rooms = manager.app.scoped_rooms();
+    let owner_device = owner.device();
+    let device = manager.device();
+    let kick = RoomPermissions::KICK;
+    let ban = RoomPermissions::BAN;
+    let banners = owner_rooms
+        .define_role(owner_device, room_id, "Banners", ban, 2_000)
+        .expect("define banners");
+    let managers = make_manager(&owner, &manager, &[&manager], room_id, 2_010);
+    let manager_bits = RoomPermissions::MANAGE_ROLES.union(kick);
+
+    let kick_crew = manager_rooms
+        .define_role(device, room_id, "Kick crew", kick, 2_100)
+        .expect("the manager defines a role within its bits");
+    manager_rooms
+        .update_role(device, room_id, managers, "Leads", manager_bits, 2_110)
+        .expect("the manager renames its own role, adding no bit");
+    manager_rooms
+        .assign_role(device, room_id, kick_crew, bob_account, 2_120)
+        .expect("the manager hands out a role within its bits");
+    let before = space_operation_count(&manager, room_id);
+
+    let exceeds = ScopedRejectReason::RoleGrantExceedsAuthor;
+    let kick_and_ban = kick.union(ban);
+    assert!(is_rejected(
+        manager_rooms.define_role(device, room_id, "Bouncers", kick_and_ban, 2_200),
+        exceeds
+    ));
+    assert!(is_rejected(
+        manager_rooms.update_role(device, room_id, kick_crew, "Crew", kick_and_ban, 2_210),
+        exceeds
+    ));
+    assert!(is_rejected(
+        manager_rooms.assign_role(device, room_id, banners, bob_account, 2_220),
+        exceeds
+    ));
+    let escalation = ScopedRejectReason::RoleSelfEscalation;
+    let raised = manager_bits.union(RoomPermissions::VIEW_CHANNEL);
+    assert!(is_rejected(
+        manager_rooms.update_role(device, room_id, managers, "Leads", raised, 2_230),
+        escalation
+    ));
+    assert!(is_rejected(
+        manager_rooms.assign_role(device, room_id, kick_crew, manager_account, 2_240),
+        escalation
+    ));
+    let privileged = ScopedRejectReason::PrivilegedSubject;
+    assert!(is_rejected(
+        manager_rooms.assign_role(device, room_id, kick_crew, owner_account, 2_250),
+        privileged
+    ));
+    assert_eq!(space_operation_count(&manager, room_id), before);
+
+    let kickers = owner_rooms
+        .define_role(owner_device, room_id, "Kickers", kick, 2_300)
+        .expect("define kickers");
+    import_space(&manager, &owner, room_id);
+    owner_rooms
+        .appoint_admin(owner_device, room_id, bob_account, 2_310)
+        .expect("appoint bob");
+    import_space(&owner, &manager, room_id);
+    let before = space_operation_count(&manager, room_id);
+    assert!(is_rejected(
+        manager_rooms.assign_role(device, room_id, kickers, bob_account, 2_400),
+        privileged
+    ));
+    assert!(is_rejected(
+        manager_rooms.unassign_role(device, room_id, kick_crew, bob_account, 2_410),
+        privileged
+    ));
+    assert!(is_rejected(
+        manager_rooms.kick_member(device, room_id, bob_account, 2_420),
+        privileged
+    ));
+    assert_eq!(space_operation_count(&manager, room_id), before);
+
+    owner_rooms
+        .unassign_role(owner_device, room_id, kick_crew, bob_account, 2_500)
+        .expect("the owner clears an Admin's role");
+    assert!(member_of(&owner, room_id, bob_account).role_ids.is_empty());
+}
+
+/// A moderator whose role gives it `kick` alone kicks a member (ADR 0055
+/// plan slice S33b): its batch records the kick in every channel it can
+/// see, so the kicked member's earlier messages stay shown there, with
+/// their author -- on the moderator's own device and on the owner's once it
+/// has the kick and its records. The moderator rotates no key; the owner's
+/// next send does, adding no record of its own.
+#[test]
+fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channel() {
+    let owner = TestAccount::create("s33b-moderator-owner");
+    let moderator = TestAccount::create("s33b-moderator-mod");
+    let bob = TestAccount::create("s33b-moderator-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&moderator, &bob], 1_000);
+    let random = channel_for(&owner, &[&moderator, &bob], room_id, "random", 1_200);
+    make_moderator(&owner, &moderator, room_id, 1_300);
+
+    send(&bob, room_id, general, "hi general", 2_000);
+    send(&bob, room_id, random, "hi random", 2_010);
+    let channels = [(general, "hi general"), (random, "hi random")];
+    for (channel_id, _) in channels {
+        let lane = lane_of(&bob, room_id, channel_id, bob_account);
+        import_scope(&bob, &moderator, room_id, lane);
+        import_scope(&bob, &owner, room_id, lane);
+    }
+    let general_epoch = current_epoch(&moderator, room_id, general);
+
+    let kick = moderator
+        .app
+        .scoped_rooms()
+        .kick_member(moderator.device(), room_id, bob_account, 3_000)
+        .expect("the moderator kicks bob");
+    assert!(!space_state(&moderator, room_id).is_member(bob_account));
+    for (channel_id, text) in channels {
+        let state = channel_state(&moderator, room_id, channel_id);
+        assert!(state.denial_record(kick, channel_id).is_some());
+        assert!(state.unrecorded_denials(channel_id).is_empty());
+        assert_eq!(
+            channel_contents(&moderator, room_id, channel_id),
+            vec![available(text)]
+        );
+    }
+    assert_eq!(
+        current_epoch(&moderator, room_id, general),
+        general_epoch,
+        "a moderator without manage_channels rotates nothing"
+    );
+
+    import_space(&moderator, &owner, room_id);
+    for (channel_id, text) in channels {
+        import_scope(
+            &moderator,
+            &owner,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        assert_eq!(
+            channel_contents(&owner, room_id, channel_id),
+            vec![available(text)]
+        );
+    }
+    send(&owner, room_id, general, "after", 3_100);
+    assert_ne!(
+        current_epoch(&owner, room_id, general),
+        general_epoch,
+        "the owner's send rotates the key bob held"
+    );
+    assert_eq!(
+        channel_state(&owner, room_id, general)
+            .denial_record(kick, general)
+            .map(|record| record.record_operation_ids.len()),
+        Some(1)
+    );
+    assert_eq!(
+        channel_contents(&owner, room_id, general),
+        vec![available("hi general"), available("after")]
+    );
+}
+
+/// A denial whose author could not see a channel is completed there by the
+/// next `manage_channels` holder who writes in it (ADR 0055 plan slice
+/// S33b): the moderator never had access to `staff`, so its kick records
+/// only `general`, and the owner's device holds bob's `staff` message back
+/// until its own next send there authors the missing record, before it
+/// rotates the channel's key.
+#[test]
+fn a_manage_channels_holders_next_send_completes_a_denial_its_author_could_not_see() {
+    let owner = TestAccount::create("s33b-complete-owner");
+    let moderator = TestAccount::create("s33b-complete-mod");
+    let bob = TestAccount::create("s33b-complete-bob");
+    let bob_account = bob.account_id();
+    let (room_id, general) = room_with_members(&owner, &[&moderator, &bob], 1_000);
+    let staff = channel_for(&owner, &[&bob], room_id, "staff", 1_200);
+    make_moderator(&owner, &moderator, room_id, 1_300);
+
+    send(&bob, room_id, staff, "staff note", 2_000);
+    import_scope(
+        &bob,
+        &owner,
+        room_id,
+        lane_of(&bob, room_id, staff, bob_account),
+    );
+    let staff_epoch = current_epoch(&owner, room_id, staff);
+
+    let kick = moderator
+        .app
+        .scoped_rooms()
+        .kick_member(moderator.device(), room_id, bob_account, 3_000)
+        .expect("the moderator kicks bob");
+    assert!(
+        channel_state(&moderator, room_id, general)
+            .denial_record(kick, general)
+            .is_some()
+    );
+    import_space(&moderator, &owner, room_id);
+    import_scope(
+        &moderator,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, general),
+    );
+    assert!(
+        channel_state(&owner, room_id, general)
+            .unrecorded_denials(general)
+            .is_empty()
+    );
+    let owner_staff = channel_state(&owner, room_id, staff);
+    assert!(owner_staff.denial_record(kick, staff).is_none());
+    assert_eq!(
+        owner_staff.unrecorded_denials(staff),
+        BTreeSet::from([kick])
+    );
+    assert_eq!(
+        channel_contents(&owner, room_id, staff),
+        vec![ScopedMessageContent::ContentPending]
+    );
+
+    send(&owner, room_id, staff, "after", 3_100);
+    let owner_staff = channel_state(&owner, room_id, staff);
+    assert!(owner_staff.denial_record(kick, staff).is_some());
+    assert!(owner_staff.unrecorded_denials(staff).is_empty());
+    assert_ne!(
+        current_epoch(&owner, room_id, staff),
+        staff_epoch,
+        "the record comes before the rotation, not instead of it"
+    );
+    assert_eq!(
+        channel_contents(&owner, room_id, staff),
+        vec![available("staff note"), available("after")]
+    );
+}
+
+/// An assignment and an unassignment of the same role race (ADR 0055 owner
+/// decision 30): the owner assigns a role to bob and takes it away again
+/// while the manager, who has seen neither, assigns it to bob too. Removal
+/// beats the concurrent addition, so on every device, whatever it admitted
+/// first, the manager's assignment has no effect and bob holds no role.
+#[test]
+fn a_racing_assignment_and_unassignment_converge_without_the_assignment() {
+    let owner = TestAccount::create("s33b-race-owner");
+    let manager = TestAccount::create("s33b-race-manager");
+    let bob = TestAccount::create("s33b-race-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&manager, &bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let helpers = owner_rooms
+        .define_role(device, room_id, "Helpers", RoomPermissions::KICK, 1_200)
+        .expect("define helpers");
+    make_manager(&owner, &manager, &[&manager, &bob], room_id, 1_210);
+
+    owner_rooms
+        .assign_role(device, room_id, helpers, bob_account, 2_000)
+        .expect("the owner assigns helpers to bob");
+    owner_rooms
+        .unassign_role(device, room_id, helpers, bob_account, 2_010)
+        .expect("the owner takes it away again");
+    let concurrent = manager
+        .app
+        .scoped_rooms()
+        .assign_role(manager.device(), room_id, helpers, bob_account, 2_005)
+        .expect("the manager, having seen neither, assigns helpers to bob");
+    assert_eq!(
+        space_state(&manager, room_id).member_roles(bob_account),
+        BTreeSet::from([helpers])
+    );
+
+    import_space(&manager, &owner, room_id);
+    import_space(&owner, &manager, room_id);
+    import_space(&manager, &bob, room_id);
+    import_space(&owner, &bob, room_id);
+    for account in [&owner, &manager, &bob] {
+        let state = space_state(account, room_id);
+        assert!(state.member_roles(bob_account).is_empty());
+        assert!(state.role_assignments(bob_account, helpers).is_empty());
+        assert_eq!(
+            state.ineffective_reason(concurrent),
+            Some(&ScopedRejectReason::ConcurrentRemoval)
+        );
+        assert_eq!(
+            state.permission_of(bob_account),
+            Some(authoring::DEFAULT_MEMBER_PERMISSIONS)
+        );
+    }
+    assert_eq!(
+        summary_of(&bob, room_id).permissions,
+        authoring::DEFAULT_MEMBER_PERMISSIONS
+    );
+}
+
+/// Two concurrent assignments of one role to bob both stand, and taking the
+/// role away names each of them, one unassignment chained after the other
+/// in one batch; every device then agrees bob holds no role.
+#[test]
+fn unassigning_a_role_names_every_assignment_in_force_in_one_batch() {
+    let owner = TestAccount::create("s33b-batch-owner");
+    let manager = TestAccount::create("s33b-batch-manager");
+    let bob = TestAccount::create("s33b-batch-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&manager, &bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let helpers = owner_rooms
+        .define_role(device, room_id, "Helpers", RoomPermissions::KICK, 1_200)
+        .expect("define helpers");
+    make_manager(&owner, &manager, &[&manager], room_id, 1_210);
+
+    let first = owner_rooms
+        .assign_role(device, room_id, helpers, bob_account, 2_000)
+        .expect("the owner assigns helpers to bob");
+    let second = manager
+        .app
+        .scoped_rooms()
+        .assign_role(manager.device(), room_id, helpers, bob_account, 2_000)
+        .expect("the manager, concurrently, assigns helpers to bob too");
+    import_space(&manager, &owner, room_id);
+    let owner_state = space_state(&owner, room_id);
+    assert_eq!(
+        owner_state.role_assignments(bob_account, helpers),
+        BTreeSet::from([first, second])
+    );
+
+    let removals = owner_rooms
+        .unassign_role(device, room_id, helpers, bob_account, 2_100)
+        .expect("the owner takes helpers from bob");
+    assert_eq!(removals.len(), 2);
+    let space = authoring::space_scope(room_id);
+    let chained = authoring::find_scope_operation(owner.app.store(), space, removals[1])
+        .expect("read the Space scope")
+        .expect("the second unassignment is stored");
+    assert_eq!(
+        chained.unsigned.id_body.previous_operation_id,
+        Some(removals[0]),
+        "the second unassignment follows the first"
+    );
+    import_space(&owner, &manager, room_id);
+    import_space(&owner, &bob, room_id);
+    for account in [&owner, &manager, &bob] {
+        let state = space_state(account, room_id);
+        assert!(state.member_roles(bob_account).is_empty());
+        for removal in &removals {
+            assert!(state.is_effective(*removal));
+        }
+    }
+}

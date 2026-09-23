@@ -1,0 +1,502 @@
+//! Roles and the system Admin class (ADR 0055 plan slice S33b, owner
+//! decision 30): the app half of the Space roles plan slice S33a's reducer
+//! folds.
+//!
+//! [`ScopedRoomUseCases::define_role`], [`ScopedRoomUseCases::update_role`]
+//! and [`ScopedRoomUseCases::delete_role`] each author one Space-scope role
+//! write; [`ScopedRoomUseCases::assign_role`] assigns a role to its subject's
+//! current membership incarnation, with which the assignment ends, and
+//! [`ScopedRoomUseCases::appoint_admin`] appoints an Admin the same way.
+//! [`ScopedRoomUseCases::unassign_role`] and
+//! [`ScopedRoomUseCases::remove_admin`] author, in one atomic batch, one
+//! removal naming each assignment or appointment of the subject in force here
+//! ([`ScopedSpaceState::role_assignments`],
+//! [`ScopedSpaceState::admin_appointments`]), each chained right after the
+//! one before it in this device's Space-scope chain. One removal already
+//! ends every grant of its role and subject that does not follow it, but it
+//! has no effect when the grant it names turns out to have none -- another
+//! device's concurrent removal can see to that -- so naming each one keeps
+//! the removal standing whichever of them loses its effect.
+//!
+//! A role write, an assignment or an appointment changes permissions, so
+//! every batch here wakes the Space's own queries -- its member list and
+//! moderation -- and the Space list, whose summary carries the local
+//! account's own permission mask (ADR 0055 plan slice S18).
+//!
+//! # Refusals
+//!
+//! Every refusal is decided from local state before anything is signed, in
+//! the reducer's own order, as a typed [`ScopedRoomError`]: a device whose
+//! own account is no longer a member ([`ScopedRoomError::NotSpaceMember`],
+//! through [`authoring::require_space_member`]); a role that does not stand
+//! here ([`ScopedRoomError::RoleNotFound`]); a subject that is not a current
+//! member ([`ScopedRoomError::NotSpaceMember`] naming it); and
+//! [`ScopedRoomError::Rejected`] with the reducer's own reason for an author
+//! without `manage_roles` (`RolePermissionDenied`), an Admin appointed or
+//! removed by anyone but the owner (`AdminPermissionDenied`), a role or an
+//! assignment carrying a bit its author does not hold
+//! (`RoleGrantExceedsAuthor`), assigning oneself a role or adding bits to a
+//! role one holds (`RoleSelfEscalation`), and a role assigned to the owner or
+//! an Admin, the owner appointed, or an Admin's role taken by anyone but the
+//! owner (`PrivilegedSubject`). What the reducer would admit but that would
+//! change nothing is refused too: [`ScopedRoomError::RoleAlreadyAssigned`],
+//! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
+//! and [`ScopedRoomError::NotAdmin`]. Each authored operation is then checked
+//! against a state that already holds the ones its batch authored before it
+//! ([`authoring::fetch_state_with`]), and one the reducer would admit without
+//! effect is refused as [`ScopedRoomError::Rejected`] with the reason it
+//! would lose (`require_admit`), so nothing without effect is ever committed.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError},
+};
+
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    room_channel::RoomChannelName,
+    room_permissions::RoomPermissions,
+    room_scoped_control::{
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedControlAction,
+    },
+    room_scoped_operation::SignedRoomScopedOperation,
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{
+    AcceptedRoomAccountAuthority, ScopedRejectReason, ScopedSpaceRole, ScopedSpaceState,
+};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, denial, require_admit};
+use crate::StateInvalidationScope;
+
+impl ScopedRoomUseCases {
+    /// Defines a role named `name` whose holders get `permissions`
+    /// (`ROLE_DEFINED`). Needs `manage_roles` and every bit of
+    /// `permissions` -- see the module doc's refusals. Returns the role's
+    /// id, its definition's own operation id, which every later operation on
+    /// the role names.
+    pub fn define_role(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        permissions: RoomPermissions,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        require_grantable(&state, author.account_id(), permissions)?;
+        let action = RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new(name.to_owned())?,
+            permissions,
+        };
+        let control = RoomScopedControlAction::role_defined(&action)?;
+        self.author_role_operation(device, author, &state, &control, now_ms)
+    }
+
+    /// Replaces role `role_id`'s name and mask with `name` and `permissions`
+    /// (`ROLE_UPDATED`). Needs `manage_roles` and every bit of `permissions`,
+    /// and adds no bit to a role the local account holds itself -- see the
+    /// module doc's refusals. Returns the update's own operation id.
+    pub fn update_role(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        role_id: RoomOperationId,
+        name: &str,
+        permissions: RoomPermissions,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        let author_account_id = author.account_id();
+        let role = standing_role(&state, room_id, role_id)?;
+        require_grantable(&state, author_account_id, permissions)?;
+        let adds_bits = !role.permissions.contains(permissions);
+        if adds_bits && state.member_roles(author_account_id).contains(&role_id) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::RoleSelfEscalation,
+            ));
+        }
+        let action = RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id,
+            name: RoomChannelName::new(name.to_owned())?,
+            permissions,
+        };
+        let control = RoomScopedControlAction::role_updated(&action)?;
+        self.author_role_operation(device, author, &state, &control, now_ms)
+    }
+
+    /// Deletes role `role_id` (`ROLE_DELETED`), ending every assignment of
+    /// it; a deletion is terminal. Needs `manage_roles`. Returns the
+    /// deletion's own operation id.
+    pub fn delete_role(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        role_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        standing_role(&state, room_id, role_id)?;
+        require_grantable(&state, author.account_id(), RoomPermissions::NONE)?;
+        let action = RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id,
+        };
+        let control = RoomScopedControlAction::role_deleted(&action)?;
+        self.author_role_operation(device, author, &state, &control, now_ms)
+    }
+
+    /// Assigns role `role_id` to `subject_account_id` (`ROLE_ASSIGNED`),
+    /// naming the subject's current membership incarnation, with which the
+    /// assignment ends: a rejoin needs a new one. Needs `manage_roles` and
+    /// every bit of the role's mask; the subject may be neither the local
+    /// account, the owner nor an Admin, and must not hold the role already
+    /// -- see the module doc's refusals. Returns the assignment's own
+    /// operation id.
+    pub fn assign_role(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        role_id: RoomOperationId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        let role = standing_role(&state, room_id, role_id)?;
+        let membership = current_membership(&state, room_id, subject_account_id)?;
+        require_grantable(&state, author.account_id(), role.permissions)?;
+        let privileged = state.owner_account_id() == Some(subject_account_id)
+            || state.is_admin(subject_account_id);
+        if privileged {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PrivilegedSubject,
+            ));
+        }
+        if subject_account_id == author.account_id() {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::RoleSelfEscalation,
+            ));
+        }
+        if state.member_roles(subject_account_id).contains(&role_id) {
+            return Err(ScopedRoomError::RoleAlreadyAssigned {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
+        let action = RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id,
+            subject_account_id,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::role_assigned(&action)?;
+        self.author_role_operation(device, author, &state, &control, now_ms)
+    }
+
+    /// Takes role `role_id` from `subject_account_id`: one `ROLE_UNASSIGNED`
+    /// naming each of the subject's assignments of the role in force here,
+    /// in one batch (see the module doc). Needs `manage_roles`, and only the
+    /// owner takes a role from an Admin; refused with
+    /// [`ScopedRoomError::RoleNotAssigned`] when the subject holds the role
+    /// through no assignment. Returns the unassignments' own operation ids,
+    /// in the order they were authored.
+    pub fn unassign_role(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        role_id: RoomOperationId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        let author_account_id = author.account_id();
+        standing_role(&state, room_id, role_id)?;
+        current_membership(&state, room_id, subject_account_id)?;
+        require_grantable(&state, author_account_id, RoomPermissions::NONE)?;
+        let by_owner = state.owner_account_id() == Some(author_account_id);
+        if !by_owner && state.is_admin(subject_account_id) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PrivilegedSubject,
+            ));
+        }
+        let assignments = state.role_assignments(subject_account_id, role_id);
+        if assignments.is_empty() {
+            return Err(ScopedRoomError::RoleNotAssigned {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
+        let mut controls = Vec::with_capacity(assignments.len());
+        for assignment_operation_id in assignments {
+            let action = RoomRoleUnassignedAction {
+                version: WireVersion::new(),
+                assignment_operation_id,
+            };
+            controls.push(RoomScopedControlAction::role_unassigned(&action)?);
+        }
+        self.author_role_removals(device, author, &controls, now_ms)
+    }
+
+    /// Appoints `subject_account_id` a system Admin (`ADMIN_APPOINTED`),
+    /// naming its current membership incarnation, with which the
+    /// appointment ends. Owner-only; the owner is a class of its own and is
+    /// never appointed, and an Admin is refused as
+    /// [`ScopedRoomError::AlreadyAdmin`]. Returns the appointment's own
+    /// operation id.
+    pub fn appoint_admin(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        require_owner(&state, author.account_id())?;
+        let membership = current_membership(&state, room_id, subject_account_id)?;
+        if state.owner_account_id() == Some(subject_account_id) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::PrivilegedSubject,
+            ));
+        }
+        if state.is_admin(subject_account_id) {
+            return Err(ScopedRoomError::AlreadyAdmin {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
+        let action = RoomAdminAppointedAction {
+            version: WireVersion::new(),
+            subject_account_id,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::admin_appointed(&action)?;
+        self.author_role_operation(device, author, &state, &control, now_ms)
+    }
+
+    /// Ends `subject_account_id`'s Admin standing: one `ADMIN_REMOVED`
+    /// naming each of its appointments in force here, in one batch (see the
+    /// module doc). Owner-only; refused with [`ScopedRoomError::NotAdmin`]
+    /// when the subject is no Admin. Returns the removals' own operation ids,
+    /// in the order they were authored.
+    pub fn remove_admin(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        subject_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        require_owner(&state, author.account_id())?;
+        current_membership(&state, room_id, subject_account_id)?;
+        let appointments = state.admin_appointments(subject_account_id);
+        if appointments.is_empty() {
+            return Err(ScopedRoomError::NotAdmin {
+                room_id,
+                account_id: subject_account_id,
+            });
+        }
+        let mut controls = Vec::with_capacity(appointments.len());
+        for appointment_operation_id in appointments {
+            let action = RoomAdminRemovedAction {
+                version: WireVersion::new(),
+                appointment_operation_id,
+            };
+            controls.push(RoomScopedControlAction::admin_removed(&action)?);
+        }
+        self.author_role_removals(device, author, &controls, now_ms)
+    }
+
+    /// The local account's authority for `room_id` and its Space fold, once
+    /// the account is found to be a current member
+    /// ([`authoring::require_space_member`]): where every use case here
+    /// starts, under the room lock its caller holds.
+    fn role_author_state(
+        &self,
+        room_id: RoomId,
+    ) -> Result<(AcceptedRoomAccountAuthority, Arc<ScopedSpaceState>), ScopedRoomError> {
+        let author = self.local_account_authority(room_id)?;
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, author.account_id())?;
+        Ok((author, state))
+    }
+
+    /// Signs `control` as `author`'s `device`'s next Space-scope operation,
+    /// checks it against `state`, the Space fold every refusal was decided
+    /// from, and commits it. Returns its operation id.
+    fn author_role_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        author: AcceptedRoomAccountAuthority,
+        state: &ScopedSpaceState,
+        control: &RoomScopedControlAction,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let space = authoring::space_scope(state.room_id());
+        let store = self.app.store();
+        let operation =
+            denial::sign_next_governance(store, device, space, &author, control, &[], now_ms)?;
+        let operation_id = operation.unsigned.operation_id;
+        require_admit(state, &operation)?;
+        self.commit_role_operations(author, vec![operation])?;
+        Ok(operation_id)
+    }
+
+    /// Signs each of `controls` -- removals -- as `author`'s `device`'s next
+    /// Space-scope operation after the one before it, checks each against a
+    /// fold already holding those before it, and commits them in one batch.
+    /// Returns their operation ids in order.
+    fn author_role_removals(
+        &self,
+        device: &DeviceKeyBundle,
+        author: AcceptedRoomAccountAuthority,
+        controls: &[RoomScopedControlAction],
+        now_ms: u64,
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+        let room_id = author.room_id();
+        let space = authoring::space_scope(room_id);
+        let store = self.app.store();
+        let mut operations: Vec<SignedRoomScopedOperation> = Vec::with_capacity(controls.len());
+        for control in controls {
+            let operation = denial::sign_next_governance(
+                store,
+                device,
+                space,
+                &author,
+                control,
+                &operations,
+                now_ms,
+            )?;
+            let state = authoring::fetch_state_with(&self.app, room_id, &[space], &operations)?;
+            require_admit(&state, &operation)?;
+            operations.push(operation);
+        }
+        let operation_ids = operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        self.commit_role_operations(author, operations)?;
+        Ok(operation_ids)
+    }
+
+    /// Commits `operations`, `author`'s role or Admin operations, in one
+    /// batch.
+    fn commit_role_operations(
+        &self,
+        author: AcceptedRoomAccountAuthority,
+        operations: Vec<SignedRoomScopedOperation>,
+    ) -> Result<(), ScopedRoomError> {
+        let room_id = author.room_id();
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), author);
+        // ADR 0055 plan slice S18: a role or Admin change changes members'
+        // roles and permissions -- the member list and moderation (`Space`)
+        // and the Space list's summary of the local account's own
+        // (`SpaceList`).
+        self.commit_operations(
+            room_id,
+            operations,
+            Vec::new(),
+            &authorities,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+        )
+    }
+}
+
+/// Role `role_id` as it stands in `state`, else
+/// [`ScopedRoomError::RoleNotFound`]: never defined here, defined without
+/// effect, or deleted.
+fn standing_role(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    role_id: RoomOperationId,
+) -> Result<ScopedSpaceRole, ScopedRoomError> {
+    state
+        .role(role_id)
+        .ok_or(ScopedRoomError::RoleNotFound { room_id, role_id })
+}
+
+/// `subject_account_id`'s current membership incarnation, what an assignment
+/// or appointment names, else [`ScopedRoomError::NotSpaceMember`] naming the
+/// subject.
+fn current_membership(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    subject_account_id: AccountId,
+) -> Result<RoomOperationId, ScopedRoomError> {
+    state
+        .membership(subject_account_id)
+        .ok_or(ScopedRoomError::NotSpaceMember {
+            room_id,
+            account_id: subject_account_id,
+        })
+}
+
+/// Refuses, with the reducer's own reason, an author without `manage_roles`
+/// (`RolePermissionDenied`) and one that does not hold every bit of `bits`
+/// (`RoleGrantExceedsAuthor`): an issuer puts into a role, and hands out a
+/// role carrying, only bits it holds itself.
+fn require_grantable(
+    state: &ScopedSpaceState,
+    author_account_id: AccountId,
+    bits: RoomPermissions,
+) -> Result<(), ScopedRoomError> {
+    let held = state
+        .permission_of(author_account_id)
+        .unwrap_or(RoomPermissions::NONE);
+    if !held.contains(RoomPermissions::MANAGE_ROLES) {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::RolePermissionDenied,
+        ));
+    }
+    if !held.contains(bits) {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::RoleGrantExceedsAuthor,
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses anyone but the owner with the reducer's own
+/// `AdminPermissionDenied`: only the owner appoints or removes an Admin.
+fn require_owner(
+    state: &ScopedSpaceState,
+    author_account_id: AccountId,
+) -> Result<(), ScopedRoomError> {
+    if state.owner_account_id() == Some(author_account_id) {
+        Ok(())
+    } else {
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::AdminPermissionDenied,
+        ))
+    }
+}

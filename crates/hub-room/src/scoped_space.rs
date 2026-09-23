@@ -120,7 +120,12 @@
 //! denial ended waits (`Pending`) until that channel's record for the
 //! denial is admitted, never silently accepted, and is then judged against
 //! its lane's cutoff. That depends on nothing but final governance and the
-//! operation itself, which keeps [`extend_scoped_space`] exact.
+//! operation itself, which keeps [`extend_scoped_space`] exact. A record is
+//! authored by a `manage_channels` holder, which also completes a denial
+//! whose author could not see the channel
+//! ([`ScopedSpaceState::unrecorded_denials`]), or by the denial's own
+//! author: a kick's or a ban's while it stands as a member, a leave's always
+//! (see [`authorize_public_denial_cutoff`]).
 //!
 //! # Channel key epochs
 //!
@@ -851,6 +856,57 @@ impl ScopedSpaceState {
         self.denial_records.get(&(denial_operation_id, channel_id))
     }
 
+    /// Every admitted denial with effect that cuts one of its subject's
+    /// chains in `channel_id` but has no cutoff record with effect there yet,
+    /// in ascending id order (ADR 0055 plan slice S33b): a writer lane under
+    /// an access grant with effect of a membership incarnation the denial
+    /// ended, whose content waits for that record (see [`lane_standing`]), or
+    /// the subject's own chain in the channel's authority scope, which only
+    /// that record cuts (see [`membership_at`]). A denial's author records
+    /// every channel it can see; these are the ones it could not, which a
+    /// `manage_channels` holder records instead. Reads only the channel scope
+    /// this state folds.
+    #[must_use]
+    pub fn unrecorded_denials(&self, channel_id: RoomChannelId) -> BTreeSet<RoomOperationId> {
+        let mut unrecorded = BTreeSet::new();
+        let mut channel_authors: Option<BTreeSet<AccountId>> = None;
+        for (denial_id, denial) in &self.denials {
+            if self.denial_records.contains_key(&(*denial_id, channel_id)) {
+                continue;
+            }
+            let subject = denial.subject_account_id;
+            let lane_grants = self.channel_access_grants.get(&(channel_id, subject));
+            let cuts_lane = lane_grants.into_iter().flatten().any(|grant_id| {
+                self.access_grants
+                    .get(grant_id)
+                    .is_some_and(|grant| denial.ended.contains(&grant.membership_operation_id))
+            });
+            if !cuts_lane {
+                let authors = channel_authors
+                    .get_or_insert_with(|| self.channel_authority_authors(channel_id));
+                if !authors.contains(&subject) {
+                    continue;
+                }
+            }
+            unrecorded.insert(*denial_id);
+        }
+        unrecorded
+    }
+
+    /// Every account with an admitted operation in `channel_id`'s own
+    /// authority scope, with effect or without: each holds a chain there.
+    fn channel_authority_authors(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
+        self.admitted
+            .values()
+            .map(|operation| &operation.unsigned.id_body)
+            .filter(|body| {
+                body.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                    && body.scope.channel_id == Some(channel_id)
+            })
+            .map(|body| body.author_account_id)
+            .collect()
+    }
+
     /// The account's current permission mask (ADR 0055 plan slice S33a,
     /// owner decision 30): every assignable bit for the owner and for a
     /// system Admin, and for any other current member
@@ -966,6 +1022,59 @@ impl ScopedSpaceState {
     /// [`ScopedSpaceState::role`]).
     pub fn roles(&self) -> impl Iterator<Item = ScopedSpaceRole> + '_ {
         self.roles.keys().filter_map(|role_id| self.role(*role_id))
+    }
+
+    /// Every assignment of `role_id` to the account's current membership
+    /// incarnation that no unassignment ended, by operation id (ADR 0055
+    /// plan slice S33b): each is what an unassignment of the role from the
+    /// account names. Empty for a non-member, and for a role that does not
+    /// stand (see [`ScopedSpaceState::role`]), which nobody holds.
+    #[must_use]
+    pub fn role_assignments(
+        &self,
+        account_id: AccountId,
+        role_id: RoomOperationId,
+    ) -> BTreeSet<RoomOperationId> {
+        let stands = self
+            .roles
+            .get(&role_id)
+            .is_some_and(|role| role.deletions.is_empty());
+        if !stands {
+            return BTreeSet::new();
+        }
+        self.current_grants(account_id, Some(role_id))
+    }
+
+    /// Every Admin appointment of the account's current membership
+    /// incarnation that no Admin removal ended, by operation id (ADR 0055
+    /// plan slice S33b): each is what a removal of the account's Admin
+    /// standing names. Empty exactly when [`ScopedSpaceState::is_admin`] is
+    /// false.
+    #[must_use]
+    pub fn admin_appointments(&self, account_id: AccountId) -> BTreeSet<RoomOperationId> {
+        self.current_grants(account_id, None)
+    }
+
+    /// Every grant of `role_id` -- an Admin appointment for `None` -- to the
+    /// account's current membership incarnation that no removal ended.
+    fn current_grants(
+        &self,
+        account_id: AccountId,
+        role_id: Option<RoomOperationId>,
+    ) -> BTreeSet<RoomOperationId> {
+        let Some(membership) = self.membership(account_id) else {
+            return BTreeSet::new();
+        };
+        self.role_grants
+            .iter()
+            .filter(|(_, grant)| {
+                grant.role_id == role_id
+                    && grant.account_id == account_id
+                    && grant.membership_operation_id == membership
+                    && !self.grant_removed(grant)
+            })
+            .map(|(grant_id, _)| *grant_id)
+            .collect()
     }
 
     /// Whether an admitted role unassignment or Admin removal with effect
@@ -3370,8 +3479,12 @@ fn authorize_observed_unban(
 /// 28): in that channel's own scope, naming an admitted denial of the same
 /// subject (`Pending` until it is admitted), whose cutoffs keep every
 /// channel-scope operation of the subject in its own causal past. A
-/// `manage_channels` holder authors it, or, for a leave, the leaving member
-/// itself; a record for a denial without effect has none either.
+/// `manage_channels` holder authors it; so does the denial's own author,
+/// needing no bit beyond its standing as a member at the record's position
+/// (ADR 0055 plan slice S33b), since a moderator holding `kick` or `ban`
+/// alone must record what its own denial cut or leave its subject's content
+/// pending there; and so does, for a leave, the leaving member itself. A
+/// record for a denial without effect has none either.
 fn authorize_public_denial_cutoff(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -3404,10 +3517,15 @@ fn authorize_public_denial_cutoff(
     {
         return ScopedAuthorization::Admit;
     }
+    let needed = if body.author_account_id == denial.unsigned.id_body.author_account_id {
+        RoomPermissions::NONE
+    } else {
+        RoomPermissions::MANAGE_CHANNELS
+    };
     require_permission(
         state,
         operation,
-        RoomPermissions::MANAGE_CHANNELS,
+        needed,
         ScopedRejectReason::DenialCutoffPermissionDenied,
     )
 }

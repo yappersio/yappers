@@ -8852,3 +8852,202 @@ fn roles_do_not_judge_content_in_this_slice() {
         ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied)
     );
 }
+
+// ADR 0055 plan slice S33b: a denial's own author records it, and what an
+// unassignment or an Admin removal names.
+
+/// A denial's own author records it in a channel's scope without
+/// manage_channels (ADR 0055 plan slice S33b): MEMBER, whose role gives it
+/// kick alone, kicks THIRD, and its record of the kick in a channel where
+/// THIRD holds access stands, so the channel no longer waits on the kick --
+/// while a kick of MEMBER, whose record is its own chain in that channel,
+/// then does. Its record of OWNER's kick of THIRD is refused as before:
+/// anyone but the denial's own author still needs manage_channels.
+#[test]
+fn a_denials_own_author_records_it_without_manage_channels() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let third_chain = vec![chain_cutoff(None, &space.third_key, 1)];
+    let (channel_op, channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [4; 32],
+        1_010,
+    );
+    let third_grant = grant_operation(
+        &space.owner_key,
+        space.room,
+        channel,
+        THIRD,
+        third_accept_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_055,
+    );
+    let third_grant_id = third_grant.unsigned.operation_id;
+    let define = space.define_role("Moderators", RoomPermissions::KICK);
+    let assign = space.owner_control(
+        &role_assigned_control(define.unsigned.operation_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let assign_id = assign.unsigned.operation_id;
+    let member_kick = denial_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third_accept_id),
+        third_chain.clone(),
+        2,
+        Some(member_accept_id),
+        vec![assign_id],
+        1_070,
+    );
+    let member_kick_id = member_kick.unsigned.operation_id;
+    let base = [&channel_op, &third_grant, &define, &assign];
+    let mut kicked = base.to_vec();
+    kicked.push(&member_kick);
+    let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
+    assert!(state.is_effective(member_kick_id));
+    assert!(!state.is_member(THIRD));
+    assert_eq!(
+        state.unrecorded_denials(channel),
+        BTreeSet::from([member_kick_id])
+    );
+
+    // MEMBER's first operation in the channel's scope: THIRD wrote nothing
+    // there, so the record lists nothing of its.
+    let member_record = |denial_id| {
+        denial_record_operation(
+            &space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            space.room,
+            channel,
+            denial_id,
+            THIRD,
+            vec![],
+            1,
+            None,
+            vec![denial_id, third_grant_id],
+            1_075,
+        )
+    };
+    let record = member_record(member_kick_id);
+    assert_eq!(
+        authorize_scoped_operation(&state, &record),
+        ScopedAuthorization::Admit
+    );
+    kicked.push(&record);
+    let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
+    assert!(state.denial_record(member_kick_id, channel).is_some());
+    assert!(state.unrecorded_denials(channel).is_empty());
+
+    // The record is MEMBER's own chain in the channel's scope, though it
+    // holds no lane there: OWNER's kick of MEMBER waits on a record there.
+    let member_kicked = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member_accept_id),
+        vec![chain_cutoff(None, &space.member_key, 2)],
+        6,
+        Some(assign_id),
+        vec![member_kick_id],
+        1_080,
+    );
+    kicked.push(&member_kicked);
+    let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
+    assert!(state.is_effective(record.unsigned.operation_id));
+    assert_eq!(
+        state.unrecorded_denials(channel),
+        BTreeSet::from([member_kicked.unsigned.operation_id])
+    );
+
+    let owner_kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third_accept_id),
+        third_chain,
+        6,
+        Some(assign_id),
+        vec![],
+        1_070,
+    );
+    let owner_kick_id = owner_kick.unsigned.operation_id;
+    let mut owner_kicked = base.to_vec();
+    owner_kicked.push(&owner_kick);
+    let state = reduce_scoped_space(space.room, &space.with(&owner_kicked)).unwrap();
+    assert_eq!(
+        state.unrecorded_denials(channel),
+        BTreeSet::from([owner_kick_id])
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_record(owner_kick_id)),
+        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffPermissionDenied)
+    );
+}
+
+/// What an unassignment or an Admin removal names (ADR 0055 plan slice
+/// S33b): every assignment of the role to the member's current incarnation,
+/// or every Admin appointment of it, that no removal ended -- the assignment
+/// that follows an unassignment, not the one it ended -- and nothing once the
+/// role is deleted or the appointment removed.
+#[test]
+fn role_assignments_and_admin_appointments_name_what_still_stands() {
+    let space = build_small_space(member_permissions(0));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let define = space.define_role("Stewards", RoomPermissions::MANAGE_SPACE);
+    let role_id = define.unsigned.operation_id;
+    let assign = role_assigned_control(role_id, MEMBER, member_accept_id);
+    let first = space.owner_control(&assign, &define, vec![], 1_065);
+    let unassign = space.owner_control(
+        &role_unassigned_control(first.unsigned.operation_id),
+        &first,
+        vec![],
+        1_070,
+    );
+    let second = space.owner_control(&assign, &unassign, vec![], 1_075);
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &second,
+        vec![],
+        1_080,
+    );
+    let appoint_id = appoint.unsigned.operation_id;
+    let granted = [&define, &first, &unassign, &second, &appoint];
+    let state = reduce_scoped_space(space.room, &space.with(&granted)).unwrap();
+    assert_eq!(
+        state.role_assignments(MEMBER, role_id),
+        BTreeSet::from([second.unsigned.operation_id])
+    );
+    assert!(state.role_assignments(THIRD, role_id).is_empty());
+    assert_eq!(
+        state.admin_appointments(THIRD),
+        BTreeSet::from([appoint_id])
+    );
+    assert!(state.admin_appointments(MEMBER).is_empty());
+
+    let delete = space.owner_control(&role_deleted_control(role_id), &appoint, vec![], 1_085);
+    let remove = space.owner_control(&admin_removed_control(appoint_id), &delete, vec![], 1_090);
+    let mut removed = granted.to_vec();
+    removed.extend([&delete, &remove]);
+    let state = reduce_scoped_space(space.room, &space.with(&removed)).unwrap();
+    assert!(state.role_assignments(MEMBER, role_id).is_empty());
+    assert!(state.admin_appointments(THIRD).is_empty());
+}
