@@ -118,7 +118,9 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use attachment_authoring::{SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment};
+pub use attachment_authoring::{
+    SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
+};
 pub use attachment_export::ScopedAttachmentExportOutcome;
 pub use join::{
     SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT, ScopedJoinError,
@@ -566,7 +568,7 @@ pub enum ScopedRoomError {
     Limit(#[from] hub_core::bounded::LimitError),
     /// ADR 0055 plan slice S23b2: a fault importing, pinning or reading an
     /// attachment's ciphertext blob
-    /// ([`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]/
+    /// ([`attachment_authoring::ScopedRoomUseCases::stage_attachments`]/
     /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]).
     #[error(transparent)]
     BlobStore(#[from] hub_net::BlobStoreError),
@@ -599,19 +601,37 @@ pub enum ScopedRoomError {
     #[error(transparent)]
     Join(#[from] tokio::task::JoinError),
     /// ADR 0055 plan slice S23b2:
-    /// [`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]'s
+    /// [`attachment_authoring::ScopedRoomUseCases::stage_attachments`]'s
     /// own refusal for more than
     /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_ATTACHMENT_REFS`]
     /// attachments in one message, checked before any file is even opened.
     #[error("at most {max} attachments are allowed per message, {actual} were given")]
     TooManyAttachments { max: usize, actual: usize },
     /// ADR 0055 plan slice S23b2:
-    /// [`attachment_authoring::ScopedRoomUseCases::send_with_attachments`]'s
+    /// [`attachment_authoring::ScopedRoomUseCases::stage_attachments`]'s
     /// own refusal for an attachment file that is empty or exceeds
     /// [`attachment_authoring::SCOPED_ATTACHMENT_MAX_FILE_BYTES`], checked
     /// from the file's own metadata before any encryption work begins.
     #[error("attachment file size {actual} is empty or exceeds the container's bound of {max}")]
     AttachmentFileSizeInvalid { max: u64, actual: u64 },
+    /// ADR 0055 plan slice S23d:
+    /// [`attachment_authoring::ScopedRoomUseCases::commit_staged_attachments`]'s
+    /// own refusal when the local account's channel access grant or the
+    /// channel's current epoch changed after
+    /// [`attachment_authoring::ScopedRoomUseCases::stage_attachments`] ran:
+    /// every staged identity names the old grant's writer scope and every
+    /// staged ciphertext is encrypted under the old epoch, so nothing
+    /// staged can be published any more. Checked under the room lock before
+    /// anything is signed; the staged ciphertexts stay pinned and owned
+    /// (see `attachment_authoring`'s own "Order and failure" doc). Stage
+    /// the attachments again to send them.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} access grant or key epoch changed after its attachments were staged"
+    )]
+    StagedAttachmentsStale {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
     /// ADR 0055 plan slice S24b, owner decision 22:
     /// [`space_avatar::ScopedRoomUseCases::set_space_avatar`]'s own image
     /// validation failure (`hub_net::validate_room_avatar`) -- format, size,

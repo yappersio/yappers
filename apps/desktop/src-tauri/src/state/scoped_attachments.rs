@@ -161,12 +161,14 @@ pub struct ScopedExportAttachmentResponse {
 //
 // `AttachmentSelectionError`/`ScopedAttachmentFetchError` are the only two
 // hub-app-adjacent error types `scoped_spaces.rs`/`scoped_space_settings.rs`
-// never had to bucket; every `ScopedRoomError` variant this slice's own
-// calls (`send_with_attachments`/`export_scoped_attachment`) can produce --
-// including `AttachmentOriginNotFound`, `TooManyAttachments`,
-// `AttachmentFileSizeInvalid`, `AttachmentExportDestinationInvalid` -- is
-// already bucketed by `scoped_spaces.rs`'s own `scoped_room_error_kind`, so
-// this file adds no new `ScopedRoomError` arm at all.
+// never had to bucket; every `ScopedRoomError` variant this file's own
+// calls (`stage_attachments`/`commit_staged_attachments`/
+// `export_scoped_attachment`) can produce -- including
+// `AttachmentOriginNotFound`, `TooManyAttachments`,
+// `AttachmentFileSizeInvalid`, `StagedAttachmentsStale`,
+// `AttachmentExportDestinationInvalid` -- is bucketed by `scoped_spaces.rs`'s
+// own `scoped_room_error_kind`, so this file adds no `ScopedRoomError` arm
+// of its own.
 
 /// Every [`AttachmentSelectionError`] variant, bucketed for this file's
 /// generic `scoped_*` error surface the same way `state/rooms.rs`'s own
@@ -505,13 +507,24 @@ impl DesktopState {
     /// split out so that method's own `finish`-on-every-path bookkeeping
     /// has one single `Result` to key off, the same shape legacy's own
     /// `send_space_message`/`send_space_attachment_message` split already
-    /// uses. Order mirrors `scoped_set_space_avatar`'s own: content-operation
-    /// lease, `blobs` cloned out of `content_blobs` *before* `operations` is
-    /// ever touched (content storage initialization holds `content_blobs`
-    /// while it takes other locks, so this never waits for it while holding
-    /// `operations`), the staging directory, then the usual
-    /// device-unlock/operations-lock/binding-check dance around the actual
-    /// write.
+    /// uses. Order mirrors `scoped_set_space_avatar`'s own up to the device
+    /// unlock: content-operation lease, `blobs` cloned out of
+    /// `content_blobs` *before* `operations` is ever touched (content
+    /// storage initialization holds `content_blobs` while it takes other
+    /// locks, so this never waits for it while holding `operations`), the
+    /// staging directory, then the device unlock outside `operations`.
+    ///
+    /// Unlike the avatar's small, bounded image, attachments are then
+    /// staged -- encrypted, imported, pinned and owned, the part a large
+    /// file makes slow -- with `operations` still free, so no other command
+    /// waits on them (ADR 0055 plan slice S23d). Only the commit takes
+    /// `operations`: revalidate the device binding, open the writer lane if
+    /// needed, then sign and commit. The commit reads the clock again, so
+    /// it never predates an operation another command authored in the same
+    /// writer lane while the stage ran. A binding that went stale during
+    /// the stage, or a refused commit, leaves the staged ciphertexts pinned
+    /// and owned (see `hub_app`'s own attachment authoring module doc).
+    /// Once unlocked, the device is locked again on every path.
     async fn author_scoped_attachment_message(
         &self,
         room_id: RoomId,
@@ -538,14 +551,6 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
-        let (device, binding) = self
-            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
-            .await?;
-        let _operation = self.operations.lock().await;
-        if !self.device_binding_is_current(&binding, &device) {
-            device.lock();
-            return Err(scoped_stale_binding());
-        }
         let outgoing: Vec<ScopedOutgoingAttachment> = lease
             .files
             .iter()
@@ -555,27 +560,55 @@ impl DesktopState {
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
             .collect();
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
         let scoped = self.app.scoped_rooms();
-        if let Err(error) =
-            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)
-        {
-            device.lock();
-            return Err(map_scoped_room_error(error));
+        #[cfg(test)]
+        let stage_gate = self
+            .content_test_gates
+            .lock()
+            .await
+            .before_scoped_attachment_stage
+            .clone();
+        #[cfg(test)]
+        if let Some(gate) = stage_gate {
+            gate.enter().await;
         }
-        let result = scoped
-            .send_with_attachments(
+        let staged = match scoped
+            .stage_attachments(
                 device.signing_device(),
                 &blobs,
                 room_id,
                 channel_id,
-                text,
                 outgoing,
                 &staging_directory,
                 now,
             )
-            .await;
+            .await
+        {
+            Ok(staged) => staged,
+            Err(error) => {
+                device.lock();
+                return Err(map_scoped_room_error(error));
+            }
+        };
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = (|| {
+            let commit_now = now_ms()?;
+            scoped
+                .ensure_writer_lane(device.signing_device(), room_id, channel_id, commit_now)
+                .map_err(map_scoped_room_error)?;
+            scoped
+                .commit_staged_attachments(device.signing_device(), staged, text, commit_now)
+                .map_err(map_scoped_room_error)
+        })();
         device.lock();
-        result.map_err(map_scoped_room_error)
+        result
     }
 
     /// Fetches a scoped attachment's ciphertext from a connected peer (ADR
@@ -752,6 +785,15 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use crate::state::rooms::DesktopAsyncContentTestGate;
+
+    const SHORT_WAIT: Duration = Duration::from_secs(5);
+    const COMMAND_WAIT: Duration = Duration::from_secs(15);
 
     /// Mirrors `scoped_space_settings.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network, content storage initialized
@@ -990,5 +1032,117 @@ mod tests {
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
+    }
+
+    /// ADR 0055 plan slice S23d: an attachment send stages its attachments
+    /// -- encryption, import and pin, the part a large file makes slow --
+    /// without holding `operations`. Parks the send at its stage gate and
+    /// completes a whole text send in the same channel meanwhile, which
+    /// takes `operations` and authors in the same writer lane; the parked
+    /// send then still commits, after that message and never predating it.
+    #[tokio::test]
+    async fn attachment_stage_runs_without_holding_operations() {
+        timeout(Duration::from_secs(60), async {
+            let (_directory, state) = ready_state().await;
+            let state = Arc::new(state);
+            let created = state
+                .scoped_create_space("Staging Space".to_owned())
+                .await
+                .unwrap();
+            let created = serde_json::to_value(created).unwrap();
+            let space_id = created["spaceId"].as_str().unwrap().to_owned();
+            let created_channel = state
+                .scoped_create_channel(space_id.clone(), "general".to_owned())
+                .await
+                .unwrap();
+            let created_channel = serde_json::to_value(created_channel).unwrap();
+            let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+            let source_directory = tempfile::tempdir().unwrap();
+            let source_path = source_directory.path().join("staged.bin");
+            std::fs::write(&source_path, b"bytes staged while other commands run").unwrap();
+            let attachment_selection =
+                register_selection(&state, &space_id, &channel_id, source_path);
+
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .before_scoped_attachment_stage = Some(gate.clone());
+            let send_state = Arc::clone(&state);
+            let send_space_id = space_id.clone();
+            let send_channel_id = channel_id.clone();
+            let send = tokio::spawn(async move {
+                send_state
+                    .scoped_send_attachments(
+                        send_space_id,
+                        send_channel_id,
+                        Some("staged caption".to_owned()),
+                        attachment_selection,
+                    )
+                    .await
+            });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the attachment send must reach its stage gate");
+
+            let text = timeout(
+                COMMAND_WAIT,
+                state.scoped_send_message(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    "sent during the stage".to_owned(),
+                ),
+            )
+            .await
+            .expect("a text send must not wait behind a parked attachment stage")
+            .unwrap();
+            assert!(!send.is_finished());
+
+            gate.release();
+            let sent = timeout(COMMAND_WAIT, send)
+                .await
+                .expect("the attachment send must finish after gate release")
+                .unwrap()
+                .unwrap();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .before_scoped_attachment_stage = None;
+
+            let text = serde_json::to_value(text).unwrap();
+            let sent = serde_json::to_value(sent).unwrap();
+            let page = state
+                .scoped_channel_messages(space_id, channel_id, None, 16)
+                .await
+                .unwrap();
+            let page = serde_json::to_value(page).unwrap();
+            let messages = page["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2, "{page}");
+            let text_operation_id = text["operationId"].as_str().unwrap();
+            let sent_operation_id = sent["operationId"].as_str().unwrap();
+            let text_message = messages
+                .iter()
+                .find(|message| message["createOperationId"] == text_operation_id)
+                .expect("the text message is in the channel");
+            let attachment_message = messages
+                .iter()
+                .find(|message| message["createOperationId"] == sent_operation_id)
+                .expect("the attachment message is in the channel");
+            assert_eq!(attachment_message["content"]["text"], "staged caption");
+            assert_eq!(
+                attachment_message["content"]["attachments"][0]["state"],
+                "available"
+            );
+            assert!(
+                attachment_message["createdAtMs"].as_u64().unwrap()
+                    >= text_message["createdAtMs"].as_u64().unwrap(),
+                "a commit after the stage must not predate a message sent during it"
+            );
+        })
+        .await
+        .expect("attachment stage lock test must not hang");
     }
 }

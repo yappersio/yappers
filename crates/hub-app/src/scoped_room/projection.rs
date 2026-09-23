@@ -1516,7 +1516,7 @@ impl ScopedRoomUseCases {
     /// own async API, which every method in this module (a plain, non-async
     /// read layer, like every other query in this file) cannot call in the
     /// first place. Reusing the physical-blob ledger
-    /// `attachment_authoring::ScopedRoomUseCases::send_with_attachments`
+    /// `attachment_authoring::ScopedRoomUseCases::stage_attachments`
     /// already writes into on successful import means this needs no
     /// separate "have I imported this" bookkeeping of its own: the ledger
     /// row *is* the fact this asks about.

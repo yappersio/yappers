@@ -14,11 +14,21 @@
 //! comment already explains why sibling test modules in this crate each
 //! keep their own copy rather than sharing one across a module boundary
 //! neither needs to cross for any other reason.
+//!
+//! ADR 0055 plan slice S23d's own tests call
+//! [`super::ScopedRoomUseCases::stage_attachments`] and
+//! [`super::ScopedRoomUseCases::commit_staged_attachments`] separately,
+//! with other work between the two. Of the two changes a commit must
+//! refuse, only an epoch rotation is reachable yet: this slice's reducer
+//! never revokes or replaces a channel access grant (S31/S34), but it
+//! already admits a rotation's announcement, which [`rotate_channel_epoch`]
+//! builds by hand -- nothing authors one before S32.
 
 use std::sync::Arc;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_message_payload::{
         CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessagePayload,
     },
@@ -28,6 +38,10 @@ use hub_core::{
     content::ContentFileName,
     ids::{RoomChannelId, RoomId},
     room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{
+        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
+    },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -494,6 +508,217 @@ async fn deleting_the_message_hides_its_attachments() {
     assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
 }
 
+/// ADR 0055 plan slice S23d: the two halves `send_with_attachments` runs
+/// back to back, called separately, send a message whose attachments open
+/// exactly like one sent in a single call.
+#[tokio::test]
+async fn staged_attachments_commit_into_a_message_that_opens() {
+    let owner = TestAccount::create("s23d-owner-1").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let first_bytes: Vec<u8> = (0..3_000_u32).map(|index| (index % 251) as u8).collect();
+    let second_bytes = b"the second staged attachment".to_vec();
+    let first = outgoing_attachment(
+        source_dir.path(),
+        "first.bin",
+        "application/octet-stream",
+        &first_bytes,
+    );
+    let second = outgoing_attachment(source_dir.path(), "second.txt", "text/plain", &second_bytes);
+
+    let scoped = owner.app.scoped_rooms();
+    let staged = scoped
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![first, second],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let sent = scoped
+        .commit_staged_attachments(owner.device(), staged, "staged, then sent", 1_200)
+        .unwrap();
+
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    let view = &page.messages[0];
+    assert_eq!(view.create_operation_id, sent.operation_id);
+    let ScopedMessageContent::Available { text, attachments } = &view.content else {
+        panic!("expected available content, got {:?}", view.content);
+    };
+    assert_eq!(text.as_deref(), Some("staged, then sent"));
+    assert_eq!(attachments.len(), 2, "{attachments:?}");
+    assert_eq!(attachments[0].file_name, "first.bin");
+    assert_eq!(attachments[1].file_name, "second.txt");
+
+    let export_dir = tempfile::tempdir().unwrap();
+    for (reference, expected_bytes) in attachments.iter().zip([&first_bytes, &second_bytes]) {
+        assert_eq!(reference.state, ScopedAttachmentState::Available);
+        let destination = export_dir.path().join(&reference.file_name);
+        let outcome = scoped
+            .export_scoped_attachment(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                channel_id,
+                reference.origin_operation_id,
+                &destination,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.file_bytes, expected_bytes.len() as u64);
+        assert_eq!(&std::fs::read(&destination).unwrap(), expected_bytes);
+    }
+}
+
+/// ADR 0055 plan slice S23d: a message this device authors in the same
+/// writer lane between the stage and the commit simply comes first -- the
+/// commit chains its origin right after it and the message right after the
+/// origin, each one author step further along the lane.
+#[tokio::test]
+async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
+    let owner = TestAccount::create("s23d-owner-2").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "later.bin",
+        "application/octet-stream",
+        b"committed after a text message",
+    );
+
+    let scoped = owner.app.scoped_rooms();
+    let staged = scoped
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let text = scoped
+        .send_text(owner.device(), room_id, channel_id, "sent between", 1_200)
+        .unwrap();
+    let sent = scoped
+        .commit_staged_attachments(owner.device(), staged, "", 1_300)
+        .unwrap();
+
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 2, "{page:?}");
+    let view = page
+        .messages
+        .iter()
+        .find(|view| view.create_operation_id == sent.operation_id)
+        .expect("the committed message is listed");
+    let ScopedMessageContent::Available { attachments, .. } = &view.content else {
+        panic!("expected available content, got {:?}", view.content);
+    };
+    assert_eq!(attachments.len(), 1, "{attachments:?}");
+    assert_eq!(attachments[0].state, ScopedAttachmentState::Available);
+    let origin_operation_id = attachments[0].origin_operation_id;
+
+    let writer = owner_writer_scope(&owner, room_id, channel_id);
+    let lane_operation = |operation_id| {
+        authoring::find_scope_operation(owner.app.store(), writer, operation_id)
+            .unwrap()
+            .expect("operation is admitted in the owner's writer lane")
+            .unsigned
+            .id_body
+    };
+    let text_body = lane_operation(text.operation_id);
+    let origin_body = lane_operation(origin_operation_id);
+    let message_body = lane_operation(sent.operation_id);
+    assert_eq!(origin_body.previous_operation_id, Some(text.operation_id));
+    assert_eq!(origin_body.author_seq, text_body.author_seq + 1);
+    assert_eq!(
+        message_body.previous_operation_id,
+        Some(origin_operation_id)
+    );
+    assert_eq!(message_body.author_seq, origin_body.author_seq + 1);
+}
+
+/// ADR 0055 plan slice S23d: once the channel's epoch has moved on, a
+/// commit of attachments staged under the old one is refused with the
+/// typed stale-stage error, and nothing is authored.
+#[tokio::test]
+async fn commit_after_the_channel_epoch_rotated_is_refused() {
+    let owner = TestAccount::create("s23d-owner-3").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "stale.bin",
+        "application/octet-stream",
+        b"staged under the old epoch",
+    );
+
+    let scoped = owner.app.scoped_rooms();
+    let staged = scoped
+        .stage_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    rotate_channel_epoch(&owner, room_id, channel_id, 1_200);
+
+    let writer = owner_writer_scope(&owner, room_id, channel_id);
+    let lane_before = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .unwrap()
+        .len();
+    let result = scoped.commit_staged_attachments(owner.device(), staged, "too late", 1_300);
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::StagedAttachmentsStale {
+                room_id: reported_room_id,
+                channel_id: reported_channel_id,
+            }) if reported_room_id == room_id && reported_channel_id == channel_id
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        authoring::fetch_scope_operations(owner.app.store(), writer)
+            .unwrap()
+            .len(),
+        lane_before,
+        "a refused commit authors nothing"
+    );
+}
+
 /// Hand-builds (but does not admit) one `MESSAGE_CREATED` operation in
 /// `owner`'s own writer lane for `channel_id`, whose framed payload carries
 /// `text: None` and exactly one attachment reference copied from
@@ -629,4 +854,108 @@ fn build_message_with_attachment_reference(
         ciphertext: encrypted.ciphertext,
     };
     (signed, object)
+}
+
+/// `owner`'s own writer scope in `channel_id`, resolved from its current
+/// channel access grant exactly the way every authoring method resolves it.
+fn owner_writer_scope(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> RoomScopeIdBody {
+    let account_id = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap()
+        .account_id();
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let grant_id = state
+        .channel_access_grant(channel_id, account_id)
+        .expect("owner holds channel access");
+    authoring::writer_scope(room_id, channel_id, account_id, grant_id)
+}
+
+/// Announces a new epoch for `channel_id` as `owner` -- a
+/// `CHANNEL_KEY_EPOCH` with reason `ROTATED`, naming the current epoch as
+/// its previous one -- and admits it through the ordinary import path.
+/// Hand-built, since nothing authors a rotation before ADR 0055 plan slice
+/// S32, and seals no key for the new epoch: the stale-stage refusal under
+/// test never needs one.
+fn rotate_channel_epoch(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) {
+    let scoped = owner.app.scoped_rooms();
+    let local_authority = scoped.local_account_authority(room_id).unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let store = owner.app.store();
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let current = state
+        .channel_key_epoch(channel_id)
+        .expect("channel has an admitted epoch")
+        .epoch_id_body;
+    let (author_seq, previous) = authoring::next_author_step(
+        store,
+        channel,
+        account_id,
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    let causal_parents = authoring::causal_parents_excluding(store, channel, previous).unwrap();
+
+    let mut nonce = [0_u8; 32];
+    OsEntropy.fill(&mut nonce).unwrap();
+    let action = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch: ChannelKeyEpochIdBody {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            epoch: current.epoch + 1,
+            issuer_account_id: account_id,
+            issuer_device_id: owner.device().device_id(),
+            issuer_device_generation: owner.device().generation(),
+            nonce,
+        },
+        reason: ChannelKeyEpochReasonKind::ROTATED,
+        previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: channel,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority: authoring::channel_grant_authority(room_id, channel_id).unwrap(),
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let signed = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap();
+    let report = scoped
+        .import_operations(room_id, vec![signed], Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&operation_id), "{report:?}");
 }

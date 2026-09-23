@@ -445,9 +445,10 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Join(_)
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. } => ScopedErrorKind::Internal,
-        E::Pending { .. } | E::Rejected(_) | E::MessageAlreadyDeleted { .. } => {
-            ScopedErrorKind::Rejected
-        }
+        E::Pending { .. }
+        | E::Rejected(_)
+        | E::MessageAlreadyDeleted { .. }
+        | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
         E::Store(_)
         | E::PeerGovernance(_)
         | E::Manifest(_)

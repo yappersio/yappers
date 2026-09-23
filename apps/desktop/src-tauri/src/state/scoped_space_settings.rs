@@ -51,7 +51,7 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// Scratch directory, under the data directory, for scoped ciphertext between
 /// encryption and blob-store import (ADR 0055 plan slice S7b1b): the
 /// `staging_directory` that `ScopedRoomUseCases::set_space_avatar` and
-/// `send_with_attachments` take. It sits beside `content-blobs` so the import
+/// `stage_attachments` take. It sits beside `content-blobs` so the import
 /// stays on one volume, and apart from the legacy path's own staging so the
 /// two protocols never race over the same files.
 const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";

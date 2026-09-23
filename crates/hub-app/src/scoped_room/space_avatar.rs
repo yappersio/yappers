@@ -197,8 +197,8 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         // The blob store took its own copy on import (`add_path` uses
-        // `ImportMode::Copy`), the same reasoning `send_with_attachments`'s
-        // own identical `drop(staging)` comment explains.
+        // `ImportMode::Copy`), the same reasoning `stage_attachments`'s own
+        // identical `drop(staging)` comment explains.
         drop(staging);
 
         let owner = self.room_owner(room_id)?;
