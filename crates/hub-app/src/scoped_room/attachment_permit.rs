@@ -151,7 +151,7 @@ impl ScopedRoomUseCases {
             room_id,
             origin.channel_id,
             origin.account_id,
-            origin.writer_grant_operation_id,
+            origin.membership_operation_id,
         );
         let Some(operation) =
             authoring::find_scope_operation(store, writer_scope, origin_operation_id)?

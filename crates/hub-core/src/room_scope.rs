@@ -56,7 +56,8 @@ impl<'de> Deserialize<'de> for RoomScopeKind {
 }
 
 /// Account means catalog recipient for ACCOUNT_CATALOG, writer for WRITER_LANE.
-/// A writer scope binds the operation granting that writer's authority incarnation.
+/// A writer scope binds its writer's membership incarnation, the operation that
+/// founded it (ADR 0055 owner decision 31).
 /// Public governance and admin control never encode channel or account selectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopeIdBody {
@@ -122,7 +123,7 @@ impl RoomScopeGenerationIdBody {
 
 /// Device branches remain distinct within an account-owned writer scope.
 /// Manifest refresh is proof context, not a new lane identity; device generation
-/// and the authority-grant incarnation are identity inputs.
+/// and the membership incarnation are identity inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedWriterLaneIdBody {
     pub version: WireVersion,

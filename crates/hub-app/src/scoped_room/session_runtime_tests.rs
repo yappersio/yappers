@@ -1476,7 +1476,7 @@ async fn twenty_member_space_converges_within_the_default_fanout() {
         .scoped_rooms()
         .send_text(&owner.device, room_id, channel_id, text, test_now_ms())
         .expect("owner sends text");
-    let owner_grant_id = authoring::fetch_state(
+    let owner_membership = authoring::fetch_state(
         &owner.app,
         room_id,
         &[
@@ -1485,13 +1485,13 @@ async fn twenty_member_space_converges_within_the_default_fanout() {
         ],
     )
     .expect("fold the owner's Space and channel state")
-    .channel_access_grant(channel_id, owner_account)
-    .expect("owner holds its own channel access grant");
+    .channel_lane_basis(channel_id, owner_account)
+    .expect("owner holds access to its own channel");
     let owner_lane = derive_room_scope_id(&authoring::writer_scope(
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_membership,
     ))
     .expect("derive the owner's writer lane scope id");
     let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;

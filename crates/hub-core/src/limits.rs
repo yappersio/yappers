@@ -136,11 +136,11 @@ pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBS
 /// ADR 0055 owner decision 28: bound on the chain cutoffs one denial or one
 /// channel's revocation cutoff record lists -- two chains for every active
 /// device of the subject: its chain in the enclosing scope and, in a channel,
-/// its writer lane under one access grant.
+/// its writer lane under one membership incarnation (owner decision 31).
 pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
 /// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
-/// 28): Option tag byte + 32-byte access grant id + 32-byte device id +
-/// maximum u32 varint (5) + maximum u64 varint (10) = 80.
+/// 28): Option tag byte + 32-byte writer lane membership incarnation id +
+/// 32-byte device id + maximum u32 varint (5) + maximum u64 varint (10) = 80.
 pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and

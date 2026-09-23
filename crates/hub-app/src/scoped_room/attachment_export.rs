@@ -126,7 +126,7 @@ impl ScopedRoomUseCases {
             room_id,
             channel_id,
             origin.account_id,
-            origin.writer_grant_operation_id,
+            origin.membership_operation_id,
         );
         let operation = authoring::find_scope_operation(store, writer, origin_operation_id)?
             .ok_or(ScopedRoomError::AttachmentOriginNotFound {

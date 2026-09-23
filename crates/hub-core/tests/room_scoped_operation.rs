@@ -82,7 +82,7 @@ fn writer_body() -> RoomScopedOperationIdBody {
     };
     body.authority.channel_proof = Some(proof(channel));
     body.authority.authorizing_grant = RoomScopedGrantReference {
-        kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+        kind: RoomScopedGrantKind::PUBLIC_OPERATION,
         operation_id: body.scope.authority_grant_id,
     };
     body.operation_kind = RoomOperationKind::MESSAGE;
@@ -129,6 +129,11 @@ fn scoped_authority_excludes_private_public_refs_and_binds_writer_grants() {
     assert!(invalid.validate_shape().is_err());
     invalid = writer.clone();
     invalid.authority.authorizing_grant.operation_id = Some(RoomOperationId::from_bytes([6; 32]));
+    assert!(invalid.validate_shape().is_err());
+    // A writer lane names its author's membership incarnation, a public
+    // operation, never a channel operation (ADR 0055 owner decision 31).
+    invalid = writer.clone();
+    invalid.authority.authorizing_grant.kind = RoomScopedGrantKind::CHANNEL_OPERATION;
     assert!(invalid.validate_shape().is_err());
     invalid = writer.clone();
     invalid

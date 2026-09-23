@@ -30,9 +30,9 @@
 //! of its own and taking the room lock only for the send path's rotation
 //! hook (ADR 0055 plan slice S32: `super::epoch_rotation`), which may give
 //! the channel a new epoch before anything is encrypted. The commit then
-//! takes the room lock, runs that hook again, re-checks that the channel
-//! access grant and the channel epoch the stage used are still current,
-//! and authors and commits every attachment's own `ATTACHMENT` origin
+//! takes the room lock, runs that hook again, re-checks that the writer
+//! lane and the channel epoch the stage used are still current, and
+//! authors and commits every attachment's own `ATTACHMENT` origin
 //! publication -- bound to that epoch, like the message -- *before* the
 //! `MESSAGE_CREATED` that references it, one at a time, each committed
 //! operation's own id feeding the next attachment's causal predecessor.
@@ -152,18 +152,19 @@ pub struct ScopedOutgoingAttachment {
 /// [`ScopedRoomUseCases::stage_attachments`] for
 /// [`ScopedRoomUseCases::commit_staged_attachments`] (ADR 0055 plan slice
 /// S23d): each ciphertext already imported, pinned and durably owned, but
-/// nothing signed or admitted yet. Records the channel access grant, writer
-/// scope and channel epoch it was staged against -- every staged identity
-/// names that writer scope, and every ciphertext is encrypted under that
-/// epoch -- which the commit re-checks before it authors anything. Opaque:
-/// only the stage builds one, so a commit only ever references ciphertext
-/// this device holds. Dropping one uncommitted leaves its ciphertexts
-/// pinned and owned (see this module's own "Order and failure" doc).
+/// nothing signed or admitted yet. Records the membership incarnation it
+/// writes under (ADR 0055 plan slice S34b), its writer scope and the channel
+/// epoch it was staged against -- every staged identity names that writer
+/// scope, and every ciphertext is encrypted under that epoch -- which the
+/// commit re-checks before it authors anything. Opaque: only the stage
+/// builds one, so a commit only ever references ciphertext this device
+/// holds. Dropping one uncommitted leaves its ciphertexts pinned and owned
+/// (see this module's own "Order and failure" doc).
 #[derive(Debug)]
 pub struct ScopedStagedAttachments {
     room_id: RoomId,
     channel_id: RoomChannelId,
-    grant_id: RoomOperationId,
+    membership: RoomOperationId,
     writer: RoomScopeIdBody,
     epoch_id: ChannelKeyEpochId,
     attachments: Vec<StagedAttachment>,
@@ -296,8 +297,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -317,7 +318,7 @@ impl ScopedRoomUseCases {
                 channel_id,
                 epoch_id,
             })?;
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
 
         // Off the room lock and off the async executor: encrypt, hash,
         // import, pin and durably own every attachment's ciphertext. See
@@ -399,7 +400,7 @@ impl ScopedRoomUseCases {
         Ok(ScopedStagedAttachments {
             room_id,
             channel_id,
-            grant_id,
+            membership,
             writer,
             epoch_id,
             attachments: staged,
@@ -419,13 +420,14 @@ impl ScopedRoomUseCases {
     /// 0055 plan slice S32, [`Self::refresh_channel_epoch`]), then reads the
     /// channel again before it signs anything. Refuses with
     /// [`ScopedRoomError::NoChannelAccess`] if the local account holds no
-    /// channel access grant any more, and with
-    /// [`ScopedRoomError::StagedAttachmentsStale`] if its grant or the
-    /// channel's current epoch is no longer the one `staged` was built
-    /// against -- as it is once a member who lost access since the stage
-    /// made that hook rotate it. Either way the staged ciphertexts stay
-    /// pinned and owned (this module's own "Order and failure" doc); stage
-    /// again to send. Every publication binds the staged epoch.
+    /// access to the channel any more, and with
+    /// [`ScopedRoomError::StagedAttachmentsStale`] if the membership
+    /// incarnation it writes under or the channel's current epoch is no
+    /// longer the one `staged` was built against -- as it is once a member
+    /// who lost access since the stage made that hook rotate it. Either way
+    /// the staged ciphertexts stay pinned and owned (this module's own
+    /// "Order and failure" doc); stage again to send. Every publication
+    /// binds the staged epoch.
     ///
     /// Each operation chains after whatever this device's writer lane holds
     /// when the commit runs, not when `staged` was built, so a message this
@@ -443,7 +445,7 @@ impl ScopedRoomUseCases {
         let ScopedStagedAttachments {
             room_id,
             channel_id,
-            grant_id,
+            membership,
             writer,
             epoch_id,
             attachments,
@@ -466,8 +468,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let current_grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let current_membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -479,7 +481,7 @@ impl ScopedRoomUseCases {
                 channel_id,
             },
         )?;
-        if current_grant_id != grant_id || current_epoch.epoch_id != epoch_id {
+        if current_membership != membership || current_epoch.epoch_id != epoch_id {
             return Err(ScopedRoomError::StagedAttachmentsStale {
                 room_id,
                 channel_id,
@@ -514,7 +516,7 @@ impl ScopedRoomUseCases {
                 original_create_operation_id: None,
                 epoch_id,
             };
-            let operation_authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+            let operation_authority = authoring::writer_authority(room_id, channel_id, membership)?;
             let id_body = RoomScopedOperationIdBody {
                 version: WireVersion::new(),
                 scope: writer,
@@ -612,7 +614,7 @@ impl ScopedRoomUseCases {
             original_create_operation_id: None,
             epoch_id,
         };
-        let message_authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let message_authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: writer,

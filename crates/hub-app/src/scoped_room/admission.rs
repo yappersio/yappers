@@ -39,10 +39,13 @@
 //!    design avoids. A same-scope previous operation or
 //!    causal parent, or a cross-scope reference (a target-invite acceptance,
 //!    a channel-access grant's membership reference, a writer scope's
-//!    access-grant selector) that resolves to nothing admitted anywhere in
+//!    membership incarnation) that resolves to nothing admitted anywhere in
 //!    this fold is [`ScopedAdmissionPendingReason::MissingReference`]
 //!    (owner decision 17); anything the reducer rejects outright is
-//!    [`ScopedAdmissionRejectReason::Authorization`].
+//!    [`ScopedAdmissionRejectReason::Authorization`]. A tombstone or an
+//!    edit is folded with every lane its message's author holds in its
+//!    channel (ADR 0055 plan slice S34b), since the message it names need
+//!    not share its lane.
 //! 4. **One atomic commit** -- every genuinely new admission and the channel
 //!    objects whose publication was admitted are committed together in
 //!    exactly one [`hub_store::Store::commit_room_scoped_admission`] call.
@@ -402,13 +405,21 @@ impl ScopedRoomUseCases {
         // Step 3: one fold over every scope any surviving candidate touches,
         // their durable operations plus the whole surviving batch. See the
         // module documentation for why this must be one fold over the whole
-        // batch rather than a per-operation, per-round loop.
+        // batch rather than a per-operation, per-round loop. A tombstone or
+        // an edit also touches the lanes its message's author holds in its
+        // channel (ADR 0055 plan slice S34b): the message it names may live
+        // in another lane than its own, admitted in an earlier batch.
         if !signature_passed.is_empty() {
             let mut scopes_by_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
+            let mut message_authors: BTreeSet<(RoomChannelId, AccountId)> = BTreeSet::new();
             for operation in signature_passed.values() {
                 for scope in authoring::relevant_scopes_for_operation(operation)? {
                     scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
                 }
+                message_authors.extend(authoring::referenced_message_author(operation));
+            }
+            for scope in authoring::held_writer_lanes(store, room_id, &message_authors)? {
+                scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
             }
             let scopes: Vec<RoomScopeIdBody> = scopes_by_id.into_values().collect();
             let candidates: Vec<SignedRoomScopedOperation> =

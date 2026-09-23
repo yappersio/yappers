@@ -13,7 +13,9 @@
 //! `CHANNEL_KEY_EPOCH_SEALED` control operation
 //! (`hub_core::room_scoped_control::ChannelKeyEpochSealedAction`). The
 //! grant and its AAD shape defined here are unchanged; only their transport
-//! moved.
+//! moved. Since plan slice S34b (owner decision 31) the AAD binds the
+//! recipient's membership incarnation, which its writer lanes belong to,
+//! rather than a channel access grant.
 
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +43,10 @@ pub struct ChannelEpochKeyGrantAad {
     pub target_device_generation: u32,
     pub target_manifest_id: ManifestId,
     pub target_encryption_key_id: EncryptionKeyId,
-    pub recipient_access_grant_operation_id: RoomOperationId,
+    /// The target account's membership incarnation the key is sealed under:
+    /// the Space genesis for the owner, its accepting operation for anyone
+    /// else.
+    pub recipient_membership_operation_id: RoomOperationId,
     pub grant_sequence: u64,
 }
 
@@ -71,7 +76,7 @@ impl ChannelEpochKeyGrantAad {
             self.target_device_id.as_bytes(),
             self.target_manifest_id.as_bytes(),
             self.target_encryption_key_id.as_bytes(),
-            self.recipient_access_grant_operation_id.as_bytes(),
+            self.recipient_membership_operation_id.as_bytes(),
         ];
         if selectors.iter().any(|value| **value == [0; 32])
             || self.grantor_device_generation == 0

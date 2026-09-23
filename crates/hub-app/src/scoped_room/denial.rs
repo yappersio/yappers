@@ -28,9 +28,9 @@
 //! than accepting it. [`ScopedRoomUseCases::author_loss_batch`] therefore
 //! authors, in one atomic batch, the revocations and a record of each of
 //! their losses in every channel this device can see -- one its account
-//! holds access to -- where the subject holds a chain: a writer lane under
-//! an access grant of an incarnation the loss takes from, or its chain in
-//! the channel's own authority scope
+//! holds access to -- where the subject holds a chain: a writer lane of an
+//! incarnation the loss takes from (ADR 0055 plan slice S34b), or its chain
+//! in the channel's own authority scope
 //! ([`hub_room::ScopedSpaceState::unrecorded_losses`]). The reducer admits a
 //! record by the revocation's own author without `manage_channels` (ADR
 //! 0055 plan slice S33b), so a moderator whose roles give it `kick`, `ban`
@@ -71,11 +71,11 @@
 //! chain's cutoff is the highest `author_seq` of that chain in this device's
 //! durable store or in the batch before it. A denial lists the subject's
 //! Space-scope chains; a channel's record lists the subject's chains in that
-//! channel's authority scope and every writer lane under its access grant
-//! there of a membership incarnation the loss takes from
-//! ([`hub_room::ScopedSpaceState::loss_incarnations`]) -- an earlier
-//! incarnation's lanes stay under the denial that ended them, and leaving
-//! them out keeps a record within
+//! channel's authority scope and every writer lane there of a membership
+//! incarnation the loss takes from
+//! ([`hub_room::ScopedSpaceState::loss_incarnations`]; ADR 0055 plan slice
+//! S34b, owner decision 31) -- an earlier incarnation's lanes stay under the
+//! denial that ended them, and leaving them out keeps a record within
 //! [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`], two chains per device. A
 //! chain nothing admitted here is not listed, which cuts it at 0: whatever
 //! the subject did there that this device had not seen loses what the loss
@@ -108,9 +108,9 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
-        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, decode_room_scoped_control_action,
+        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomScopedChainCutoff,
+        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -127,8 +127,8 @@ use crate::StateInvalidationScope;
 
 /// The highest admitted `author_seq` of each chain, keyed exactly as
 /// [`RoomScopedChainCutoff::chain`] orders a cutoff list -- the enclosing
-/// scope's own chains (`None`) first, then each writer lane by its access
-/// grant -- so iterating it yields a canonical list.
+/// scope's own chains (`None`) first, then each writer lane by its
+/// membership incarnation -- so iterating it yields a canonical list.
 type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>;
 
 impl ScopedRoomUseCases {
@@ -396,7 +396,7 @@ impl ScopedRoomUseCases {
             let channel = authoring::channel_scope(room_id, channel_id);
             let mut context = revocations.clone();
             let sees_channel = authoring::fetch_state(&self.app, room_id, &[space, channel])?
-                .channel_access_grant(channel_id, account_id)
+                .channel_lane_basis(channel_id, account_id)
                 .is_some();
             if sees_channel {
                 let records = self.author_loss_records(
@@ -465,7 +465,7 @@ impl ScopedRoomUseCases {
         }
         let local_account_id = self.local_account_id()?;
         if state
-            .channel_access_grant(channel_id, local_account_id)
+            .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
             return Ok(false);
@@ -669,9 +669,9 @@ fn require_unprivileged(
 /// subject's chains in the channel's own authority scope among
 /// `channel_operations` -- that scope's admitted operations -- and among the
 /// operations of `batch` there, since a subject recording its own loss
-/// follows its earlier records, then every writer lane under its access grant
-/// there of a membership incarnation the loss takes from, as `state`, the
-/// Space and channel fold with the batch, reads it.
+/// follows its earlier records, then the subject's writer lane there of
+/// every membership incarnation the loss takes from, as `state`, the Space
+/// and channel fold with the batch, reads them (ADR 0055 plan slice S34b).
 fn loss_cutoffs(
     store: &Store,
     state: &ScopedSpaceState,
@@ -683,7 +683,6 @@ fn loss_cutoffs(
 ) -> Result<RoomScopedChainCutoffs, ScopedRoomError> {
     let room_id = state.room_id();
     let channel = authoring::channel_scope(room_id, channel_id);
-    let taken = state.loss_incarnations(revocation_id, subject_account_id);
     let batched = batch
         .iter()
         .filter(|operation| operation.unsigned.id_body.scope == channel);
@@ -694,28 +693,15 @@ fn loss_cutoffs(
         subject_account_id,
         None,
     );
-    for operation in channel_operations {
-        let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(grant)) =
-            decode_room_scoped_control_action(operation)
-        else {
-            continue;
-        };
-        let grant_operation_id = operation.unsigned.operation_id;
-        // Only the lanes this loss takes from: an earlier incarnation's lane
-        // stays under the cutoff of the denial that ended it.
-        if grant.subject_account_id != subject_account_id
-            || !taken.contains(&grant.subject_membership_operation_id)
-            || !state.is_effective(grant_operation_id)
-        {
-            continue;
-        }
-        let lane =
-            authoring::writer_scope(room_id, channel_id, subject_account_id, grant_operation_id);
+    // Only the lanes this loss takes from: an earlier incarnation's lane
+    // stays under the cutoff of the denial that ended it.
+    for membership in state.loss_incarnations(revocation_id, subject_account_id) {
+        let lane = authoring::writer_scope(room_id, channel_id, subject_account_id, membership);
         record_chain_heads(
             &mut heads,
             &authoring::fetch_scope_operations(store, lane)?,
             subject_account_id,
-            Some(grant_operation_id),
+            Some(membership),
         );
     }
     chain_cutoffs(heads)
@@ -724,13 +710,13 @@ fn loss_cutoffs(
 /// Records in `heads` the highest `author_seq` of every chain
 /// `subject_account_id` authored among `operations` -- one scope's admitted
 /// operations, and any of the same batch in it -- filed under
-/// `writer_grant_operation_id`: `None` for the enclosing scope's own chains,
-/// a lane's access grant for a writer lane.
+/// `writer_membership_operation_id`: `None` for the enclosing scope's own
+/// chains, a lane's membership incarnation for a writer lane.
 fn record_chain_heads<'a>(
     heads: &mut ChainHeads,
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
     subject_account_id: AccountId,
-    writer_grant_operation_id: Option<RoomOperationId>,
+    writer_membership_operation_id: Option<RoomOperationId>,
 ) {
     for operation in operations {
         let body = &operation.unsigned.id_body;
@@ -739,7 +725,7 @@ fn record_chain_heads<'a>(
         }
         let head = heads
             .entry((
-                writer_grant_operation_id,
+                writer_membership_operation_id,
                 body.author_device_id,
                 body.author_device_generation,
             ))
@@ -757,9 +743,9 @@ fn chain_cutoffs(heads: ChainHeads) -> Result<RoomScopedChainCutoffs, ScopedRoom
         heads
             .into_iter()
             .map(
-                |((writer_grant_operation_id, device_id, device_generation), author_seq)| {
+                |((writer_membership_operation_id, device_id, device_generation), author_seq)| {
                     RoomScopedChainCutoff {
-                        writer_grant_operation_id,
+                        writer_membership_operation_id,
                         device_id,
                         device_generation,
                         author_seq,

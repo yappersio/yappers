@@ -76,8 +76,9 @@
 //!
 //! # Denied content (ADR 0055 plan slice S31b)
 //!
-//! A channel's messages are read from every writer lane under an access
-//! grant with effect ([`super::authoring::channel_writer_scopes`]), a
+//! A channel's messages are read from every writer lane an access grant
+//! with effect opens -- one per membership incarnation it names, ADR 0055
+//! plan slice S34b ([`super::authoring::channel_writer_scopes`]) -- a
 //! removed member's included, and judged against the channel's whole
 //! content fold ([`super::authoring::fetch_channel_content_state`]). A
 //! message that fold admits with effect shows as ever, with its author; one
@@ -818,7 +819,7 @@ impl ScopedRoomUseCases {
                 continue;
             };
             let has_access = state
-                .channel_access_grant(channel_id, local_account_id)
+                .channel_lane_basis(channel_id, local_account_id)
                 .is_some();
             // A channel the local account cannot read has nothing to count
             // unread against -- `messages`/`channel_message_operations`
@@ -999,7 +1000,7 @@ impl ScopedRoomUseCases {
         // content").
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         if state
-            .channel_access_grant(channel_id, local_account_id)
+            .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
             return Err(ScopedRoomError::NoChannelAccess {
@@ -1081,7 +1082,7 @@ impl ScopedRoomUseCases {
 
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         if state
-            .channel_access_grant(channel_id, local_account_id)
+            .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
             return Err(ScopedRoomError::NoChannelAccess {

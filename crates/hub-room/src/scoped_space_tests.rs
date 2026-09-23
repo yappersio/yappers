@@ -256,18 +256,20 @@ fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
     )
 }
 
+/// `account`'s writer lane in `channel` under its membership incarnation
+/// `membership` (ADR 0055 plan slice S34b, owner decision 31).
 fn writer_scope(
     room: RoomId,
     channel: RoomChannelId,
     account: AccountId,
-    grant: RoomOperationId,
+    membership: RoomOperationId,
 ) -> RoomScopeIdBody {
     scope(
         RoomScopeKind::WRITER_LANE,
         room,
         Some(channel),
         Some(account),
-        Some(grant),
+        Some(membership),
     )
 }
 
@@ -307,14 +309,14 @@ fn channel_grant_authority(room: RoomId, channel: RoomChannelId) -> RoomScopedOp
 fn writer_authority(
     room: RoomId,
     channel: RoomChannelId,
-    grant_operation_id: RoomOperationId,
+    membership: RoomOperationId,
 ) -> RoomScopedOperationAuthority {
     RoomScopedOperationAuthority {
         space_proof: proof(space_scope(room)),
         channel_proof: Some(proof(channel_scope(room, channel))),
         authorizing_grant: RoomScopedGrantReference {
-            kind: RoomScopedGrantKind::CHANNEL_OPERATION,
-            operation_id: Some(grant_operation_id),
+            kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+            operation_id: Some(membership),
         },
     }
 }
@@ -404,14 +406,14 @@ fn tombstone_payload(message: ModelMessage) -> Vec<u8> {
     .unwrap()
 }
 
-/// `grantor`'s sealed key for `epoch_id` to `target`'s device. Signature
-/// and ciphertext bytes are fixed dummy values: the reducer checks only a
-/// grant's shape and selectors.
+/// `grantor`'s sealed key for `epoch_id` to `target`'s device, under the
+/// target's membership incarnation. Signature and ciphertext bytes are fixed
+/// dummy values: the reducer checks only a grant's shape and selectors.
 fn sealed_grant(
     epoch_id: ChannelKeyEpochId,
     grantor: &Author,
     target: &Author,
-    recipient_access_grant_operation_id: RoomOperationId,
+    recipient_membership_operation_id: RoomOperationId,
     grant_sequence: u64,
 ) -> ChannelEpochKeyGrant {
     ChannelEpochKeyGrant {
@@ -430,7 +432,7 @@ fn sealed_grant(
                 target_device_generation: target.key.generation(),
                 target_manifest_id: target.manifest,
                 target_encryption_key_id: EncryptionKeyId::from_bytes([200; 32]),
-                recipient_access_grant_operation_id,
+                recipient_membership_operation_id,
                 grant_sequence,
             },
             hpke_enc: HpkeEncapsulation::from_bytes([201; 32]),
@@ -972,15 +974,16 @@ impl HistoryBuilder<'_> {
 
     /// Seals one of a channel's epoch keys -- its current one or, since ADR
     /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
-    /// subset of the devices of the accounts holding access there.
+    /// subset of the devices of the accounts holding access there, each
+    /// under the membership incarnation it writes under (plan slice S34b).
     fn seal_epoch_keys(&mut self) {
         let mut sealable: Vec<(RoomChannelId, BTreeMap<AccountId, RoomOperationId>)> = Vec::new();
         for channel_id in self.channel_ids() {
             let holders: BTreeMap<AccountId, RoomOperationId> = [OWNER, MEMBER, THIRD]
                 .into_iter()
                 .filter_map(|account| {
-                    let grant = self.state.channel_access_grant(channel_id, account)?;
-                    Some((account, grant))
+                    let membership = self.state.channel_lane_basis(channel_id, account)?;
+                    Some((account, membership))
                 })
                 .collect();
             if !holders.is_empty() && !self.epochs_of(channel_id).is_empty() {
@@ -999,7 +1002,7 @@ impl HistoryBuilder<'_> {
         let cast = self.cast;
         let mut grants = Vec::new();
         for target in cast {
-            let Some(access_grant) = holders.get(&target.account) else {
+            let Some(membership) = holders.get(&target.account) else {
                 continue;
             };
             if grants.is_empty() || self.rng.below(2) == 0 {
@@ -1007,7 +1010,7 @@ impl HistoryBuilder<'_> {
                     epoch_id,
                     &cast[author],
                     target,
-                    *access_grant,
+                    *membership,
                     self.step as u64,
                 ));
             }
@@ -1168,33 +1171,39 @@ impl HistoryBuilder<'_> {
     }
 
     /// One content operation by a device of an account holding an access
-    /// grant with effect in a channel, in its writer lane there: a lane
-    /// open, a message, an attachment, an edit of one of the account's own
-    /// messages, a tombstone for any message in the channel (refused unless
-    /// the account wrote it or holds delete_others_messages), or an edit
-    /// claiming the editing account as the message's author (refused unless
-    /// it is). Once a denial ended an access grant's incarnation, a third of
-    /// these steps write under one of those instead, however the denial's
-    /// records cut its lanes. A publication binds the epoch
+    /// grant with effect in a channel, in its writer lane there -- the lane
+    /// of the membership incarnation the grant names (ADR 0055 plan slice
+    /// S34b): a lane open, a message, an attachment, an edit of one of the
+    /// account's own messages, a tombstone for any message in the channel
+    /// (refused unless the account wrote it or holds delete_others_messages),
+    /// or an edit claiming the editing account as the message's author
+    /// (refused unless it is). Once a denial ended an incarnation, a third of
+    /// these steps write in one of its lanes instead, however the denial's
+    /// records cut them. A publication binds the epoch
     /// [`HistoryBuilder::bound_epoch`] picks.
     fn write_content(&mut self) {
-        let mut current = Vec::new();
-        let mut retired = Vec::new();
-        for (grant_id, grant) in &self.state.access_grants {
+        let mut current = BTreeSet::new();
+        let mut retired = BTreeSet::new();
+        for grant in self.state.access_grants.values() {
             let (channel_id, account_id) = (grant.channel_id, grant.account_id);
-            let lane = (channel_id, account_id, *grant_id);
-            if self.state.channel_access_grant(channel_id, account_id) == Some(*grant_id) {
-                current.push(lane);
+            let membership = grant.membership_operation_id;
+            let lane = (channel_id, account_id, membership);
+            if self.state.channel_lane_basis(channel_id, account_id) == Some(membership) {
+                current.insert(lane);
             } else {
-                retired.push(lane);
+                retired.insert(lane);
             }
         }
+        let current: Vec<(RoomChannelId, AccountId, RoomOperationId)> =
+            current.into_iter().collect();
+        let retired: Vec<(RoomChannelId, AccountId, RoomOperationId)> =
+            retired.into_iter().collect();
         let write_retired = !retired.is_empty() && self.rng.below(3) == 0;
         if current.is_empty() && !write_retired {
             self.grant_access();
             return;
         }
-        let (channel_id, account, grant) = if write_retired {
+        let (channel_id, account, membership) = if write_retired {
             retired[self.rng.below(retired.len())]
         } else {
             current[self.rng.below(current.len())]
@@ -1216,7 +1225,7 @@ impl HistoryBuilder<'_> {
             .copied()
             .collect();
         let cast = self.cast;
-        let writer = writer_scope(self.room, channel_id, account, grant);
+        let writer = writer_scope(self.room, channel_id, account, membership);
         let nonce = self.nonce();
         let epoch_id = self.bound_epoch(channel_id);
         let mut created = None;
@@ -1300,7 +1309,7 @@ impl HistoryBuilder<'_> {
         };
         let draft = Draft {
             scope: writer,
-            authority: writer_authority(self.room, channel_id, grant),
+            authority: writer_authority(self.room, channel_id, membership),
             kind,
             payload,
             parents: Vec::new(),
@@ -1529,8 +1538,8 @@ impl HistoryBuilder<'_> {
         let place = self.place(author, &scope);
         let mut cutoffs = self.cut_chains(scope, &parents, place.1, subject);
         let cast = self.cast;
-        for grant in self.grants_of(channel_id, subject) {
-            let writer = writer_scope(self.room, channel_id, subject, grant);
+        for membership in self.lanes_of(channel_id, subject) {
+            let writer = writer_scope(self.room, channel_id, subject, membership);
             let writer_id = derive_room_scope_id(&writer).unwrap();
             for device in self.devices_of(subject) {
                 let authored = self
@@ -1540,7 +1549,7 @@ impl HistoryBuilder<'_> {
                 let author_seq = self.rng.below(authored as usize + 1) as u64;
                 if author_seq > 0 {
                     cutoffs.push(RoomScopedChainCutoff {
-                        writer_grant_operation_id: Some(grant),
+                        writer_membership_operation_id: Some(membership),
                         device_id: cast[device].key.device_id(),
                         device_generation: cast[device].key.generation(),
                         author_seq,
@@ -1797,7 +1806,7 @@ impl HistoryBuilder<'_> {
             }
             if author_seq > 0 {
                 cutoffs.push(RoomScopedChainCutoff {
-                    writer_grant_operation_id: None,
+                    writer_membership_operation_id: None,
                     device_id: chain.0,
                     device_generation: chain.1,
                     author_seq,
@@ -1861,16 +1870,20 @@ impl HistoryBuilder<'_> {
         heads.into_iter().collect()
     }
 
-    /// Every access grant with effect `account` holds or held in
-    /// `channel_id`, current or not.
-    fn grants_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
-        self.state
+    /// The membership incarnation of every writer lane an access grant with
+    /// effect gives `account` in `channel_id`, current or not, each once
+    /// (ADR 0055 plan slice S34b).
+    fn lanes_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
+        let lanes: BTreeSet<RoomOperationId> = self
+            .state
             .channel_access_grants
             .get(&(channel_id, account))
             .into_iter()
             .flatten()
-            .copied()
-            .collect()
+            .filter_map(|grant_id| self.state.access_grants.get(grant_id))
+            .map(|grant| grant.membership_operation_id)
+            .collect();
+        lanes.into_iter().collect()
     }
 }
 
@@ -2015,13 +2028,26 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
             .enumerate()
             .map(|(position, operation_id)| (operation_id, position))
             .collect();
-        // `None` (no access grant in the history) never sorts after anything.
+        // Since ADR 0055 plan slice S34b a lane names its author's
+        // incarnation, and the access grant it writes under is one naming
+        // that incarnation in its channel.
         saw_content_before_its_grant |= history.iter().any(|operation| {
             let operation_id = operation.unsigned.operation_id;
-            let grant = operation.unsigned.id_body.scope.authority_grant_id;
+            let scope = operation.unsigned.id_body.scope;
+            let lane = (
+                scope.channel_id,
+                scope.subject_account_id,
+                scope.authority_grant_id,
+            );
             is_message_kind(operation)
                 && state.is_admitted(operation_id)
-                && grant.and_then(|grant| position.get(&grant)) > position.get(&operation_id)
+                && state.access_grants.iter().any(|(grant_id, grant)| {
+                    lane == (
+                        Some(grant.channel_id),
+                        Some(grant.account_id),
+                        Some(grant.membership_operation_id),
+                    ) && position.get(grant_id) > position.get(&operation_id)
+                })
         });
         // ADR 0055 plan slice S32: what was written under an epoch a
         // rotation replaced stays admitted.

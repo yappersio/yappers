@@ -13,6 +13,8 @@ use std::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::ChannelEpochKeyGrant,
+    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
+    channel_tombstone::decode_scoped_channel_tombstone,
     codec::encode_canonical_body,
     fractional_index::OrderKey,
     ids::{
@@ -86,11 +88,15 @@ pub(super) fn channel_scope(room_id: RoomId, channel_id: RoomChannelId) -> RoomS
     }
 }
 
+/// `account_id`'s writer lane in `channel_id` under its membership
+/// incarnation `membership_operation_id` -- the Space genesis for the owner,
+/// its accepting `TARGET_INVITE_ACCEPTED` for anyone else (ADR 0055 plan
+/// slice S34b, owner decision 31).
 pub(super) fn writer_scope(
     room_id: RoomId,
     channel_id: RoomChannelId,
     account_id: AccountId,
-    grant_operation_id: RoomOperationId,
+    membership_operation_id: RoomOperationId,
 ) -> RoomScopeIdBody {
     RoomScopeIdBody {
         version: WireVersion::new(),
@@ -98,7 +104,7 @@ pub(super) fn writer_scope(
         room_id,
         channel_id: Some(channel_id),
         subject_account_id: Some(account_id),
-        authority_grant_id: Some(grant_operation_id),
+        authority_grant_id: Some(membership_operation_id),
     }
 }
 
@@ -176,20 +182,21 @@ pub(super) fn channel_grant_authority(
 }
 
 /// Authority for a `WRITER_LANE`-scope action (`WRITER_LANE_CONTROL` OPENED,
-/// `MESSAGE`). Unlike the two authorities above, hub-core's own shape
-/// validator requires exactly this `CHANNEL_OPERATION` grant naming the
-/// writer scope's own `authority_grant_id`.
+/// `MESSAGE`, `MODERATION`). Unlike the two authorities above, hub-core's own
+/// shape validator requires exactly this `PUBLIC_OPERATION` grant naming the
+/// writer scope's own membership incarnation (ADR 0055 plan slice S34b,
+/// owner decision 31).
 pub(super) fn writer_authority(
     room_id: RoomId,
     channel_id: RoomChannelId,
-    grant_operation_id: RoomOperationId,
+    membership_operation_id: RoomOperationId,
 ) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
     Ok(RoomScopedOperationAuthority {
         space_proof: genesis_scope_proof(space_scope(room_id))?,
         channel_proof: Some(genesis_scope_proof(channel_scope(room_id, channel_id))?),
         authorizing_grant: RoomScopedGrantReference {
-            kind: RoomScopedGrantKind::CHANNEL_OPERATION,
-            operation_id: Some(grant_operation_id),
+            kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+            operation_id: Some(membership_operation_id),
         },
     })
 }
@@ -554,45 +561,51 @@ pub(super) fn causal_parents_excluding(
 
 /// Every `CHANNEL_ACCESS_GRANTED` among `channel_operations` -- one channel
 /// scope's admitted operations, as [`fetch_scope_operations`] reads them --
-/// as (grant operation id, subject account) pairs, current or not: a kick,
-/// ban or leave ends a grant's membership incarnation without removing the
-/// grant, whose lanes keep everything at or below their cutoff (ADR 0055
-/// owner decision 28). `ScopedSpaceState` answers only one exact
-/// (channel, account) pair's *current* grant
-/// (`ScopedSpaceState::channel_access_grant`) and enumerates none, so the
+/// as (grant operation id, subject account, subject membership incarnation)
+/// triples, current or not: a kick, ban or leave ends a grant's membership
+/// incarnation without removing the grant, and the lanes of that
+/// incarnation keep everything at or below their cutoff (ADR 0055 owner
+/// decisions 28 and 31). `ScopedSpaceState` answers only one exact
+/// (channel, account) pair's *current* lane
+/// (`ScopedSpaceState::channel_lane_basis`) and enumerates no grant, so the
 /// grants are decoded from the scope's own operations and each caller
 /// filters them against its own fold -- `is_effective` for every grant whose
-/// lanes still count, `channel_access_grant` for the current ones.
+/// lanes still count.
 pub(super) fn channel_access_grants(
     channel_operations: &[SignedRoomScopedOperation],
-) -> Vec<(RoomOperationId, AccountId)> {
+) -> Vec<(RoomOperationId, AccountId, RoomOperationId)> {
     let mut grants = Vec::new();
     for operation in channel_operations {
         if let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) =
             decode_room_scoped_control_action(operation)
         {
-            grants.push((operation.unsigned.operation_id, action.subject_account_id));
+            grants.push((
+                operation.unsigned.operation_id,
+                action.subject_account_id,
+                action.subject_membership_operation_id,
+            ));
         }
     }
     grants
 }
 
-/// Every `WRITER_LANE` scope of `channel_id` under an access grant with
-/// effect (ADR 0055 plan slices S21 and S31b): one [`writer_scope`] per
-/// (account, grant) [`channel_access_grants`] names that `is_effective` in
-/// the Space and channel fold. That includes a removed member's lanes: a
-/// kick, ban or leave cuts a lane at its channel record's cutoff rather
-/// than erasing it, so what the member wrote at or below that cutoff is
-/// still the channel's history, shown with its author. A grant without
-/// effect is left out, since nothing in its lanes can take effect either.
+/// Every `WRITER_LANE` scope of `channel_id` an access grant with effect
+/// opens (ADR 0055 plan slices S21, S31b and S34b): one [`writer_scope`] per
+/// (account, membership incarnation) a grant [`channel_access_grants`] names
+/// that `is_effective` in the Space and channel fold, each once. That
+/// includes a removed member's lanes: a kick, ban or leave cuts a lane at
+/// its channel record's cutoff rather than erasing it, so what the member
+/// wrote at or below that cutoff is still the channel's history, shown with
+/// its author. An incarnation only a grant without effect names is left out,
+/// since nothing in its lanes can take effect either.
 ///
 /// A writer lane is not a Space-wide singleton the way `space_scope`/
-/// `channel_scope` are: there is one per (channel, account, grant), so a
-/// caller that needs to see *every* member's own message history for this
-/// channel -- not only one particular account's -- must fold state or read
-/// raw operations over this whole set, never over one `writer_scope`
-/// alone. [`fetch_channel_content_state`] (the fold behind every message
-/// read), [`super::ScopedRoomUseCases::edit_text`]/
+/// `channel_scope` are: there is one per (channel, account, membership
+/// incarnation), so a caller that needs to see *every* member's own message
+/// history for this channel -- not only one particular account's -- must
+/// fold state or read raw operations over this whole set, never over one
+/// `writer_scope` alone. [`fetch_channel_content_state`] (the fold behind
+/// every message read), [`super::ScopedRoomUseCases::edit_text`]/
 /// [`super::ScopedRoomUseCases::delete_message`] (whose own candidate
 /// operation can reference *any* member's create, not only the acting
 /// account's -- see each method's own doc) and `super::sync`'s visibility
@@ -605,11 +618,67 @@ pub(super) fn channel_writer_scopes(
     let channel = channel_scope(room_id, channel_id);
     let context_state = fetch_state(app, room_id, &[space_scope(room_id), channel])?;
     let channel_operations = fetch_scope_operations(app.store(), channel)?;
-    Ok(channel_access_grants(&channel_operations)
+    let grants = channel_access_grants(&channel_operations);
+    let lanes: BTreeSet<(AccountId, RoomOperationId)> = grants
         .into_iter()
-        .filter(|(grant_operation_id, _)| context_state.is_effective(*grant_operation_id))
-        .map(|(grant_operation_id, account_id)| {
-            writer_scope(room_id, channel_id, account_id, grant_operation_id)
+        .filter(|(grant_operation_id, _, _)| context_state.is_effective(*grant_operation_id))
+        .map(|(_, account_id, membership_operation_id)| (account_id, membership_operation_id))
+        .collect();
+    Ok(lanes
+        .into_iter()
+        .map(|(account_id, membership_operation_id)| {
+            writer_scope(room_id, channel_id, account_id, membership_operation_id)
+        })
+        .collect())
+}
+
+/// The channel and author of the message `operation` names beside its own
+/// lane, when it is a tombstone or an edit (ADR 0055 plan slice S34b): a
+/// moderator's tombstone lives in its own lane, not the lane of the message
+/// it deletes, and an author's edit lives in the lane of the incarnation it
+/// writes under, which need not be the one the message was created in.
+/// `None` for anything else, whose references never leave its own lane.
+pub(super) fn referenced_message_author(
+    operation: &SignedRoomScopedOperation,
+) -> Option<(RoomChannelId, AccountId)> {
+    let message = match operation.unsigned.id_body.operation_kind {
+        RoomOperationKind::MODERATION => decode_scoped_channel_tombstone(operation).ok()?.message,
+        RoomOperationKind::MESSAGE => {
+            let publication = decode_scoped_channel_publication(operation).ok()?;
+            if publication.kind != ChannelPublicationKind::MESSAGE_EDITED {
+                return None;
+            }
+            publication.commitment.identity.message?
+        }
+        _ => return None,
+    };
+    Some((message.channel_id, message.author_account_id))
+}
+
+/// Every writer lane of each (channel, author) pair in `authors` this store
+/// holds (ADR 0055 plan slice S34b), read once from its registry of known
+/// scopes: the lanes a tombstone's or an edit's create may live in
+/// ([`referenced_message_author`]), which admission folds with it so a
+/// create admitted in an earlier batch resolves. A lane this store does not
+/// hold yet holds nothing to resolve either; its create stays missing and is
+/// chased as ever. Reads nothing for an empty `authors`.
+pub(super) fn held_writer_lanes(
+    store: &Store,
+    room_id: RoomId,
+    authors: &BTreeSet<(RoomChannelId, AccountId)>,
+) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    if authors.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(store
+        .room_scoped_known_scopes(room_id)?
+        .into_iter()
+        .filter(|scope| {
+            scope.kind == RoomScopeKind::WRITER_LANE
+                && scope
+                    .channel_id
+                    .zip(scope.subject_account_id)
+                    .is_some_and(|author| authors.contains(&author))
         })
         .collect())
 }
@@ -847,7 +916,7 @@ mod tests {
             target_device_generation: 1,
             target_manifest_id: ManifestId::from_bytes([5; 32]),
             target_encryption_key_id: EncryptionKeyId::from_bytes([6; 32]),
-            recipient_access_grant_operation_id: RoomOperationId::from_bytes([7; 32]),
+            recipient_membership_operation_id: RoomOperationId::from_bytes([7; 32]),
             grant_sequence: 1,
         };
         ChannelEpochKeyGrant {

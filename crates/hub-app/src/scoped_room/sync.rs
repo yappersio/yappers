@@ -2207,7 +2207,7 @@ pub(super) fn visible_scopes_for_peer(
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
         if state
-            .channel_access_grant(channel_id, peer_account_id)
+            .channel_lane_basis(channel_id, peer_account_id)
             .is_none()
         {
             continue;
@@ -2765,12 +2765,13 @@ pub(super) fn process_inbound_ops_push(
 /// side can only ever fire again for a *further* increase, and
 /// `visible_scopes_for_peer`'s result is bounded above by this room's own
 /// total scope count (one Space scope, plus one channel scope and one
-/// writer scope per access grant for every channel) -- a fixed quantity that
-/// grows only when a genuinely new `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`
-/// admits, never merely because history now flows. The catch-up traffic
-/// these rounds themselves cause (ordinary `MESSAGE` operations) never
-/// itself changes `visible_scopes_for_peer`, so it can never feed back into
-/// firing another one.
+/// writer scope per membership incarnation an access grant names for every
+/// channel) -- a fixed quantity that grows only when a genuinely new
+/// `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED` admits, never merely because
+/// history now flows. The catch-up traffic these rounds themselves cause
+/// (ordinary `MESSAGE` operations) never itself changes
+/// `visible_scopes_for_peer`, so it can never feed back into firing another
+/// one.
 async fn send_live_admission(
     app: &Arc<HubApp>,
     room_id: RoomId,

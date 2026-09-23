@@ -233,8 +233,10 @@ fn content_state(
         .expect("fold the channel's content")
 }
 
-/// `subject`'s current access grant in `channel_id`, as `account` sees it.
-fn current_grant(
+/// The membership incarnation `subject` writes under in `channel_id` -- its
+/// current writer lane there (ADR 0055 plan slice S34b) -- as `account` sees
+/// it.
+fn current_lane(
     account: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -249,18 +251,18 @@ fn current_grant(
         ],
     )
     .expect("fold the Space and channel scopes")
-    .channel_access_grant(channel_id, subject)
+    .channel_lane_basis(channel_id, subject)
     .expect("the subject holds channel access")
 }
 
 /// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
-/// `None` grant, its writer lane under that access grant otherwise.
+/// `None` lane, its writer lane under that membership incarnation otherwise.
 fn chain_cutoff(
     cutoffs: &ScopedChainCutoffs,
-    grant: Option<RoomOperationId>,
+    lane: Option<RoomOperationId>,
     device: &DeviceKeyBundle,
 ) -> u64 {
-    cutoffs.cutoff(grant, device.device_id(), device.generation())
+    cutoffs.cutoff(lane, device.device_id(), device.generation())
 }
 
 /// Every message `account` lists in `channel_id`, oldest first.
@@ -495,8 +497,8 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         .scoped_rooms()
         .send_text(&bob.device, room_id, channel_id, "kept message", 2_010)
         .expect("bob sends a message");
-    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
-    let bob_lane = authoring::writer_scope(room_id, channel_id, bob_account, bob_grant);
+    let bob_membership = current_lane(&bob, room_id, channel_id, bob_account);
+    let bob_lane = authoring::writer_scope(room_id, channel_id, bob_account, bob_membership);
     import_scope(&bob, &owner, room_id, bob_lane);
     // Written before bob hears of the kick: carol receives it, the owner
     // does not before kicking.
@@ -544,7 +546,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         .cloned()
         .expect("the kick's batch carries the channel's cutoff record");
     assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_grant), &bob.device),
+        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
         2,
         "bob's lane is cut after his writer lane's OPENED and the kept message"
     );
@@ -634,8 +636,8 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         .scoped_rooms()
         .send_text(&bob.device, room_id, channel_id, "before the ban", 2_010)
         .expect("bob sends a message");
-    let old_grant = current_grant(&bob, room_id, channel_id, bob_account);
-    let old_lane = authoring::writer_scope(room_id, channel_id, bob_account, old_grant);
+    let old_membership = current_lane(&bob, room_id, channel_id, bob_account);
+    let old_lane = authoring::writer_scope(room_id, channel_id, bob_account, old_membership);
     import_scope(&bob, &owner, room_id, old_lane);
     let lost = bob
         .app
@@ -717,7 +719,8 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         Some(rejoin.unsigned.operation_id)
     );
 
-    let new_grant = owner
+    let new_membership = rejoin.unsigned.operation_id;
+    owner
         .app
         .scoped_rooms()
         .grant_channel_access(
@@ -725,11 +728,17 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
             room_id,
             channel_id,
             bob_account,
-            rejoin.unsigned.operation_id,
+            new_membership,
             3_070,
         )
         .expect("owner grants bob's new membership the channel");
-    assert_ne!(new_grant, old_grant);
+    // ADR 0055 plan slice S34b: bob writes in the lane of its new
+    // incarnation, a lane of its own beside the old one.
+    assert_ne!(new_membership, old_membership);
+    assert_eq!(
+        current_lane(&owner, room_id, channel_id, bob_account),
+        new_membership
+    );
     import_scope(
         &owner,
         &bob,
@@ -751,7 +760,7 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         &bob,
         &owner,
         room_id,
-        authoring::writer_scope(room_id, channel_id, bob_account, new_grant),
+        authoring::writer_scope(room_id, channel_id, bob_account, new_membership),
     );
     let owner_content = content_state(&owner, room_id, channel_id);
     assert!(owner_content.is_effective(fresh.operation_id));
@@ -784,12 +793,12 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         .scoped_rooms()
         .send_text(&bob.device, room_id, channel_id, "goodbye", 2_010)
         .expect("bob sends a message");
-    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    let bob_membership = current_lane(&bob, room_id, channel_id, bob_account);
     import_scope(
         &bob,
         &owner,
         room_id,
-        authoring::writer_scope(room_id, channel_id, bob_account, bob_grant),
+        authoring::writer_scope(room_id, channel_id, bob_account, bob_membership),
     );
 
     let leave_id = bob
@@ -838,7 +847,7 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         .cloned()
         .expect("the leaver recorded its own lane");
     assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_grant), &bob.device),
+        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
         2,
         "the leaver keeps its writer lane's OPENED and its message"
     );
@@ -1099,12 +1108,12 @@ async fn member_catching_up_after_a_kick_receives_the_kept_messages_over_a_sessi
         .scoped_rooms()
         .send_text(&bob.device, room_id, channel_id, "kept for carol", 2_010)
         .expect("bob sends a message");
-    let bob_grant = current_grant(&bob, room_id, channel_id, bob_account);
+    let bob_membership = current_lane(&bob, room_id, channel_id, bob_account);
     import_scope(
         &bob,
         &owner,
         room_id,
-        authoring::writer_scope(room_id, channel_id, bob_account, bob_grant),
+        authoring::writer_scope(room_id, channel_id, bob_account, bob_membership),
     );
     owner
         .app

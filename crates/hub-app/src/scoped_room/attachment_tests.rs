@@ -745,8 +745,8 @@ fn build_message_with_attachment_reference(
     let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, channel_id);
     let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
-    let grant_id = state
-        .channel_access_grant(channel_id, account_id)
+    let membership = state
+        .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
     let epoch_id = owner
         .app
@@ -761,7 +761,7 @@ fn build_message_with_attachment_reference(
         .unwrap()
         .expect("owner resolves its own freshly granted epoch key");
 
-    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
     let (author_seq, previous) = authoring::next_author_step(
         store,
         writer,
@@ -825,7 +825,7 @@ fn build_message_with_attachment_reference(
         original_create_operation_id: None,
         epoch_id,
     };
-    let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
+    let authority = authoring::writer_authority(room_id, channel_id, membership).unwrap();
     let id_body = RoomScopedOperationIdBody {
         version: WireVersion::new(),
         scope: writer,
@@ -857,8 +857,9 @@ fn build_message_with_attachment_reference(
     (signed, object)
 }
 
-/// `owner`'s own writer scope in `channel_id`, resolved from its current
-/// channel access grant exactly the way every authoring method resolves it.
+/// `owner`'s own writer scope in `channel_id`, resolved from the membership
+/// incarnation it writes under there (ADR 0055 plan slice S34b) exactly the
+/// way every authoring method resolves it.
 fn owner_writer_scope(
     owner: &TestAccount,
     room_id: RoomId,
@@ -873,10 +874,10 @@ fn owner_writer_scope(
     let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, channel_id);
     let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
-    let grant_id = state
-        .channel_access_grant(channel_id, account_id)
+    let membership = state
+        .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
-    authoring::writer_scope(room_id, channel_id, account_id, grant_id)
+    authoring::writer_scope(room_id, channel_id, account_id, membership)
 }
 
 /// Announces a new epoch for `channel_id` as `owner` -- a

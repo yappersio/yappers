@@ -103,7 +103,7 @@ fn envelope(
             space_proof: proof(public),
             channel_proof: Some(proof(channel)),
             authorizing_grant: RoomScopedGrantReference {
-                kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: scope.authority_grant_id,
             },
         },
@@ -513,7 +513,7 @@ fn scoped_writer_open_matches_independent_golden_vectors() {
             space_proof: proof(public),
             channel_proof: Some(proof(channel)),
             authorizing_grant: RoomScopedGrantReference {
-                kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: selected_scope.authority_grant_id,
             },
         },

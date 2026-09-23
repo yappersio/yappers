@@ -317,18 +317,18 @@ fn sealed_accounts(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTr
         .collect()
 }
 
-/// `author`'s writer lane in `channel_id`, under its current access grant
-/// as `holder` sees it.
+/// `author`'s writer lane in `channel_id`, under the membership incarnation
+/// it writes under there (ADR 0055 plan slice S34b) as `holder` sees it.
 fn writer_lane(
     holder: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
     author: &TestAccount,
 ) -> RoomScopeIdBody {
-    let grant_id = channel_state(holder, room_id, channel_id)
-        .channel_access_grant(channel_id, author.account_id())
+    let membership = channel_state(holder, room_id, channel_id)
+        .channel_lane_basis(channel_id, author.account_id())
         .expect("the author holds channel access");
-    authoring::writer_scope(room_id, channel_id, author.account_id(), grant_id)
+    authoring::writer_scope(room_id, channel_id, author.account_id(), membership)
 }
 
 /// Sends `text` in `channel_id` as `author`, opening its writer lane first
@@ -709,10 +709,10 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     let state = channel_state(&owner, room_id, channel_id);
     let owner_only = BTreeSet::from([owner.account_id()]);
     assert_eq!(sealed_accounts(&state, rotated.epoch_id), owner_only);
-    let carol_grant = state
-        .channel_access_grant(channel_id, carol.account_id())
+    let carol_membership = state
+        .channel_lane_basis(channel_id, carol.account_id())
         .expect("carol holds channel access");
-    let reseal = EpochRefresh::Reseal(vec![(carol.account_id(), carol_grant)]);
+    let reseal = EpochRefresh::Reseal(vec![(carol.account_id(), carol_membership)]);
     assert_eq!(epoch_refresh(&state, channel_id), reseal);
 
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));

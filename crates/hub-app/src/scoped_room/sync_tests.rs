@@ -427,10 +427,11 @@ fn join_space_with_members(
     (room_id, channel_id)
 }
 
-/// One account's current `CHANNEL_ACCESS_GRANTED` operation id for
-/// `subject_account_id`, read back out of `account`'s own folded state.
-/// Mirrors `tests.rs`'s own `channel_grant_id` helper.
-fn channel_grant_id(
+/// The membership incarnation `subject_account_id` writes under in
+/// `channel_id` -- its writer lane there (ADR 0055 plan slice S34b) -- read
+/// back out of `account`'s own folded state. Mirrors `tests.rs`'s own
+/// `channel_lane` helper.
+fn channel_lane(
     account: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -446,8 +447,8 @@ fn channel_grant_id(
     )
     .expect("fold space and channel state");
     state
-        .channel_access_grant(channel_id, subject_account_id)
-        .expect("account holds a channel access grant")
+        .channel_lane_basis(channel_id, subject_account_id)
+        .expect("account holds access to the channel")
 }
 
 /// `author_account_id`'s complete writer lane for `channel_id` (its
@@ -461,9 +462,9 @@ fn writer_lane_payload(
     room_id: RoomId,
     channel_id: RoomChannelId,
     author_account_id: AccountId,
-    grant_id: RoomOperationId,
+    lane: RoomOperationId,
 ) -> (Vec<SignedRoomScopedOperation>, Vec<RoomScopedObjectPush>) {
-    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, grant_id);
+    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, lane);
     let ops = authoring::fetch_scope_operations(app.store(), writer).expect("read writer lane");
     let mut objects = Vec::new();
     for operation in &ops {
@@ -936,12 +937,12 @@ async fn owner_serves_three_inbound_member_sessions_at_once() {
         .scoped_rooms()
         .send_text(owner.device(), room_id, channel_id, text, 3_000)
         .expect("owner sends text");
-    let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    let owner_membership = channel_lane(&owner, room_id, channel_id, owner_account);
     let owner_lane = derive_room_scope_id(&authoring::writer_scope(
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_membership,
     ))
     .expect("derive the owner's writer lane scope id");
     let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
@@ -1027,8 +1028,8 @@ async fn unknown_reference_rounds_are_bounded() {
             .expect("owner local authority"),
     );
 
-    let grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane = channel_lane(&owner, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let second_op = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane")
         .into_iter()
@@ -1114,10 +1115,10 @@ async fn duplicate_push_is_idempotent() {
             .expect("owner local authority"),
     );
 
-    let grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    let lane = channel_lane(&owner, room_id, channel_id, owner_account);
     // The batch must be self-contained: `writer_lane_payload` alone only
     // covers the writer lane's own `OPENED`/`MESSAGE` operations, but their
-    // authority (`authorizing_grant`/`channel_proof`) resolves against the
+    // access to the channel (ADR 0055 plan slice S34b) resolves against the
     // channel scope's own `CHANNEL_CREATED` and `CHANNEL_ACCESS_GRANTED`
     // operations, which `member` (unlike in `setup_pending_channel`'s other
     // callers) never separately imported. Without them, `admit_batch`'s
@@ -1130,7 +1131,7 @@ async fn duplicate_push_is_idempotent() {
     )
     .expect("read channel scope operations");
     let (writer_ops, objects) =
-        writer_lane_payload(&owner.app, room_id, channel_id, owner_account, grant_id);
+        writer_lane_payload(&owner.app, room_id, channel_id, owner_account, lane);
     let mut ops = channel_ops;
     ops.extend(writer_ops);
 
@@ -1822,7 +1823,7 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
                 return false;
             };
             state
-                .channel_access_grant(channel_id, member_account_id)
+                .channel_lane_basis(channel_id, member_account_id)
                 .is_some()
         }),
     )

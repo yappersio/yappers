@@ -284,7 +284,9 @@ fn channel_scope_operations(
         .expect("read channel scope operations")
 }
 
-fn channel_grant_id(
+/// The membership incarnation `account_id` writes under in `channel_id`: its
+/// writer lane there (ADR 0055 plan slice S34b).
+fn channel_lane(
     app: &Arc<HubApp>,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -300,8 +302,8 @@ fn channel_grant_id(
     )
     .expect("fold Space and channel state");
     state
-        .channel_access_grant(channel_id, account_id)
-        .expect("account holds a channel access grant")
+        .channel_lane_basis(channel_id, account_id)
+        .expect("account holds access to the channel")
 }
 
 /// One exact operation from `scope`'s own durable history, by a raw,
@@ -471,8 +473,8 @@ fn b1_admission_and_read_cost_by_channel_depth() {
         .ensure_writer_lane(owner.device(), room_id, channel_id, 1_060)
         .expect("open owner's writer lane");
 
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, owner_grant_id);
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, owner_lane);
     // Seeded once, at essentially zero depth: the `OPENED` control operation
     // every message in this lane causally depends on. Metrics reset at the
     // top of round 1 below, so this one instrumented fetch (cheap, one
@@ -1157,7 +1159,7 @@ async fn b1_delivery_latency_by_member_count() {
             .scoped_rooms()
             .ensure_writer_lane(&owner.device, room_id, channel_id, test_now_ms())
             .expect("open owner's writer lane");
-        let owner_grant_id = {
+        let owner_membership = {
             let state = authoring::fetch_state(
                 &owner.app,
                 room_id,
@@ -1168,14 +1170,14 @@ async fn b1_delivery_latency_by_member_count() {
             )
             .expect("fold Space and channel state");
             state
-                .channel_access_grant(channel_id, owner_account)
-                .expect("owner holds its own channel access grant")
+                .channel_lane_basis(channel_id, owner_account)
+                .expect("owner holds access to its own channel")
         };
         let sender_scope_id = derive_room_scope_id(&authoring::writer_scope(
             room_id,
             channel_id,
             owner_account,
-            owner_grant_id,
+            owner_membership,
         ))
         .expect("derive owner's writer scope id");
 

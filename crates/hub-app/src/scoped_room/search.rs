@@ -267,7 +267,7 @@ impl ScopedRoomUseCases {
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)
             .map_err(ScopedProjectionError::from)?;
         if state
-            .channel_access_grant(channel_id, local_account_id)
+            .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
             return Err(

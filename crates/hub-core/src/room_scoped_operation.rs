@@ -60,7 +60,9 @@ impl<'de> Deserialize<'de> for RoomScopedGrantKind {
 }
 
 /// The operation must belong to the selected proof's scope and retained closure.
-/// Genesis is only the still-current public genesis owner's authority.
+/// Genesis is only the still-current public genesis owner's authority. A
+/// writer lane names its author's membership incarnation as a public
+/// operation (ADR 0055 owner decision 31).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedGrantReference {
     pub kind: RoomScopedGrantKind,
@@ -187,10 +189,15 @@ impl RoomScopedOperationIdBody {
                         return Err(RoomScopedOperationShapeError::InvalidScope);
                     }
                 }
+                // A writer lane belongs to its author's membership
+                // incarnation (ADR 0055 owner decision 31): a Space-scope
+                // operation, the Space genesis for the owner. It still writes
+                // under its channel, so it carries that channel's proof.
                 if self.scope.kind == RoomScopeKind::WRITER_LANE
                     && (self.scope.subject_account_id != Some(self.author_account_id)
+                        || self.authority.channel_proof.is_none()
                         || self.authority.authorizing_grant.kind
-                            != RoomScopedGrantKind::CHANNEL_OPERATION
+                            != RoomScopedGrantKind::PUBLIC_OPERATION
                         || self.authority.authorizing_grant.operation_id
                             != self.scope.authority_grant_id)
                 {

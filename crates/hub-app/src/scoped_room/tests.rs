@@ -123,7 +123,9 @@ fn channel_ops(
         .expect("read channel scope operations")
 }
 
-fn channel_grant_id(
+/// The membership incarnation `account_id` writes under in `channel_id` --
+/// its writer lane there (ADR 0055 plan slice S34b) -- as `app` folds it.
+fn channel_lane(
     app: &Arc<HubApp>,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -139,8 +141,8 @@ fn channel_grant_id(
     )
     .expect("fold Space and channel state");
     state
-        .channel_access_grant(channel_id, account_id)
-        .expect("account holds a channel access grant")
+        .channel_lane_basis(channel_id, account_id)
+        .expect("account holds access to the channel")
 }
 
 /// Creates a Space as `owner` and admits `member` as an accepted Space
@@ -152,7 +154,7 @@ fn channel_grant_id(
 /// `projection_tests::setup_space_membership`'s own sequence, copied here
 /// rather than shared across the two independent test modules -- this
 /// file's own existing convention (see this module's own doc comment; every
-/// other cross-file helper here, `channel_grant_id` included, is likewise
+/// other cross-file helper here, `channel_lane` included, is likewise
 /// duplicated rather than shared). Consumes `base_ms .. base_ms + 30`.
 fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u64) -> RoomId {
     let member_account = member.account_id();
@@ -232,11 +234,11 @@ fn open_stored_message(
     room_id: RoomId,
     channel_id: RoomChannelId,
     author_account_id: AccountId,
-    author_grant_id: RoomOperationId,
+    author_lane: RoomOperationId,
     operation_id: RoomOperationId,
     recipient_device: &DeviceKeyBundle,
 ) -> Option<String> {
-    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_grant_id);
+    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_lane);
     let message_op = authoring::fetch_scope_operations(app.store(), writer)
         .expect("read writer lane operations")
         .into_iter()
@@ -306,10 +308,10 @@ fn move_message(
     room_id: RoomId,
     channel_id: RoomChannelId,
     author_account_id: AccountId,
-    author_grant_id: RoomOperationId,
+    author_lane: RoomOperationId,
     operation_id: RoomOperationId,
 ) {
-    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_grant_id);
+    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, author_lane);
     let lane_ops =
         authoring::fetch_scope_operations(from_app.store(), writer).expect("read writer lane");
     let message_op = lane_ops
@@ -335,13 +337,14 @@ fn move_message(
     assert!(report.pending.is_empty(), "lane still pending: {report:?}");
 }
 
-/// Builds a validly signed, but authorizationally forged, `MESSAGE`
-/// operation: `author_device` genuinely signs it, but `grant_operation_id`
-/// names a channel-access grant that does not belong to `author_account_id`.
-/// `author_manifest_id` must be the author's real current manifest so the
-/// historical signature check passes and authorization is what rejects it;
-/// `epoch_id` is the channel epoch its publication binds (ADR 0055 plan
-/// slice S32), an admitted one, so that only the grant decides.
+/// Builds a validly signed `MESSAGE` operation in `author_account_id`'s lane
+/// of the membership incarnation `membership` (ADR 0055 plan slice S34b):
+/// `author_device` genuinely signs it, and naming an incarnation that is not
+/// `author_account_id`'s forges it. `author_manifest_id` must be the author's
+/// real current manifest so the historical signature check passes and
+/// authorization is what rejects a forgery; `epoch_id` is the channel epoch
+/// its publication binds (ADR 0055 plan slice S32), an admitted one, so that
+/// only the lane decides.
 #[allow(clippy::too_many_arguments)]
 fn build_bogus_message(
     author_device: &DeviceKeyBundle,
@@ -349,12 +352,11 @@ fn build_bogus_message(
     channel_id: RoomChannelId,
     author_account_id: AccountId,
     author_manifest_id: ManifestId,
-    grant_operation_id: RoomOperationId,
+    membership: RoomOperationId,
     epoch_id: ChannelKeyEpochId,
     now_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let writer =
-        authoring::writer_scope(room_id, channel_id, author_account_id, grant_operation_id);
+    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, membership);
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
         scope: writer,
@@ -381,7 +383,7 @@ fn build_bogus_message(
         original_create_operation_id: None,
         epoch_id,
     };
-    let authority = authoring::writer_authority(room_id, channel_id, grant_operation_id)
+    let authority = authoring::writer_authority(room_id, channel_id, membership)
         .expect("build writer authority");
     let id_body = RoomScopedOperationIdBody {
         version: WireVersion::new(),
@@ -440,13 +442,13 @@ fn owner_creates_space_and_channel_and_sends_text() {
 
     assert!(owner.app.store().room_scoped_revision(room_id).unwrap() > 0);
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let plaintext = open_stored_message(
         &owner.app,
         room_id,
         channel_id,
         owner.account_id(),
-        grant_id,
+        lane,
         sent.operation_id,
         owner.device(),
     );
@@ -494,13 +496,13 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
         .send_text(owner.device(), room_id, channel_id, &exact_text, 1_030)
         .expect("text at exactly CHANNEL_MESSAGE_TEXT_BYTES is accepted");
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let stored_text = open_stored_message(
         &owner.app,
         room_id,
         channel_id,
         owner.account_id(),
-        grant_id,
+        lane,
         sent.operation_id,
         owner.device(),
     );
@@ -595,13 +597,13 @@ fn edit_text_rejects_text_one_byte_over_bound() {
         "expected a text-bound LimitError, got {error:?}"
     );
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let stored_text = open_stored_message(
         &owner.app,
         room_id,
         channel_id,
         owner.account_id(),
-        grant_id,
+        lane,
         sent.operation_id,
         owner.device(),
     );
@@ -819,8 +821,8 @@ fn invitee_joins_and_both_exchange_text() {
         .ensure_writer_lane(member.device(), room_id, channel_id, 1_065)
         .unwrap();
 
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let member_grant_id = channel_grant_id(&member.app, room_id, channel_id, member_account);
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let member_lane = channel_lane(&member.app, room_id, channel_id, member_account);
 
     let owner_sent = owner
         .app
@@ -833,7 +835,7 @@ fn invitee_joins_and_both_exchange_text() {
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         owner_sent.operation_id,
     );
 
@@ -854,7 +856,7 @@ fn invitee_joins_and_both_exchange_text() {
         room_id,
         channel_id,
         member_account,
-        member_grant_id,
+        member_lane,
         member_sent.operation_id,
     );
 
@@ -868,7 +870,7 @@ fn invitee_joins_and_both_exchange_text() {
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         owner_sent.operation_id,
         member.device(),
     );
@@ -879,7 +881,7 @@ fn invitee_joins_and_both_exchange_text() {
         room_id,
         channel_id,
         member_account,
-        member_grant_id,
+        member_lane,
         member_sent.operation_id,
         owner.device(),
     );
@@ -1376,8 +1378,9 @@ fn non_member_import_is_rejected() {
             .unwrap(),
     );
 
-    // A real, admitted operation id that simply is not `outsider`'s grant.
-    let owners_own_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    // A real, admitted incarnation that simply is not `outsider`'s own (ADR
+    // 0055 plan slice S34b): the owner's.
+    let owners_own_lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let outsider_manifest_id = outsider
         .app
         .scoped_rooms()
@@ -1397,7 +1400,7 @@ fn non_member_import_is_rejected() {
         channel_id,
         outsider.account_id(),
         outsider_manifest_id,
-        owners_own_grant_id,
+        owners_own_lane,
         epoch_id,
         2_000,
     );
@@ -1413,7 +1416,7 @@ fn non_member_import_is_rejected() {
     assert_eq!(report.rejected[0].operation_id, bogus.unsigned.operation_id);
     assert_eq!(
         report.rejected[0].reason,
-        ScopedRejectReason::WriterGrantMismatch
+        ScopedRejectReason::WriterMembershipMismatch
     );
 }
 
@@ -1534,13 +1537,13 @@ fn restart_preserves_scoped_room_state() {
     let revision_after = owner.app.store().room_scoped_revision(room_id).unwrap();
     assert_eq!(revision_after, revision_before);
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, account_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, account_id);
     let plaintext = open_stored_message(
         &owner.app,
         room_id,
         channel_id,
         account_id,
-        grant_id,
+        lane,
         sent.operation_id,
         owner.device(),
     );
@@ -1593,8 +1596,8 @@ fn batch_admits_dependent_ops_in_one_commit() {
             .unwrap(),
     );
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
 
     // Every operation this Space has ever admitted (Space, channel and
     // writer-lane scopes), concatenated in dependency order and then fully
@@ -1780,8 +1783,8 @@ fn missing_previous_is_pending_then_admitted() {
         )
         .unwrap();
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane operations");
     let opened_op = writer_ops
@@ -1863,8 +1866,8 @@ fn duplicate_batch_is_idempotent() {
             .unwrap(),
     );
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane operations");
     let message_op = writer_ops
@@ -2021,10 +2024,10 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
             .unwrap(),
     );
 
-    let grant_a = channel_grant_id(&owner.app, room_id, channel_a, owner_account);
-    let grant_b = channel_grant_id(&owner.app, room_id, channel_b, owner_account);
-    let writer_a = authoring::writer_scope(room_id, channel_a, owner_account, grant_a);
-    let writer_b = authoring::writer_scope(room_id, channel_b, owner_account, grant_b);
+    let lane_a = channel_lane(&owner.app, room_id, channel_a, owner_account);
+    let lane_b = channel_lane(&owner.app, room_id, channel_b, owner_account);
+    let writer_a = authoring::writer_scope(room_id, channel_a, owner_account, lane_a);
+    let writer_b = authoring::writer_scope(room_id, channel_b, owner_account, lane_b);
 
     let mut ops = space_ops(&owner.app, room_id);
     ops.extend(channel_ops(&owner.app, room_id, channel_a));
@@ -2302,8 +2305,8 @@ fn pending_message_keeps_object_until_admitted() {
         .send_text(owner.device(), room_id, channel_id, "hello pending", 1_070)
         .unwrap();
 
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
-    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let lane_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane operations");
     let opened_op = lane_ops
@@ -2533,14 +2536,14 @@ fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
             1_070,
         )
         .unwrap();
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
     move_message(
         &owner.app,
         &member.app,
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
     );
 
@@ -2549,7 +2552,7 @@ fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
         member.device(),
     );
@@ -2659,14 +2662,14 @@ fn new_member_with_history_reads_earlier_messages() {
         )
         .unwrap();
 
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
     move_message(
         &owner.app,
         &member.app,
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
     );
 
@@ -2675,7 +2678,7 @@ fn new_member_with_history_reads_earlier_messages() {
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
         member.device(),
     );
@@ -2905,6 +2908,7 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
         .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .unwrap();
 
+    let member_incarnation = accept_op.unsigned.operation_id;
     let access_grant_id = owner
         .app
         .scoped_rooms()
@@ -2913,11 +2917,13 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
             room_id,
             channel_id,
             member_account,
-            accept_op.unsigned.operation_id,
+            member_incarnation,
             1_050,
         )
         .unwrap();
 
+    // ADR 0055 plan slice S34b: the sealed key names the member's
+    // membership incarnation, not the access grant it accompanies.
     let channel_operations = channel_ops(&owner.app, room_id, channel_id);
     let sealed_op = channel_operations
         .iter()
@@ -2926,7 +2932,9 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
                 decode_room_scoped_control_action(operation),
                 Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action))
                     if action.grants.as_slice().iter().any(|grant| {
-                        grant.unsigned.aad.recipient_access_grant_operation_id == access_grant_id
+                        grant.unsigned.aad.target_account_id == member_account
+                            && grant.unsigned.aad.recipient_membership_operation_id
+                                == member_incarnation
                     })
             )
         })
@@ -2963,14 +2971,14 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
             1_070,
         )
         .unwrap();
-    let owner_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
     move_message(
         &owner.app,
         &member.app,
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
     );
 
@@ -2979,7 +2987,7 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
         room_id,
         channel_id,
         owner_account,
-        owner_grant_id,
+        owner_lane,
         sent.operation_id,
         member.device(),
     );
@@ -3014,7 +3022,7 @@ fn owner_resolves_epoch_key_from_sealed_operation_after_cache_clear() {
         .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
         .unwrap();
     let account_id = owner.account_id();
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, account_id);
+    let lane = channel_lane(&owner.app, room_id, channel_id, account_id);
     let sent = owner
         .app
         .scoped_rooms()
@@ -3034,7 +3042,7 @@ fn owner_resolves_epoch_key_from_sealed_operation_after_cache_clear() {
         room_id,
         channel_id,
         account_id,
-        grant_id,
+        lane,
         sent.operation_id,
         owner.device(),
     );
@@ -3685,11 +3693,11 @@ fn setup_channel_with_messages(
             )
             .unwrap();
     }
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let scopes = [
         authoring::space_scope(room_id),
         authoring::channel_scope(room_id, channel_id),
-        authoring::writer_scope(room_id, channel_id, owner.account_id(), grant_id),
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), lane),
     ];
     (room_id, channel_id, scopes)
 }
@@ -3790,7 +3798,7 @@ fn fetch_state_with_never_caches_its_uncommitted_operations() {
         .unwrap()
         .current_manifest()
         .manifest_id;
-    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
     let epoch_id = owner
         .app
         .scoped_rooms()
@@ -3803,7 +3811,7 @@ fn fetch_state_with_never_caches_its_uncommitted_operations() {
         channel_id,
         owner.account_id(),
         manifest_id,
-        grant_id,
+        lane,
         epoch_id,
         2_000,
     );

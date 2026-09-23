@@ -89,7 +89,7 @@ impl ScopedRoomUseCases {
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space_scope, channel_scope])?;
         if state
-            .channel_access_grant(channel_id, local_account_id)
+            .channel_lane_basis(channel_id, local_account_id)
             .is_none()
         {
             return Err(ScopedRoomError::NoChannelAccess {

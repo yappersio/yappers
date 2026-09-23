@@ -370,7 +370,7 @@ fn epoch_grant(generation: u32, sequence: u64) -> ChannelEpochKeyGrant {
                 target_device_generation: generation,
                 target_manifest_id: ManifestId::from_bytes([7; 32]),
                 target_encryption_key_id: EncryptionKeyId::from_bytes([8; 32]),
-                recipient_access_grant_operation_id: RoomOperationId::from_bytes([9; 32]),
+                recipient_membership_operation_id: RoomOperationId::from_bytes([9; 32]),
                 grant_sequence: sequence,
             },
             hpke_enc: HpkeEncapsulation::from_bytes([10; 32]),
@@ -423,7 +423,7 @@ fn epoch_grant_rejects_zero_selectors_and_trailing_bytes() {
     zero!(target_device_id, DeviceId);
     zero!(target_manifest_id, ManifestId);
     zero!(target_encryption_key_id, EncryptionKeyId);
-    zero!(recipient_access_grant_operation_id, RoomOperationId);
+    zero!(recipient_membership_operation_id, RoomOperationId);
 
     let mut zero_grantor_generation = original.clone();
     zero_grantor_generation

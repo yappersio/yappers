@@ -46,7 +46,7 @@ impl ScopedRoomUseCases {
         )?;
         let ungranted: Vec<(AccountId, RoomOperationId)> = state
             .members()
-            .filter(|(member, _)| state.channel_access_grant(channel_id, *member).is_none())
+            .filter(|(member, _)| state.channel_lane_basis(channel_id, *member).is_none())
             .collect();
 
         let mut granted = Vec::with_capacity(ungranted.len());

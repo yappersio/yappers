@@ -31,11 +31,12 @@ use hub_core::{
     wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
 };
 
-/// One chain cutoff at device generation 1: `grant` names a writer lane's
-/// access grant by its fill byte, `None` the enclosing scope's own chain.
-fn chain(grant: Option<u8>, device: u8, author_seq: u64) -> RoomScopedChainCutoff {
+/// One chain cutoff at device generation 1: `lane` names a writer lane's
+/// membership incarnation by its fill byte, `None` the enclosing scope's own
+/// chain.
+fn chain(lane: Option<u8>, device: u8, author_seq: u64) -> RoomScopedChainCutoff {
     RoomScopedChainCutoff {
-        writer_grant_operation_id: grant.map(|fill| RoomOperationId::from_bytes([fill; 32])),
+        writer_membership_operation_id: lane.map(|fill| RoomOperationId::from_bytes([fill; 32])),
         device_id: DeviceId::from_bytes([device; 32]),
         device_generation: 1,
         author_seq,
@@ -748,7 +749,7 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
 /// sequence) on device `device`.
 fn maximal_chain(device: u8) -> RoomScopedChainCutoff {
     RoomScopedChainCutoff {
-        writer_grant_operation_id: Some(RoomOperationId::from_bytes([30; 32])),
+        writer_membership_operation_id: Some(RoomOperationId::from_bytes([30; 32])),
         device_id: DeviceId::from_bytes([device; 32]),
         device_generation: u32::MAX,
         author_seq: u64::MAX,
@@ -1430,7 +1431,7 @@ fn maximal_epoch_key_grant(
                 target_device_generation: u32::MAX,
                 target_manifest_id: ManifestId::from_bytes([41; 32]),
                 target_encryption_key_id: EncryptionKeyId::from_bytes([42; 32]),
-                recipient_access_grant_operation_id: RoomOperationId::from_bytes([43; 32]),
+                recipient_membership_operation_id: RoomOperationId::from_bytes([43; 32]),
                 grant_sequence: u64::MAX,
             },
             hpke_enc: HpkeEncapsulation::from_bytes([44; 32]),

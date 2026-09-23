@@ -258,14 +258,14 @@ fn channel_state(
 }
 
 /// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
-/// `None` grant, its writer lane under that access grant otherwise. Copied
-/// from `denial_tests.rs`.
+/// `None` lane, its writer lane under that membership incarnation otherwise.
+/// Copied from `denial_tests.rs`.
 fn chain_cutoff(
     cutoffs: &ScopedChainCutoffs,
-    grant: Option<RoomOperationId>,
+    lane: Option<RoomOperationId>,
     device: &DeviceKeyBundle,
 ) -> u64 {
-    cutoffs.cutoff(grant, device.device_id(), device.generation())
+    cutoffs.cutoff(lane, device.device_id(), device.generation())
 }
 
 fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
@@ -274,18 +274,19 @@ fn space_operation_count(account: &TestAccount, room_id: RoomId) -> usize {
         .len()
 }
 
-/// `subject`'s writer lane in `channel_id`, under the access grant `account`
-/// sees it hold there.
+/// `subject`'s writer lane in `channel_id`, under the membership
+/// incarnation `account` sees it write under there (ADR 0055 plan slice
+/// S34b).
 fn lane_of(
     account: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
     subject: AccountId,
 ) -> RoomScopeIdBody {
-    let grant = channel_state(account, room_id, channel_id)
-        .channel_access_grant(channel_id, subject)
+    let membership = channel_state(account, room_id, channel_id)
+        .channel_lane_basis(channel_id, subject)
         .expect("the subject holds channel access");
-    authoring::writer_scope(room_id, channel_id, subject, grant)
+    authoring::writer_scope(room_id, channel_id, subject, membership)
 }
 
 /// `author` opens its writer lane in `channel_id` and sends `text` there.
@@ -1350,8 +1351,8 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
         .expect("remove bob's appointment")[0];
     let owner_general = channel_state(&owner, room_id, general);
-    let bob_grant = owner_general
-        .channel_access_grant(general, bob_account)
+    let bob_membership = owner_general
+        .channel_lane_basis(general, bob_account)
         .expect("bob holds access to general");
     let record = owner_general
         .revocation_record(removal, general, bob_account)
@@ -1359,7 +1360,7 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
         .expect("general records the removal");
     assert_eq!(record.record_operation_ids.len(), 1);
     assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_grant), bob.device()),
+        chain_cutoff(&record.cutoffs, Some(bob_membership), bob.device()),
         2,
         "bob's lane is cut after its OPENED and his message"
     );

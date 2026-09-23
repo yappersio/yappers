@@ -85,7 +85,7 @@ fn envelope(value: &ChannelObjectPublication) -> SignedRoomScopedOperation {
             space_proof: proof(public),
             channel_proof: Some(proof(channel)),
             authorizing_grant: RoomScopedGrantReference {
-                kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
                 operation_id: Some(
                     identity
                         .scope

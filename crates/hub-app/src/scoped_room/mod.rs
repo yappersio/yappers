@@ -699,17 +699,18 @@ pub enum ScopedRoomError {
     AttachmentFileSizeInvalid { max: u64, actual: u64 },
     /// ADR 0055 plan slice S23d:
     /// [`attachment_authoring::ScopedRoomUseCases::commit_staged_attachments`]'s
-    /// own refusal when the local account's channel access grant or the
+    /// own refusal when the local account's writer lane -- the membership
+    /// incarnation it writes under, ADR 0055 plan slice S34b -- or the
     /// channel's current epoch changed after
     /// [`attachment_authoring::ScopedRoomUseCases::stage_attachments`] ran:
-    /// every staged identity names the old grant's writer scope and every
-    /// staged ciphertext is encrypted under the old epoch, so nothing
-    /// staged can be published any more. Checked under the room lock before
-    /// anything is signed; the staged ciphertexts stay pinned and owned
-    /// (see `attachment_authoring`'s own "Order and failure" doc). Stage
-    /// the attachments again to send them.
+    /// every staged identity names the old writer scope and every staged
+    /// ciphertext is encrypted under the old epoch, so nothing staged can be
+    /// published any more. Checked under the room lock before anything is
+    /// signed; the staged ciphertexts stay pinned and owned (see
+    /// `attachment_authoring`'s own "Order and failure" doc). Stage the
+    /// attachments again to send them.
     #[error(
-        "room {room_id:?} channel {channel_id:?} access grant or key epoch changed after its attachments were staged"
+        "room {room_id:?} channel {channel_id:?} writer lane or key epoch changed after its attachments were staged"
     )]
     StagedAttachmentsStale {
         room_id: RoomId,
@@ -1025,24 +1026,25 @@ impl ScopedRoomUseCases {
     /// a newly accepted member access after importing their acceptance.
     ///
     /// ADR 0055 owner decision 20: also seals the channel's current epoch
-    /// key to every one of `subject_account_id`'s current devices, in the
-    /// same commit as the grant -- this is how a newly granted account can
-    /// read messages sent from now on, and, while the channel has never
-    /// rotated, everything retained before too. Earlier epochs, the ones
-    /// rotations replaced (ADR 0055 plan slice S32), are sealed to it only
-    /// as history entitlement (plan slice S35) will decide, so a member
-    /// granted access after a rotation reads the channel from that rotation
-    /// on. A channel with no epoch admitted yet (never reachable through
-    /// this slice's own `create_channel`, which always announces one first)
-    /// simply seals none -- the grant operation itself still succeeds, as
-    /// it does when this device cannot open the current epoch itself.
+    /// key to every one of `subject_account_id`'s current devices, under
+    /// that membership incarnation (plan slice S34b), in the same commit as
+    /// the grant -- this is how a newly granted account can read messages
+    /// sent from now on, and, while the channel has never rotated,
+    /// everything retained before too. Earlier epochs, the ones rotations
+    /// replaced (ADR 0055 plan slice S32), are sealed to it only as history
+    /// entitlement (plan slice S35) will decide, so a member granted access
+    /// after a rotation reads the channel from that rotation on. A channel
+    /// with no epoch admitted yet (never reachable through this slice's own
+    /// `create_channel`, which always announces one first) simply seals
+    /// none -- the grant operation itself still succeeds, as it does when
+    /// this device cannot open the current epoch itself.
     ///
     /// ADR 0055 plan slice S31b: refused with
     /// [`ScopedRoomError::NotSpaceMember`] naming the subject unless
     /// `subject_membership_operation_id` is the subject's current membership
     /// incarnation -- a grant under an incarnation a kick, ban or leave
     /// ended would be admitted and give nothing, since that denial's
-    /// channel record cuts every lane it did not list.
+    /// channel record cuts every lane of that incarnation it did not list.
     pub fn grant_channel_access(
         &self,
         device: &DeviceKeyBundle,
@@ -1117,7 +1119,7 @@ impl ScopedRoomUseCases {
             &state,
             &local_authority,
             subject_account_id,
-            operation_id,
+            subject_membership_operation_id,
         )?;
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
@@ -1160,18 +1162,18 @@ impl ScopedRoomUseCases {
     }
 
     /// Seals `channel_id`'s current epoch key to every current device of
-    /// `subject_account_id`, under `recipient_access_grant_operation_id`
-    /// (the exact `CHANNEL_ACCESS_GRANTED` this seal is issued alongside);
-    /// earlier epochs wait for history entitlement (see
-    /// [`Self::grant_channel_access`]). `state` must already fold
-    /// `channel_id`'s own `CHANNEL_AUTHORITY` scope (its own `room_id` is
-    /// read back out of `state` rather than taken as a separate parameter);
-    /// `grantor_authority` is this device's own already-resolved local
-    /// authority (`grant_channel_access` already has one in hand). Returns
-    /// no grants for a channel with no admitted epoch yet, or for an epoch
-    /// this device cannot itself resolve a key for (it only ever learned the
-    /// announcement, never opened a grant for it) -- neither is an error for
-    /// the caller's own operation.
+    /// `subject_account_id`, under `recipient_membership_operation_id` (the
+    /// membership incarnation the `CHANNEL_ACCESS_GRANTED` this seal is
+    /// issued alongside names, ADR 0055 plan slice S34b); earlier epochs
+    /// wait for history entitlement (see [`Self::grant_channel_access`]).
+    /// `state` must already fold `channel_id`'s own `CHANNEL_AUTHORITY`
+    /// scope (its own `room_id` is read back out of `state` rather than
+    /// taken as a separate parameter); `grantor_authority` is this device's
+    /// own already-resolved local authority (`grant_channel_access` already
+    /// has one in hand). Returns no grants for a channel with no admitted
+    /// epoch yet, or for an epoch this device cannot itself resolve a key for
+    /// (it only ever learned the announcement, never opened a grant for it)
+    /// -- neither is an error for the caller's own operation.
     fn seal_current_epoch_to_member(
         &self,
         device: &DeviceKeyBundle,
@@ -1179,7 +1181,7 @@ impl ScopedRoomUseCases {
         state: &hub_room::ScopedSpaceState,
         grantor_authority: &AcceptedRoomAccountAuthority,
         subject_account_id: AccountId,
-        recipient_access_grant_operation_id: RoomOperationId,
+        recipient_membership_operation_id: RoomOperationId,
     ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
         let room_id = state.room_id();
         let Some(current_epoch) = state.channel_key_epoch(channel_id) else {
@@ -1198,7 +1200,7 @@ impl ScopedRoomUseCases {
             epoch_id,
             &epoch_key,
             &subject_authority,
-            recipient_access_grant_operation_id,
+            recipient_membership_operation_id,
         )
     }
 
@@ -2094,12 +2096,14 @@ impl ScopedRoomUseCases {
     }
 
     /// Opens this device's writer lane for `channel_id`
-    /// (`WRITER_LANE_CONTROL` OPENED) under the caller's own current channel
-    /// access grant. Idempotent, matching the "ensure" naming: a lane this
-    /// device's local state already shows open is reported as success
-    /// without authoring anything. The reducer itself would admit a second
-    /// `OPENED` as a no-op (ADR 0055 plan slice S28b), so this check is what
-    /// keeps the lane from being opened twice, never an admission rule.
+    /// (`WRITER_LANE_CONTROL` OPENED): the lane of the caller's own current
+    /// membership incarnation, while it holds access to the channel (ADR 0055
+    /// plan slice S34b, owner decision 31). Idempotent, matching the "ensure"
+    /// naming: a lane this device's local state already shows open is
+    /// reported as success without authoring anything. The reducer itself
+    /// would admit a second `OPENED` as a no-op (ADR 0055 plan slice S28b),
+    /// so this check is what keeps the lane from being opened twice, never an
+    /// admission rule.
     pub fn ensure_writer_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -2119,18 +2123,18 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
                 account_id,
             })?;
 
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
         let already_open = full_state
-            .writer_lane_devices(channel_id, account_id, grant_id)
+            .writer_lane_devices(channel_id, account_id, membership)
             .is_some_and(|devices| devices.contains(&(device.device_id(), device.generation())));
         if already_open {
             return Ok(());
@@ -2166,7 +2170,7 @@ impl ScopedRoomUseCases {
             kind: RoomScopedWriterActionKind::OPENED,
             next_segment: segment,
         };
-        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: writer,
@@ -2261,8 +2265,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -2283,7 +2287,7 @@ impl ScopedRoomUseCases {
                 epoch_id,
             })?;
 
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
 
         let (author_seq, previous) = authoring::next_author_step(
@@ -2333,7 +2337,7 @@ impl ScopedRoomUseCases {
             original_create_operation_id: None,
             epoch_id,
         };
-        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: writer,
@@ -2464,8 +2468,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -2494,7 +2498,7 @@ impl ScopedRoomUseCases {
                 operation_id: create_operation_id,
             })?;
 
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         // ADR 0055 plan slice S21: this candidate's own
         // `original_create_operation_id` reference can resolve to *any*
         // channel member's create, not only this account's own writer lane
@@ -2562,7 +2566,7 @@ impl ScopedRoomUseCases {
             original_create_operation_id: Some(create_operation_id),
             epoch_id,
         };
-        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: writer,
@@ -2670,8 +2674,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let grant_id = context_state
-            .channel_access_grant(channel_id, account_id)
+        let membership = context_state
+            .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -2686,7 +2690,7 @@ impl ScopedRoomUseCases {
                 operation_id: create_operation_id,
             })?;
 
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         // ADR 0055 plan slice S21: see `Self::edit_text`'s identical fold
         // and its doc comment -- a tombstone's own create reference is
         // routinely a *different* member's message entirely (this is the
@@ -2719,7 +2723,7 @@ impl ScopedRoomUseCases {
             message: original_message,
             original_create_operation_id: create_operation_id,
         };
-        let authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
+        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: writer,

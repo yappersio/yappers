@@ -103,8 +103,9 @@ pub(super) enum EpochRefresh {
     /// A new epoch: the current one reached a device of an account without
     /// effective access to the channel.
     Rotate,
-    /// Seal the current epoch to these accounts, each under its current
-    /// access grant: they hold effective access but no key for the epoch.
+    /// Seal the current epoch to these accounts, each under the membership
+    /// incarnation it writes under (ADR 0055 plan slice S34b): they hold
+    /// effective access but no key for the epoch.
     Reseal(Vec<(AccountId, RoomOperationId)>),
 }
 
@@ -112,7 +113,7 @@ pub(super) enum EpochRefresh {
 /// Space and channel scopes -- before anything new is encrypted under it:
 /// [`EpochRefresh::Rotate`] once any admitted sealed key of it targets an
 /// account without effective access there
-/// ([`hub_room::ScopedSpaceState::channel_access_grant`]), else
+/// ([`hub_room::ScopedSpaceState::channel_lane_basis`]), else
 /// [`EpochRefresh::Reseal`] for every current member with effective access
 /// that no sealed key of it targets at all. Reads only admitted state, so
 /// every device with the same state decides the same.
@@ -123,7 +124,7 @@ pub(super) fn epoch_refresh(state: &ScopedSpaceState, channel_id: RoomChannelId)
     let mut holders = BTreeSet::new();
     for grant in state.channel_epoch_key_grants(current.epoch_id) {
         let account_id = grant.unsigned.aad.target_account_id;
-        if state.channel_access_grant(channel_id, account_id).is_none() {
+        if state.channel_lane_basis(channel_id, account_id).is_none() {
             return EpochRefresh::Rotate;
         }
         holders.insert(account_id);
@@ -132,8 +133,8 @@ pub(super) fn epoch_refresh(state: &ScopedSpaceState, channel_id: RoomChannelId)
         .members()
         .filter(|(account_id, _)| !holders.contains(account_id))
         .filter_map(|(account_id, _)| {
-            let access_grant_id = state.channel_access_grant(channel_id, account_id)?;
-            Some((account_id, access_grant_id))
+            let membership = state.channel_lane_basis(channel_id, account_id)?;
+            Some((account_id, membership))
         })
         .collect();
     if unsealed.is_empty() {
@@ -157,10 +158,11 @@ impl ScopedRoomUseCases {
     /// `device`: its first, reason `INITIAL`, when `state` holds none, else
     /// the successor of its current one, reason `MEMBERSHIP_CHANGED`, one
     /// number higher. The fresh key is sealed to every current device of
-    /// every member holding effective access in `state`, the author's own
-    /// included; a member whose authority this device cannot resolve is
-    /// sealed nothing now, and [`Self::refresh_channel_epoch`] seals the
-    /// epoch to it once this device can.
+    /// every member holding effective access in `state`, under the
+    /// membership incarnation it writes under, the author's own included; a
+    /// member whose authority this device cannot resolve is sealed nothing
+    /// now, and [`Self::refresh_channel_epoch`] seals the epoch to it once
+    /// this device can.
     ///
     /// `context` holds the uncommitted operations of the same batch this
     /// epoch rests on, in dependency order -- a denial and its cutoff records
@@ -243,8 +245,7 @@ impl ScopedRoomUseCases {
         let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
         let mut grants = Vec::new();
         for (member_account_id, _) in state.members() {
-            let Some(access_grant_id) = state.channel_access_grant(channel_id, member_account_id)
-            else {
+            let Some(membership) = state.channel_lane_basis(channel_id, member_account_id) else {
                 continue;
             };
             let member = match self.resolve_authority(room_id, member_account_id) {
@@ -253,12 +254,7 @@ impl ScopedRoomUseCases {
                 Err(other) => return Err(other),
             };
             grants.extend(seal_epoch_to_account(
-                device,
-                author,
-                epoch_id,
-                &epoch_key,
-                &member,
-                access_grant_id,
+                device, author, epoch_id, &epoch_key, &member, membership,
             )?);
         }
 
@@ -359,10 +355,11 @@ impl ScopedRoomUseCases {
 
     /// [`Self::refresh_channel_epoch`]'s reseal: seals `channel_id`'s
     /// current epoch to every current device of each of `recipients` --
-    /// members with effective access holding no key for it -- under its
-    /// access grant, and commits the seals in their own batch. Seals
-    /// nothing while this device cannot open that epoch itself, and nothing
-    /// to a member whose authority it cannot resolve yet.
+    /// members with effective access holding no key for it -- under the
+    /// membership incarnation it writes under, and commits the seals in
+    /// their own batch. Seals nothing while this device cannot open that
+    /// epoch itself, and nothing to a member whose authority it cannot
+    /// resolve yet.
     fn reseal_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -382,7 +379,7 @@ impl ScopedRoomUseCases {
         };
         let author = self.local_account_authority(room_id)?;
         let mut grants = Vec::new();
-        for (account_id, access_grant_id) in recipients {
+        for (account_id, membership) in recipients {
             let recipient = match self.resolve_authority(room_id, account_id) {
                 Ok(recipient) => recipient,
                 Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
@@ -394,7 +391,7 @@ impl ScopedRoomUseCases {
                 current.epoch_id,
                 &epoch_key,
                 &recipient,
-                access_grant_id,
+                membership,
             )?);
         }
         let sealed = authoring::author_channel_key_epoch_sealed_operations(
@@ -454,17 +451,17 @@ impl ScopedRoomUseCases {
 }
 
 /// `epoch_key` sealed as `grantor`'s `device` to every current device of
-/// `recipient`, under its access grant `recipient_access_grant_operation_id`
-/// (ADR 0055 owner decisions 20 and 26): one [`ChannelEpochKeyGrant`] per
-/// device, for [`authoring::author_channel_key_epoch_sealed_operations`] to
-/// carry.
+/// `recipient`, under its membership incarnation
+/// `recipient_membership_operation_id` (ADR 0055 owner decisions 20, 26 and
+/// 31): one [`ChannelEpochKeyGrant`] per device, for
+/// [`authoring::author_channel_key_epoch_sealed_operations`] to carry.
 pub(super) fn seal_epoch_to_account(
     device: &DeviceKeyBundle,
     grantor: &AcceptedRoomAccountAuthority,
     epoch_id: ChannelKeyEpochId,
     epoch_key: &ChannelEpochKey,
     recipient: &AcceptedRoomAccountAuthority,
-    recipient_access_grant_operation_id: RoomOperationId,
+    recipient_membership_operation_id: RoomOperationId,
 ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
     let mut entropy = OsEntropy;
     let manifest = recipient.current_manifest();
@@ -482,7 +479,7 @@ pub(super) fn seal_epoch_to_account(
             target_device_generation: entry.device_generation,
             target_manifest_id: manifest.manifest_id,
             target_encryption_key_id: derive_encryption_key_id(&entry.encryption_public_key),
-            recipient_access_grant_operation_id,
+            recipient_membership_operation_id,
             // ADR 0055 plan slice S27b2: the enclosing
             // `CHANNEL_KEY_EPOCH_SEALED` operation is itself deduplicated and
             // causally ordered, so this per-(grantor, target) sequence no

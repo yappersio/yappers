@@ -86,7 +86,7 @@ fn epoch_aad(grantor: &DeviceKeyBundle, target: &DeviceKeyBundle) -> ChannelEpoc
         target_device_generation: target.generation(),
         target_manifest_id: ManifestId::from_bytes([5; 32]),
         target_encryption_key_id: target.encryption_key().key_id(),
-        recipient_access_grant_operation_id: RoomOperationId::from_bytes([6; 32]),
+        recipient_membership_operation_id: RoomOperationId::from_bytes([6; 32]),
         grant_sequence: 1,
     }
 }

@@ -170,16 +170,16 @@ closed_kind!(
 /// revocation cutoff record's subject (ADR 0055 owner decisions 28 and 33):
 /// its author states exactly what it had admitted, chain by chain, instead of
 /// committing to a map a receiver would have to reconstruct.
-/// `writer_grant_operation_id` absent names the subject's chain in the
+/// `writer_membership_operation_id` absent names the subject's chain in the
 /// enclosing operation's own scope -- its Space-scope chain in a denial, its
 /// channel-authority chain in a channel's cutoff record; present, it names the
-/// subject's writer lane under that channel access grant in the record's own
-/// channel. A chain a list leaves out has cutoff 0 (nothing of it is
-/// accepted), so a listed chain always keeps at least its first operation and
-/// one set of cutoffs has exactly one encoding.
+/// subject's writer lane under that membership incarnation in the record's
+/// own channel (owner decision 31). A chain a list leaves out has cutoff 0
+/// (nothing of it is accepted), so a listed chain always keeps at least its
+/// first operation and one set of cutoffs has exactly one encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedChainCutoff {
-    pub writer_grant_operation_id: Option<RoomOperationId>,
+    pub writer_membership_operation_id: Option<RoomOperationId>,
     pub device_id: DeviceId,
     pub device_generation: u32,
     /// The chain's last accepted `author_seq`: an operation of the chain at
@@ -193,7 +193,7 @@ impl RoomScopedChainCutoff {
     #[must_use]
     pub fn chain(&self) -> (Option<RoomOperationId>, DeviceId, u32) {
         (
-            self.writer_grant_operation_id,
+            self.writer_membership_operation_id,
             self.device_id,
             self.device_generation,
         )
@@ -201,8 +201,8 @@ impl RoomScopedChainCutoff {
 
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self
-            .writer_grant_operation_id
-            .is_some_and(|grant| grant.as_bytes() == &[0; 32])
+            .writer_membership_operation_id
+            .is_some_and(|membership| membership.as_bytes() == &[0; 32])
             || self.device_id.as_bytes() == &[0; 32]
             || self.device_generation == 0
             || self.author_seq == 0
@@ -1259,7 +1259,7 @@ pub fn decode_room_scoped_control_action(
                 .cutoffs
                 .as_slice()
                 .iter()
-                .all(|cutoff| cutoff.writer_grant_operation_id.is_none());
+                .all(|cutoff| cutoff.writer_membership_operation_id.is_none());
             (public && space_chains_only)
                 || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
         }
