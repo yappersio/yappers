@@ -4,7 +4,10 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, schema_init};
+use crate::{
+    DataDir, StoreError, StoreResult, data_dir::InstanceLock,
+    room_scoped_admission::RoomScopedClosureCache, schema_init,
+};
 
 const DATABASE_FILE: &str = "hub.redb";
 
@@ -15,6 +18,22 @@ pub struct Store {
     pub(crate) account_backup_guard: Mutex<()>,
     pub(crate) pairing_publications:
         Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
+    /// ADR 0055, plan slice S28a: the per-`(scope, generation)` cache of
+    /// decoded admitted operations behind
+    /// [`Self::room_scoped_admission_operations`]. A plain `Mutex`, like
+    /// every other cross-thread guard on this struct, not `RwLock`: every
+    /// access either reads a small owned snapshot or writes one back, never
+    /// holding the guard across redb I/O (see that method), so there is no
+    /// read-heavy section a `RwLock` would help.
+    pub(crate) room_scoped_closure_cache: Mutex<RoomScopedClosureCache>,
+    /// Test-only observable for that same cache: counts durable operation
+    /// rows decoded by its delta walk, so a test can prove a cache hit
+    /// touches no row and a delta decodes only the operations it must.
+    /// Never read outside `room_scoped_admission`'s own `#[cfg(test)]`
+    /// tests; an `AtomicU64` rather than a field on the cache itself because
+    /// the decode it counts happens outside the cache's own lock.
+    #[cfg(test)]
+    pub(crate) room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64,
     content_lease_clock: Instant,
     _lock: InstanceLock,
 }
@@ -38,6 +57,9 @@ impl Store {
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
             pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
+            room_scoped_closure_cache: Mutex::new(RoomScopedClosureCache::default()),
+            #[cfg(test)]
+            room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64::new(0),
             content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };

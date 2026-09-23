@@ -111,7 +111,16 @@ fn document_index_key(
     key
 }
 
-fn decode_operation_row(
+/// Decodes one durable operation row and checks that it binds back to the
+/// exact `(scope_id, operation_id)` key it was read from.
+///
+/// `pub(crate)`: reused verbatim by `room_scoped_admission`'s closure cache
+/// (ADR 0055, plan slice S28a) for the point lookups its own delta walk
+/// performs against this same table -- the identical decode discipline this
+/// module's own [`Store::room_scoped_durable_closure`] traversal uses, just
+/// driven by that module's simpler dependency walk instead of this one's
+/// disk-backed scratch traversal.
+pub(crate) fn decode_operation_row(
     bytes: &[u8],
     scope_id: RoomScopeId,
     operation_id: RoomOperationId,
