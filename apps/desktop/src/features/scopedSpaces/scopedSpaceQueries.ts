@@ -1,10 +1,10 @@
-// Fetch actions for the five non-paginated scoped query-store resources
+// Fetch actions for the six non-paginated scoped query-store resources
 // (ADR 0055 plan slice S7b2a): the Space list, one Space's channels and
-// categories, one Space's members, one Space's pending join requests, and
-// (ADR 0055 plan slice S36a) the local account's moderation standing in one
-// Space. Message pages are `scopedChannelMessagesQuery.ts`'s own concern
-// (they paginate; these five never do -- none of their backing commands
-// takes a cursor).
+// categories, one Space's members, one Space's pending join requests, (ADR
+// 0055 plan slice S36a) the local account's moderation standing in one
+// Space, and (ADR 0055 plan slice S36b) one Space's roles. Message pages are
+// `scopedChannelMessagesQuery.ts`'s own concern (they paginate; these six
+// never do -- none of their backing commands takes a cursor).
 //
 // Each action follows the same shape: capture a request generation, write
 // an in-flight marker synchronously, await the bridge call, then write the
@@ -15,6 +15,7 @@
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
+import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
@@ -29,6 +30,7 @@ import {
   scopedJoinRequestsKey,
   scopedMembersKey,
   scopedModerationKey,
+  scopedRolesKey,
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -224,6 +226,46 @@ export async function fetchScopedSpaceModeration(
       spaceId,
       status: "error",
       moderation,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedSpaceRoles(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const key = scopedRolesKey(spaceId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const roles = current?.kind === "roles" ? current.roles : [];
+  store.getState().replace(key, {
+    kind: "roles",
+    spaceId,
+    status: roles.length > 0 ? "refreshing" : "loading",
+    roles,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedSpaceRoles(spaceId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "roles",
+      spaceId,
+      status: "ready",
+      roles: response.roles,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "roles",
+      spaceId,
+      status: "error",
+      roles,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

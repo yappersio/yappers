@@ -7,6 +7,7 @@ mod projection;
 mod scoped_attachment_commands;
 mod scoped_commands;
 mod scoped_moderation_commands;
+mod scoped_role_commands;
 mod scoped_settings_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -138,7 +139,15 @@ pub fn run() {
             scoped_moderation_commands::scoped_ban_member,
             scoped_moderation_commands::scoped_unban_member,
             scoped_moderation_commands::scoped_leave_space,
-            scoped_moderation_commands::scoped_space_moderation
+            scoped_moderation_commands::scoped_space_moderation,
+            scoped_role_commands::scoped_space_roles,
+            scoped_role_commands::scoped_define_role,
+            scoped_role_commands::scoped_update_role,
+            scoped_role_commands::scoped_delete_role,
+            scoped_role_commands::scoped_assign_role,
+            scoped_role_commands::scoped_unassign_role,
+            scoped_role_commands::scoped_appoint_admin,
+            scoped_role_commands::scoped_remove_admin
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -403,6 +412,33 @@ mod tests {
             "scoped_moderation_commands::scoped_unban_member",
             "scoped_moderation_commands::scoped_leave_space",
             "scoped_moderation_commands::scoped_space_moderation",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// ADR 0055 plan slice S36b: Space roles and the Admin class, registered
+    /// beside the other scoped commands.
+    #[test]
+    fn run_registers_every_scoped_role_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_role_commands::scoped_space_roles",
+            "scoped_role_commands::scoped_define_role",
+            "scoped_role_commands::scoped_update_role",
+            "scoped_role_commands::scoped_delete_role",
+            "scoped_role_commands::scoped_assign_role",
+            "scoped_role_commands::scoped_unassign_role",
+            "scoped_role_commands::scoped_appoint_admin",
+            "scoped_role_commands::scoped_remove_admin",
         ] {
             assert!(
                 handler.contains(command),

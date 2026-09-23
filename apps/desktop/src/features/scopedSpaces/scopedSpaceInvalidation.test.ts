@@ -9,6 +9,7 @@ import {
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
+  fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import {
@@ -17,6 +18,7 @@ import {
   scopedJoinRequestsKey,
   scopedMembersKey,
   scopedModerationKey,
+  scopedRolesKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -27,6 +29,7 @@ vi.mock("./scopedSpaceQueries", () => ({
   fetchScopedSpaceMembers: vi.fn(),
   fetchScopedJoinRequests: vi.fn(),
   fetchScopedSpaceModeration: vi.fn(),
+  fetchScopedSpaceRoles: vi.fn(),
 }));
 vi.mock("./scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -75,6 +78,14 @@ const readyModeration: ScopedQueryEntry = {
   requestGeneration: 1,
   errorCode: null,
 };
+const readyRoles: ScopedQueryEntry = {
+  kind: "roles",
+  spaceId: SPACE_ID,
+  status: "ready",
+  roles: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
 const readyMessages: ScopedQueryEntry = {
   kind: "messages",
   spaceId: SPACE_ID,
@@ -92,6 +103,7 @@ beforeEach(() => {
   vi.mocked(fetchScopedSpaceMembers).mockReset();
   vi.mocked(fetchScopedJoinRequests).mockReset();
   vi.mocked(fetchScopedSpaceModeration).mockReset();
+  vi.mocked(fetchScopedSpaceRoles).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
 });
 
@@ -134,6 +146,22 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceModeration).toHaveBeenCalledWith(store, SPACE_ID);
   });
 
+  it("space also refetches the Space's roles, only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "space", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceRoles).toHaveBeenCalledWith(store, SPACE_ID);
+
+    // Another Space's scope leaves this Space's roles alone.
+    vi.mocked(fetchScopedSpaceRoles).mockReset();
+    applyScopedInvalidation(store, [{ kind: "space", spaceId: CHANNEL_ID }]);
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+  });
+
   it("spaceChannel refetches that channel's message page only when cached", () => {
     const store = createScopedSpaceQueryStore();
     const scope: InvalidationScope = { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID };
@@ -173,6 +201,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
     expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
     expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
   });
 });
@@ -185,6 +214,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
     store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
     store.getState().replace(scopedModerationKey(SPACE_ID), readyModeration);
+    store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
 
     applyScopedInvalidation(store, [], true);
@@ -194,6 +224,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceModeration).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedSpaceRoles).toHaveBeenCalledWith(store, SPACE_ID);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 

@@ -4,6 +4,7 @@ import {
   createScopedSpaceQueryStore,
   MAX_SCOPED_QUERY_ENTRIES,
   type ScopedSpaceListEntry,
+  type ScopedSpaceRolesEntry,
 } from "./scopedSpaceQueryStore";
 
 function readyList(spaces: ScopedSpaceListEntry["spaces"] = []): ScopedSpaceListEntry {
@@ -72,6 +73,25 @@ describe("createScopedSpaceQueryStore", () => {
     expect(store.getState().entries["key-0"]).toBeUndefined();
     expect(store.getState().entries[`key-${MAX_SCOPED_QUERY_ENTRIES}`]).toBeDefined();
     expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+  });
+
+  // ADR 0055 plan slice S36b.
+  it("holds a Space's roles like any other entry, and drops them on an account switch", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    const roles: ScopedSpaceRolesEntry = {
+      kind: "roles",
+      spaceId: "space",
+      status: "ready",
+      roles: [{ roleId: "role", name: "Moderators", permissions: ["kick"], memberCount: 1 }],
+      requestGeneration: 1,
+      errorCode: null,
+    };
+    store.getState().replace("roles:space", roles);
+    expect(store.getState().entries["roles:space"]).toEqual(roles);
+
+    store.getState().activateAccount("account-b");
+    expect(store.getState().entries["roles:space"]).toBeUndefined();
   });
 
   it("touching an existing key does not count twice against the bound", () => {

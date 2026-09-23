@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
+import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
   scopedSpaceMembers,
+  type ScopedSpaceSummary,
 } from "../../bridge/scopedSpacesBridge";
 
 import {
@@ -14,12 +16,14 @@ import {
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
+  fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import {
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
   scopedModerationKey,
+  scopedRolesKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -34,6 +38,9 @@ vi.mock("../../bridge/scopedJoinBridge", () => ({
 }));
 vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedSpaceModeration: vi.fn(),
+}));
+vi.mock("../../bridge/scopedRolesBridge", () => ({
+  scopedSpaceRoles: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -60,17 +67,20 @@ beforeEach(() => {
   vi.mocked(scopedSpaceMembers).mockReset();
   vi.mocked(scopedPendingJoinRequests).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
+  vi.mocked(scopedSpaceRoles).mockReset();
 });
 
 describe("fetchScopedSpaceList", () => {
   it("writes a ready entry with the resolved spaces", async () => {
     const store = createScopedSpaceQueryStore();
-    const space = {
+    const space: ScopedSpaceSummary = {
       spaceId: SPACE_ID,
       name: "Design",
       ownerAccountId: null,
       isOwner: true,
       isMember: true,
+      permissions: ["manage_roles", "view_channel"],
+      isAdmin: false,
       channelCount: 0,
       avatar: null,
     };
@@ -169,6 +179,8 @@ describe("fetchScopedSpaceMembers", () => {
       isOwner: true,
       isLocal: true,
       membershipOperationId: "e".repeat(64),
+      isAdmin: false,
+      roleIds: ["f".repeat(64)],
     };
     vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [member] });
     await fetchScopedSpaceMembers(store, SPACE_ID);
@@ -225,6 +237,83 @@ describe("fetchScopedSpaceModeration", () => {
       kind: "moderation",
       status: "loading",
       moderation: null,
+    });
+  });
+});
+
+// ADR 0055 plan slice S36b.
+describe("fetchScopedSpaceRoles", () => {
+  const moderators: ScopedRoleSummary = {
+    roleId: "b".repeat(64),
+    name: "Moderators",
+    permissions: ["ban", "kick"],
+    memberCount: 1,
+  };
+
+  it("writes the Space's roles keyed by spaceId and keeps them through a failed refresh", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [moderators] });
+    await fetchScopedSpaceRoles(store, SPACE_ID);
+    expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      kind: "roles",
+      spaceId: SPACE_ID,
+      status: "ready",
+      roles: [moderators],
+      errorCode: null,
+    });
+
+    vi.mocked(scopedSpaceRoles).mockRejectedValue({ code: "scoped_not_member" });
+    await fetchScopedSpaceRoles(store, SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      status: "error",
+      errorCode: "scoped_not_member",
+      roles: [moderators],
+    });
+  });
+
+  it("marks a first fetch loading and a later one refreshing over the retained roles", () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedSpaceRoles).mockReturnValue(new Promise<never>(() => {}));
+    void fetchScopedSpaceRoles(store, SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      kind: "roles",
+      status: "loading",
+      roles: [],
+    });
+
+    store.getState().replace(scopedRolesKey(SPACE_ID), {
+      kind: "roles",
+      spaceId: SPACE_ID,
+      status: "ready",
+      roles: [moderators],
+      requestGeneration: 1,
+      errorCode: null,
+    });
+    void fetchScopedSpaceRoles(store, SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      status: "refreshing",
+      roles: [moderators],
+    });
+  });
+
+  it("never lets a late response overwrite the roles a newer fetch wrote", async () => {
+    const store = createScopedSpaceQueryStore();
+    const stale = deferred<{ roles: ScopedRoleSummary[] }>();
+    const fresh = deferred<{ roles: ScopedRoleSummary[] }>();
+    vi.mocked(scopedSpaceRoles).mockReturnValueOnce(stale.promise);
+    vi.mocked(scopedSpaceRoles).mockReturnValueOnce(fresh.promise);
+
+    const staleCall = fetchScopedSpaceRoles(store, SPACE_ID);
+    const freshCall = fetchScopedSpaceRoles(store, SPACE_ID);
+    fresh.resolve({ roles: [] });
+    await freshCall;
+    stale.resolve({ roles: [moderators] });
+    await staleCall;
+
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      status: "ready",
+      roles: [],
     });
   });
 });

@@ -209,6 +209,8 @@ describe("createScopedSpaceAction", () => {
           ownerAccountId: "o".repeat(64),
           isOwner: true,
           isMember: true,
+          permissions: ["manage_roles", "send_message", "view_channel"],
+          isAdmin: false,
           channelCount: 0,
           avatar: null,
         },

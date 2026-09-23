@@ -10,6 +10,9 @@
 // leave the Space list: that refresh takes the Space off the rail, and the
 // route then leaves its view (`scopedSpaceDeparture.ts`), so the left
 // Space's own entries are not refetched here only to fail.
+//
+// ADR 0055 plan slice S36b: the owner's Admin appointment and removal run
+// behind the same confirmation, through `scopedRoleActions.ts`.
 
 import {
   scopedBanMember,
@@ -19,6 +22,7 @@ import {
 } from "../../bridge/scopedModerationBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 
+import { appointScopedAdminAction, removeScopedAdminAction } from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   fetchScopedSpaceList,
@@ -27,11 +31,13 @@ import {
 } from "./scopedSpaceQueries";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-/** A removal that runs only once its confirmation is given: another member's kick or ban, or the local account's own leave. An unban restores no membership and needs none. */
+/** A member-row action that runs only once its confirmation is given: another member's kick or ban, the local account's own leave, or (S36b) the owner making another member an Admin or removing one. An unban restores no membership and needs none. */
 export type ScopedModerationTarget =
   | { kind: "kick"; accountId: string }
   | { kind: "ban"; accountId: string }
-  | { kind: "leave" };
+  | { kind: "leave" }
+  | { kind: "appointAdmin"; accountId: string }
+  | { kind: "removeAdmin"; accountId: string };
 
 export async function kickScopedMemberAction(
   store: ScopedSpaceQueryStore,
@@ -104,5 +110,9 @@ export function runScopedModerationAction(
       return banScopedMemberAction(store, spaceId, target.accountId);
     case "leave":
       return leaveScopedSpaceAction(store, spaceId);
+    case "appointAdmin":
+      return appointScopedAdminAction(store, spaceId, target.accountId);
+    case "removeAdmin":
+      return removeScopedAdminAction(store, spaceId, target.accountId);
   }
 }

@@ -92,6 +92,8 @@ describe("redeemScopedLinkAction", () => {
           ownerAccountId: TARGET_ACCOUNT_ID,
           isOwner: false,
           isMember: true,
+          permissions: ["send_message", "view_channel"],
+          isAdmin: false,
           channelCount: 0,
           avatar: null,
         },

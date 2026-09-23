@@ -158,6 +158,48 @@ export function assertClosedValue<Value extends string>(
   }
 }
 
+/**
+ * Every assignable Space permission (`RoomPermissions` in
+ * `crates/hub-core/src/room_permissions.rs`, ADR 0055 owner decision 30) by
+ * the stable snake_case name it crosses the bridge under, in ascending name
+ * order: `state/scoped_roles.rs`'s own `SCOPED_PERMISSION_NAMES`, and the
+ * order every permission list crosses the bridge in, both ways (ADR 0055
+ * plan slice S36b). A permission mask never crosses as its raw bits. Shared
+ * here, like `ScopedOperationResponse` below, because both
+ * `scopedSpacesBridge.ts` (a Space summary's own permissions) and
+ * `scopedRolesBridge.ts` (a role's) read one.
+ */
+export const SCOPED_PERMISSIONS = [
+  "ban",
+  "delete_others_messages",
+  "invite",
+  "join_voice",
+  "kick",
+  "manage_channels",
+  "manage_roles",
+  "manage_space",
+  "send_message",
+  "speak",
+  "unban",
+  "view_channel",
+] as const;
+
+export type ScopedPermission = (typeof SCOPED_PERMISSIONS)[number];
+
+/** A permission list as the backend writes one: names from the closed `SCOPED_PERMISSIONS` union only, in strictly ascending order, so none twice. */
+export function parseScopedPermissionList(value: unknown, field: string): ScopedPermission[] {
+  const permissions: ScopedPermission[] = [];
+  for (const name of array(value, field)) {
+    assertClosedValue(name, SCOPED_PERMISSIONS, field);
+    const previous = permissions.at(-1);
+    if (previous !== undefined && previous >= name) {
+      throw new Error(`${field} is invalid`);
+    }
+    permissions.push(name);
+  }
+  return permissions;
+}
+
 export function assertNonEmptyString(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`${field} is invalid`);
@@ -213,12 +255,15 @@ export function assertPrefixedLinkText(
  * shared by every scoped mutation whose only interesting result is the
  * operation id it authored -- `scoped_rename_category`,
  * `scoped_archive_category`, `scoped_move_channel`, `scoped_set_space_avatar`,
- * `scoped_clear_space_avatar`, `scoped_set_join_policy`, and (ADR 0055 plan
+ * `scoped_clear_space_avatar`, `scoped_set_join_policy`, (ADR 0055 plan
  * slice S36a) `scoped_kick_member`, `scoped_ban_member`,
- * `scoped_unban_member` and `scoped_leave_space` -- across this bridge's
+ * `scoped_unban_member` and `scoped_leave_space`, and (ADR 0055 plan slice
+ * S36b) `scoped_update_role`, `scoped_delete_role`, `scoped_assign_role` and
+ * `scoped_appoint_admin` -- across this bridge's
  * `scopedCategoriesBridge.ts`/`scopedAvatarBridge.ts`/`scopedJoinBridge.ts`/
- * `scopedModerationBridge.ts`. Defined once here rather than in any one of
- * them so none of those sibling modules has to import a type from another.
+ * `scopedModerationBridge.ts`/`scopedRolesBridge.ts`. Defined once here
+ * rather than in any one of them so none of those sibling modules has to
+ * import a type from another.
  */
 export interface ScopedOperationResponse {
   operationId: string;

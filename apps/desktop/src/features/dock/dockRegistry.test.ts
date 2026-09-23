@@ -55,6 +55,8 @@ describe("Dock target registry", () => {
         ownerAccountId: "accepted",
         isOwner: false,
         isMember: true,
+        permissions: ["send_message", "view_channel"],
+        isAdmin: false,
         channelCount: 2,
         avatar: null,
       },

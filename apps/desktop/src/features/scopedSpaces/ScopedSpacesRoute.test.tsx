@@ -94,6 +94,8 @@ describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => 
           ownerAccountId: "acc-1",
           isOwner: true,
           isMember: true,
+          permissions: ["manage_roles", "send_message", "view_channel"],
+          isAdmin: false,
           channelCount: 2,
           avatar: null,
         },
@@ -103,6 +105,8 @@ describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => 
           ownerAccountId: "acc-2",
           isOwner: false,
           isMember: true,
+          permissions: ["send_message", "view_channel"],
+          isAdmin: false,
           channelCount: 1,
           avatar: null,
         },
@@ -171,6 +175,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             accountId="acc-1"
             spaceId="space-owned"
             isOwner={false}
+            canOpenSettings={false}
             entry={entry}
             activeChannelId="ch-in-cat"
             activeSidePanel={null}
@@ -209,6 +214,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             accountId="acc-1"
             spaceId="space-owned"
             isOwner={true}
+            canOpenSettings={true}
             entry={entry}
             activeChannelId={null}
             activeSidePanel={null}
@@ -223,5 +229,30 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(html).toContain("Move channel up");
     expect(html).toContain("Move channel down");
     expect(html).toContain("Move to category");
+  });
+
+  // ADR 0055 plan slice S36b: Space settings opens to a `manage_roles` holder
+  // for its Roles section; channel authoring stays the owner's.
+  it("shows Space settings, and nothing else of the owner's, to a member who may manage roles", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <ScopedChannelSidebar
+            accountId="acc-1"
+            spaceId="space-owned"
+            isOwner={false}
+            canOpenSettings={true}
+            entry={entry}
+            activeChannelId={null}
+            activeSidePanel="settings"
+            onOpenMembers={() => {}}
+            onOpenSettings={() => {}}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain("Space settings");
+    expect(html).not.toContain("Create channel");
+    expect(html).not.toContain("Move channel up");
   });
 });

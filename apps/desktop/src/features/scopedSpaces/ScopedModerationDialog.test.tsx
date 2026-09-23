@@ -46,4 +46,21 @@ describe("ScopedModerationDialog", () => {
     expect(html).not.toContain("Remove from Space");
     expect(html).not.toContain("Leave Space");
   });
+
+  // ADR 0055 plan slice S36b: the owner's Admin appointment and removal.
+  it("names the member the owner would make an Admin", () => {
+    const html = render({ kind: "appointAdmin", accountId: MEMBER_ACCOUNT_ID });
+    expect(html).toContain(`Make ${MEMBER_NAME} an Admin?`);
+    expect(html).toContain("Admins hold every permission in this Space.");
+    expect(html).toContain(">Make Admin<");
+    expect(html).toContain("hub-button-primary");
+    expect(html).toContain(">Cancel<");
+  });
+
+  it("names the Admin the owner would remove", () => {
+    const html = render({ kind: "removeAdmin", accountId: MEMBER_ACCOUNT_ID });
+    expect(html).toContain(`Remove ${MEMBER_NAME} as an Admin?`);
+    expect(html).toContain(">Remove Admin<");
+    expect(html).toContain("hub-button-danger");
+  });
 });

@@ -7,12 +7,13 @@ import { runScopedModerationAction, type ScopedModerationTarget } from "./scoped
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 
-/** One confirmation's text: its title, what the removal means, and its button's idle and busy labels. */
+/** One confirmation's text: its title, what the action means, its button's idle and busy labels, and the button's tone -- `danger` for everything that takes something away. */
 interface ScopedModerationCopy {
   title: string;
   detail: string;
   confirm: string;
   busy: string;
+  tone: "danger" | "primary";
 }
 
 /**
@@ -24,7 +25,8 @@ interface ScopedModerationCopy {
  * while `target` is set; closing it -- Cancel, Escape, or a confirmed action
  * that succeeded -- calls `onClose`, which clears `target`. Escape does
  * nothing while the action runs, so its result always lands in the open
- * dialog.
+ * dialog. ADR 0055 plan slice S36b: the owner's "Make Admin" and "Remove
+ * Admin" confirm here too, naming the member.
  */
 export function ScopedModerationDialog({
   spaceId,
@@ -82,6 +84,7 @@ export function ScopedModerationDialog({
           detail: text.removeMemberDetail,
           confirm: text.removeMember,
           busy: text.removingMember,
+          tone: "danger",
         };
       case "ban":
         return {
@@ -89,6 +92,7 @@ export function ScopedModerationDialog({
           detail: text.banMemberDetail,
           confirm: text.banMember,
           busy: text.banningMember,
+          tone: "danger",
         };
       case "leave":
         return {
@@ -96,6 +100,23 @@ export function ScopedModerationDialog({
           detail: text.leaveSpaceDetail,
           confirm: text.leaveSpace,
           busy: text.leavingSpace,
+          tone: "danger",
+        };
+      case "appointAdmin":
+        return {
+          title: text.makeAdminTitle(scopedAccountIdPrefix(chosen.accountId)),
+          detail: text.makeAdminDetail,
+          confirm: text.makeAdmin,
+          busy: text.makingAdmin,
+          tone: "primary",
+        };
+      case "removeAdmin":
+        return {
+          title: text.removeAdminTitle(scopedAccountIdPrefix(chosen.accountId)),
+          detail: text.removeAdminDetail,
+          confirm: text.removeAdmin,
+          busy: text.removingAdmin,
+          tone: "danger",
         };
     }
   }
@@ -131,7 +152,7 @@ export function ScopedModerationDialog({
             </HubButton>
             <HubButton
               type="button"
-              variant="danger"
+              variant={copy.tone}
               busy={busy}
               onClick={() => void handleConfirm()}
             >

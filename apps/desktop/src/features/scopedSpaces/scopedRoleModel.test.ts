@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+
+import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
+
+import {
+  canAppointScopedAdmin,
+  canManageScopedMemberRoles,
+  canModerateScopedMember,
+  holdsScopedPermissions,
+  SCOPED_PERMISSION_DISPLAY_ORDER,
+  SCOPED_PERMISSION_GROUPS,
+  scopedMemberMenuActions,
+  scopedMemberRoles,
+  scopedPermissionEditable,
+  scopedRolePermissionSummary,
+  scopedRoleToggleEnabled,
+  validateScopedRoleName,
+  type ScopedLocalStanding,
+} from "./scopedRoleModel";
+
+const MODERATORS: ScopedRoleSummary = {
+  roleId: "1".repeat(64),
+  name: "Moderators",
+  permissions: ["ban", "kick", "unban"],
+  memberCount: 1,
+};
+const KEEPERS: ScopedRoleSummary = {
+  roleId: "2".repeat(64),
+  name: "Keepers",
+  permissions: ["manage_channels"],
+  memberCount: 0,
+};
+
+function member(overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
+  return {
+    accountId: "d".repeat(64),
+    isOwner: false,
+    isLocal: false,
+    membershipOperationId: "e".repeat(64),
+    isAdmin: false,
+    roleIds: [],
+    ...overrides,
+  };
+}
+
+const OWNER: ScopedLocalStanding = { isOwner: true, permissions: SCOPED_PERMISSIONS };
+const ROLE_MANAGER: ScopedLocalStanding = {
+  isOwner: false,
+  permissions: ["ban", "kick", "manage_roles", "send_message", "unban", "view_channel"],
+};
+const MEMBER: ScopedLocalStanding = { isOwner: false, permissions: ["send_message", "view_channel"] };
+const FULL_MODERATION = { canKick: true, canBan: true };
+
+describe("SCOPED_PERMISSION_GROUPS", () => {
+  it("holds each of the twelve permissions exactly once, in four groups", () => {
+    expect(SCOPED_PERMISSION_GROUPS.map((group) => group.id)).toEqual([
+      "general",
+      "voice",
+      "moderation",
+      "management",
+    ]);
+    expect(SCOPED_PERMISSION_DISPLAY_ORDER).toHaveLength(12);
+    expect([...SCOPED_PERMISSION_DISPLAY_ORDER].sort()).toEqual([...SCOPED_PERMISSIONS]);
+  });
+});
+
+describe("scopedRolePermissionSummary", () => {
+  it("names the first two permissions in display order and counts the rest", () => {
+    expect(scopedRolePermissionSummary(["unban", "ban", "kick"])).toEqual({
+      named: ["kick", "ban"],
+      more: 1,
+    });
+    expect(scopedRolePermissionSummary(["view_channel"])).toEqual({
+      named: ["view_channel"],
+      more: 0,
+    });
+    expect(scopedRolePermissionSummary([])).toEqual({ named: [], more: 0 });
+  });
+});
+
+describe("validateScopedRoleName", () => {
+  it("trims, then admits a name bounded like a channel name", () => {
+    expect(validateScopedRoleName("  Moderators ")).toEqual({ ok: true, name: "Moderators" });
+    expect(validateScopedRoleName("   ")).toEqual({ ok: false, reason: "empty" });
+    expect(validateScopedRoleName("r".repeat(101))).toEqual({ ok: false, reason: "invalid" });
+    expect(validateScopedRoleName("Mods\u0000")).toEqual({ ok: false, reason: "invalid" });
+  });
+});
+
+describe("granting permissions", () => {
+  it("needs every permission granted to be held", () => {
+    const held: readonly ScopedPermission[] = ["kick", "manage_roles"];
+    expect(holdsScopedPermissions(held, ["kick"])).toBe(true);
+    expect(holdsScopedPermissions(held, [])).toBe(true);
+    expect(holdsScopedPermissions(held, ["kick", "ban"])).toBe(false);
+  });
+
+  it("lets a permission be put into a role only when held, and always be taken out", () => {
+    const held: readonly ScopedPermission[] = ["kick", "manage_roles"];
+    expect(scopedPermissionEditable("kick", held, [])).toBe(true);
+    expect(scopedPermissionEditable("ban", held, [])).toBe(false);
+    expect(scopedPermissionEditable("ban", held, ["ban"])).toBe(true);
+  });
+
+  it("lets a role be given only when its every permission is held, and always be taken off", () => {
+    const held = ROLE_MANAGER.permissions;
+    expect(scopedRoleToggleEnabled(MODERATORS, false, held)).toBe(true);
+    expect(scopedRoleToggleEnabled(KEEPERS, false, held)).toBe(false);
+    expect(scopedRoleToggleEnabled(KEEPERS, true, held)).toBe(true);
+  });
+});
+
+describe("member row controls", () => {
+  it("offers Manage roles to a manage_roles holder on every row but its own, the owner's and an Admin's", () => {
+    expect(canManageScopedMemberRoles(ROLE_MANAGER, member())).toBe(true);
+    expect(canManageScopedMemberRoles(OWNER, member())).toBe(true);
+    expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isLocal: true }))).toBe(false);
+    expect(canManageScopedMemberRoles(ROLE_MANAGER, member({ isOwner: true }))).toBe(false);
+    expect(canManageScopedMemberRoles(OWNER, member({ isAdmin: true }))).toBe(false);
+    expect(canManageScopedMemberRoles(MEMBER, member())).toBe(false);
+  });
+
+  it("offers Make Admin and Remove Admin to the owner only, on every other member's row", () => {
+    expect(canAppointScopedAdmin(OWNER, member())).toBe(true);
+    expect(canAppointScopedAdmin(OWNER, member({ isAdmin: true }))).toBe(true);
+    expect(canAppointScopedAdmin(OWNER, member({ isOwner: true, isLocal: true }))).toBe(false);
+    expect(canAppointScopedAdmin(ROLE_MANAGER, member())).toBe(false);
+  });
+
+  it("lets only the owner kick or ban an Admin, and nobody the owner", () => {
+    expect(canModerateScopedMember(ROLE_MANAGER, member())).toBe(true);
+    expect(canModerateScopedMember(ROLE_MANAGER, member({ isAdmin: true }))).toBe(false);
+    expect(canModerateScopedMember(OWNER, member({ isAdmin: true }))).toBe(true);
+    expect(canModerateScopedMember(OWNER, member({ isOwner: true }))).toBe(false);
+  });
+
+  it("builds each row's menu from the standing, the moderation bits and the row", () => {
+    expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member())).toEqual([
+      "kick",
+      "ban",
+      "appointAdmin",
+    ]);
+    expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isAdmin: true }))).toEqual([
+      "kick",
+      "ban",
+      "removeAdmin",
+    ]);
+    expect(
+      scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member({ isAdmin: true })),
+    ).toEqual([]);
+    expect(scopedMemberMenuActions(ROLE_MANAGER, { canKick: true, canBan: false }, member())).toEqual(
+      ["kick"],
+    );
+    expect(scopedMemberMenuActions(OWNER, null, member())).toEqual([]);
+    expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isLocal: true }))).toEqual([]);
+  });
+
+  it("names a member's roles in the role list's own order, skipping ones it does not know", () => {
+    const holder = member({ roleIds: [KEEPERS.roleId, "9".repeat(64), MODERATORS.roleId] });
+    expect(scopedMemberRoles(holder, [MODERATORS, KEEPERS])).toEqual([MODERATORS, KEEPERS]);
+    expect(scopedMemberRoles(member(), [MODERATORS, KEEPERS])).toEqual([]);
+  });
+});

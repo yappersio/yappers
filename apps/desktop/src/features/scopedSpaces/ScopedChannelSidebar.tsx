@@ -22,11 +22,12 @@ import {
   scopedUnreadDisplay,
 } from "./scopedSpaceViewModel";
 
-/** Channels grouped under their categories (uncategorised first), unread badges, unavailable rows for channels the account cannot open, a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. */
+/** Channels grouped under their categories (uncategorised first), unread badges, unavailable rows for channels the account cannot open, a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. `canOpenSettings` (ADR 0055 plan slice S36b) is the route's own call: the owner, or an account holding `manage_roles`. */
 export function ScopedChannelSidebar({
   accountId,
   spaceId,
   isOwner,
+  canOpenSettings,
   entry,
   activeChannelId,
   activeSidePanel,
@@ -36,6 +37,7 @@ export function ScopedChannelSidebar({
   accountId: string;
   spaceId: string;
   isOwner: boolean;
+  canOpenSettings: boolean;
   entry: ScopedQueryEntry | null;
   activeChannelId: string | null;
   activeSidePanel: "members" | "settings" | null;
@@ -67,7 +69,7 @@ export function ScopedChannelSidebar({
           <UsersRound aria-hidden="true" size={15} />
           {messages.scopedSpaces.members}
         </HubButton>
-        {isOwner && (
+        {canOpenSettings && (
           <HubButton
             type="button"
             variant="quiet"

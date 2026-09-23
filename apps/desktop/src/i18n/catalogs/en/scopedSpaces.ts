@@ -2,9 +2,9 @@
 // S7b2b-d): the Space rail, channel sidebar, channel view, timeline,
 // composer and their create dialogs, plus members/invites, join policy and
 // requests, the Space avatar, categories/channel ordering, per-channel
-// search and message attachments, and (plan slice S36a) kick, ban, unban and
-// leave. It replaced the legacy room-protocol `spaces.ts` catalog at the
-// S7b2e cutover.
+// search and message attachments, (plan slice S36a) kick, ban, unban and
+// leave, and (plan slice S36b) roles and the Admin class. It replaced the
+// legacy room-protocol `spaces.ts` catalog at the S7b2e cutover.
 //
 // `errorMessage` covers every `ScopedErrorCode` (`bridge/scopedValidation.ts`)
 // plus a closed set of purely local client-side validation codes no backend
@@ -27,6 +27,8 @@
 // not only the closed `ScopedErrorCode` set). The device-unlock guard every
 // scoped command runs can also return the `platform_vault_*` codes, which
 // keep the shared actionable copy from `feedback.ts`.
+
+import type { ScopedPermission } from "../../../bridge/scopedValidation";
 
 import { platformVaultErrorMessage } from "./feedback";
 
@@ -171,6 +173,87 @@ export const scopedSpacesMessages = {
   unbanMember: "Unban",
   unbanMemberLabel: (name: string) => `Unban ${name}`,
   spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
+
+  // Roles and the Admin class (S36b, owner decision 30).
+  adminBadge: "Admin",
+  memberRolesLabel: (name: string) => `Roles held by ${name}`,
+  manageRoles: "Manage roles",
+  manageRolesLabel: (name: string) => `Manage roles for ${name}`,
+  memberRolesEmpty: "No roles yet. Create one in Space settings.",
+  roleNotGrantableHint: "It has a permission you don't hold.",
+  roleUpdating: "Saving…",
+  makeAdmin: "Make Admin",
+  makeAdminTitle: (name: string) => `Make ${name} an Admin?`,
+  makeAdminDetail:
+    "Admins hold every permission in this Space. Only you can remove them as Admins.",
+  makingAdmin: "Making Admin…",
+  removeAdmin: "Remove Admin",
+  removeAdminTitle: (name: string) => `Remove ${name} as an Admin?`,
+  removeAdminDetail:
+    "They keep only the permissions their roles and this Space's defaults give them.",
+  removingAdmin: "Removing…",
+  rolesHeading: "Roles",
+  rolesLoading: "Loading roles…",
+  rolesEmpty: "No roles yet.",
+  createRole: "Create role",
+  createRoleTitle: "Create a role",
+  editRole: "Edit",
+  editRoleLabel: (name: string) => `Edit ${name}`,
+  editRoleTitle: (name: string) => `Edit ${name}`,
+  deleteRole: "Delete",
+  deleteRoleLabel: (name: string) => `Delete ${name}`,
+  deleteRoleTitle: (name: string) => `Delete the ${name} role?`,
+  deleteRoleDetail: "Everyone who holds it loses its permissions. This can't be undone.",
+  roleNameLabel: "Role name",
+  roleNameRequired: "Enter a role name.",
+  roleNameInvalid: "Use at most 100 bytes and no control characters.",
+  roleMemberCount: (count: number) => (count === 1 ? "1 member" : `${count} members`),
+  rolePermissionSummary: (labels: readonly string[], more: number): string => {
+    if (labels.length === 0) return "No permissions";
+    const named = labels.join(", ");
+    return more > 0 ? `${named} +${more} more` : named;
+  },
+  permissionNotHeldHint: "You don't hold this permission, so you can't grant it.",
+  permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
+    switch (group) {
+      case "general":
+        return "General";
+      case "voice":
+        return "Voice";
+      case "moderation":
+        return "Moderation";
+      case "management":
+        return "Management";
+    }
+  },
+  permissionLabel: (permission: ScopedPermission): string => {
+    switch (permission) {
+      case "view_channel":
+        return "View channels";
+      case "send_message":
+        return "Send messages";
+      case "join_voice":
+        return "Join voice";
+      case "speak":
+        return "Speak";
+      case "delete_others_messages":
+        return "Delete others' messages";
+      case "kick":
+        return "Remove members";
+      case "ban":
+        return "Ban members";
+      case "unban":
+        return "Unban members";
+      case "invite":
+        return "Invite people";
+      case "manage_channels":
+        return "Manage channels";
+      case "manage_roles":
+        return "Manage roles";
+      case "manage_space":
+        return "Manage Space";
+    }
+  },
 
   inviteHeading: "Invite someone",
   // Friend picker (MVP plan section 2.4, brief item 3): the default

@@ -82,6 +82,7 @@ mod device_unlock;
 mod profile;
 mod scoped_attachments;
 mod scoped_moderation;
+mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
 pub use scoped_attachments::{
@@ -89,6 +90,9 @@ pub use scoped_attachments::{
     ScopedSendAttachmentsResponse,
 };
 pub use scoped_moderation::ScopedSpaceModerationResponse;
+pub use scoped_roles::{
+    ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,
+};
 pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedJoinLinkResponse, ScopedJoinPolicyResponse,

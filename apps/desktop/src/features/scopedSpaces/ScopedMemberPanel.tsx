@@ -1,8 +1,20 @@
-import { Ban, Crown, Laptop, LogOut, MoreHorizontal, UserMinus, UsersRound } from "lucide-react";
+import {
+  Ban,
+  Crown,
+  Laptop,
+  LogOut,
+  MoreHorizontal,
+  ShieldCheck,
+  ShieldMinus,
+  ShieldPlus,
+  UserMinus,
+  UsersRound,
+} from "lucide-react";
 import { useState } from "react";
 
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -14,8 +26,15 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
 import { ScopedBannedList } from "./ScopedBannedList";
 import { ScopedInvitePanel } from "./ScopedInvitePanel";
+import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedModerationDialog } from "./ScopedModerationDialog";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
+import {
+  canManageScopedMemberRoles,
+  scopedMemberMenuActions,
+  scopedMemberRoles,
+  type ScopedLocalStanding,
+} from "./scopedRoleModel";
 import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedAccountIdPrefix, scopedListPhase } from "./scopedSpaceViewModel";
@@ -35,20 +54,33 @@ import { scopedAccountIdPrefix, scopedListPhase } from "./scopedSpaceViewModel";
  * Space" to anyone but the owner, and an account that may unban sees the
  * "Banned" section. Each removal runs behind `ScopedModerationDialog`'s
  * confirmation. Until the standing is known, no row offers anything.
+ *
+ * ADR 0055 plan slice S36b adds roles and the Admin class: every row shows
+ * an Admin badge and the roles the member holds (named from `rolesEntry`),
+ * an account holding `manage_roles` gets "Manage roles" on every row but its
+ * own, the owner's and an Admin's, and the owner's menu on every other row
+ * gains "Make Admin" or "Remove Admin", behind the same confirmation. Kick
+ * and ban are offered on an Admin's row to the owner only. `permissions` is
+ * the local account's own, from the Space summary, which "Manage roles"
+ * follows without waiting for the standing; the menu still waits for it.
  */
 export function ScopedMemberPanel({
   spaceId,
   isOwner,
+  permissions,
   entry,
   moderationEntry,
+  rolesEntry,
   contacts,
   onSnapshot,
   onClose,
 }: {
   spaceId: string;
   isOwner: boolean;
+  permissions: readonly ScopedPermission[];
   entry: ScopedQueryEntry | null;
   moderationEntry: ScopedQueryEntry | null;
+  rolesEntry: ScopedQueryEntry | null;
   contacts: readonly ContactSnapshot[];
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
@@ -60,6 +92,8 @@ export function ScopedMemberPanel({
   const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
   const moderation = moderationData?.moderation ?? null;
+  const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : [];
+  const standing: ScopedLocalStanding = { isOwner, permissions };
 
   return (
     <SolidSurface
@@ -105,32 +139,69 @@ export function ScopedMemberPanel({
 
       {phase === "ready" && (
         <ul className="scoped-member-list">
-          {members.map((member) => (
-            <li key={member.accountId}>
-              <span className="scoped-member-identity">
-                {scopedAccountIdPrefix(member.accountId)}
-              </span>
-              <span className="scoped-member-badges">
-                {member.isOwner && (
-                  <span className="scoped-member-badge scoped-member-badge-owner">
-                    <Crown aria-hidden="true" size={12} />
-                    {messages.scopedSpaces.ownerBadge}
+          {members.map((member) => {
+            const memberRoles = scopedMemberRoles(member, roles);
+            return (
+              <li key={member.accountId}>
+                <span className="scoped-member-identity">
+                  {scopedAccountIdPrefix(member.accountId)}
+                </span>
+                <span className="scoped-member-badges">
+                  {member.isOwner && (
+                    <span className="scoped-member-badge scoped-member-badge-owner">
+                      <Crown aria-hidden="true" size={12} />
+                      {messages.scopedSpaces.ownerBadge}
+                    </span>
+                  )}
+                  {member.isAdmin && (
+                    <span className="scoped-member-badge scoped-member-badge-admin">
+                      <ShieldCheck aria-hidden="true" size={12} />
+                      {messages.scopedSpaces.adminBadge}
+                    </span>
+                  )}
+                  {member.isLocal && (
+                    <span className="scoped-member-badge scoped-member-badge-local">
+                      <Laptop aria-hidden="true" size={12} />
+                      {messages.scopedSpaces.localAccountBadge}
+                    </span>
+                  )}
+                </span>
+                {canManageScopedMemberRoles(standing, member) && (
+                  <ScopedMemberRolesControl
+                    spaceId={spaceId}
+                    member={member}
+                    rolesEntry={rolesEntry}
+                    held={permissions}
+                  />
+                )}
+                <ScopedMemberActions
+                  member={member}
+                  moderation={moderation}
+                  standing={standing}
+                  onChoose={setModerationTarget}
+                />
+                {memberRoles.length > 0 && (
+                  <span
+                    className="scoped-member-roles"
+                    role="list"
+                    aria-label={messages.scopedSpaces.memberRolesLabel(
+                      scopedAccountIdPrefix(member.accountId),
+                    )}
+                  >
+                    {memberRoles.map((role) => (
+                      <span
+                        key={role.roleId}
+                        role="listitem"
+                        className="scoped-member-badge scoped-member-badge-role"
+                      >
+                        {role.name}
+                      </span>
+                    ))}
                   </span>
                 )}
-                {member.isLocal && (
-                  <span className="scoped-member-badge scoped-member-badge-local">
-                    <Laptop aria-hidden="true" size={12} />
-                    {messages.scopedSpaces.localAccountBadge}
-                  </span>
-                )}
-              </span>
-              <ScopedMemberActions
-                member={member}
-                moderation={moderation}
-                onChoose={setModerationTarget}
-              />
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -157,14 +228,16 @@ export function ScopedMemberPanel({
   );
 }
 
-/** One member row's moderation control: "Leave Space" on the local account's own row, a remove/ban menu on another member's, and nothing on the owner's or before the local account's standing is known. */
+/** One member row's moderation control: "Leave Space" on the local account's own row, and on another member's a menu of `scopedMemberMenuActions` -- remove and ban where the local account's standing allows them and the row is no Admin's but to the owner, and (S36b) "Make Admin" or "Remove Admin" to the owner -- and nothing on the owner's row or before the local account's standing is known. */
 function ScopedMemberActions({
   member,
   moderation,
+  standing,
   onChoose,
 }: {
   member: ScopedSpaceMember;
   moderation: ScopedSpaceModeration | null;
+  standing: ScopedLocalStanding;
   onChoose(target: ScopedModerationTarget): void;
 }) {
   const { messages } = useI18n();
@@ -186,23 +259,41 @@ function ScopedMemberActions({
     );
   }
 
-  const items: HubMenuItem[] = [];
-  if (moderation.canKick) {
-    items.push({
-      id: "kick",
-      label: messages.scopedSpaces.removeMember,
-      icon: <UserMinus aria-hidden="true" size={15} />,
-      onSelect: () => onChoose({ kind: "kick", accountId: member.accountId }),
-    });
-  }
-  if (moderation.canBan) {
-    items.push({
-      id: "ban",
-      label: messages.scopedSpaces.banMember,
-      icon: <Ban aria-hidden="true" size={15} />,
-      onSelect: () => onChoose({ kind: "ban", accountId: member.accountId }),
-    });
-  }
+  const accountId = member.accountId;
+  const items: HubMenuItem[] = scopedMemberMenuActions(standing, moderation, member).map(
+    (action): HubMenuItem => {
+      switch (action) {
+        case "kick":
+          return {
+            id: action,
+            label: messages.scopedSpaces.removeMember,
+            icon: <UserMinus aria-hidden="true" size={15} />,
+            onSelect: () => onChoose({ kind: "kick", accountId }),
+          };
+        case "ban":
+          return {
+            id: action,
+            label: messages.scopedSpaces.banMember,
+            icon: <Ban aria-hidden="true" size={15} />,
+            onSelect: () => onChoose({ kind: "ban", accountId }),
+          };
+        case "appointAdmin":
+          return {
+            id: action,
+            label: messages.scopedSpaces.makeAdmin,
+            icon: <ShieldPlus aria-hidden="true" size={15} />,
+            onSelect: () => onChoose({ kind: "appointAdmin", accountId }),
+          };
+        case "removeAdmin":
+          return {
+            id: action,
+            label: messages.scopedSpaces.removeAdmin,
+            icon: <ShieldMinus aria-hidden="true" size={15} />,
+            onSelect: () => onChoose({ kind: "removeAdmin", accountId }),
+          };
+      }
+    },
+  );
   if (items.length === 0) return null;
   return (
     <HubMenu

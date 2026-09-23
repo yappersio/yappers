@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router";
 
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
@@ -19,6 +20,7 @@ import {
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
+  fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -27,11 +29,14 @@ import {
   scopedJoinRequestsKey,
   scopedMembersKey,
   scopedModerationKey,
+  scopedRolesKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
 
 type ScopedSidePanel = "members" | "settings" | null;
+
+const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
 /**
  * The scoped Space shell (ADR 0055 plan slice S7b2b, cut over to the
@@ -52,6 +57,12 @@ type ScopedSidePanel = "members" | "settings" | null;
  * account left it, or its kick or ban arrived (`scopedSpaceDeparture.ts`) --
  * the route returns to `/spaces` with a short notice naming it, rather than
  * leaving that Space's panes to fail one by one.
+ *
+ * ADR 0055 plan slice S36b: the open Space's summary states the local
+ * account's own permissions, which gate the role controls. Space settings
+ * opens to the owner and to any account holding `manage_roles`, and the
+ * Space's roles are fetched beside the member list and, for such an account,
+ * with the settings panel.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -91,7 +102,10 @@ export function ScopedSpacesRoute({
   );
 
   const activeSpace = spaces.find((space) => space.spaceId === activeSpaceId) ?? null;
-  const ownedActiveSpace = activeSpace !== null && activeSpace.isOwner ? activeSpace : null;
+  const isOwner = activeSpace?.isOwner ?? false;
+  const permissions = activeSpace?.permissions ?? NO_PERMISSIONS;
+  const canManageRoles = permissions.includes("manage_roles");
+  const settingsSpace = activeSpace !== null && (isOwner || canManageRoles) ? activeSpace : null;
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : [];
   const activeChannel = channels.find((channel) => channel.channelId === activeChannelId) ?? null;
@@ -110,16 +124,19 @@ export function ScopedSpacesRoute({
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(activeSpaceId ?? ""));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(activeSpaceId ?? ""));
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(activeSpaceId ?? ""));
+  const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(activeSpaceId ?? ""));
 
   useEffect(() => {
     if (activeSpaceId === null) return;
     if (sidePanel === "members") {
       void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
       void fetchScopedSpaceModeration(scopedSpaceQueryStore, activeSpaceId);
+      void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
     } else if (sidePanel === "settings") {
-      void fetchScopedJoinRequests(scopedSpaceQueryStore, activeSpaceId);
+      if (isOwner) void fetchScopedJoinRequests(scopedSpaceQueryStore, activeSpaceId);
+      if (canManageRoles) void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
     }
-  }, [activeSpaceId, sidePanel]);
+  }, [activeSpaceId, sidePanel, isOwner, canManageRoles]);
 
   // The open Space as the last settled Space list showed it, and the name of
   // one that has since left the list, for the notice `/spaces` shows until
@@ -169,7 +186,12 @@ export function ScopedSpacesRoute({
     <div
       className="scoped-spaces-route"
       data-sidebar-visible={activeSpaceId !== null ? "true" : "false"}
-      data-side-panel-visible={activeSpaceId !== null && sidePanel !== null ? "true" : "false"}
+      data-side-panel-visible={
+        activeSpaceId !== null &&
+        (sidePanel === "members" || (sidePanel === "settings" && settingsSpace !== null))
+          ? "true"
+          : "false"
+      }
     >
       <ScopedSpaceRail
         accountId={accountId}
@@ -181,7 +203,8 @@ export function ScopedSpacesRoute({
         <ScopedChannelSidebar
           accountId={accountId}
           spaceId={activeSpaceId}
-          isOwner={activeSpace?.isOwner ?? false}
+          isOwner={isOwner}
+          canOpenSettings={settingsSpace !== null}
           entry={channelsEntry}
           activeChannelId={activeChannelId}
           activeSidePanel={sidePanel}
@@ -213,22 +236,27 @@ export function ScopedSpacesRoute({
       {activeSpaceId !== null && sidePanel === "members" && (
         <ScopedMemberPanel
           spaceId={activeSpaceId}
-          isOwner={activeSpace?.isOwner ?? false}
+          isOwner={isOwner}
+          permissions={permissions}
           entry={membersEntry}
           moderationEntry={moderationEntry}
+          rolesEntry={rolesEntry}
           contacts={contacts}
           onSnapshot={onSnapshot}
           onClose={() => setSidePanel(null)}
         />
       )}
-      {activeSpaceId !== null && sidePanel === "settings" && ownedActiveSpace !== null && (
+      {activeSpaceId !== null && sidePanel === "settings" && settingsSpace !== null && (
         <ScopedSpaceSettingsPanel
           spaceId={activeSpaceId}
-          spaceName={ownedActiveSpace.name}
-          avatar={ownedActiveSpace.avatar}
+          spaceName={settingsSpace.name}
+          avatar={settingsSpace.avatar}
+          isOwner={settingsSpace.isOwner}
+          permissions={permissions}
           channels={channels}
           categories={categories}
           requestsEntry={requestsEntry}
+          rolesEntry={rolesEntry}
           onClose={() => setSidePanel(null)}
         />
       )}

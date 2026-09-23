@@ -1,0 +1,110 @@
+//! Scoped-room desktop commands for Space roles and the system Admin class
+//! (ADR 0055 plan slice S36b): beside `scoped_moderation_commands.rs` rather
+//! than folding into that file. Each forwards straight to its `DesktopState`
+//! method; see `state/scoped_roles.rs` for the guards, DTOs, permission names
+//! and error mapping.
+
+use tauri::State;
+
+use crate::commands::CommandError;
+use crate::state::{
+    DesktopState, ScopedDefineRoleResponse, ScopedOperationResponse, ScopedOperationsResponse,
+    ScopedSpaceRolesResponse,
+};
+
+#[tauri::command]
+pub async fn scoped_space_roles(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpaceRolesResponse, CommandError> {
+    state.scoped_space_roles(space_id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_define_role(
+    space_id: String,
+    name: String,
+    permissions: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedDefineRoleResponse, CommandError> {
+    state
+        .scoped_define_role(space_id, name, permissions)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_update_role(
+    space_id: String,
+    role_id: String,
+    name: String,
+    permissions: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_update_role(space_id, role_id, name, permissions)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_delete_role(
+    space_id: String,
+    role_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_delete_role(space_id, role_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_assign_role(
+    space_id: String,
+    role_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_assign_role(space_id, role_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_unassign_role(
+    space_id: String,
+    role_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationsResponse, CommandError> {
+    state
+        .scoped_unassign_role(space_id, role_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_appoint_admin(
+    space_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_appoint_admin(space_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_remove_admin(
+    space_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationsResponse, CommandError> {
+    state
+        .scoped_remove_admin(space_id, account_id)
+        .await
+        .map_err(Into::into)
+}

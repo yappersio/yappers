@@ -15,7 +15,9 @@ import {
   commandErrorCode,
   exactKeys,
   parseScopedOperationResponse,
+  parseScopedPermissionList,
   record,
+  SCOPED_PERMISSIONS,
   U16_MAX,
   U32_MAX,
 } from "./scopedValidation";
@@ -166,6 +168,33 @@ describe("parseScopedOperationResponse", () => {
       parseScopedOperationResponse({ operationId: ID_A, extra: true }),
     ).toThrow();
     expect(() => parseScopedOperationResponse({ operationId: "short" })).toThrow();
+  });
+});
+
+// ADR 0055 plan slice S36b: a permission mask crosses as its names.
+describe("SCOPED_PERMISSIONS/parseScopedPermissionList", () => {
+  it("names the twelve permissions once each, in ascending order", () => {
+    expect(SCOPED_PERMISSIONS).toHaveLength(12);
+    expect([...SCOPED_PERMISSIONS].sort()).toEqual([...SCOPED_PERMISSIONS]);
+    expect(new Set(SCOPED_PERMISSIONS).size).toBe(12);
+  });
+
+  it("accepts known names in ascending order, and the empty list", () => {
+    expect(parseScopedPermissionList(["ban", "kick"], "permissions")).toEqual(["ban", "kick"]);
+    expect(parseScopedPermissionList([...SCOPED_PERMISSIONS], "permissions")).toEqual([
+      ...SCOPED_PERMISSIONS,
+    ]);
+    expect(parseScopedPermissionList([], "permissions")).toEqual([]);
+  });
+
+  it.each([
+    ["not an array", "kick"],
+    ["unknown name", ["administrator"]],
+    ["descending", ["kick", "ban"]],
+    ["duplicate", ["kick", "kick"]],
+    ["raw mask", [64]],
+  ])("rejects %s", (_label, value) => {
+    expect(() => parseScopedPermissionList(value, "permissions")).toThrow("permissions is invalid");
   });
 });
 

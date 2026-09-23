@@ -1,0 +1,220 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  scopedAppointAdmin,
+  scopedAssignRole,
+  scopedDefineRole,
+  scopedDeleteRole,
+  scopedRemoveAdmin,
+  scopedSpaceRoles,
+  scopedUnassignRole,
+  scopedUpdateRole,
+} from "../../bridge/scopedRolesBridge";
+import { scopedListSpaces, scopedSpaceMembers } from "../../bridge/scopedSpacesBridge";
+
+import {
+  appointScopedAdminAction,
+  defineScopedRoleAction,
+  deleteScopedRoleAction,
+  removeScopedAdminAction,
+  setScopedMemberRoleAction,
+  updateScopedRoleAction,
+} from "./scopedRoleActions";
+import { SCOPED_SPACE_LIST_KEY, scopedMembersKey, scopedRolesKey } from "./scopedSpaceQueryRuntime";
+import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+vi.mock("../../bridge/scopedRolesBridge", () => ({
+  scopedSpaceRoles: vi.fn(),
+  scopedDefineRole: vi.fn(),
+  scopedUpdateRole: vi.fn(),
+  scopedDeleteRole: vi.fn(),
+  scopedAssignRole: vi.fn(),
+  scopedUnassignRole: vi.fn(),
+  scopedAppointAdmin: vi.fn(),
+  scopedRemoveAdmin: vi.fn(),
+}));
+vi.mock("../../bridge/scopedSpacesBridge", () => ({
+  scopedListSpaces: vi.fn(),
+  scopedCreateSpace: vi.fn(),
+  scopedSpaceChannels: vi.fn(),
+  scopedCreateChannel: vi.fn(),
+  scopedSpaceMembers: vi.fn(),
+}));
+
+const SPACE_ID = "a".repeat(64);
+const ROLE_ID = "b".repeat(64);
+const ACCOUNT_ID = "c".repeat(64);
+const OPERATION_ID = "d".repeat(64);
+
+const MODERATORS = {
+  roleId: ROLE_ID,
+  name: "Moderators",
+  permissions: ["kick" as const],
+  memberCount: 1,
+};
+const MEMBER = {
+  accountId: ACCOUNT_ID,
+  isOwner: false,
+  isLocal: false,
+  membershipOperationId: "e".repeat(64),
+  isAdmin: false,
+  roleIds: [ROLE_ID],
+};
+
+beforeEach(() => {
+  vi.mocked(scopedSpaceRoles).mockReset();
+  vi.mocked(scopedDefineRole).mockReset();
+  vi.mocked(scopedUpdateRole).mockReset();
+  vi.mocked(scopedDeleteRole).mockReset();
+  vi.mocked(scopedAssignRole).mockReset();
+  vi.mocked(scopedUnassignRole).mockReset();
+  vi.mocked(scopedAppointAdmin).mockReset();
+  vi.mocked(scopedRemoveAdmin).mockReset();
+  vi.mocked(scopedListSpaces).mockReset();
+  vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS] });
+  vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [MEMBER] });
+  vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [] });
+});
+
+describe("defineScopedRoleAction", () => {
+  it("defines the role through the bridge, then refetches the role list only", async () => {
+    vi.mocked(scopedDefineRole).mockResolvedValue({ roleId: ROLE_ID });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"]);
+
+    expect(result).toEqual({ ok: true });
+    expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Moderators", ["kick"]);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      kind: "roles",
+      status: "ready",
+      roles: [MODERATORS],
+    });
+    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+  });
+
+  it("surfaces the bridge's own error code and writes nothing", async () => {
+    vi.mocked(scopedDefineRole).mockRejectedValue({ code: "scoped_rejected" });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"]);
+
+    expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
+    expect(scopedSpaceRoles).not.toHaveBeenCalled();
+    expect(store.getState().entries).toEqual({});
+  });
+});
+
+describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
+  it("updates the role, then refetches the role list and the local account's own permissions", async () => {
+    vi.mocked(scopedUpdateRole).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["ban", "kick"]);
+
+    expect(result).toEqual({ ok: true });
+    expect(scopedUpdateRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID, "Mods", ["ban", "kick"]);
+    expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
+    expect(scopedListSpaces).toHaveBeenCalledTimes(1);
+    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+  });
+
+  it("deletes the role, then refetches the roles, the member rows and the Space list", async () => {
+    vi.mocked(scopedDeleteRole).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await deleteScopedRoleAction(store, SPACE_ID, ROLE_ID);
+
+    expect(result).toEqual({ ok: true });
+    expect(scopedDeleteRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toBeDefined();
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toBeDefined();
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toBeDefined();
+  });
+
+  it("surfaces a role that is gone as its own code", async () => {
+    vi.mocked(scopedDeleteRole).mockRejectedValue({ code: "scoped_not_found" });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await deleteScopedRoleAction(store, SPACE_ID, ROLE_ID);
+
+    expect(result).toEqual({ ok: false, errorCode: "scoped_not_found" });
+    expect(scopedSpaceRoles).not.toHaveBeenCalled();
+  });
+});
+
+describe("setScopedMemberRoleAction", () => {
+  it("assigns when asked to give the role, then refetches the member rows and the roles", async () => {
+    vi.mocked(scopedAssignRole).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await setScopedMemberRoleAction(store, SPACE_ID, ROLE_ID, ACCOUNT_ID, true);
+
+    expect(result).toEqual({ ok: true });
+    expect(scopedAssignRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID, ACCOUNT_ID);
+    expect(scopedUnassignRole).not.toHaveBeenCalled();
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      kind: "members",
+      status: "ready",
+      members: [MEMBER],
+    });
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      kind: "roles",
+      roles: [MODERATORS],
+    });
+  });
+
+  it("unassigns when asked to take the role off", async () => {
+    vi.mocked(scopedUnassignRole).mockResolvedValue({ operationIds: [OPERATION_ID] });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await setScopedMemberRoleAction(store, SPACE_ID, ROLE_ID, ACCOUNT_ID, false);
+
+    expect(result).toEqual({ ok: true });
+    expect(scopedUnassignRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID, ACCOUNT_ID);
+    expect(scopedAssignRole).not.toHaveBeenCalled();
+  });
+
+  it("renders nothing as done when the backend refuses", async () => {
+    vi.mocked(scopedAssignRole).mockRejectedValue({ code: "scoped_rejected" });
+    const store = createScopedSpaceQueryStore();
+
+    const result = await setScopedMemberRoleAction(store, SPACE_ID, ROLE_ID, ACCOUNT_ID, true);
+
+    expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
+    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(store.getState().entries).toEqual({});
+  });
+});
+
+describe("appointScopedAdminAction/removeScopedAdminAction", () => {
+  it("appoints and removes through the bridge, refetching the member rows only", async () => {
+    vi.mocked(scopedAppointAdmin).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedRemoveAdmin).mockResolvedValue({ operationIds: [OPERATION_ID] });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(appointScopedAdminAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({
+      ok: true,
+    });
+    await expect(removeScopedAdminAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({
+      ok: true,
+    });
+
+    expect(scopedAppointAdmin).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
+    expect(scopedRemoveAdmin).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
+    expect(scopedSpaceMembers).toHaveBeenCalledTimes(2);
+    expect(scopedSpaceRoles).not.toHaveBeenCalled();
+  });
+
+  it("surfaces an owner-only refusal as its own code", async () => {
+    vi.mocked(scopedAppointAdmin).mockRejectedValue({ code: "scoped_rejected" });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(appointScopedAdminAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({
+      ok: false,
+      errorCode: "scoped_rejected",
+    });
+  });
+});

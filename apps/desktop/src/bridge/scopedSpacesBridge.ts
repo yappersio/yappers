@@ -10,6 +10,10 @@
 //
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
+//
+// ADR 0055 plan slice S36b: a Space summary also states the local account's
+// own permissions (by name, never a raw mask) and whether it is an Admin,
+// and a member row whether the member is an Admin and which roles it holds.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -21,9 +25,11 @@ import {
   assertSafeCount,
   assertScopedId,
   exactKeys,
+  parseScopedPermissionList,
   record,
   U16_MAX,
   U32_MAX,
+  type ScopedPermission,
 } from "./scopedValidation";
 
 export interface ScopedSpaceAvatarSummary {
@@ -41,6 +47,10 @@ export interface ScopedSpaceSummary {
   ownerAccountId: string | null;
   isOwner: boolean;
   isMember: boolean;
+  /** The local account's own permissions in this Space, ascending: every one for the owner and for an Admin, the Space's default ones united with its roles' for anyone else. */
+  permissions: ScopedPermission[];
+  /** Whether the local account is a system Admin of this Space; the owner is a class of its own, never an Admin. */
+  isAdmin: boolean;
   channelCount: number;
   avatar: ScopedSpaceAvatarSummary | null;
 }
@@ -81,6 +91,10 @@ export interface ScopedSpaceMember {
   isOwner: boolean;
   isLocal: boolean;
   membershipOperationId: string;
+  /** Whether the member is a system Admin: every assignable permission. Never the owner. */
+  isAdmin: boolean;
+  /** Every role the member holds, by role id (see `scopedRolesBridge.ts`). */
+  roleIds: string[];
 }
 
 export interface ScopedSpaceMembersResponse {
@@ -114,7 +128,17 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   const summary = record(value, "Scoped space summary");
   exactKeys(
     summary,
-    ["spaceId", "name", "ownerAccountId", "isOwner", "isMember", "channelCount", "avatar"],
+    [
+      "spaceId",
+      "name",
+      "ownerAccountId",
+      "isOwner",
+      "isMember",
+      "permissions",
+      "isAdmin",
+      "channelCount",
+      "avatar",
+    ],
     "Scoped space summary",
   );
   assertScopedId(summary.spaceId, "spaceId");
@@ -122,6 +146,11 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   assertOptionalScopedId(summary.ownerAccountId, "ownerAccountId");
   assertBoolean(summary.isOwner, "Scoped space summary isOwner");
   assertBoolean(summary.isMember, "Scoped space summary isMember");
+  const permissions = parseScopedPermissionList(
+    summary.permissions,
+    "Scoped space summary permissions",
+  );
+  assertBoolean(summary.isAdmin, "Scoped space summary isAdmin");
   assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
   const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
   return {
@@ -130,6 +159,8 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
     ownerAccountId: summary.ownerAccountId,
     isOwner: summary.isOwner,
     isMember: summary.isMember,
+    permissions,
+    isAdmin: summary.isAdmin,
     channelCount: summary.channelCount,
     avatar,
   };
@@ -202,18 +233,25 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   const member = record(value, "Scoped space member");
   exactKeys(
     member,
-    ["accountId", "isOwner", "isLocal", "membershipOperationId"],
+    ["accountId", "isOwner", "isLocal", "membershipOperationId", "isAdmin", "roleIds"],
     "Scoped space member",
   );
   assertScopedId(member.accountId, "accountId");
   assertBoolean(member.isOwner, "Scoped space member isOwner");
   assertBoolean(member.isLocal, "Scoped space member isLocal");
   assertScopedId(member.membershipOperationId, "membershipOperationId");
+  assertBoolean(member.isAdmin, "Scoped space member isAdmin");
+  const roleIds = array(member.roleIds, "Scoped space member roleIds").map((roleId) => {
+    assertScopedId(roleId, "roleId");
+    return roleId;
+  });
   return {
     accountId: member.accountId,
     isOwner: member.isOwner,
     isLocal: member.isLocal,
     membershipOperationId: member.membershipOperationId,
+    isAdmin: member.isAdmin,
+    roleIds,
   };
 }
 

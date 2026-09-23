@@ -9,6 +9,7 @@ import {
   scopedJoinRequestsKey,
   scopedMembersKey,
   scopedModerationKey,
+  scopedRolesKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 
@@ -63,6 +64,7 @@ describe("key builders", () => {
     expect(scopedMembersKey(spaceId)).toBe(`members:${spaceId}`);
     expect(scopedJoinRequestsKey(spaceId)).toBe(`joinRequests:${spaceId}`);
     expect(scopedModerationKey(spaceId)).toBe(`moderation:${spaceId}`);
+    expect(scopedRolesKey(spaceId)).toBe(`roles:${spaceId}`);
     expect(scopedChannelMessagesKey(spaceId, channelId)).toBe(`messages:${spaceId}:${channelId}`);
   });
 
@@ -73,6 +75,7 @@ describe("key builders", () => {
       scopedMembersKey(spaceId),
       scopedJoinRequestsKey(spaceId),
       scopedModerationKey(spaceId),
+      scopedRolesKey(spaceId),
       scopedChannelMessagesKey(spaceId, channelId),
     ];
     expect(new Set(keys).size).toBe(keys.length);

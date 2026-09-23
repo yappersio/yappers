@@ -7,6 +7,7 @@
 // `backend_unavailable` / `device_unlock_failed` codes reachable from the
 // same calls.
 
+import type { ScopedPermission } from "../../../bridge/scopedValidation";
 import type { MessageCatalog } from "../../types";
 
 import { platformVaultErrorMessage } from "./feedback";
@@ -154,6 +155,87 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   unbanMember: "Yasağı kaldır",
   unbanMemberLabel: (name: string) => `${name} için yasağı kaldır`,
   spaceDepartedNotice: (name: string) => `Artık ${name} adlı Space'in üyesi değilsin.`,
+
+  // Roles and the Admin class (S36b, owner decision 30).
+  adminBadge: "Yönetici",
+  memberRolesLabel: (name: string) => `${name} için roller`,
+  manageRoles: "Rolleri yönet",
+  manageRolesLabel: (name: string) => `${name} için rolleri yönet`,
+  memberRolesEmpty: "Henüz rol yok. Space ayarlarından bir rol oluştur.",
+  roleNotGrantableHint: "Sahip olmadığın bir izin içeriyor.",
+  roleUpdating: "Kaydediliyor…",
+  makeAdmin: "Yönetici yap",
+  makeAdminTitle: (name: string) => `${name} yönetici yapılsın mı?`,
+  makeAdminDetail:
+    "Yöneticiler bu Space'teki her izne sahip olur. Onları yöneticilikten yalnızca sen çıkarabilirsin.",
+  makingAdmin: "Yönetici yapılıyor…",
+  removeAdmin: "Yöneticilikten çıkar",
+  removeAdminTitle: (name: string) => `${name} yöneticilikten çıkarılsın mı?`,
+  removeAdminDetail:
+    "Yalnızca rollerinin ve bu Space'in varsayılan izinlerinin verdiği izinler kalır.",
+  removingAdmin: "Çıkarılıyor…",
+  rolesHeading: "Roller",
+  rolesLoading: "Roller yükleniyor…",
+  rolesEmpty: "Henüz rol yok.",
+  createRole: "Rol oluştur",
+  createRoleTitle: "Bir rol oluştur",
+  editRole: "Düzenle",
+  editRoleLabel: (name: string) => `${name} rolünü düzenle`,
+  editRoleTitle: (name: string) => `${name} rolünü düzenle`,
+  deleteRole: "Sil",
+  deleteRoleLabel: (name: string) => `${name} rolünü sil`,
+  deleteRoleTitle: (name: string) => `${name} rolü silinsin mi?`,
+  deleteRoleDetail: "Bu role sahip herkes rolün izinlerini kaybeder. Bu geri alınamaz.",
+  roleNameLabel: "Rol adı",
+  roleNameRequired: "Bir rol adı gir.",
+  roleNameInvalid: "En fazla 100 bayt kullan ve denetim karakteri ekleme.",
+  roleMemberCount: (count: number) => `${count} üye`,
+  rolePermissionSummary: (labels: readonly string[], more: number): string => {
+    if (labels.length === 0) return "İzin yok";
+    const named = labels.join(", ");
+    return more > 0 ? `${named} ve ${more} izin daha` : named;
+  },
+  permissionNotHeldHint: "Bu izne sahip değilsin, bu yüzden veremezsin.",
+  permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
+    switch (group) {
+      case "general":
+        return "Genel";
+      case "voice":
+        return "Ses";
+      case "moderation":
+        return "Moderasyon";
+      case "management":
+        return "Yönetim";
+    }
+  },
+  permissionLabel: (permission: ScopedPermission): string => {
+    switch (permission) {
+      case "view_channel":
+        return "Kanalları görüntüle";
+      case "send_message":
+        return "Mesaj gönder";
+      case "join_voice":
+        return "Sesli kanallara katıl";
+      case "speak":
+        return "Konuş";
+      case "delete_others_messages":
+        return "Başkalarının mesajlarını sil";
+      case "kick":
+        return "Üyeleri çıkar";
+      case "ban":
+        return "Üyeleri yasakla";
+      case "unban":
+        return "Yasakları kaldır";
+      case "invite":
+        return "Kişi davet et";
+      case "manage_channels":
+        return "Kanalları yönet";
+      case "manage_roles":
+        return "Rolleri yönet";
+      case "manage_space":
+        return "Space'i yönet";
+    }
+  },
 
   inviteHeading: "Birini davet et",
   // Friend picker (MVP plan section 2.4, brief item 3): the default

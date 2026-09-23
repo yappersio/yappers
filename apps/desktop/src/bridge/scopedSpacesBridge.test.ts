@@ -21,6 +21,7 @@ const AVATAR_OPERATION_ID = "5".repeat(64);
 const MEMBER_ACCOUNT_ID = "6".repeat(64);
 const MEMBERSHIP_OPERATION_ID = "7".repeat(64);
 const GENESIS_OPERATION_ID = "8".repeat(64);
+const ROLE_ID = "b".repeat(64);
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -33,6 +34,21 @@ describe("scopedListSpaces", () => {
     ownerAccountId: OWNER_ACCOUNT_ID,
     isOwner: true,
     isMember: true,
+    permissions: [
+      "ban",
+      "delete_others_messages",
+      "invite",
+      "join_voice",
+      "kick",
+      "manage_channels",
+      "manage_roles",
+      "manage_space",
+      "send_message",
+      "speak",
+      "unban",
+      "view_channel",
+    ],
+    isAdmin: false,
     channelCount: 3,
     avatar: {
       operationId: AVATAR_OPERATION_ID,
@@ -49,6 +65,8 @@ describe("scopedListSpaces", () => {
     ownerAccountId: null,
     isOwner: false,
     isMember: true,
+    permissions: ["send_message", "view_channel"],
+    isAdmin: false,
     channelCount: 0,
     avatar: null,
   };
@@ -81,6 +99,10 @@ describe("scopedListSpaces", () => {
     ["bad spaceId", { spaces: [{ ...spaceWithoutAvatar, spaceId: "short" }] }],
     ["extra avatar key", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, extra: 1 } }] }],
     ["avatar pixelWidth out of u16 range", { spaces: [{ ...spaceWithAvatar, avatar: { ...spaceWithAvatar.avatar, pixelWidth: 70_000 } }] }],
+    ["permissions as a raw mask", { spaces: [{ ...spaceWithoutAvatar, permissions: 3 }] }],
+    ["unknown permission", { spaces: [{ ...spaceWithoutAvatar, permissions: ["administrator"] }] }],
+    ["unsorted permissions", { spaces: [{ ...spaceWithoutAvatar, permissions: ["view_channel", "send_message"] }] }],
+    ["non-boolean isAdmin", { spaces: [{ ...spaceWithoutAvatar, isAdmin: "no" }] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedListSpaces()).rejects.toThrow();
@@ -166,6 +188,8 @@ describe("scopedSpaceMembers", () => {
     isOwner: true,
     isLocal: true,
     membershipOperationId: MEMBERSHIP_OPERATION_ID,
+    isAdmin: false,
+    roleIds: [],
   };
 
   it("pre-validates spaceId and returns parsed members", async () => {
@@ -177,10 +201,19 @@ describe("scopedSpaceMembers", () => {
     expect(response).toEqual({ members: [member] });
   });
 
+  it("returns an Admin's flag and every role a member holds", async () => {
+    const admin = { ...member, isOwner: false, isLocal: false, isAdmin: true, roleIds: [ROLE_ID] };
+    vi.mocked(invoke).mockResolvedValue({ members: [admin] });
+    await expect(scopedSpaceMembers(SPACE_ID)).resolves.toEqual({ members: [admin] });
+  });
+
   it.each([
     ["extra member key", { members: [{ ...member, extra: true }] }],
     ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }] }],
     ["non-boolean isOwner", { members: [{ ...member, isOwner: 1 }] }],
+    ["non-boolean isAdmin", { members: [{ ...member, isAdmin: null }] }],
+    ["roleIds not an array", { members: [{ ...member, roleIds: ROLE_ID }] }],
+    ["bad role id", { members: [{ ...member, roleIds: ["B".repeat(64)] }] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceMembers(SPACE_ID)).rejects.toThrow();

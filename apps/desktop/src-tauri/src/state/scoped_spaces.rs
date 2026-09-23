@@ -20,6 +20,7 @@ use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
 };
 
+use super::scoped_roles::scoped_permission_names;
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Stable error-code buckets for every scoped-room failure the desktop
@@ -140,6 +141,9 @@ pub struct ScopedRedeemInviteLinkResponse {
     space_id: String,
 }
 
+/// `permissions` is the local account's own permission mask by name, in
+/// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
+/// `scoped_roles.rs`'s own doc).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -148,6 +152,8 @@ struct ScopedSpaceSummaryDto {
     owner_account_id: Option<String>,
     is_owner: bool,
     is_member: bool,
+    permissions: Vec<&'static str>,
+    is_admin: bool,
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
 }
@@ -183,6 +189,8 @@ struct ScopedCategorySummaryDto {
     name: String,
 }
 
+/// `role_ids` lists every role the member holds, in ascending role id order
+/// (ADR 0055 plan slice S36b).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceMemberDto {
@@ -190,6 +198,8 @@ struct ScopedSpaceMemberDto {
     is_owner: bool,
     is_local: bool,
     membership_operation_id: String,
+    is_admin: bool,
+    role_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -248,6 +258,8 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
         owner_account_id: summary.owner_account_id.map(|id| encode_id(id.as_bytes())),
         is_owner: summary.is_owner,
         is_member: summary.is_member,
+        permissions: scoped_permission_names(summary.permissions),
+        is_admin: summary.is_admin,
         channel_count: u32::try_from(summary.channel_count).unwrap_or(u32::MAX),
         avatar: summary.avatar.map(|avatar| ScopedSpaceAvatarSummaryDto {
             operation_id: encode_id(avatar.operation_id.as_bytes()),
@@ -283,6 +295,12 @@ fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
         is_owner: member.is_owner,
         is_local: member.is_local,
         membership_operation_id: encode_id(member.membership_operation_id.as_bytes()),
+        is_admin: member.is_admin,
+        role_ids: member
+            .role_ids
+            .iter()
+            .map(|role_id| encode_id(role_id.as_bytes()))
+            .collect(),
     }
 }
 

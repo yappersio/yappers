@@ -15,6 +15,8 @@ function space(spaceId: string, name: string): ScopedSpaceSummary {
     ownerAccountId: null,
     isOwner: false,
     isMember: true,
+    permissions: ["send_message", "view_channel"],
+    isAdmin: false,
     channelCount: 0,
     avatar: null,
   };

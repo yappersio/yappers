@@ -7,6 +7,7 @@ import {
   scopedSpaceModeration,
   scopedUnbanMember,
 } from "../../bridge/scopedModerationBridge";
+import { scopedAppointAdmin, scopedRemoveAdmin } from "../../bridge/scopedRolesBridge";
 import { scopedListSpaces, scopedSpaceMembers } from "../../bridge/scopedSpacesBridge";
 
 import {
@@ -30,6 +31,16 @@ vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedLeaveSpace: vi.fn(),
   scopedSpaceModeration: vi.fn(),
 }));
+vi.mock("../../bridge/scopedRolesBridge", () => ({
+  scopedSpaceRoles: vi.fn(),
+  scopedDefineRole: vi.fn(),
+  scopedUpdateRole: vi.fn(),
+  scopedDeleteRole: vi.fn(),
+  scopedAssignRole: vi.fn(),
+  scopedUnassignRole: vi.fn(),
+  scopedAppointAdmin: vi.fn(),
+  scopedRemoveAdmin: vi.fn(),
+}));
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
   scopedCreateSpace: vi.fn(),
@@ -46,6 +57,8 @@ const OWNER = {
   isOwner: true,
   isLocal: true,
   membershipOperationId: "e".repeat(64),
+  isAdmin: false,
+  roleIds: [],
 };
 const OWNER_STANDING = {
   canKick: true,
@@ -63,6 +76,8 @@ beforeEach(() => {
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceMembers).mockReset();
+  vi.mocked(scopedAppointAdmin).mockReset();
+  vi.mocked(scopedRemoveAdmin).mockReset();
 });
 
 describe("kickScopedMemberAction", () => {
@@ -193,5 +208,31 @@ describe("runScopedModerationAction", () => {
     await runScopedModerationAction(store, SPACE_ID, { kind: "leave" });
     expect(scopedLeaveSpace).toHaveBeenCalledWith(SPACE_ID);
     expect(scopedUnbanMember).not.toHaveBeenCalled();
+  });
+
+  // ADR 0055 plan slice S36b.
+  it("runs the owner's confirmed Admin appointment and removal", async () => {
+    vi.mocked(scopedAppointAdmin).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedRemoveAdmin).mockResolvedValue({ operationIds: [OPERATION_ID] });
+    vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(
+      runScopedModerationAction(store, SPACE_ID, {
+        kind: "appointAdmin",
+        accountId: MEMBER_ACCOUNT_ID,
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(scopedAppointAdmin).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
+
+    await expect(
+      runScopedModerationAction(store, SPACE_ID, {
+        kind: "removeAdmin",
+        accountId: MEMBER_ACCOUNT_ID,
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(scopedRemoveAdmin).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
+    expect(scopedSpaceMembers).toHaveBeenCalledTimes(2);
+    expect(scopedKickMember).not.toHaveBeenCalled();
   });
 });
