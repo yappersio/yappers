@@ -79,3 +79,16 @@ hub-net = { path = "crates/hub-net" }
 hub-room = { path = "crates/hub-room" }
 hub-store = { path = "crates/hub-store" }
 hub-viewbase = { path = "crates/hub-viewbase" }
+
+# Dev and test builds optimize third-party crates and drop their debug info:
+# unoptimized, their crypto (the Argon2id vault unlock every test account
+# runs, ed25519, blake3) dominated test time, and their full debug info filled
+# the shared target with tens of gigabytes of .pdb files. Workspace crates stay
+# unoptimized for fast incremental builds and keep line tables only, which is
+# enough for file:line backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
