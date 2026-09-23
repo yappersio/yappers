@@ -63,24 +63,20 @@ pub struct DesktopNetworkLifecycleTraceSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DesktopSpaceNetworkDiagnosticSnapshot {
+pub struct DesktopNetworkDiagnosticSnapshot {
     pub network_owner: &'static str,
     pub routes: Option<hub_app::AccountNetworkRouteReport>,
     pub delivery: Option<hub_app::DeliveryRetryRuntimeSnapshot>,
-    pub terminal_governance: Option<hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot>,
-    pub room_live: Option<hub_app::RoomLiveDiagnosticSnapshot>,
     pub last_refresh_failure: Option<&'static str>,
     pub lifecycle: DesktopNetworkLifecycleTraceSnapshot,
 }
 
-impl Default for DesktopSpaceNetworkDiagnosticSnapshot {
+impl Default for DesktopNetworkDiagnosticSnapshot {
     fn default() -> Self {
         Self {
             network_owner: "stopped",
             routes: None,
             delivery: None,
-            terminal_governance: None,
-            room_live: None,
             last_refresh_failure: None,
             lifecycle: DesktopNetworkLifecycleTraceSnapshot {
                 capacity: DESKTOP_NETWORK_LIFECYCLE_TRACE_CAPACITY as u16,
@@ -580,33 +576,29 @@ impl DesktopNetwork {
         }
     }
 
-    pub fn space_diagnostic_snapshot(&self) -> DesktopSpaceNetworkDiagnosticSnapshot {
+    pub fn diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
         match self.owner.as_ref() {
-            Some(DesktopNetworkOwner::Full(supervisor)) => DesktopSpaceNetworkDiagnosticSnapshot {
+            Some(DesktopNetworkOwner::Full(supervisor)) => DesktopNetworkDiagnosticSnapshot {
                 network_owner: "full",
                 routes: supervisor.route_report(),
                 delivery: supervisor.delivery_retry_snapshot(),
-                terminal_governance: supervisor.room_terminal_governance_retry_snapshot(),
-                room_live: supervisor.room_live_diagnostic_snapshot(),
                 last_refresh_failure: supervisor.last_refresh_failure(),
                 lifecycle: self.cleanup.snapshot(),
             },
-            Some(DesktopNetworkOwner::Recovery { .. }) => DesktopSpaceNetworkDiagnosticSnapshot {
+            Some(DesktopNetworkOwner::Recovery { .. }) => DesktopNetworkDiagnosticSnapshot {
                 network_owner: "recovery",
                 lifecycle: self.cleanup.snapshot(),
-                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+                ..DesktopNetworkDiagnosticSnapshot::default()
             },
-            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
-                DesktopSpaceNetworkDiagnosticSnapshot {
-                    network_owner: "shutting_down",
-                    lifecycle: self.cleanup.snapshot(),
-                    ..DesktopSpaceNetworkDiagnosticSnapshot::default()
-                }
-            }
-            None => DesktopSpaceNetworkDiagnosticSnapshot {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => DesktopNetworkDiagnosticSnapshot {
+                network_owner: "shutting_down",
+                lifecycle: self.cleanup.snapshot(),
+                ..DesktopNetworkDiagnosticSnapshot::default()
+            },
+            None => DesktopNetworkDiagnosticSnapshot {
                 network_owner: "stopped",
                 lifecycle: self.cleanup.snapshot(),
-                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+                ..DesktopNetworkDiagnosticSnapshot::default()
             },
         }
     }
@@ -1427,9 +1419,9 @@ mod tests {
     }
 
     #[test]
-    fn space_diagnostic_snapshot_marks_absent_owner_stopped() {
+    fn diagnostic_snapshot_marks_absent_owner_stopped() {
         let network = DesktopNetwork::new(None, 0);
-        assert_eq!(network.space_diagnostic_snapshot().network_owner, "stopped");
+        assert_eq!(network.diagnostic_snapshot().network_owner, "stopped");
     }
 
     #[tokio::test]

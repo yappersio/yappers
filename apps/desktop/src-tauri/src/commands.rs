@@ -2,26 +2,19 @@ use serde::Serialize;
 use std::{future::Future, pin::Pin};
 use tauri::{AppHandle, Manager, State};
 
-use hub_app::{RoomApprovalJoinRequestAction, RoomApprovalJoinRequestQueryRecord};
-use hub_core::ids::{AccountId, RoomId};
-
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
     DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
-    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAction,
-    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
-    PickSpaceAttachmentsResponse, RecentActivityResponse, SendSpaceMessageResponse,
-    SpaceAttachmentSelectionRefInput, SpaceDetailResponse, SpaceMembersPageResponse,
-    SpaceMessagesPageResponse, SpacesPageResponse, StartedJoinerPairing, encode_id,
+    FriendControlResponse, JoinerPairingAction, JoinerPairingAttemptError,
+    MarkConversationReadResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     code: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<&'static str>,
 }
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -32,292 +25,8 @@ pub struct RemoveSpaceAttachmentSelectionFileResponse {
     selection: Option<PickSpaceAttachmentsResponse>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpaceApprovalJoinRequestsPageResponse {
-    revision: String,
-    account_id: String,
-    space_id: String,
-    space_revision: String,
-    pending_count: String,
-    intake_epoch: String,
-    records: Vec<SpaceApprovalJoinRequest>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceApprovalJoinRequest {
-    request_digest: String,
-    requester_account_id: String,
-    requested_at_ms: String,
-    expires_at_ms: String,
-    allowed_actions: Vec<SpaceApprovalJoinRequestAction>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SpaceApprovalJoinRequestAction {
-    Accept,
-    Deny,
-}
-
-impl
-    From<(
-        u64,
-        AccountId,
-        RoomId,
-        u64,
-        u64,
-        u64,
-        Vec<RoomApprovalJoinRequestQueryRecord>,
-        Option<String>,
-    )> for SpaceApprovalJoinRequestsPageResponse
-{
-    fn from(
-        (
-            revision,
-            account_id,
-            room_id,
-            room_revision,
-            pending_count,
-            intake_epoch,
-            records,
-            next_cursor,
-        ): (
-            u64,
-            AccountId,
-            RoomId,
-            u64,
-            u64,
-            u64,
-            Vec<RoomApprovalJoinRequestQueryRecord>,
-            Option<String>,
-        ),
-    ) -> Self {
-        Self {
-            revision: revision.to_string(),
-            account_id: encode_id(account_id.as_bytes()),
-            space_id: encode_id(room_id.as_bytes()),
-            space_revision: room_revision.to_string(),
-            pending_count: pending_count.to_string(),
-            intake_epoch: intake_epoch.to_string(),
-            records: records.into_iter().map(Into::into).collect(),
-            next_cursor,
-        }
-    }
-}
-
-impl From<RoomApprovalJoinRequestQueryRecord> for SpaceApprovalJoinRequest {
-    fn from(record: RoomApprovalJoinRequestQueryRecord) -> Self {
-        Self {
-            request_digest: encode_id(record.request_digest.as_bytes()),
-            requester_account_id: encode_id(record.requester_account_id.as_bytes()),
-            requested_at_ms: record.requested_at_ms.to_string(),
-            expires_at_ms: record.expires_at_ms.to_string(),
-            allowed_actions: record.actions.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<RoomApprovalJoinRequestAction> for SpaceApprovalJoinRequestAction {
-    fn from(action: RoomApprovalJoinRequestAction) -> Self {
-        match action {
-            RoomApprovalJoinRequestAction::Accept => Self::Accept,
-            RoomApprovalJoinRequestAction::Deny => Self::Deny,
-        }
-    }
-}
-
-fn space_message_authoring_diagnostic(error: &hub_app::RoomMessageAuthoringError) -> &'static str {
-    use hub_app::RoomMessageAuthoringError as Error;
-    match error {
-        Error::AccountNotInitialized => "account_not_initialized",
-        Error::AccountAuthorityUnavailable => "account_authority_unavailable",
-        Error::LocalDeviceMismatch => "local_device_mismatch",
-        Error::LocalDeviceInactive => "local_device_inactive",
-        Error::AccessDenied => "access_denied",
-        Error::InvalidMentionTarget => "invalid_mention_target",
-        Error::MissingChannel => "missing_channel",
-        Error::ArchivedChannel => "archived_channel",
-        Error::NoActiveSegment => "no_active_segment",
-        Error::ActiveSegmentMaxAgeReached => "active_segment_max_age_reached",
-        Error::ActiveSegmentClockRollback => "active_segment_clock_rollback",
-        Error::ExpectedSegmentMismatch => "expected_segment_mismatch",
-        Error::InvalidInput => "invalid_input",
-        Error::IdempotencyConflict => "idempotency_conflict",
-        Error::InvalidTrustedState => "invalid_trusted_state",
-        Error::MissingMessage => "missing_message",
-        Error::DeletedMessage => "deleted_message",
-        Error::StaleRevision { .. } => "stale_revision",
-        Error::MissingThreadParent => "missing_thread_parent",
-        Error::SegmentSequenceExhausted => "segment_sequence_exhausted",
-        Error::IndexSequenceExhausted => "index_sequence_exhausted",
-        Error::InvalidRetentionTarget => "invalid_retention_target",
-        Error::RetentionRequiresRotation => "retention_requires_rotation",
-        Error::AuthorSequenceExhausted => "author_sequence_exhausted",
-        Error::Unavailable => "unavailable",
-        Error::Store(_) => "store",
-        Error::Limit(_) => "limit",
-        Error::Canonical(_) => "canonical",
-        Error::Crypto(_) => "crypto",
-        Error::ChannelIndexStaging(_) => "channel_index_staging",
-        Error::SegmentStaging(_) => "segment_staging",
-        Error::Admission(error) => room_message_admission_diagnostic(error),
-        Error::Authority(_) => "authority",
-        Error::Outbox(_) => "outbox",
-    }
-}
-
-fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) -> &'static str {
-    use hub_app::sync::RoomAuthorityRegistryError as Error;
-    match error {
-        Error::Unavailable => "authority_unavailable",
-        Error::MissingRoom => "authority_missing_room",
-        Error::RoomInstalling => "authority_room_installing",
-        Error::RoomQuarantined => "authority_room_quarantined",
-        Error::MissingDocument => "authority_missing_document",
-        Error::MissingDurableRoom => "authority_missing_durable_room",
-        Error::MissingDurableDocument => "authority_missing_durable_document",
-        Error::DurableMismatch => "authority_durable_mismatch",
-        Error::ProjectionIndexAmbiguous => "authority_projection_index_ambiguous",
-        Error::ProjectionCandidateIndexInvalid => "authority_projection_candidate_index_invalid",
-        Error::ProjectionChannelIndexMissing => "authority_projection_channel_index_missing",
-        Error::ProjectionTransitionInvalid => "authority_projection_transition_invalid",
-        Error::ProjectionSegmentNotActive => "authority_projection_segment_not_active",
-        Error::ProjectionSegmentCoreHeadsMismatch => {
-            "authority_projection_segment_core_heads_mismatch"
-        }
-        Error::ProjectionSegmentPriorLanesMismatch => {
-            "authority_projection_segment_prior_lanes_mismatch"
-        }
-        Error::ProjectionSegmentBaseLanesMismatch => {
-            "authority_projection_segment_base_lanes_mismatch"
-        }
-        Error::ProjectionSegmentNextLanesMismatch => {
-            "authority_projection_segment_next_lanes_mismatch"
-        }
-        Error::ProjectionSegmentMaterializationMismatch => {
-            "authority_projection_segment_materialization_mismatch"
-        }
-        Error::StaleAccountAuthority => "authority_stale_account",
-        Error::RevisionChanged { .. } => "authority_revision_changed",
-        Error::PhysicalBlobOperationRequired
-        | Error::InvalidDocument
-        | Error::AlreadyInstalled
-        | Error::AuthorityBindingLimit
-        | Error::MissingSessionAuthorityGuard
-        | Error::RoomCommitScopeMismatch
-        | Error::MissingPreparedRoomAuthority
-        | Error::MissingPeerUpdate
-        | Error::InvalidJoinApprovalCommit
-        | Error::InvalidInviteIntentCommit
-        | Error::InvalidBrandingCommit
-        | Error::MissingForwardOperation
-        | Error::AmbiguousForwardOperation
-        | Error::InvalidForwardTarget
-        | Error::RecoveryOverlayScopeMismatch
-        | Error::RecoveryOverlayOrderMismatch
-        | Error::RecoveryOverlayDocumentConflict
-        | Error::RecoveryOverlayBindingConflict
-        | Error::RecoveryOverlayCandidateInUse
-        | Error::BrandingClockUnavailable
-        | Error::BrandingClockOverflow
-        | Error::BrandingLocalIdUnavailable
-        | Error::PostDurableQuarantineFailed { .. }
-        | Error::CoreStore(_)
-        | Error::ChannelIndexStore(_)
-        | Error::SegmentStore(_)
-        | Error::ChannelCatchUpStore(_)
-        | Error::JoinedClosureStore(_)
-        | Error::GovernanceStore(_)
-        | Error::PeerGovernanceStore(_)
-        | Error::RoomAccountAuthorityStore(_)
-        | Error::ExistingRecoveryStore(_)
-        | Error::PeerSyncStore(_)
-        | Error::Store(_)
-        | Error::Entropy(_) => "authority_other",
-    }
-}
-
-fn message_durable_mismatch_diagnostic(
-    state: crate::state::SpaceMessageDurableMismatchState,
-) -> &'static str {
-    use crate::state::SpaceMessageDurableMismatchState as State;
-    match state {
-        State::Ready => "authority_durable_mismatch_ready",
-        State::Quarantined => "authority_durable_mismatch_quarantined",
-        State::Changed => "authority_durable_mismatch_changed",
-    }
-}
-
-fn room_message_admission_diagnostic(
-    error: &hub_app::sync::RoomDocumentAdmissionError,
-) -> &'static str {
-    use hub_app::sync::RoomDocumentAdmissionError as Error;
-    match error {
-        Error::AccountAuthorityUnavailable(_) => "admission_account_authority",
-        Error::StaleRoomAuthority | Error::CommitAuthorizationRejected | Error::Authority(_) => {
-            "admission_current_authority"
-        }
-        Error::GovernanceStore(_) | Error::PeerGovernanceStore(_) => "admission_frontier",
-        Error::SnapshotScopeMismatch
-        | Error::RoomCoreProofUnavailable
-        | Error::InvalidRoomFreezeEvidence
-        | Error::InvalidBootstrapEvidence
-        | Error::InvalidLocalMetadataAcceptance
-        | Error::InvalidRetentionEvidence
-        | Error::SegmentAlreadyAccepted
-        | Error::InvalidRecoveryTarget
-        | Error::InvalidTerminalGovernanceAcceptance
-        | Error::InvalidStagedAuthoritySet
-        | Error::ManifestAuthority(_)
-        | Error::Crypto(_)
-        | Error::RoomTerminalGovernanceStore(_)
-        | Error::Source(_)
-        | Error::Store(_)
-        | Error::RoomCoreStore(_)
-        | Error::RoomChannelIndexStore(_)
-        | Error::RoomSegmentStore(_)
-        | Error::RoomRetentionStore(_)
-        | Error::RoomDurabilityStore(_)
-        | Error::RoomRetentionQuarantine(_)
-        | Error::RoomRetentionCompaction(_)
-        | Error::RoomFreeze(_)
-        | Error::RoomGenesisFreeze(_)
-        | Error::RoomAccountAuthority(_)
-        | Error::ExistingRecoveryShape(_)
-        | Error::ExistingRecoveryStore(_)
-        | Error::ManifestStore(_)
-        | Error::CoreStaging(_)
-        | Error::Genesis(_)
-        | Error::CoreAdmission(_)
-        | Error::ChannelStaging(_)
-        | Error::SegmentStaging(_)
-        | Error::ChannelAdmission(_)
-        | Error::SegmentAdmission(_)
-        | Error::ChannelCatchUp(_)
-        | Error::RetainedClosure(_)
-        | Error::PendingRetentionRetry(_) => "admission",
-    }
-}
-
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
-        let diagnostic = match &error {
-            DesktopStateError::SpaceDetailProjection(provenance)
-            | DesktopStateError::SpaceListProjection(provenance) => Some(provenance.code()),
-            DesktopStateError::SpaceMessageAuthoring(error) => {
-                Some(space_message_authoring_diagnostic(error))
-            }
-            DesktopStateError::SpaceMessageAuthority(error) => {
-                Some(room_authority_diagnostic(error))
-            }
-            DesktopStateError::SpaceMessageDurableMismatch(state) => {
-                Some(message_durable_mismatch_diagnostic(*state))
-            }
-            _ => None,
-        };
         if let Some(diagnostic) = error.account_projection_diagnostic() {
             eprintln!(
                 "Hub desktop projection failed: code=account_projection_failed cause={}",
@@ -396,32 +105,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
-            DesktopStateError::InvalidSpaceCursor => "invalid_space_cursor",
-            DesktopStateError::SpacePageLimitInvalid => "space_page_limit_invalid",
-            DesktopStateError::SpaceNotFound => "space_not_found",
-            DesktopStateError::SpaceChannelNotFound => "space_channel_not_found",
-            DesktopStateError::SpaceChannelArchived => "space_channel_archived",
-            DesktopStateError::SpaceHistoryUnavailable => "space_history_unavailable",
-            DesktopStateError::SpaceAccessDenied => "space_access_denied",
-            DesktopStateError::SpaceAdminRequired => "space_admin_required",
-            DesktopStateError::SpaceStaleRevision => "space_stale_revision",
-            DesktopStateError::SpaceReadCursorUnavailable => "space_read_cursor_unavailable",
-            DesktopStateError::SpaceReadConflict => "space_read_conflict",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
-            DesktopStateError::SpaceMessageAuthority(_) => "space_authority_unavailable",
-            DesktopStateError::SpaceMessageDurableMismatch(_) => "space_authority_unavailable",
-            DesktopStateError::SpaceProjection
-            | DesktopStateError::SpaceDetailProjection(_)
-            | DesktopStateError::SpaceListProjection(_)
-            | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
-            DesktopStateError::SpaceIdempotencyEntropyUnavailable => {
-                "space_idempotency_entropy_unavailable"
-            }
-            DesktopStateError::SpaceJoinPolicyMismatch => "space_join_policy_mismatch",
-            DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
-            DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
-            DesktopStateError::SpaceMessageDeleted => "space_message_deleted",
-            DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
             DesktopStateError::SpaceAttachmentSelectionInvalid => {
                 "space_attachment_selection_invalid"
             }
@@ -432,23 +116,16 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSelectionCapacity => {
                 "space_attachment_selection_capacity"
             }
+            DesktopStateError::SpaceAttachmentSelectionEntropyUnavailable => "backend_unavailable",
             DesktopStateError::SpaceAttachmentPickerUnavailable => {
                 "space_attachment_picker_unavailable"
             }
             DesktopStateError::SpaceAttachmentSourceUnavailable => {
                 "space_attachment_source_unavailable"
             }
-            DesktopStateError::SpaceAttachmentStorageUnavailable => {
-                "space_attachment_storage_unavailable"
-            }
-            DesktopStateError::SpaceAttachmentPreparation => "space_attachment_preparation_failed",
-            DesktopStateError::SpaceAttachmentRetryPending => "space_attachment_retry_pending",
-            DesktopStateError::SpaceAttachmentRecoveryRequired => {
-                "space_attachment_recovery_required"
-            }
             DesktopStateError::Scoped(kind) => kind.code(),
         };
-        Self { code, diagnostic }
+        Self { code }
     }
 }
 
@@ -460,7 +137,6 @@ pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
             code: app
                 .try_state::<crate::state::DesktopStartupFailure>()
                 .map_or("store_unavailable", |failure| failure.code()),
-            diagnostic: None,
         }),
     }
 }
@@ -497,7 +173,6 @@ pub struct AccountSyncDiagnostic {
     report: AccountSyncDiagnosticReport,
     routes: Option<NetworkRouteDiagnostic>,
     device_sync: Vec<DeviceSyncDiagnostic>,
-    room_sync: Vec<DeviceSyncDiagnostic>,
 }
 
 #[derive(serde::Serialize)]
@@ -535,32 +210,14 @@ fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> Netwo
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SpaceNetworkDiagnostic {
+pub struct NetworkDiagnostic {
     routes: Option<NetworkRouteDiagnostic>,
     delivery: Option<DeliveryRetryDiagnostic>,
-    terminal_governance: Option<TerminalGovernanceRetryDiagnostic>,
-    room_live: Option<RoomLiveDiagnostic>,
     network_state: &'static str,
     network_failure: Option<&'static str>,
     network_owner: &'static str,
     last_refresh_failure: Option<&'static str>,
     lifecycle: NetworkLifecycleTraceDiagnostic,
-    metadata_session: MetadataSessionTraceDiagnostic,
-    #[cfg(debug_assertions)]
-    space_projection: Option<SpaceProjectionSummaryDiagnostic>,
-    account_created_rooms: Option<u16>,
-    sibling_recovery_sources: Option<u16>,
-    sibling_recovery_candidates: Option<u16>,
-    sibling_recovery_failure: Option<&'static str>,
-    joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
-    target_lifecycle_state: Option<&'static str>,
-    target_authority_state: Option<&'static str>,
-    target_room_pseudonym: Option<String>,
-    room_live_selection_source: &'static str,
-    room_live_provider_directory: &'static str,
-    room_join_request_route_selection: &'static str,
-    sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
-    room_sync: Vec<DeviceSyncDiagnostic>,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
 }
 
@@ -631,381 +288,6 @@ fn network_lifecycle_diagnostic(
             .into_iter()
             .map(network_lifecycle_event_diagnostic)
             .collect(),
-    }
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MetadataSessionTraceDiagnostic {
-    capacity: u16,
-    dropped: String,
-    high_water: String,
-    events: Vec<MetadataSessionEventDiagnostic>,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MetadataSessionEventDiagnostic {
-    event_sequence: String,
-    relative_time_bucket: u32,
-    client_label: Option<&'static str>,
-    room_pseudonym: Option<String>,
-    metadata_operation_pseudonym: Option<String>,
-    metadata_head_pseudonym: Option<String>,
-    channel_metadata_generation_or_revision: Option<String>,
-    local_room_revision: Option<String>,
-    remote_advertised_room_revision: Option<String>,
-    account_manifest_generation: Option<String>,
-    canonical_route_generation: Option<String>,
-    canonical_route_digest_prefix: Option<String>,
-    canonical_route_expiry_bucket: Option<u32>,
-    scoped_provider_sequence: Option<String>,
-    scoped_route_matches_canonical: Option<bool>,
-    lifecycle_state_before: Option<&'static str>,
-    lifecycle_transition: Option<&'static str>,
-    lifecycle_state_after: Option<&'static str>,
-    selection_trigger: Option<&'static str>,
-    candidate_count: Option<u16>,
-    candidate_disposition: Option<&'static str>,
-    selected_candidate_pseudonym: Option<String>,
-    worker_state: Option<&'static str>,
-    session_state: Option<&'static str>,
-    connect_outcome: Option<&'static str>,
-    alpn_outcome: Option<&'static str>,
-    hub_authorization_outcome: Option<&'static str>,
-    authority_conflict_variant: Option<&'static str>,
-    joined_lifecycle_attempt_pseudonym: Option<String>,
-    room_sync_session_pseudonym: Option<String>,
-    invalidation_scope: Option<&'static str>,
-    source_invalidation_sequence: Option<String>,
-    room_sync_work_id_pseudonym: Option<String>,
-    room_sync_trigger: Option<&'static str>,
-    room_sync_outcome: Option<&'static str>,
-    metadata_head_seen: Option<bool>,
-    metadata_change_seen: Option<bool>,
-    metadata_commit_outcome: Option<&'static str>,
-    projection_invalidation_outcome: Option<&'static str>,
-    visible_channel_count: Option<u16>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceProjectionSummaryDiagnostic {
-    variant_capacity: u16,
-    total_attempts: String,
-    attempts_saturated: bool,
-    first_failure: Option<SpaceProjectionFailureDiagnostic>,
-    last_failure: Option<SpaceProjectionFailureDiagnostic>,
-    counts_by_closed_variant: Vec<SpaceProjectionCountDiagnostic>,
-    last_success_attempt_ordinal: Option<String>,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceProjectionFailureDiagnostic {
-    attempt_ordinal: String,
-    relative_time_bucket: u32,
-    provenance: &'static str,
-    response_built: bool,
-    query_exited: bool,
-}
-
-#[cfg(debug_assertions)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceProjectionCountDiagnostic {
-    provenance: &'static str,
-    count: String,
-}
-
-#[cfg(debug_assertions)]
-fn space_projection_diagnostic(
-    snapshot: crate::state::SpaceProjectionDiagnosticSnapshot,
-) -> SpaceProjectionSummaryDiagnostic {
-    SpaceProjectionSummaryDiagnostic {
-        variant_capacity: u16::try_from(crate::state::SPACE_PROJECTION_PROVENANCE_COUNT)
-            .expect("Space projection provenance count fits u16"),
-        total_attempts: snapshot.total_attempts.to_string(),
-        attempts_saturated: snapshot.attempts_saturated,
-        first_failure: snapshot
-            .first_failure
-            .map(space_projection_failure_diagnostic),
-        last_failure: snapshot
-            .last_failure
-            .map(space_projection_failure_diagnostic),
-        counts_by_closed_variant: snapshot
-            .counts
-            .into_iter()
-            .map(|entry| SpaceProjectionCountDiagnostic {
-                provenance: entry.provenance.code(),
-                count: entry.count.to_string(),
-            })
-            .collect(),
-        last_success_attempt_ordinal: snapshot
-            .last_success_attempt_ordinal
-            .map(|ordinal| ordinal.to_string()),
-    }
-}
-
-#[cfg(debug_assertions)]
-fn space_projection_failure_diagnostic(
-    record: crate::state::SpaceProjectionFailureRecord,
-) -> SpaceProjectionFailureDiagnostic {
-    SpaceProjectionFailureDiagnostic {
-        attempt_ordinal: record.attempt_ordinal.to_string(),
-        relative_time_bucket: record.relative_time_bucket,
-        provenance: record.provenance.code(),
-        response_built: record.response_built,
-        query_exited: record.query_exited,
-    }
-}
-
-fn metadata_session_diagnostic(
-    trace: hub_app::MetadataSessionCorrelationSnapshot,
-) -> MetadataSessionTraceDiagnostic {
-    MetadataSessionTraceDiagnostic {
-        capacity: trace.capacity,
-        dropped: trace.dropped.to_string(),
-        high_water: trace.high_water.to_string(),
-        events: trace
-            .events
-            .into_iter()
-            .map(metadata_session_event_diagnostic)
-            .collect(),
-    }
-}
-
-fn metadata_session_event_diagnostic(
-    event: hub_app::MetadataSessionCorrelationEvent,
-) -> MetadataSessionEventDiagnostic {
-    MetadataSessionEventDiagnostic {
-        event_sequence: event.event_sequence.to_string(),
-        relative_time_bucket: event.relative_time_bucket,
-        client_label: event.client_label,
-        room_pseudonym: encode_metadata_pseudonym(event.room_pseudonym),
-        metadata_operation_pseudonym: encode_metadata_pseudonym(event.metadata_operation_pseudonym),
-        metadata_head_pseudonym: encode_metadata_pseudonym(event.metadata_head_pseudonym),
-        channel_metadata_generation_or_revision: encode_optional_u64(
-            event.channel_metadata_generation_or_revision,
-        ),
-        local_room_revision: encode_optional_u64(event.local_room_revision),
-        remote_advertised_room_revision: encode_optional_u64(event.remote_advertised_room_revision),
-        account_manifest_generation: encode_optional_u64(event.account_manifest_generation),
-        canonical_route_generation: encode_optional_u64(event.canonical_route_generation),
-        canonical_route_digest_prefix: event
-            .canonical_route_digest_prefix
-            .map(|prefix| data_encoding::HEXLOWER.encode(&prefix)),
-        canonical_route_expiry_bucket: event.canonical_route_expiry_bucket,
-        scoped_provider_sequence: encode_optional_u64(event.scoped_provider_sequence),
-        scoped_route_matches_canonical: event.scoped_route_matches_canonical,
-        lifecycle_state_before: event.lifecycle_state_before,
-        lifecycle_transition: event.lifecycle_transition,
-        lifecycle_state_after: event.lifecycle_state_after,
-        selection_trigger: event.selection_trigger,
-        candidate_count: event.candidate_count,
-        candidate_disposition: event.candidate_disposition,
-        selected_candidate_pseudonym: encode_metadata_pseudonym(event.selected_candidate_pseudonym),
-        worker_state: event.worker_state,
-        session_state: event.session_state,
-        connect_outcome: event.connect_outcome,
-        alpn_outcome: event.alpn_outcome,
-        hub_authorization_outcome: event.hub_authorization_outcome,
-        authority_conflict_variant: event.authority_conflict_variant,
-        joined_lifecycle_attempt_pseudonym: encode_metadata_pseudonym(
-            event.joined_lifecycle_attempt_pseudonym,
-        ),
-        room_sync_session_pseudonym: encode_metadata_pseudonym(event.room_sync_session_pseudonym),
-        invalidation_scope: event.invalidation_scope,
-        source_invalidation_sequence: encode_optional_u64(event.source_invalidation_sequence),
-        room_sync_work_id_pseudonym: encode_metadata_pseudonym(event.room_sync_work_id_pseudonym),
-        room_sync_trigger: event.room_sync_trigger,
-        room_sync_outcome: event.room_sync_outcome,
-        metadata_head_seen: event.metadata_head_seen,
-        metadata_change_seen: event.metadata_change_seen,
-        metadata_commit_outcome: event.metadata_commit_outcome,
-        projection_invalidation_outcome: event.projection_invalidation_outcome,
-        visible_channel_count: event.visible_channel_count,
-    }
-}
-
-fn encode_metadata_pseudonym(
-    value: Option<hub_app::MetadataCorrelationPseudonym>,
-) -> Option<String> {
-    value.map(|value| data_encoding::HEXLOWER.encode(&value.as_bytes()))
-}
-
-fn encode_optional_u64(value: Option<u64>) -> Option<String> {
-    value.map(|value| value.to_string())
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoomLiveDiagnostic {
-    connected_workers: u32,
-    selected_external_peers: u32,
-    selected_external_rooms: u32,
-    prewarm_rooms_considered: u32,
-    prewarm_directory_candidates: u32,
-    prewarm_retry_ineligible: u32,
-    prewarm_directory_peers: u32,
-    prewarm_directory_failures: u32,
-    prewarm_directory_failure: Option<RoomLivePrewarmDirectoryFailure>,
-    prewarm_dial_ready: u32,
-    prewarm_dial_pending: u32,
-    prewarm_runs: u32,
-    prewarm_targets: u32,
-    prewarm_ensure_ok: u32,
-    prewarm_ensure_fail: u32,
-    prewarm_selection_ok: u32,
-    prewarm_selection_fail: u32,
-    prewarm_ready: bool,
-    renewal_ticks: u32,
-    renewal_immediate_runs: u32,
-    renewal_eligible_rooms: u32,
-    renewal_author_ok: u32,
-    renewal_author_fail: u32,
-    renewal_enqueue_ok: u32,
-    renewal_enqueue_full: u32,
-    renewal_enqueue_closed: u32,
-    renewal_send_ok: u32,
-    renewal_send_no_session: u32,
-    renewal_send_target_changed: u32,
-    renewal_send_network_fail: u32,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum RoomLivePrewarmDirectoryFailure {
-    SnapshotChanged,
-    InvalidEvidence,
-    ClockOverflow,
-    Store,
-    Authority,
-    AccountAuthority,
-    ProviderLocalIdentityUnavailable,
-    ProviderInvalidHint,
-    ProviderRouteExpired,
-    ProviderRouteConflicted,
-    ProviderInvalidProviderAddress,
-    ProviderInvalidAuthorityAddress,
-    ProviderInvalidAuthorityBinding,
-    ProviderAmbiguousAuthorityRoute,
-    ProviderLifecycleDirectory,
-    ProviderLifecycleHealth,
-    ProviderLocalDeviceMismatch,
-    ProviderLocalDeviceUnauthorized,
-    ProviderLocalDeviceRouteEnvelopeUnavailable,
-    ProviderClockOverflow,
-    ProviderSequenceExhausted,
-    ProviderSequenceConflict,
-    ProviderDeviceRouteEnvelope,
-    ProviderRoomDeviceRoute,
-    ProviderSiblingProviderRoute,
-    ProviderHintStore,
-    ProviderRoomAccountAuthority,
-    ProviderAuthority,
-    ProviderAccountAuthority,
-    ProviderCrypto,
-    ProviderStore,
-}
-
-fn room_live_prewarm_directory_failure(code: &'static str) -> RoomLivePrewarmDirectoryFailure {
-    match code {
-        "snapshot_changed" => RoomLivePrewarmDirectoryFailure::SnapshotChanged,
-        "invalid_evidence" => RoomLivePrewarmDirectoryFailure::InvalidEvidence,
-        "clock_overflow" => RoomLivePrewarmDirectoryFailure::ClockOverflow,
-        "store" => RoomLivePrewarmDirectoryFailure::Store,
-        "authority" => RoomLivePrewarmDirectoryFailure::Authority,
-        "account_authority" => RoomLivePrewarmDirectoryFailure::AccountAuthority,
-        "provider_local_identity_unavailable" => {
-            RoomLivePrewarmDirectoryFailure::ProviderLocalIdentityUnavailable
-        }
-        "provider_invalid_hint" => RoomLivePrewarmDirectoryFailure::ProviderInvalidHint,
-        "provider_route_expired" => RoomLivePrewarmDirectoryFailure::ProviderRouteExpired,
-        "provider_route_conflicted" => RoomLivePrewarmDirectoryFailure::ProviderRouteConflicted,
-        "provider_invalid_provider_address" => {
-            RoomLivePrewarmDirectoryFailure::ProviderInvalidProviderAddress
-        }
-        "provider_invalid_authority_address" => {
-            RoomLivePrewarmDirectoryFailure::ProviderInvalidAuthorityAddress
-        }
-        "provider_invalid_authority_binding" => {
-            RoomLivePrewarmDirectoryFailure::ProviderInvalidAuthorityBinding
-        }
-        "provider_ambiguous_authority_route" => {
-            RoomLivePrewarmDirectoryFailure::ProviderAmbiguousAuthorityRoute
-        }
-        "provider_lifecycle_directory" => {
-            RoomLivePrewarmDirectoryFailure::ProviderLifecycleDirectory
-        }
-        "provider_lifecycle_health" => RoomLivePrewarmDirectoryFailure::ProviderLifecycleHealth,
-        "provider_local_device_mismatch" => {
-            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceMismatch
-        }
-        "provider_local_device_unauthorized" => {
-            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceUnauthorized
-        }
-        "provider_local_device_route_envelope_unavailable" => {
-            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceRouteEnvelopeUnavailable
-        }
-        "provider_clock_overflow" => RoomLivePrewarmDirectoryFailure::ProviderClockOverflow,
-        "provider_sequence_exhausted" => RoomLivePrewarmDirectoryFailure::ProviderSequenceExhausted,
-        "provider_sequence_conflict" => RoomLivePrewarmDirectoryFailure::ProviderSequenceConflict,
-        "provider_device_route_envelope" => {
-            RoomLivePrewarmDirectoryFailure::ProviderDeviceRouteEnvelope
-        }
-        "provider_room_device_route" => RoomLivePrewarmDirectoryFailure::ProviderRoomDeviceRoute,
-        "provider_sibling_provider_route" => {
-            RoomLivePrewarmDirectoryFailure::ProviderSiblingProviderRoute
-        }
-        "provider_hint_store" => RoomLivePrewarmDirectoryFailure::ProviderHintStore,
-        "provider_room_account_authority" => {
-            RoomLivePrewarmDirectoryFailure::ProviderRoomAccountAuthority
-        }
-        "provider_authority" => RoomLivePrewarmDirectoryFailure::ProviderAuthority,
-        "provider_account_authority" => RoomLivePrewarmDirectoryFailure::ProviderAccountAuthority,
-        "provider_crypto" => RoomLivePrewarmDirectoryFailure::ProviderCrypto,
-        "provider_store" => RoomLivePrewarmDirectoryFailure::ProviderStore,
-        _ => unreachable!("RoomLive prewarm directory failure is a closed enum"),
-    }
-}
-
-fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveDiagnostic {
-    RoomLiveDiagnostic {
-        connected_workers: value.connected_workers,
-        selected_external_peers: value.selected_external_peers,
-        selected_external_rooms: value.selected_external_rooms,
-        prewarm_rooms_considered: value.prewarm_rooms_considered,
-        prewarm_directory_candidates: value.prewarm_directory_candidates,
-        prewarm_retry_ineligible: value.prewarm_retry_ineligible,
-        prewarm_directory_peers: value.prewarm_directory_peers,
-        prewarm_directory_failures: value.prewarm_directory_failures,
-        prewarm_directory_failure: value
-            .prewarm_directory_failure
-            .map(|failure| room_live_prewarm_directory_failure(failure.as_code())),
-        prewarm_dial_ready: value.prewarm_dial_ready,
-        prewarm_dial_pending: value.prewarm_dial_pending,
-        prewarm_runs: value.prewarm_runs,
-        prewarm_targets: value.prewarm_targets,
-        prewarm_ensure_ok: value.prewarm_ensure_ok,
-        prewarm_ensure_fail: value.prewarm_ensure_fail,
-        prewarm_selection_ok: value.prewarm_selection_ok,
-        prewarm_selection_fail: value.prewarm_selection_fail,
-        prewarm_ready: value.prewarm_ready,
-        renewal_ticks: value.renewal_ticks,
-        renewal_immediate_runs: value.renewal_immediate_runs,
-        renewal_eligible_rooms: value.renewal_eligible_rooms,
-        renewal_author_ok: value.renewal_author_ok,
-        renewal_author_fail: value.renewal_author_fail,
-        renewal_enqueue_ok: value.renewal_enqueue_ok,
-        renewal_enqueue_full: value.renewal_enqueue_full,
-        renewal_enqueue_closed: value.renewal_enqueue_closed,
-        renewal_send_ok: value.renewal_send_ok,
-        renewal_send_no_session: value.renewal_send_no_session,
-        renewal_send_target_changed: value.renewal_send_target_changed,
-        renewal_send_network_fail: value.renewal_send_network_fail,
     }
 }
 
@@ -1174,224 +456,11 @@ fn delivery_retry_diagnostic(
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalGovernanceRetryDiagnostic {
-    trigger: &'static str,
-    records_considered: u32,
-    deferred: u32,
-    backoff_waiting: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    representative_backoff_lane: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    representative_backoff_attempt_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    representative_backoff_deadline: Option<&'static str>,
-    claimed: u32,
-    cas_conflicts: u32,
-    succeeded: u32,
-    failed: u32,
-    route_authority_failed: u32,
-    connect_failed: u32,
-    session_sync_admission_failed: u32,
-    receipt_settlement_failed: u32,
-    timed_out: u32,
-    task_failed: u32,
-    outgoing_considered: u32,
-    acceptance_considered: u32,
-    outgoing_timed_out: u32,
-    acceptance_timed_out: u32,
-    outgoing_task_failed: u32,
-    acceptance_task_failed: u32,
-    outgoing_failure_stage: Option<&'static str>,
-    outgoing_failure_code: Option<u16>,
-    acceptance_failure_stage: Option<&'static str>,
-    acceptance_failure_code: Option<u16>,
-    runtime_failure_code: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retained_failure_kind: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retained_failure_lane: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retained_failure_stage: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retained_failure_code: Option<u16>,
-    peak_concurrency: u16,
-}
-
-#[derive(Default)]
-struct TerminalGovernanceRetainedFailureDiagnostic {
-    kind: Option<&'static str>,
-    lane: Option<&'static str>,
-    stage: Option<&'static str>,
-    code: Option<u16>,
-}
-
-fn terminal_governance_lane(lane: hub_app::RoomTerminalGovernanceRetryLane) -> &'static str {
-    match lane {
-        hub_app::RoomTerminalGovernanceRetryLane::Outgoing => "outgoing",
-        hub_app::RoomTerminalGovernanceRetryLane::Acceptance => "acceptance",
-    }
-}
-
-fn terminal_governance_deadline(
-    deadline: hub_app::RoomTerminalGovernanceRetryDeadlineBucket,
-) -> &'static str {
-    match deadline {
-        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within30Seconds => "within_30_seconds",
-        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within2Minutes => "within_2_minutes",
-        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within5Minutes => "within_5_minutes",
-        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Later => "later",
-    }
-}
-
-fn terminal_governance_failure_stage(
-    stage: hub_app::RoomTerminalGovernanceRetryFailureStage,
-) -> &'static str {
-    match stage {
-        hub_app::RoomTerminalGovernanceRetryFailureStage::RouteAuthority => "route_authority",
-        hub_app::RoomTerminalGovernanceRetryFailureStage::Connect => "connect",
-        hub_app::RoomTerminalGovernanceRetryFailureStage::SessionSyncAdmission => {
-            "session_sync_admission"
-        }
-        hub_app::RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement => "receipt_settlement",
-    }
-}
-
-fn terminal_governance_retained_driver_diagnostic(
-    lane: hub_app::RoomTerminalGovernanceRetryLane,
-    stage: hub_app::RoomTerminalGovernanceRetryFailureStage,
-    code: u16,
-) -> TerminalGovernanceRetainedFailureDiagnostic {
-    TerminalGovernanceRetainedFailureDiagnostic {
-        kind: Some("driver"),
-        lane: Some(terminal_governance_lane(lane)),
-        stage: Some(terminal_governance_failure_stage(stage)),
-        code: Some(code),
-    }
-}
-
-fn terminal_governance_retained_failure_diagnostic(
-    failure: Option<hub_app::RoomTerminalGovernanceRetainedFailure>,
-) -> TerminalGovernanceRetainedFailureDiagnostic {
-    match failure {
-        Some(hub_app::RoomTerminalGovernanceRetainedFailure::Driver { lane, failure }) => {
-            terminal_governance_retained_driver_diagnostic(lane, failure.stage, failure.code())
-        }
-        Some(hub_app::RoomTerminalGovernanceRetainedFailure::TimedOut { lane }) => {
-            TerminalGovernanceRetainedFailureDiagnostic {
-                kind: Some("timed_out"),
-                lane: Some(terminal_governance_lane(lane)),
-                ..Default::default()
-            }
-        }
-        Some(hub_app::RoomTerminalGovernanceRetainedFailure::TaskFailed { lane }) => {
-            TerminalGovernanceRetainedFailureDiagnostic {
-                kind: Some("task_failed"),
-                lane: Some(terminal_governance_lane(lane)),
-                ..Default::default()
-            }
-        }
-        Some(hub_app::RoomTerminalGovernanceRetainedFailure::Runtime { code }) => {
-            TerminalGovernanceRetainedFailureDiagnostic {
-                kind: Some("runtime"),
-                code: Some(code.get()),
-                ..Default::default()
-            }
-        }
-        None => TerminalGovernanceRetainedFailureDiagnostic::default(),
-    }
-}
-
-fn terminal_governance_diagnostic(
-    snapshot: hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot,
-) -> TerminalGovernanceRetryDiagnostic {
-    let report = snapshot.report;
-    let representative_backoff = report.representative_backoff;
-    let retained_failure =
-        terminal_governance_retained_failure_diagnostic(snapshot.retained_failure);
-    TerminalGovernanceRetryDiagnostic {
-        trigger: match snapshot.trigger {
-            hub_app::RoomTerminalGovernanceRetryTrigger::Startup => "startup",
-            hub_app::RoomTerminalGovernanceRetryTrigger::Interval => "interval",
-            hub_app::RoomTerminalGovernanceRetryTrigger::Wake => "wake",
-            hub_app::RoomTerminalGovernanceRetryTrigger::Manual => "manual",
-        },
-        records_considered: report.records_considered,
-        deferred: report.deferred,
-        backoff_waiting: report.backoff_waiting,
-        representative_backoff_lane: representative_backoff
-            .map(|value| terminal_governance_lane(value.lane)),
-        representative_backoff_attempt_count: representative_backoff
-            .map(|value| value.attempt_count),
-        representative_backoff_deadline: representative_backoff
-            .map(|value| terminal_governance_deadline(value.deadline_bucket)),
-        claimed: report.claimed,
-        cas_conflicts: report.cas_conflicts,
-        succeeded: report.succeeded,
-        failed: report.failed,
-        route_authority_failed: report.route_authority_failed,
-        connect_failed: report.connect_failed,
-        session_sync_admission_failed: report.session_sync_admission_failed,
-        receipt_settlement_failed: report.receipt_settlement_failed,
-        timed_out: report.timed_out,
-        task_failed: report.task_failed,
-        outgoing_considered: report.outgoing_considered,
-        acceptance_considered: report.acceptance_considered,
-        outgoing_timed_out: report.outgoing_timed_out,
-        acceptance_timed_out: report.acceptance_timed_out,
-        outgoing_task_failed: report.outgoing_task_failed,
-        acceptance_task_failed: report.acceptance_task_failed,
-        outgoing_failure_stage: report
-            .outgoing_failure_stage
-            .map(terminal_governance_failure_stage),
-        outgoing_failure_code: report.outgoing_failure_code,
-        acceptance_failure_stage: report
-            .acceptance_failure_stage
-            .map(terminal_governance_failure_stage),
-        acceptance_failure_code: report.acceptance_failure_code,
-        runtime_failure_code: report.runtime_failure_code,
-        retained_failure_kind: retained_failure.kind,
-        retained_failure_lane: retained_failure.lane,
-        retained_failure_stage: retained_failure.stage,
-        retained_failure_code: retained_failure.code,
-        peak_concurrency: report.peak_concurrency,
-    }
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JoinedSpaceStateDiagnostic {
-    state: &'static str,
-    authority: &'static str,
-    count: u16,
-}
-
 #[tauri::command]
-pub async fn get_space_network_diagnostic(
-    space_id: Option<String>,
+pub async fn get_network_diagnostic(
     state: State<'_, DesktopState>,
-) -> Result<SpaceNetworkDiagnostic, CommandError> {
-    let network_diagnostic = state.space_network_diagnostic_snapshot().await;
-    let metadata_session =
-        metadata_session_diagnostic(state.metadata_session_correlation_snapshot());
-    #[cfg(debug_assertions)]
-    let space_projection = state
-        .space_projection_diagnostic_snapshot()
-        .map(space_projection_diagnostic);
-    let routes = network_diagnostic.routes.map(network_route_diagnostic);
-    let room_sync = state
-        .room_sync_diagnostics()
-        .await?
-        .into_iter()
-        .map(sync_diagnostic)
-        .collect();
-    let sibling_bootstrap = state
-        .room_sibling_bootstrap_diagnostics()
-        .await?
-        .into_iter()
-        .map(sync_diagnostic)
-        .collect();
+) -> Result<NetworkDiagnostic, CommandError> {
+    let network_diagnostic = state.network_diagnostic_snapshot().await;
     let friend_packet_rejections = state
         .friend_packet_rejection_diagnostics()
         .await?
@@ -1401,48 +470,15 @@ pub async fn get_space_network_diagnostic(
             failure_family: friend_packet_failure_family(failure),
         })
         .collect();
-    let last_refresh_failure = network_diagnostic.last_refresh_failure;
     let (network_state, network_failure) = state.network_diagnostic_condition();
-    let delivery = network_diagnostic.delivery.map(delivery_retry_diagnostic);
-    let terminal_governance = network_diagnostic
-        .terminal_governance
-        .map(terminal_governance_diagnostic);
-    let room_live = network_diagnostic.room_live.map(room_live_diagnostic);
-    let recovery = state.sibling_recovery_diagnostic(space_id.as_deref())?;
-    Ok(SpaceNetworkDiagnostic {
-        routes,
-        delivery,
-        terminal_governance,
-        room_live,
+    Ok(NetworkDiagnostic {
+        routes: network_diagnostic.routes.map(network_route_diagnostic),
+        delivery: network_diagnostic.delivery.map(delivery_retry_diagnostic),
         network_state,
         network_failure,
         network_owner: network_diagnostic.network_owner,
-        last_refresh_failure,
+        last_refresh_failure: network_diagnostic.last_refresh_failure,
         lifecycle: network_lifecycle_diagnostic(network_diagnostic.lifecycle),
-        metadata_session,
-        #[cfg(debug_assertions)]
-        space_projection,
-        account_created_rooms: recovery.account_created_rooms,
-        sibling_recovery_sources: recovery.sources,
-        sibling_recovery_candidates: recovery.candidates,
-        sibling_recovery_failure: recovery.failure,
-        joined_space_states: recovery
-            .joined_space_states
-            .into_iter()
-            .map(|(state, authority, count)| JoinedSpaceStateDiagnostic {
-                state,
-                authority,
-                count,
-            })
-            .collect(),
-        target_lifecycle_state: recovery.target_lifecycle_state,
-        target_authority_state: recovery.target_authority_state,
-        target_room_pseudonym: encode_metadata_pseudonym(recovery.target_room_pseudonym),
-        room_live_selection_source: "current_room_authority_and_provider_hints",
-        room_live_provider_directory: "wired_current_room_provider_book",
-        room_join_request_route_selection: "deterministic_known_contact_delivery_route",
-        sibling_bootstrap,
-        room_sync,
         friend_packet_rejections,
     })
 }
@@ -1510,12 +546,6 @@ pub async fn get_account_sync_diagnostic(
         .into_iter()
         .map(sync_diagnostic)
         .collect();
-    let room_sync = state
-        .room_sync_diagnostics()
-        .await?
-        .into_iter()
-        .map(sync_diagnostic)
-        .collect();
     let report = snapshot.report;
     let routes = state
         .network_route_report()
@@ -1529,7 +559,6 @@ pub async fn get_account_sync_diagnostic(
             hub_app::AccountSyncTrigger::RouteUpsert => "route_upsert",
             hub_app::AccountSyncTrigger::RecoveryCoalesced => "recovery_coalesced",
         },
-        room_sync,
         routes,
         report: AccountSyncDiagnosticReport {
             routes_considered: report.routes_considered,
@@ -1937,99 +966,6 @@ pub async fn get_recent_activity(
 }
 
 #[tauri::command]
-pub async fn get_spaces_page(
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpacesPageResponse, CommandError> {
-    state.spaces_page(cursor, limit).await.map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_detail(
-    space_id: String,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceDetailResponse, CommandError> {
-    state.space_detail(space_id).await.map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_messages(
-    space_id: String,
-    channel_id: String,
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceMessagesPageResponse, CommandError> {
-    state
-        .space_messages(space_id, channel_id, cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_incoming_space_invites_page(
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<IncomingSpaceInvitesPageResponse, CommandError> {
-    state
-        .incoming_space_invites_page(cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_approval_join_requests(
-    space_id: String,
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceApprovalJoinRequestsPageResponse, CommandError> {
-    state
-        .space_approval_join_requests(space_id, cursor, limit)
-        .await
-        .map(Into::into)
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_space_members(
-    space_id: String,
-    cursor: Option<String>,
-    limit: usize,
-    state: State<'_, DesktopState>,
-) -> Result<SpaceMembersPageResponse, CommandError> {
-    state
-        .space_members(space_id, cursor, limit)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn send_space_message(
-    space_id: String,
-    channel_id: String,
-    expected_room_revision: String,
-    text: Option<String>,
-    mentioned_account_ids: Vec<String>,
-    attachment_selection: Option<SpaceAttachmentSelectionRefInput>,
-    state: State<'_, DesktopState>,
-) -> Result<SendSpaceMessageResponse, CommandError> {
-    state
-        .send_space_message(
-            space_id,
-            channel_id,
-            expected_room_revision,
-            text,
-            mentioned_account_ids,
-            attachment_selection,
-        )
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 pub async fn pick_space_attachments(
     space_id: String,
     channel_id: String,
@@ -2277,16 +1213,11 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::AccountId;
     use std::num::NonZeroU16;
 
     use super::{
-        CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest,
-        SpaceApprovalJoinRequestAction, SpaceApprovalJoinRequestsPageResponse,
-        SpaceNetworkDiagnostic, delivery_retry_diagnostic, get_desktop_build_provenance,
-        network_route_diagnostic, terminal_governance_diagnostic,
-        terminal_governance_retained_driver_diagnostic,
-        terminal_governance_retained_failure_diagnostic,
+        CommandError, DesktopStateError, FriendPacketRejectionDiagnostic, NetworkDiagnostic,
+        delivery_retry_diagnostic, get_desktop_build_provenance, network_route_diagnostic,
     };
 
     #[test]
@@ -2321,11 +1252,7 @@ mod tests {
         AccountProjectionError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
         DeliveryRetryTrigger, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket,
         ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane,
-        ExactDeliveryRetryDiagnostics, RoomTerminalGovernanceRetainedFailure,
-        RoomTerminalGovernanceRetryBackoff, RoomTerminalGovernanceRetryDeadlineBucket,
-        RoomTerminalGovernanceRetryFailureStage, RoomTerminalGovernanceRetryLane,
-        RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
-        RoomTerminalGovernanceRetryTrigger,
+        ExactDeliveryRetryDiagnostics,
     };
 
     #[test]
@@ -2345,368 +1272,8 @@ mod tests {
     }
 
     #[test]
-    fn terminal_governance_diagnostic_serializes_exact_contract() {
-        let terminal_governance =
-            terminal_governance_diagnostic(RoomTerminalGovernanceRetryRuntimeSnapshot {
-                trigger: RoomTerminalGovernanceRetryTrigger::Wake,
-                report: RoomTerminalGovernanceRetryRuntimeReport {
-                    records_considered: 1,
-                    deferred: 2,
-                    backoff_waiting: 19,
-                    representative_backoff: Some(RoomTerminalGovernanceRetryBackoff {
-                        lane: RoomTerminalGovernanceRetryLane::Outgoing,
-                        attempt_count: 3,
-                        deadline_bucket: RoomTerminalGovernanceRetryDeadlineBucket::Within2Minutes,
-                    }),
-                    claimed: 3,
-                    cas_conflicts: 4,
-                    succeeded: 5,
-                    failed: 6,
-                    route_authority_failed: 7,
-                    connect_failed: 8,
-                    session_sync_admission_failed: 9,
-                    receipt_settlement_failed: 10,
-                    timed_out: 11,
-                    task_failed: 12,
-                    outgoing_timed_out: 13,
-                    acceptance_timed_out: 14,
-                    outgoing_task_failed: 15,
-                    acceptance_task_failed: 16,
-                    outgoing_considered: 17,
-                    acceptance_considered: 18,
-                    outgoing_failure_stage: Some(RoomTerminalGovernanceRetryFailureStage::Connect),
-                    outgoing_failure_code: Some(31),
-                    acceptance_failure_stage: Some(
-                        RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement,
-                    ),
-                    acceptance_failure_code: Some(41),
-                    runtime_failure_code: Some(7),
-                    peak_concurrency: 2,
-                },
-                retained_failure: Some(RoomTerminalGovernanceRetainedFailure::TimedOut {
-                    lane: RoomTerminalGovernanceRetryLane::Acceptance,
-                }),
-            });
-        let value = serde_json::to_value(SpaceNetworkDiagnostic {
-            routes: None,
-            delivery: None,
-            terminal_governance: Some(terminal_governance),
-            room_live: None,
-            network_state: "ready",
-            network_failure: None,
-            network_owner: "full",
-            last_refresh_failure: None,
-            lifecycle: super::NetworkLifecycleTraceDiagnostic {
-                capacity: 32,
-                dropped: 0,
-                first_ambiguous: None,
-                events: Vec::new(),
-            },
-            metadata_session: super::MetadataSessionTraceDiagnostic {
-                capacity: 128,
-                dropped: "0".to_owned(),
-                high_water: "0".to_owned(),
-                events: Vec::new(),
-            },
-            #[cfg(debug_assertions)]
-            space_projection: None,
-            account_created_rooms: None,
-            sibling_recovery_sources: None,
-            sibling_recovery_candidates: None,
-            sibling_recovery_failure: None,
-            joined_space_states: Vec::new(),
-            target_lifecycle_state: None,
-            target_authority_state: None,
-            target_room_pseudonym: None,
-            room_live_selection_source: "current_room_authority_and_provider_hints",
-            room_live_provider_directory: "wired_current_room_provider_book",
-            room_join_request_route_selection: "deterministic_known_contact_delivery_route",
-            sibling_bootstrap: Vec::new(),
-            room_sync: Vec::new(),
-            friend_packet_rejections: vec![FriendPacketRejectionDiagnostic {
-                failure_family: "sender_authority",
-            }],
-        })
-        .unwrap();
-
-        assert!(value.get("terminal_governance").is_none());
-        assert_eq!(
-            value["friendPacketRejections"],
-            serde_json::json!([{ "failureFamily": "sender_authority" }])
-        );
-        assert_eq!(
-            value["terminalGovernance"],
-            serde_json::json!({
-                "trigger": "wake",
-                "recordsConsidered": 1,
-                "deferred": 2,
-                "backoffWaiting": 19,
-                "representativeBackoffLane": "outgoing",
-                "representativeBackoffAttemptCount": 3,
-                "representativeBackoffDeadline": "within_2_minutes",
-                "claimed": 3,
-                "casConflicts": 4,
-                "succeeded": 5,
-                "failed": 6,
-                "routeAuthorityFailed": 7,
-                "connectFailed": 8,
-                "sessionSyncAdmissionFailed": 9,
-                "receiptSettlementFailed": 10,
-                "timedOut": 11,
-                "taskFailed": 12,
-                "outgoingConsidered": 17,
-                "acceptanceConsidered": 18,
-                "outgoingTimedOut": 13,
-                "acceptanceTimedOut": 14,
-                "outgoingTaskFailed": 15,
-                "acceptanceTaskFailed": 16,
-                "outgoingFailureStage": "connect",
-                "outgoingFailureCode": 31,
-                "acceptanceFailureStage": "receipt_settlement",
-                "acceptanceFailureCode": 41,
-                "runtimeFailureCode": 7,
-                "retainedFailureKind": "timed_out",
-                "retainedFailureLane": "acceptance",
-                "peakConcurrency": 2
-            })
-        );
-
-        let absent = serde_json::to_value(terminal_governance_diagnostic(
-            RoomTerminalGovernanceRetryRuntimeSnapshot {
-                trigger: RoomTerminalGovernanceRetryTrigger::Interval,
-                report: RoomTerminalGovernanceRetryRuntimeReport::default(),
-                retained_failure: None,
-            },
-        ))
-        .unwrap();
-        for field in [
-            "representativeBackoffLane",
-            "representativeBackoffAttemptCount",
-            "representativeBackoffDeadline",
-            "retainedFailureKind",
-            "retainedFailureLane",
-            "retainedFailureStage",
-            "retainedFailureCode",
-        ] {
-            assert!(absent.get(field).is_none(), "unexpected field {field}");
-        }
-    }
-
-    #[test]
-    fn terminal_governance_retained_failure_maps_exact_fields() {
-        let assert_fields =
-            |value: super::TerminalGovernanceRetainedFailureDiagnostic, kind, lane, stage, code| {
-                assert_eq!(value.kind, kind);
-                assert_eq!(value.lane, lane);
-                assert_eq!(value.stage, stage);
-                assert_eq!(value.code, code);
-            };
-
-        assert_fields(
-            terminal_governance_retained_driver_diagnostic(
-                RoomTerminalGovernanceRetryLane::Outgoing,
-                RoomTerminalGovernanceRetryFailureStage::Connect,
-                31,
-            ),
-            Some("driver"),
-            Some("outgoing"),
-            Some("connect"),
-            Some(31),
-        );
-        assert_fields(
-            terminal_governance_retained_failure_diagnostic(Some(
-                RoomTerminalGovernanceRetainedFailure::TimedOut {
-                    lane: RoomTerminalGovernanceRetryLane::Acceptance,
-                },
-            )),
-            Some("timed_out"),
-            Some("acceptance"),
-            None,
-            None,
-        );
-        assert_fields(
-            terminal_governance_retained_failure_diagnostic(Some(
-                RoomTerminalGovernanceRetainedFailure::TaskFailed {
-                    lane: RoomTerminalGovernanceRetryLane::Outgoing,
-                },
-            )),
-            Some("task_failed"),
-            Some("outgoing"),
-            None,
-            None,
-        );
-        assert_fields(
-            terminal_governance_retained_failure_diagnostic(Some(
-                RoomTerminalGovernanceRetainedFailure::Runtime {
-                    code: NonZeroU16::new(7).unwrap(),
-                },
-            )),
-            Some("runtime"),
-            None,
-            None,
-            Some(7),
-        );
-        assert_fields(
-            terminal_governance_retained_failure_diagnostic(None),
-            None,
-            None,
-            None,
-            None,
-        );
-    }
-
-    #[test]
-    fn room_live_diagnostic_serialization_is_closed_and_redacted() {
-        let value = serde_json::to_value(super::room_live_diagnostic(
-            hub_app::RoomLiveDiagnosticSnapshot::default(),
-        ))
-        .unwrap();
-        let fields = value.as_object().unwrap();
-        assert_eq!(fields.len(), 30);
-        assert!(fields.contains_key("connectedWorkers"));
-        assert!(fields.contains_key("prewarmReady"));
-        assert!(fields.contains_key("prewarmDirectoryFailure"));
-        assert!(fields.contains_key("prewarmDirectoryCandidates"));
-        assert!(fields.contains_key("prewarmRetryIneligible"));
-        assert!(fields.contains_key("renewalSendNetworkFail"));
-        assert!(
-            fields
-                .values()
-                .all(|value| value.is_u64() || value.is_boolean() || value.is_null())
-        );
-    }
-
-    #[test]
-    fn metadata_session_diagnostic_serialization_is_bounded_and_redacted() {
-        let value = serde_json::to_value(super::metadata_session_diagnostic(
-            hub_app::MetadataSessionCorrelationSnapshot {
-                capacity: 128,
-                dropped: 0,
-                high_water: 1,
-                events: vec![hub_app::MetadataSessionCorrelationEvent {
-                    event_sequence: 1,
-                    relative_time_bucket: 2,
-                    room_pseudonym: Some(hub_app::MetadataCorrelationPseudonym::from_local_value(
-                        "room",
-                        b"raw-room-id",
-                    )),
-                    authority_conflict_variant: Some("peer_stale_room_authority"),
-                    joined_lifecycle_attempt_pseudonym: Some(
-                        hub_app::MetadataCorrelationPseudonym::from_local_value(
-                            "joined-lifecycle-attempt",
-                            b"raw-attempt-id",
-                        ),
-                    ),
-                    room_sync_session_pseudonym: Some(
-                        hub_app::MetadataCorrelationPseudonym::from_local_value(
-                            "room-sync-session",
-                            b"raw-session-id",
-                        ),
-                    ),
-                    invalidation_scope: Some("space_authority"),
-                    source_invalidation_sequence: Some(9),
-                    visible_channel_count: Some(2),
-                    ..hub_app::MetadataSessionCorrelationEvent::default()
-                }],
-            },
-        ))
-        .unwrap();
-
-        assert_eq!(value["capacity"], 128);
-        assert_eq!(value["dropped"], "0");
-        assert_eq!(value["highWater"], "1");
-        assert_eq!(value["events"][0]["eventSequence"], "1");
-        assert_eq!(
-            value["events"][0]["roomPseudonym"].as_str().unwrap().len(),
-            16
-        );
-        assert_eq!(
-            value["events"][0]["authorityConflictVariant"],
-            "peer_stale_room_authority"
-        );
-        assert_eq!(value["events"][0]["invalidationScope"], "space_authority");
-        assert_eq!(value["events"][0]["sourceInvalidationSequence"], "9");
-        assert_eq!(
-            value["events"][0]["joinedLifecycleAttemptPseudonym"]
-                .as_str()
-                .unwrap()
-                .len(),
-            16
-        );
-        assert_eq!(
-            value["events"][0]["roomSyncSessionPseudonym"]
-                .as_str()
-                .unwrap()
-                .len(),
-            16
-        );
-        let encoded = serde_json::to_string(&value).unwrap();
-        assert!(!encoded.contains("raw-room-id"));
-        assert!(!encoded.contains("raw-attempt-id"));
-        assert!(!encoded.contains("raw-session-id"));
-        for forbidden in [
-            "accountId",
-            "deviceId",
-            "endpointId",
-            "address",
-            "path",
-            "secret",
-        ] {
-            assert!(!encoded.contains(forbidden));
-        }
-    }
-
-    #[test]
-    fn space_projection_diagnostic_serialization_is_closed_and_redacted() {
-        let first = crate::state::SpaceProjectionFailureRecord {
-            attempt_ordinal: 7,
-            relative_time_bucket: 3,
-            provenance: crate::state::SpaceProjectionProvenance::RoomQueryProjectionChanged,
-            response_built: false,
-            query_exited: true,
-        };
-        let snapshot = crate::state::SpaceProjectionDiagnosticSnapshot {
-            total_attempts: 9,
-            attempts_saturated: false,
-            first_failure: Some(first),
-            last_failure: Some(first),
-            counts: std::array::from_fn(|index| crate::state::SpaceProjectionFailureCount {
-                provenance: crate::state::SpaceProjectionProvenance::ALL[index],
-                count: u64::from(index == 0),
-            }),
-            last_success_attempt_ordinal: Some(9),
-        };
-        let value = serde_json::to_value(super::space_projection_diagnostic(snapshot)).unwrap();
-        assert_eq!(
-            value["variantCapacity"],
-            crate::state::SPACE_PROJECTION_PROVENANCE_COUNT
-        );
-        assert_eq!(value["totalAttempts"], "9");
-        assert_eq!(
-            value["firstFailure"]["provenance"],
-            "room_query_projection_changed"
-        );
-        assert_eq!(
-            value["countsByClosedVariant"].as_array().unwrap().len(),
-            crate::state::SPACE_PROJECTION_PROVENANCE_COUNT
-        );
-        let encoded = serde_json::to_string(&value).unwrap();
-        for forbidden in [
-            "accountId",
-            "roomId",
-            "deviceId",
-            "path",
-            "address",
-            "text",
-            "secret",
-        ] {
-            assert!(!encoded.contains(forbidden));
-        }
-    }
-
-    #[test]
-    fn space_network_diagnostic_uses_closed_route_labels_and_redacts_room_ids() {
-        let value = serde_json::to_value(SpaceNetworkDiagnostic {
+    fn network_diagnostic_uses_closed_route_labels_and_redacts_ids() {
+        let value = serde_json::to_value(NetworkDiagnostic {
             routes: Some(network_route_diagnostic(
                 hub_app::AccountNetworkRouteReport {
                     delivery_routes: 1,
@@ -2716,8 +1283,6 @@ mod tests {
                 },
             )),
             delivery: None,
-            terminal_governance: None,
-            room_live: None,
             network_state: "ready",
             network_failure: None,
             network_owner: "full",
@@ -2745,50 +1310,34 @@ mod tests {
                     first_ambiguous: false,
                 }],
             },
-            metadata_session: super::MetadataSessionTraceDiagnostic {
-                capacity: 128,
-                dropped: "0".to_owned(),
-                high_water: "0".to_owned(),
-                events: Vec::new(),
-            },
-            #[cfg(debug_assertions)]
-            space_projection: None,
-            account_created_rooms: Some(2),
-            sibling_recovery_sources: Some(2),
-            sibling_recovery_candidates: Some(3),
-            sibling_recovery_failure: None,
-            joined_space_states: vec![super::JoinedSpaceStateDiagnostic {
-                state: "ready",
-                authority: "current",
-                count: 2,
+            friend_packet_rejections: vec![FriendPacketRejectionDiagnostic {
+                failure_family: "sender_authority",
             }],
-            target_lifecycle_state: Some("ready"),
-            target_authority_state: Some("current"),
-            target_room_pseudonym: Some("0102030405060708".to_owned()),
-            room_live_selection_source: "current_room_authority_and_provider_hints",
-            room_live_provider_directory: "wired_current_room_provider_book",
-            room_join_request_route_selection: "deterministic_known_contact_delivery_route",
-            sibling_bootstrap: Vec::new(),
-            room_sync: Vec::new(),
-            friend_packet_rejections: Vec::new(),
         })
         .unwrap();
 
+        let mut fields = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        fields.sort_unstable();
         assert_eq!(
-            value["roomLiveSelectionSource"],
-            "current_room_authority_and_provider_hints"
+            fields,
+            [
+                "delivery",
+                "friendPacketRejections",
+                "lastRefreshFailure",
+                "lifecycle",
+                "networkFailure",
+                "networkOwner",
+                "networkState",
+                "routes",
+            ]
         );
-        assert_eq!(
-            value["roomLiveProviderDirectory"],
-            "wired_current_room_provider_book"
-        );
-        assert_eq!(
-            value["roomJoinRequestRouteSelection"],
-            "deterministic_known_contact_delivery_route"
-        );
-        assert_eq!(value["targetLifecycleState"], "ready");
-        assert_eq!(value["targetAuthorityState"], "current");
-        assert_eq!(value["targetRoomPseudonym"], "0102030405060708");
+        assert_eq!(value["networkState"], "ready");
+        assert_eq!(value["networkOwner"], "full");
         assert_eq!(value["routes"]["deliveryRoutes"], 1);
         assert_eq!(value["routes"]["staticContactRouteCandidates"], 3);
         assert_eq!(value["routes"]["staticSameAccountDeviceRouteCandidates"], 2);
@@ -2798,12 +1347,11 @@ mod tests {
                 .get("roomJoinRequestReceiverRoutes")
                 .is_none()
         );
-        assert_eq!(
-            value["joinedSpaceStates"],
-            serde_json::json!([{ "state": "ready", "authority": "current", "count": 2 }])
-        );
-        assert!(value["joinedSpaceStates"][0].get("roomId").is_none());
         assert_eq!(value["lifecycle"]["events"][0]["operation"], "full_start");
+        assert_eq!(
+            value["friendPacketRejections"],
+            serde_json::json!([{ "failureFamily": "sender_authority" }])
+        );
         let encoded = serde_json::to_string(&value).unwrap();
         for forbidden in [
             "accountId",
@@ -2816,23 +1364,9 @@ mod tests {
         ] {
             assert!(
                 !encoded.contains(forbidden),
-                "network lifecycle diagnostic exposed forbidden field {forbidden}"
+                "network diagnostic exposed forbidden field {forbidden}"
             );
         }
-    }
-
-    #[test]
-    fn space_list_projection_error_serializes_exact_diagnostic() {
-        assert_eq!(
-            serde_json::to_value(CommandError::from(DesktopStateError::SpaceListProjection(
-                crate::state::SpaceProjectionProvenance::RoomQueryProjectionChanged,
-            ),))
-            .unwrap(),
-            serde_json::json!({
-                "code": "backend_unavailable",
-                "diagnostic": "room_query_projection_changed",
-            })
-        );
     }
 
     #[test]
@@ -2926,68 +1460,36 @@ mod tests {
                 "invalid_space_channel_id",
             ),
             (
-                DesktopStateError::InvalidSpaceCursor,
-                "invalid_space_cursor",
-            ),
-            (
-                DesktopStateError::SpacePageLimitInvalid,
-                "space_page_limit_invalid",
-            ),
-            (DesktopStateError::SpaceNotFound, "space_not_found"),
-            (
-                DesktopStateError::SpaceChannelNotFound,
-                "space_channel_not_found",
-            ),
-            (
-                DesktopStateError::SpaceChannelArchived,
-                "space_channel_archived",
-            ),
-            (
-                DesktopStateError::SpaceHistoryUnavailable,
-                "space_history_unavailable",
-            ),
-            (DesktopStateError::SpaceAccessDenied, "space_access_denied"),
-            (
-                DesktopStateError::SpaceAdminRequired,
-                "space_admin_required",
-            ),
-            (
-                DesktopStateError::SpaceStaleRevision,
-                "space_stale_revision",
-            ),
-            (
-                DesktopStateError::SpaceReadCursorUnavailable,
-                "space_read_cursor_unavailable",
-            ),
-            (DesktopStateError::SpaceReadConflict, "space_read_conflict"),
-            (
                 DesktopStateError::SpaceAuthorityUnavailable,
                 "space_authority_unavailable",
             ),
             (
-                DesktopStateError::InvalidSpaceMessageId,
-                "invalid_space_message_id",
+                DesktopStateError::SpaceAttachmentSelectionInvalid,
+                "space_attachment_selection_invalid",
             ),
             (
-                DesktopStateError::InvalidSpaceMessage,
-                "space_message_invalid",
-            ),
-            (
-                DesktopStateError::SpaceMessageDeleted,
-                "space_message_deleted",
-            ),
-            (
-                DesktopStateError::SpaceMessageDeliveryFailed,
-                "space_message_delivery_failed",
+                DesktopStateError::SpaceAttachmentSelectionExpired,
+                "space_attachment_selection_expired",
             ),
             (
                 DesktopStateError::SpaceAttachmentSelectionInUse,
                 "space_attachment_selection_in_use",
             ),
-            (DesktopStateError::SpaceProjection, "backend_unavailable"),
             (
-                DesktopStateError::SpaceIdempotencyEntropyUnavailable,
-                "space_idempotency_entropy_unavailable",
+                DesktopStateError::SpaceAttachmentSelectionCapacity,
+                "space_attachment_selection_capacity",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentSelectionEntropyUnavailable,
+                "backend_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentPickerUnavailable,
+                "space_attachment_picker_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentSourceUnavailable,
+                "space_attachment_source_unavailable",
             ),
             (
                 DesktopStateError::PlatformVaultUnavailable,
@@ -3036,222 +1538,6 @@ mod tests {
             codes.len(),
             "scoped error codes must be pairwise distinct"
         );
-    }
-
-    #[test]
-    fn space_message_authoring_error_serializes_redacted_diagnostic() {
-        let value = serde_json::to_value(CommandError::from(
-            DesktopStateError::SpaceMessageAuthoring(Box::new(
-                hub_app::RoomMessageAuthoringError::NoActiveSegment,
-            )),
-        ))
-        .unwrap();
-        assert_eq!(value["code"], "backend_unavailable");
-        assert_eq!(value["diagnostic"], "no_active_segment");
-        assert_eq!(value.as_object().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn space_message_authority_error_keeps_public_code_and_closed_diagnostic() {
-        let value = serde_json::to_value(CommandError::from(
-            DesktopStateError::SpaceMessageAuthority(Box::new(
-                hub_app::sync::RoomAuthorityRegistryError::RoomInstalling,
-            )),
-        ))
-        .unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "code": "space_authority_unavailable",
-                "diagnostic": "authority_room_installing",
-            })
-        );
-    }
-
-    #[test]
-    fn space_message_durable_mismatch_reports_only_closed_post_state() {
-        let value = serde_json::to_value(CommandError::from(
-            DesktopStateError::SpaceMessageDurableMismatch(
-                crate::state::SpaceMessageDurableMismatchState::Quarantined,
-            ),
-        ))
-        .unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "code": "space_authority_unavailable",
-                "diagnostic": "authority_durable_mismatch_quarantined",
-            })
-        );
-    }
-
-    #[test]
-    fn room_authority_projection_diagnostics_are_exact_and_closed() {
-        use hub_app::sync::RoomAuthorityRegistryError as Error;
-        for (error, expected) in [
-            (
-                Error::ProjectionIndexAmbiguous,
-                "authority_projection_index_ambiguous",
-            ),
-            (
-                Error::ProjectionCandidateIndexInvalid,
-                "authority_projection_candidate_index_invalid",
-            ),
-            (
-                Error::ProjectionChannelIndexMissing,
-                "authority_projection_channel_index_missing",
-            ),
-            (
-                Error::ProjectionTransitionInvalid,
-                "authority_projection_transition_invalid",
-            ),
-            (
-                Error::ProjectionSegmentNotActive,
-                "authority_projection_segment_not_active",
-            ),
-            (
-                Error::ProjectionSegmentCoreHeadsMismatch,
-                "authority_projection_segment_core_heads_mismatch",
-            ),
-            (
-                Error::ProjectionSegmentPriorLanesMismatch,
-                "authority_projection_segment_prior_lanes_mismatch",
-            ),
-            (
-                Error::ProjectionSegmentBaseLanesMismatch,
-                "authority_projection_segment_base_lanes_mismatch",
-            ),
-            (
-                Error::ProjectionSegmentNextLanesMismatch,
-                "authority_projection_segment_next_lanes_mismatch",
-            ),
-            (
-                Error::ProjectionSegmentMaterializationMismatch,
-                "authority_projection_segment_materialization_mismatch",
-            ),
-        ] {
-            assert_eq!(super::room_authority_diagnostic(&error), expected);
-        }
-    }
-
-    #[test]
-    fn space_message_admission_families_serialize_exact_diagnostics() {
-        for (error, diagnostic) in [
-            (
-                hub_app::sync::RoomDocumentAdmissionError::AccountAuthorityUnavailable(
-                    AccountId::from_bytes([0x41; 32]),
-                ),
-                "admission_account_authority",
-            ),
-            (
-                hub_app::sync::RoomDocumentAdmissionError::StaleRoomAuthority,
-                "admission_current_authority",
-            ),
-            (
-                hub_app::sync::RoomDocumentAdmissionError::GovernanceStore(
-                    hub_store::GovernanceStoreError::InvalidOperation,
-                ),
-                "admission_frontier",
-            ),
-            (
-                hub_app::sync::RoomDocumentAdmissionError::SnapshotScopeMismatch,
-                "admission",
-            ),
-        ] {
-            let value = serde_json::to_value(CommandError::from(
-                DesktopStateError::SpaceMessageAuthoring(Box::new(
-                    hub_app::RoomMessageAuthoringError::Admission(Box::new(error)),
-                )),
-            ))
-            .unwrap();
-            assert_eq!(
-                value,
-                serde_json::json!({
-                    "code": "backend_unavailable",
-                    "diagnostic": diagnostic,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn space_projection_public_error_shape_is_unchanged() {
-        assert_eq!(
-            serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
-            serde_json::json!({ "code": "backend_unavailable" })
-        );
-    }
-
-    #[test]
-    fn space_detail_projection_error_serializes_exact_diagnostic() {
-        assert_eq!(
-            serde_json::to_value(CommandError::from(
-                DesktopStateError::SpaceDetailProjection(
-                    crate::state::SpaceProjectionProvenance::RoomQueryRuntime,
-                ),
-            ))
-            .unwrap(),
-            serde_json::json!({
-                "code": "backend_unavailable",
-                "diagnostic": "room_query_runtime",
-            })
-        );
-    }
-
-    #[test]
-    fn approval_join_request_query_dto_serializes_only_safe_bounded_fields() {
-        let value = serde_json::to_value(SpaceApprovalJoinRequestsPageResponse {
-            revision: u64::MAX.to_string(),
-            account_id: "11".repeat(32),
-            space_id: "22".repeat(32),
-            space_revision: "9007199254740993".into(),
-            pending_count: "1".into(),
-            intake_epoch: "9007199254740994".into(),
-            records: vec![SpaceApprovalJoinRequest {
-                request_digest: "33".repeat(32),
-                requester_account_id: "44".repeat(32),
-                requested_at_ms: "9007199254740995".into(),
-                expires_at_ms: "9007199254740996".into(),
-                allowed_actions: vec![
-                    SpaceApprovalJoinRequestAction::Accept,
-                    SpaceApprovalJoinRequestAction::Deny,
-                ],
-            }],
-            next_cursor: Some(format!("0108{}", "55".repeat(144))),
-        })
-        .unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "revision": "18446744073709551615",
-                "accountId": "11".repeat(32),
-                "spaceId": "22".repeat(32),
-                "spaceRevision": "9007199254740993",
-                "pendingCount": "1",
-                "intakeEpoch": "9007199254740994",
-                "records": [{
-                    "requestDigest": "33".repeat(32),
-                    "requesterAccountId": "44".repeat(32),
-                    "requestedAtMs": "9007199254740995",
-                    "expiresAtMs": "9007199254740996",
-                    "allowedActions": ["accept", "deny"]
-                }],
-                "nextCursor": format!("0108{}", "55".repeat(144))
-            })
-        );
-        for absent in [
-            "bearer",
-            "proof",
-            "endpoint",
-            "deviceId",
-            "projectionDigest",
-        ] {
-            assert!(value.get(absent).is_none(), "unexpected field {absent}");
-            assert!(
-                value["records"][0].get(absent).is_none(),
-                "unexpected field {absent}"
-            );
-        }
     }
 
     #[test]

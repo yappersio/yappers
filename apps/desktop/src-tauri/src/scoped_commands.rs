@@ -1,8 +1,8 @@
 //! Scoped-room Tauri commands (ADR 0055 plan slice S7b1a): the scoped
-//! protocol's own commands, beside the legacy `Space` commands in
-//! `commands.rs` rather than replacing them. Each forwards straight to its
-//! `DesktopState` method; see `state/scoped_spaces.rs` for the guards,
-//! DTOs and error mapping.
+//! protocol's own Space commands, beside the account, contact and message
+//! commands in `commands.rs`. Each forwards straight to its `DesktopState`
+//! method; see `state/scoped_spaces.rs` for the guards, DTOs and error
+//! mapping.
 
 use tauri::State;
 

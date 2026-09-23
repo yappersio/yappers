@@ -21,7 +21,10 @@ try {
     assertionError = error;
   }
   assert.equal(flow0EvidenceErrorCode(assertionError), "flow0_assertion_failed");
-  assert.equal(flow0EvidenceErrorCode({ code: "space_access_denied" }), "space_access_denied");
+  assert.equal(
+    flow0EvidenceErrorCode({ code: "packet_network_unavailable" }),
+    "packet_network_unavailable",
+  );
   assert.equal(flow0EvidenceErrorCode({ code: "ERR_ASSERTION" }), "ERR_ASSERTION");
 
   const success = fixture();

@@ -69,7 +69,7 @@ async fn detached_recovery_drop_records_exact_first_writer() {
         .expect("recovery owner should detach");
     drop(detached);
 
-    let trace = network.space_diagnostic_snapshot().lifecycle;
+    let trace = network.diagnostic_snapshot().lifecycle;
     let event = trace.first_ambiguous.unwrap();
     assert_eq!(event.network_generation, 9);
     assert_eq!(event.account_state, "recovering");

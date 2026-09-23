@@ -13,7 +13,6 @@ import {
   assertScopedCursor,
   assertScopedId,
   commandErrorCode,
-  commandErrorDiagnostic,
   exactKeys,
   parseScopedOperationResponse,
   record,
@@ -170,13 +169,9 @@ describe("parseScopedOperationResponse", () => {
   });
 });
 
-describe("commandErrorCode/commandErrorDiagnostic re-exports", () => {
-  it("are backend.ts's own functions, reused rather than reimplemented", () => {
+describe("commandErrorCode re-export", () => {
+  it("is backend.ts's own function, reused rather than reimplemented", () => {
     expect(commandErrorCode({ code: "scoped_not_found" })).toBe("scoped_not_found");
     expect(commandErrorCode("not an error object")).toBe("backend_unavailable");
-    expect(commandErrorDiagnostic({ diagnostic: "authority_room_installing" })).toBe(
-      "authority_room_installing",
-    );
-    expect(commandErrorDiagnostic({})).toBeNull();
   });
 });

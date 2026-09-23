@@ -6,7 +6,6 @@ import {
   blockContact,
   clearConversationHistory,
   commandErrorCode,
-  commandErrorDiagnostic,
   createAccount,
   discardSpaceAttachmentSelection,
   getConversationPage,
@@ -198,20 +197,6 @@ describe("conversation history bridge contract", () => {
     expect(commandErrorCode({ code: "message_history_failed" })).toBe(
       "message_history_failed",
     );
-  });
-
-  it("retains only closed backend diagnostics", () => {
-    expect(commandErrorDiagnostic({ diagnostic: "terminal_governance" })).toBe(
-      "terminal_governance",
-    );
-    for (const diagnostic of [
-      null,
-      "",
-      "TerminalGovernance",
-      "raw path C:\\private",
-      "x".repeat(129),
-      { toString: () => "terminal_governance" },
-    ]) expect(commandErrorDiagnostic({ diagnostic })).toBeNull();
   });
 
   it.each(["platform_vault_unavailable", "platform_vault_access_failed"])(

@@ -657,7 +657,7 @@ async function snapshot(page) {
 
 async function networkCorrelation(page) {
   const diagnostic = await page.evaluate(async () =>
-    window.__TAURI_INTERNALS__.invoke("get_space_network_diagnostic"),
+    window.__TAURI_INTERNALS__.invoke("get_network_diagnostic"),
   );
   return {
     networkState: diagnostic.networkState,

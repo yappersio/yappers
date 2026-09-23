@@ -11,19 +11,15 @@
 // `crates/hub-app/src/scoped_room`, always handed back to the backend
 // unchanged).
 //
-// `commandErrorCode`/`commandErrorDiagnostic`/`BackendCommandError` are
-// reused directly from `backend.ts` (re-exported here so every scoped
-// bridge module has one place to import error helpers from) since they are
-// already protocol-agnostic: `CommandError`'s `{code, diagnostic}` shape in
-// `src-tauri/src/commands.rs` is shared by every command family, and
-// `DesktopStateError::Scoped(kind) => kind.code()` feeds the exact same
-// struct every legacy command's error already does.
+// `commandErrorCode`/`BackendCommandError` are reused directly from
+// `backend.ts` (re-exported here so every scoped bridge module has one place
+// to import error helpers from) since they are already protocol-agnostic:
+// `CommandError`'s `{code}` shape in `src-tauri/src/commands.rs` is shared
+// by every command family, and `DesktopStateError::Scoped(kind) =>
+// kind.code()` feeds the exact same struct every other command's error
+// already does.
 
-export {
-  commandErrorCode,
-  commandErrorDiagnostic,
-  type BackendCommandError,
-} from "./backend";
+export { commandErrorCode, type BackendCommandError } from "./backend";
 
 /**
  * Every stable error code a scoped command's own `ScopedErrorKind` can

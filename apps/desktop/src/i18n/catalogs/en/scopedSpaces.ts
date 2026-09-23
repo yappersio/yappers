@@ -15,7 +15,7 @@
 // `pickSpaceAttachments`/`discardSpaceAttachmentSelection`/
 // `removeSpaceAttachmentSelectionFile` (reused as-is for the scoped
 // composer, see `ScopedComposer.tsx`'s own doc) can return -- every code
-// `state/rooms.rs`'s own `map_attachment_selection_error` and
+// `state/attachment_selections.rs`'s own `map_attachment_selection_error` and
 // `pick_space_attachments`'s/`discard_space_attachment_selection`'s/
 // `remove_space_attachment_selection_file`'s own direct arms in
 // `commands.rs` produce -- plus `space_authority_unavailable`,

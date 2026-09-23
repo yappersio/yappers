@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -15,9 +14,8 @@ use hub_app::{
     AccountProjectionError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
     FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
-    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    SpaceAttachmentReconciliationReport, StateInvalidation, collect_next_content_gc,
-    reconcile_content_pins, reconcile_space_attachment_storage, recover_content_gc_claims,
+    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
+    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -32,8 +30,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
 
 use crate::network::{
-    DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError, DesktopPairingNetworkError,
-    DesktopSpaceNetworkDiagnosticSnapshot,
+    DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError,
+    DesktopNetworkDiagnosticSnapshot, DesktopPairingNetworkError,
 };
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
@@ -75,21 +73,17 @@ mod content_lifecycle;
 use content_lifecycle::DesktopContentCleanupRuntime;
 mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
+pub use attachment_selections::{
+    DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
+};
 mod device;
 pub use device::DeviceRevokeResponse;
 mod device_unlock;
 mod profile;
-mod rooms;
 mod scoped_attachments;
 mod scoped_moderation;
 mod scoped_space_settings;
 mod scoped_spaces;
-mod space_projection_diagnostic;
-pub use rooms::{
-    DiscardSpaceAttachmentSelectionResponse, IncomingSpaceInvitesPageResponse,
-    PickSpaceAttachmentsResponse, SendSpaceMessageResponse, SpaceAttachmentSelectionRefInput,
-    SpaceDetailResponse, SpaceMembersPageResponse, SpaceMessagesPageResponse, SpacesPageResponse,
-};
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
@@ -107,12 +101,6 @@ pub use scoped_spaces::{
     ScopedDeleteMessageResponse, ScopedInviteLinkResponse, ScopedMarkChannelReadResponse,
     ScopedMessagePageResponse, ScopedMessageSentResponse, ScopedRedeemInviteLinkResponse,
     ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
-};
-#[cfg(test)]
-pub(crate) use space_projection_diagnostic::SpaceProjectionFailureCount;
-pub(crate) use space_projection_diagnostic::{
-    SPACE_PROJECTION_PROVENANCE_COUNT, SpaceProjectionDiagnosticSnapshot,
-    SpaceProjectionFailureRecord, SpaceProjectionProvenance,
 };
 
 pub struct DesktopState {
@@ -135,11 +123,8 @@ pub struct DesktopState {
     lifecycle_serialization: AsyncMutex<()>,
     terminal_shutdown_outcome: Mutex<Option<DesktopShutdownOutcome>>,
     shutdown_failure: Mutex<Option<DesktopNetworkFailure>>,
-    space_projection_diagnostic: space_projection_diagnostic::SpaceProjectionDiagnosticRuntime,
     #[cfg(test)]
-    content_test_gates: AsyncMutex<rooms::DesktopContentTestGates>,
-    #[cfg(test)]
-    space_message_test_gate: rooms::DesktopSpaceMessageTestGate,
+    content_test_gates: AsyncMutex<attachment_selections::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_condition: Mutex<NetworkCondition>,
@@ -253,18 +238,6 @@ impl DesktopShutdownOutcome {
             content_cleanup_drained: clean,
         }
     }
-}
-
-#[derive(Default)]
-pub(crate) struct SiblingRecoveryDiagnostic {
-    pub(crate) account_created_rooms: Option<u16>,
-    pub(crate) sources: Option<u16>,
-    pub(crate) candidates: Option<u16>,
-    pub(crate) failure: Option<&'static str>,
-    pub(crate) joined_space_states: Vec<(&'static str, &'static str, u16)>,
-    pub(crate) target_lifecycle_state: Option<&'static str>,
-    pub(crate) target_authority_state: Option<&'static str>,
-    pub(crate) target_room_pseudonym: Option<hub_app::MetadataCorrelationPseudonym>,
 }
 
 #[derive(Clone, Debug)]
@@ -562,48 +535,15 @@ pub enum DesktopStateError {
     ProfileRefreshPending,
     InvalidSpaceId,
     InvalidSpaceChannelId,
-    InvalidSpaceCursor,
-    SpacePageLimitInvalid,
-    SpaceNotFound,
-    SpaceChannelNotFound,
-    SpaceChannelArchived,
-    SpaceHistoryUnavailable,
-    SpaceAccessDenied,
-    SpaceAdminRequired,
-    SpaceStaleRevision,
-    SpaceReadCursorUnavailable,
-    SpaceReadConflict,
     SpaceAuthorityUnavailable,
-    SpaceMessageAuthority(Box<hub_app::sync::RoomAuthorityRegistryError>),
-    SpaceMessageDurableMismatch(SpaceMessageDurableMismatchState),
-    SpaceProjection,
-    SpaceDetailProjection(SpaceProjectionProvenance),
-    SpaceListProjection(SpaceProjectionProvenance),
-    SpaceIdempotencyEntropyUnavailable,
-    SpaceJoinPolicyMismatch,
-    InvalidSpaceMessageId,
-    InvalidSpaceMessage,
-    SpaceMessageDeleted,
-    SpaceMessageDeliveryFailed,
-    SpaceMessageAuthoring(Box<hub_app::RoomMessageAuthoringError>),
     SpaceAttachmentSelectionInvalid,
     SpaceAttachmentSelectionExpired,
     SpaceAttachmentSelectionInUse,
     SpaceAttachmentSelectionCapacity,
+    SpaceAttachmentSelectionEntropyUnavailable,
     SpaceAttachmentPickerUnavailable,
     SpaceAttachmentSourceUnavailable,
-    SpaceAttachmentStorageUnavailable,
-    SpaceAttachmentPreparation,
-    SpaceAttachmentRetryPending,
-    SpaceAttachmentRecoveryRequired,
     Scoped(ScopedErrorKind),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpaceMessageDurableMismatchState {
-    Ready,
-    Quarantined,
-    Changed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -745,13 +685,12 @@ pub enum DesktopContentInitializationError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContentStorageInitializationReport {
     content_pins: ContentPinReconciliationReport,
-    attachments: SpaceAttachmentReconciliationReport,
     gc_deferred: bool,
 }
 
 impl ContentStorageInitializationReport {
     fn degraded(&self) -> bool {
-        self.attachments.unavailable_pins > 0 || self.gc_deferred
+        self.gc_deferred
     }
 }
 
@@ -817,126 +756,29 @@ impl DesktopState {
         self.network.lock().await.route_report()
     }
 
-    pub fn sibling_recovery_diagnostic(
-        &self,
-        space_id: Option<&str>,
-    ) -> Result<SiblingRecoveryDiagnostic, DesktopStateError> {
-        let target_room_id = space_id.map(rooms::parse_room_id).transpose()?;
-        let target_room_pseudonym = target_room_id.map(|room_id| {
-            hub_app::MetadataCorrelationPseudonym::from_local_value("room", room_id.as_bytes())
-        });
-        let Ok(Some(identity)) = self.app.store().local_identity() else {
-            return Ok(SiblingRecoveryDiagnostic {
-                failure: Some("identity_unavailable"),
-                target_room_pseudonym,
-                ..SiblingRecoveryDiagnostic::default()
-            });
-        };
-        let created_rooms = self
-            .app
-            .rebuild_account_view(identity.account_id())
-            .ok()
-            .and_then(|checkpoint| {
-                u16::try_from(checkpoint.snapshot.id_body.created_rooms.len()).ok()
-            });
-        let mut target_lifecycle_state = None;
-        let joined_space_states = self
-            .app
-            .room_lifecycle_runtime_projection(identity.account_id())
-            .map(|projection| {
-                let mut counts = BTreeMap::new();
-                for room in projection.rooms {
-                    let Some(state) = room.joined_space_state else {
-                        continue;
-                    };
-                    let state = joined_space_state_name(state);
-                    if target_room_id == Some(room.room_id) {
-                        target_lifecycle_state = Some(state);
-                    }
-                    let key = (state, room_authority_state(&self.app, room.room_id));
-                    let count = counts.entry(key).or_insert(0_u16);
-                    *count = count.saturating_add(1);
-                }
-                counts
-                    .into_iter()
-                    .map(|((state, authority), count)| (state, authority, count))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let target_authority_state =
-            target_room_id.map(|room_id| room_authority_state(&self.app, room_id));
-        Ok(
-            match self.app.plan_room_sibling_recovery_sources(identity) {
-                Ok(plan) => SiblingRecoveryDiagnostic {
-                    account_created_rooms: created_rooms,
-                    sources: u16::try_from(plan.sources.len()).ok(),
-                    candidates: u16::try_from(
-                        plan.sources
-                            .iter()
-                            .map(|source| source.candidates.len())
-                            .sum::<usize>(),
-                    )
-                    .ok(),
-                    failure: None,
-                    joined_space_states,
-                    target_lifecycle_state,
-                    target_authority_state,
-                    target_room_pseudonym,
-                },
-                Err(error) => SiblingRecoveryDiagnostic {
-                    account_created_rooms: created_rooms,
-                    sources: None,
-                    candidates: None,
-                    failure: Some(classify_sibling_plan_failure(&error)),
-                    joined_space_states,
-                    target_lifecycle_state,
-                    target_authority_state,
-                    target_room_pseudonym,
-                },
-            },
-        )
-    }
-
     pub async fn account_sync_diagnostic(&self) -> Option<hub_app::AccountSyncRuntimeSnapshot> {
         self.network.lock().await.account_sync_snapshot()
     }
 
-    pub async fn space_network_diagnostic_snapshot(&self) -> DesktopSpaceNetworkDiagnosticSnapshot {
-        self.network.lock().await.space_diagnostic_snapshot()
-    }
-
-    pub fn metadata_session_correlation_snapshot(
-        &self,
-    ) -> hub_app::MetadataSessionCorrelationSnapshot {
-        self.app.metadata_session_correlation_snapshot()
-    }
-
-    #[cfg(debug_assertions)]
-    pub(crate) fn space_projection_diagnostic_snapshot(
-        &self,
-    ) -> Option<SpaceProjectionDiagnosticSnapshot> {
-        self.space_projection_diagnostic.snapshot()
+    pub async fn network_diagnostic_snapshot(&self) -> DesktopNetworkDiagnosticSnapshot {
+        self.network.lock().await.diagnostic_snapshot()
     }
 
     pub async fn device_sync_diagnostics(
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::DeviceSync)
-            .await
-    }
-
-    pub async fn room_sync_diagnostics(
-        &self,
-    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::RoomSync)
-            .await
-    }
-
-    pub async fn room_sibling_bootstrap_diagnostics(
-        &self,
-    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::RoomSiblingBootstrap)
-            .await
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        self.app
+            .activity()
+            .recent_local_diagnostics_for_protocol(
+                identity.account_id(),
+                hub_app::LocalDiagnosticProtocol::DeviceSync,
+                8,
+            )
+            .map_err(|_| DesktopStateError::ActivityProjection)
     }
 
     pub async fn friend_packet_rejection_diagnostics(
@@ -949,20 +791,6 @@ impl DesktopState {
         self.app
             .activity()
             .recent_friend_packet_rejections(identity.account_id(), 8)
-            .map_err(|_| DesktopStateError::ActivityProjection)
-    }
-
-    async fn sync_diagnostics(
-        &self,
-        protocol: hub_app::LocalDiagnosticProtocol,
-    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        let StartupAccount::Ready(identity) = self.ready_account()? else {
-            unreachable!("ready_account returned a non-ready account")
-        };
-        self.app
-            .activity()
-            .recent_local_diagnostics_for_protocol(identity.account_id(), protocol, 8)
             .map_err(|_| DesktopStateError::ActivityProjection)
     }
     #[cfg(test)]
@@ -1057,12 +885,10 @@ impl DesktopState {
             lifecycle_serialization: AsyncMutex::new(()),
             terminal_shutdown_outcome: Mutex::new(None),
             shutdown_failure: Mutex::new(None),
-            space_projection_diagnostic:
-                space_projection_diagnostic::SpaceProjectionDiagnosticRuntime::default(),
             #[cfg(test)]
-            content_test_gates: AsyncMutex::new(rooms::DesktopContentTestGates::default()),
-            #[cfg(test)]
-            space_message_test_gate: rooms::DesktopSpaceMessageTestGate::default(),
+            content_test_gates: AsyncMutex::new(
+                attachment_selections::DesktopContentTestGates::default(),
+            ),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             content_resource_signals,
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
@@ -1292,7 +1118,6 @@ impl DesktopState {
         {
             return Err(failure.error.into());
         }
-        let attachments = reconcile_space_attachment_storage(&self.app, blobs, now_ms).await?;
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
         for _ in 0..CONTENT_GC_BATCH_LIMIT {
             match collect_next_content_gc(&self.app, blobs, now_ms).await {
@@ -1307,7 +1132,6 @@ impl DesktopState {
         }
         Ok(ContentStorageInitializationReport {
             content_pins: report,
-            attachments,
             gc_deferred,
         })
     }
@@ -1367,17 +1191,6 @@ impl DesktopState {
                 .flatten()
                 .map(|identity| identity.account_id())
         })
-    }
-
-    pub(crate) async fn avatar_resolution_context(
-        &self,
-    ) -> Option<(Arc<HubApp>, FilesystemBlobStore, AccountId)> {
-        let account_id = self.event_account_id()?;
-        let blobs = self.content_blobs.lock().await.as_ref()?.clone();
-        if self.event_account_id() != Some(account_id) {
-            return None;
-        }
-        Some((Arc::clone(&self.app), blobs, account_id))
     }
 
     /// True when no `create_account`/`import_account`/`resume_account_backup`/
@@ -2733,49 +2546,6 @@ fn pairing_network_failure(
             | AccountPairingApprovalError::ActivationRefreshFailed { refresh, .. },
         )) => Some(refresh.failure_class()),
         _ => None,
-    }
-}
-
-fn room_authority_state(app: &hub_app::HubApp, room_id: hub_core::ids::RoomId) -> &'static str {
-    use hub_app::sync::RoomAuthorityRegistryError as Error;
-    match app.current_room_authority(room_id) {
-        Ok(_) => "current",
-        Err(Error::StaleAccountAuthority) => "stale_account_authority",
-        Err(Error::MissingRoom) => "missing_room",
-        Err(Error::RoomInstalling) => "installing",
-        Err(Error::RoomQuarantined) => "quarantined",
-        Err(Error::RevisionChanged { .. }) => "revision_changed",
-        Err(_) => "unavailable",
-    }
-}
-
-fn classify_sibling_plan_failure(error: &hub_app::RoomSiblingRecoveryPlanError) -> &'static str {
-    match error {
-        hub_app::RoomSiblingRecoveryPlanError::Rebuild(_) => "rebuild",
-        hub_app::RoomSiblingRecoveryPlanError::Manifest(_) => "manifest",
-        hub_app::RoomSiblingRecoveryPlanError::DeviceRoute(_) => "device_route",
-        hub_app::RoomSiblingRecoveryPlanError::PreparedIntent(_) => "prepared_intent",
-        hub_app::RoomSiblingRecoveryPlanError::CurrentStateChanged => "current_state_changed",
-        hub_app::RoomSiblingRecoveryPlanError::LocalDeviceNotActive => "local_device_not_active",
-        hub_app::RoomSiblingRecoveryPlanError::LocalDeviceBindingMismatch => {
-            "local_device_binding_mismatch"
-        }
-        hub_app::RoomSiblingRecoveryPlanError::InvalidSelectedBinding => "invalid_selected_binding",
-        hub_app::RoomSiblingRecoveryPlanError::ProjectionOverflow => "projection_overflow",
-        hub_app::RoomSiblingRecoveryPlanError::Clock => "clock",
-    }
-}
-
-const fn joined_space_state_name(state: hub_app::JoinedSpaceLifecycleState) -> &'static str {
-    match state {
-        hub_app::JoinedSpaceLifecycleState::Known => "known",
-        hub_app::JoinedSpaceLifecycleState::BootstrapPending => "bootstrap_pending",
-        hub_app::JoinedSpaceLifecycleState::LocallyVerifiedStale => "locally_verified_stale",
-        hub_app::JoinedSpaceLifecycleState::CatchingUp => "catching_up",
-        hub_app::JoinedSpaceLifecycleState::Ready => "ready",
-        hub_app::JoinedSpaceLifecycleState::Degraded => "degraded",
-        hub_app::JoinedSpaceLifecycleState::Unavailable => "unavailable",
-        hub_app::JoinedSpaceLifecycleState::Revoked => "revoked",
     }
 }
 

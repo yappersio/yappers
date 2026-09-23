@@ -1,131 +1,6 @@
 use super::*;
 
 #[cfg(windows)]
-#[tokio::test]
-async fn missing_attachment_keeps_content_runtime_and_repair_clears_degradation() {
-    use hub_app::{PreparedAttachmentMessage, RoomAttachmentCreate, RoomMessageCreate};
-    use hub_core::{
-        content::ContentFileName,
-        room_attachment::{RoomAttachmentCapabilities, RoomAttachmentMediaClass},
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let state = DesktopState::open(Some(directory.path())).unwrap();
-    state.create_account().await.unwrap();
-    let (room_id, channel_id, _) = state.create_test_space_channel("attachment recovery").await;
-    let files = tempfile::tempdir().unwrap();
-    let source_path = files.path().join("recover.txt");
-    std::fs::write(&source_path, b"recover attachment bytes").unwrap();
-    let author_blobs = FilesystemBlobStore::load(files.path().join("author-blobs"))
-        .await
-        .unwrap();
-    let content_operation = state.app.begin_content_operation().unwrap();
-    let now = now_ms().unwrap();
-    let staged = state
-        .app
-        .rooms()
-        .stage_attachment_message(
-            &content_operation,
-            &author_blobs,
-            room_id,
-            channel_id,
-            RoomMessageCreate {
-                expected_room_revision: state
-                    .app
-                    .current_room_authority(room_id)
-                    .unwrap()
-                    .revision(),
-                idempotency_key: [0xa7; 32],
-                text: Some("attachment".to_owned()),
-                mentioned_account_ids: Vec::new(),
-            },
-            vec![RoomAttachmentCreate {
-                source_path,
-                temporary_directory: files.path().to_owned(),
-                file_name: ContentFileName::new("recover.txt".to_owned()).unwrap(),
-                media_type: None,
-                capabilities: RoomAttachmentCapabilities {
-                    download: true,
-                    member_regrant: false,
-                    media_class: RoomAttachmentMediaClass::GENERIC,
-                },
-                expires_at_ms: None,
-            }],
-            now,
-            now + 60_000,
-            1,
-        )
-        .await
-        .unwrap();
-    let write = state.app.rooms().write_operation().await;
-    let device = state.app.unlock_local_device_platform_user().await.unwrap();
-    let prepared = write
-        .prepare_attachment_message(device.signing_device(), staged)
-        .map_err(|failure| failure.into_parts().0)
-        .unwrap();
-    device.lock();
-    let PreparedAttachmentMessage::Import(import) = prepared else {
-        panic!("new attachment must import")
-    };
-    let finalize = import
-        .import_attachment_message(&author_blobs)
-        .await
-        .map_err(|failure| failure.into_parts().0)
-        .unwrap();
-    let device = state.app.unlock_local_device_platform_user().await.unwrap();
-    let authored = finalize
-        .finalize_attachment_message(&write, device.signing_device())
-        .map_err(|failure| failure.into_parts().0)
-        .unwrap();
-    device.lock();
-    drop(write);
-    drop(content_operation);
-    let accepted = state
-        .app
-        .store()
-        .space_attachments()
-        .accepted_publication_by_message(room_id, channel_id, authored.message_id)
-        .unwrap()
-        .unwrap();
-    let hub_store::AcceptedSpaceAttachmentPublicationLookup::Active(accepted) = accepted else {
-        panic!("attachment must be active")
-    };
-    let descriptor = &accepted.records[0].accepted.descriptor;
-    let ciphertext = files.path().join("recover.ciphertext");
-    author_blobs
-        .export_ciphertext(descriptor.binding.ciphertext_blob_hash, &ciphertext)
-        .await
-        .unwrap();
-    author_blobs.shutdown().await.unwrap();
-
-    let before = state.revision();
-    let report = state.initialize_content_storage().await.unwrap();
-    assert_eq!(report.attachments.unavailable_pins, 1);
-    assert!(state.content_blobs.lock().await.is_some());
-    assert!(state.network.lock().await.has_content_runtime());
-    let degraded = state.snapshot().unwrap();
-    assert!(degraded.backend.content_storage_degraded);
-    assert!(degraded.revision > before);
-    let blobs = state.content_blobs.lock().await.as_ref().unwrap().clone();
-    blobs
-        .import_pinned_space_attachment_ciphertext(
-            &ciphertext,
-            descriptor.attachment_id,
-            descriptor.binding.ciphertext_blob_hash,
-            descriptor.binding.ciphertext_bytes,
-        )
-        .await
-        .unwrap();
-    state.run_content_gc_maintenance().await.unwrap();
-    let repaired = state.snapshot().unwrap();
-    assert!(!repaired.backend.content_storage_degraded);
-    assert!(repaired.revision > degraded.revision);
-    assert!(state.network.lock().await.has_content_runtime());
-    drop(blobs);
-    state.shutdown_content_storage().await.unwrap();
-}
-
-#[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
 #[cfg(windows)]
@@ -156,19 +31,18 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
     state.create_account().await.unwrap();
     state.start_network().await.unwrap();
 
-    let (room_id, _, _) = state
-        .create_test_space_channel("friend invite lock regression")
-        .await;
-    let space_id = encode_id(room_id.as_bytes());
-    let detail = serde_json::to_value(state.space_detail(space_id.clone()).await.unwrap()).unwrap();
-    let channel_id = detail["space"]["channels"][0]["channelId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let room_revision = detail["space"]["messageAuthoring"]["expectedRoomRevision"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let created = state
+        .scoped_create_space("friend invite lock regression".to_owned())
+        .await
+        .unwrap();
+    let created = serde_json::to_value(created).unwrap();
+    let space_id = created["spaceId"].as_str().unwrap().to_owned();
+    let created_channel = state
+        .scoped_create_channel(space_id.clone(), "general".to_owned())
+        .await
+        .unwrap();
+    let created_channel = serde_json::to_value(created_channel).unwrap();
+    let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
 
     let gate = FriendInvitePublicationTestGate::default();
     *state.friend_invite_publication_gates.lock().await = FriendInvitePublicationTestGates {
@@ -187,29 +61,27 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
 
     let sent = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        state.send_space_message(
+        state.scoped_send_message(
             space_id.clone(),
             channel_id.clone(),
-            room_revision,
-            Some("text survives stalled friend publication".to_owned()),
-            Vec::new(),
-            None,
+            "text survives stalled friend publication".to_owned(),
         ),
     )
     .await
     .expect("text send must not wait for friend publication")
     .expect("text send must durably persist");
     let sent = serde_json::to_value(sent).unwrap();
-    assert_eq!(sent["write"], "inserted");
-    let messages = serde_json::to_value(
-        state
-            .space_messages(space_id.clone(), channel_id, None, 16)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
+    let messages = state
+        .scoped_channel_messages(space_id, channel_id, None, 16)
+        .await
+        .unwrap();
+    let messages = serde_json::to_value(messages).unwrap();
     assert_eq!(
-        messages["messages"][0]["text"],
+        messages["messages"][0]["createOperationId"],
+        sent["operationId"]
+    );
+    assert_eq!(
+        messages["messages"][0]["content"]["text"],
         "text survives stalled friend publication"
     );
 
@@ -3310,7 +3182,7 @@ async fn paired_lifecycle_post_pair_phase(
             .network
             .try_lock()
             .expect("network owner should be unlocked after restart");
-        let diagnostic = network.space_diagnostic_snapshot();
+        let diagnostic = network.diagnostic_snapshot();
         (
             diagnostic.network_owner,
             network.full_owner_generation(),

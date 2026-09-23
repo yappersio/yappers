@@ -18,31 +18,14 @@
 //!
 //! # The selection registry is reused, not reinvented
 //!
-//! `state/attachment_selections.rs`'s `AttachmentSelectionRegistry` is
-//! protocol-agnostic (it binds a selection to an account, session, room id
-//! and channel id, and scoped ids use the exact same 32-byte hex encoding a
-//! legacy `Space`/channel id already does), so the frontend keeps using the
-//! existing `pick_space_attachments`/`discard_space_attachment_selection`/
-//! `remove_space_attachment_selection_file` commands to build a selection
-//! for a scoped channel too. [`DesktopState::scoped_send_attachments`] below
-//! only ever *consumes* a selection someone else already built, the same
-//! division `state/rooms.rs`'s own legacy `send_space_message` already
-//! draws between picking (`register_space_attachment_selection`) and
-//! sending.
-//!
-//! # `SpaceAttachmentSelectionRefInput` is not reachable here
-//!
-//! `state/rooms.rs`'s `SpaceAttachmentSelectionRefInput` -- the type this
-//! slice's own brief names as `scoped_send_attachments`'s parameter type --
-//! has private fields (`selection_token`/`generation`), reachable only from
-//! `state::rooms` itself: this file is that type's *sibling*, not its
-//! descendant, so it cannot read them back out even though it can name the
-//! type. [`ScopedAttachmentSelectionRef`] below is a from-scratch type with
-//! the identical wire shape (`selectionToken`/`generation`,
-//! `deny_unknown_fields`), the same "define your own" answer this slice's
-//! own brief already gives for `ScopedMessageSentResponse`'s identical
-//! privacy shape (see [`ScopedSendAttachmentsResponse`]), applied here to an
-//! input type instead of a response one.
+//! `state/attachment_selections.rs`'s `AttachmentSelectionRegistry` binds a
+//! selection to an account, session, Space id and channel id, so the
+//! frontend builds a selection for a scoped channel with the
+//! `pick_space_attachments`/`discard_space_attachment_selection`/
+//! `remove_space_attachment_selection_file` commands.
+//! [`DesktopState::scoped_send_attachments`] below only ever *consumes* a
+//! selection those commands already built: picking
+//! (`register_space_attachment_selection`) and sending stay apart.
 //!
 //! # An attachment's file name is a peer's data, not this device's
 //!
@@ -113,10 +96,8 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 32] = [
 // `pub` (private to this module -- an external caller only ever sees these
 // through `Serialize`).
 
-/// Mirrors the legacy `state::rooms::SpaceAttachmentSelectionRefInput`'s own
-/// wire shape exactly. Redefined here rather than imported: that type's
-/// fields are private to `state::rooms`, not reachable from this sibling
-/// module -- see this module's own doc for the full reasoning.
+/// Names a selection the picker commands built (`selectionToken`) at the
+/// generation the frontend last saw (`generation`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScopedAttachmentSelectionRef {
@@ -171,8 +152,9 @@ pub struct ScopedExportAttachmentResponse {
 // of its own.
 
 /// Every [`AttachmentSelectionError`] variant, bucketed for this file's
-/// generic `scoped_*` error surface the same way `state/rooms.rs`'s own
-/// `map_attachment_selection_error` buckets it for the legacy one --
+/// generic `scoped_*` error surface the same way
+/// `state/attachment_selections.rs`'s own `map_attachment_selection_error`
+/// buckets it for the picker commands --
 /// `Invalid`/`Expired`/`InUse`/`Capacity` are all a caller-visible selection
 /// token that no longer resolves to anything usable, so all four fold to
 /// `InvalidInput` (matching this codebase's own precedent of bucketing a
@@ -447,8 +429,7 @@ fn scoped_available_attachment_reference(
 impl DesktopState {
     /// Sends a message with the files a previous `pick_space_attachments`
     /// call selected (ADR 0055 plan slice S7b1c): acquires the selection
-    /// lease first (before any of the heavier setup below), exactly the
-    /// order legacy's own `send_space_message` already uses, so a stale or
+    /// lease first (before any of the heavier setup below), so a stale or
     /// in-use token fails fast without ever unlocking the device. An empty
     /// selection or a message with neither text nor files is
     /// [`scoped_invalid_input`] -- checked again explicitly even though the
@@ -458,8 +439,8 @@ impl DesktopState {
     ///
     /// `attachment_selection` retains on any failure below (via
     /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
-    /// the same retry-ability legacy's own `send_space_attachment_message`
-    /// already preserves; it is only ever consumed on a genuine send.
+    /// so a failed send can be retried; it is only ever consumed on a
+    /// genuine send.
     pub async fn scoped_send_attachments(
         &self,
         space_id: String,
@@ -505,10 +486,8 @@ impl DesktopState {
 
     /// The actual authoring half of [`Self::scoped_send_attachments`],
     /// split out so that method's own `finish`-on-every-path bookkeeping
-    /// has one single `Result` to key off, the same shape legacy's own
-    /// `send_space_message`/`send_space_attachment_message` split already
-    /// uses. Order mirrors `scoped_set_space_avatar`'s own up to the device
-    /// unlock: content-operation lease, `blobs` cloned out of
+    /// has one single `Result` to key off. Order mirrors
+    /// `scoped_set_space_avatar`'s own up to the device unlock: content-operation lease, `blobs` cloned out of
     /// `content_blobs` *before* `operations` is ever touched (content
     /// storage initialization holds `content_blobs` while it takes other
     /// locks, so this never waits for it while holding `operations`), the
@@ -790,7 +769,7 @@ mod tests {
 
     use tokio::time::timeout;
 
-    use crate::state::rooms::DesktopAsyncContentTestGate;
+    use crate::state::attachment_selections::DesktopAsyncContentTestGate;
 
     const SHORT_WAIT: Duration = Duration::from_secs(5);
     const COMMAND_WAIT: Duration = Duration::from_secs(15);
@@ -808,11 +787,10 @@ mod tests {
     }
 
     /// Registers a selection through the same public
-    /// `register_space_attachment_selection` the legacy `pick_space_attachments`
-    /// command itself calls (ADR 0055 plan slice S7b1c's own brief: "use the
-    /// registry's own register path the legacy tests use"), then reads the
-    /// token/generation back out through `serde_json` -- `PickSpaceAttachmentsResponse`'s
-    /// own fields are private to `state::rooms`, so this is the same
+    /// `register_space_attachment_selection` the `pick_space_attachments`
+    /// command itself calls, then reads the token/generation back out
+    /// through `serde_json` -- `PickSpaceAttachmentsResponse`'s own fields
+    /// are private to `state::attachment_selections`, so this is the same
     /// JSON-value bridge every scoped test in this file's siblings already
     /// uses for its own DTOs.
     fn register_selection(

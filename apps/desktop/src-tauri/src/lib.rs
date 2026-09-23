@@ -1,6 +1,5 @@
 #[cfg(target_os = "windows")]
 pub mod audio;
-mod avatar_protocol;
 mod commands;
 mod invalidation;
 mod network;
@@ -46,7 +45,6 @@ pub fn run() {
             .expect("TAURI_WEBDRIVER_PORT must be a nonzero u16")
             .get(),
     ));
-    let builder = avatar_protocol::register(builder);
     let app = builder
         .setup(|app| {
             let state =
@@ -74,7 +72,7 @@ pub fn run() {
             commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
-            commands::get_space_network_diagnostic,
+            commands::get_network_diagnostic,
             commands::create_account,
             commands::resume_account_backup,
             commands::confirm_account_backup,
@@ -88,16 +86,9 @@ pub fn run() {
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
-            commands::get_spaces_page,
-            commands::get_space_detail,
-            commands::get_space_messages,
-            commands::get_incoming_space_invites_page,
-            commands::get_space_approval_join_requests,
-            commands::get_space_members,
             commands::pick_space_attachments,
             commands::discard_space_attachment_selection,
             commands::remove_space_attachment_selection_file,
-            commands::send_space_message,
             commands::get_conversation_page,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
@@ -252,11 +243,6 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         observed.expect("GC stopped after the first error");
     }
-    #[test]
-    fn run_registers_avatar_protocol() {
-        let source = include_str!("lib.rs");
-        assert!(source.contains("avatar_protocol::register(builder)"));
-    }
 
     #[test]
     fn content_storage_start_is_spawned_after_window_lifecycle_install() {
@@ -284,30 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn avatar_protocol_origins_are_in_production_and_development_csp() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid Tauri config");
-        let security = &config["app"]["security"];
-        for key in ["csp", "devCsp"] {
-            let csp = security[key].as_str().expect("string CSP");
-            let img_src = csp
-                .split(';')
-                .find(|directive| directive.trim_start().starts_with("img-src "))
-                .expect("img-src directive");
-            assert!(
-                img_src
-                    .split_ascii_whitespace()
-                    .any(|value| value == "hub-avatar:")
-            );
-            assert!(
-                img_src
-                    .split_ascii_whitespace()
-                    .any(|value| value == "http://hub-avatar.localhost")
-            );
-        }
-    }
-
-    #[test]
     fn run_registers_every_space_command() {
         let source = include_str!("lib.rs");
         let handler = source
@@ -323,16 +285,9 @@ mod tests {
             "desktop build provenance command must be registered exactly once"
         );
         for command in [
-            "commands::get_spaces_page",
-            "commands::get_space_detail",
-            "commands::get_space_messages",
-            "commands::get_incoming_space_invites_page",
-            "commands::get_space_approval_join_requests",
-            "commands::get_space_members",
             "commands::pick_space_attachments",
             "commands::discard_space_attachment_selection",
             "commands::remove_space_attachment_selection_file",
-            "commands::send_space_message",
         ] {
             assert!(
                 handler.contains(command),
@@ -342,7 +297,8 @@ mod tests {
     }
 
     /// ADR 0055 plan slice S7b1a: the scoped protocol's own commands,
-    /// registered beside `run_registers_every_space_command`'s legacy ones.
+    /// registered beside `run_registers_every_space_command`'s attachment
+    /// picker ones.
     #[test]
     fn run_registers_every_scoped_room_command() {
         let source = include_str!("lib.rs");

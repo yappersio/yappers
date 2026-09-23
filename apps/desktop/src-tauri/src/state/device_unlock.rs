@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use hub_app::{LocalDeviceUnlockError, UnlockedLocalDevice};
+use hub_app::UnlockedLocalDevice;
 use hub_core::ids::{AccountId, DeviceId};
 
 #[cfg(test)]
@@ -8,11 +8,10 @@ use super::enter_network_operation_gate;
 use super::{DesktopState, DesktopStateError, StartupAccount, map_device_unlock_error};
 
 /// The session/account/device binding a command captures before releasing
-/// `self.operations` (and, for room mutations, the room write guard it also
-/// holds) to unlock the local device vault. `unlock_local_device_platform_user`
-/// is a synchronous DPAPI call on Windows, but on Linux (Secret Service) and
-/// macOS (Keychain) it can show a user prompt and block indefinitely; no lock
-/// may be held while it runs. The binding is revalidated (via
+/// `self.operations` to unlock the local device vault.
+/// `unlock_local_device_platform_user` is a synchronous DPAPI call on
+/// Windows, but on Linux (Secret Service) and macOS (Keychain) it can show a
+/// user prompt and block indefinitely; no lock may be held while it runs. The binding is revalidated (via
 /// `device_binding_is_current`) once the lock that will commit the mutation is
 /// reacquired, so a session switch, account change, or shutdown that raced the
 /// prompt can never be silently committed.
@@ -27,10 +26,9 @@ pub(super) struct DeviceUnlockBinding {
 impl DesktopState {
     /// Captures the session/account/device binding under a short
     /// `self.operations` acquisition. Shared by `unlock_device_outside_operations`
-    /// / `try_unlock_device_outside_operations` and by callers (such as
-    /// `enable_device_admin`) that unlock a different platform vault (the
-    /// local root, not the device) and so cannot reuse the full helpers
-    /// below.
+    /// and by callers (such as `enable_device_admin`) that unlock a different
+    /// platform vault (the local root, not the device) and so cannot reuse
+    /// the full helper below.
     ///
     /// `ready_account` returns exactly two errors: `StateUnavailable` (its
     /// own account-mutex poison case, propagated unchanged - it is not a
@@ -58,42 +56,11 @@ impl DesktopState {
     }
 
     /// Captures a [`DeviceUnlockBinding`] (see `capture_device_unlock_binding`
-    /// for the `not_ready` mapping), then unlocks the local device vault with
-    /// no lock held, returning the unlock's raw (unmapped) result paired with
-    /// the binding.
+    /// for the `not_ready` mapping) and unlocks the local device vault with
+    /// no lock held, mapping an unlock failure via `map_device_unlock_error`.
     ///
-    /// For callers - `spaces_page`, `space_detail_inner` - that must fall
-    /// back on an unlock failure instead of propagating it, and so need the
-    /// raw result rather than `unlock_device_outside_operations`'s mapped
-    /// one. Those callers must also treat a stale binding (a failed
-    /// `device_binding_is_current` check) the same way they treat an unlock
-    /// failure: never serve data derived from it.
-    pub(super) async fn try_unlock_device_outside_operations(
-        &self,
-        not_ready: DesktopStateError,
-    ) -> Result<
-        (
-            Result<UnlockedLocalDevice, LocalDeviceUnlockError>,
-            DeviceUnlockBinding,
-        ),
-        DesktopStateError,
-    > {
-        let binding = self.capture_device_unlock_binding(not_ready).await?;
-        #[cfg(test)]
-        enter_network_operation_gate(&self.device_unlock_gates, |gates| {
-            gates.before_network.clone()
-        })
-        .await;
-        let result = self.app.unlock_local_device_platform_user().await;
-        Ok((result, binding))
-    }
-
-    /// Captures a [`DeviceUnlockBinding`] and unlocks the local device vault
-    /// with no lock held, mapping an unlock failure via `map_device_unlock_error`.
-    ///
-    /// Callers must reacquire the lock that will commit the mutation
-    /// (`self.operations` directly, or the room write guard for room
-    /// writes), call `device_binding_is_current` to revalidate, and on a
+    /// Callers must reacquire `self.operations` before committing the
+    /// mutation, call `device_binding_is_current` to revalidate, and on a
     /// mismatch call `device.lock()` before returning a typed error. Every
     /// path after a successful unlock - current or stale - must eventually
     /// call `device.lock()`.
@@ -101,8 +68,17 @@ impl DesktopState {
         &self,
         not_ready: DesktopStateError,
     ) -> Result<(UnlockedLocalDevice, DeviceUnlockBinding), DesktopStateError> {
-        let (result, binding) = self.try_unlock_device_outside_operations(not_ready).await?;
-        let device = result.map_err(map_device_unlock_error)?;
+        let binding = self.capture_device_unlock_binding(not_ready).await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.device_unlock_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(map_device_unlock_error)?;
         Ok((device, binding))
     }
 

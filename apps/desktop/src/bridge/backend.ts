@@ -111,7 +111,6 @@ export interface AppSnapshot {
 
 export interface BackendCommandError {
   code: string;
-  diagnostic?: string;
 }
 
 export interface AccountBackupResponse {
@@ -777,13 +776,4 @@ export function commandErrorCode(error: unknown): string {
     return String((error as BackendCommandError).code);
   }
   return "backend_unavailable";
-}
-
-export function commandErrorDiagnostic(error: unknown): string | null {
-  if (typeof error !== "object" || error === null || !("diagnostic" in error)) return null;
-  const diagnostic = (error as BackendCommandError).diagnostic;
-  if (typeof diagnostic === "string" && /^[a-z0-9_]{1,128}$/u.test(diagnostic)) {
-    return diagnostic;
-  }
-  return null;
 }

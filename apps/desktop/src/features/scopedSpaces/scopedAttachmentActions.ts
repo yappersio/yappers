@@ -31,7 +31,7 @@ import { commandErrorCode } from "../../bridge/scopedValidation";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-/** The two picker/selection error codes that mean the backend has already dropped the selection on its own (expired, or already invalid/gone) -- see `state/rooms.rs`'s own `map_attachment_selection_error`. Once confirmed, callers stop offering the stale selection back to the user rather than letting a retry fail identically every time. */
+/** The two picker/selection error codes that mean the backend has already dropped the selection on its own (expired, or already invalid/gone) -- see `state/attachment_selections.rs`'s own `map_attachment_selection_error`. Once confirmed, callers stop offering the stale selection back to the user rather than letting a retry fail identically every time. */
 const SCOPED_ATTACHMENT_SELECTION_ABSENT_CODES = new Set([
   "space_attachment_selection_expired",
   "space_attachment_selection_invalid",

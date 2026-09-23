@@ -8,12 +8,11 @@
 // `pickSpaceAttachments`/`discardSpaceAttachmentSelection`/
 // `removeSpaceAttachmentSelectionFile` wrappers already exported from
 // `./backend` (`state/attachment_selections.rs`'s own registry binds a
-// selection to a room/channel id pair, and scoped ids use the exact same
-// 32-byte hex encoding a legacy Space/channel id already does -- see
-// `state/scoped_attachments.rs`'s own module doc, "The selection registry is
-// reused, not reinvented"). Build a `ScopedAttachmentSelectionRef` from
-// whatever `SpaceAttachmentSelection` that legacy `pickSpaceAttachments` call
-// returned (its own `selectionToken`/`generation` fields) and pass it to
+// selection to a Space/channel id pair -- see `state/scoped_attachments.rs`'s
+// own module doc, "The selection registry is reused, not reinvented"). Build
+// a `ScopedAttachmentSelectionRef` from whatever `SpaceAttachmentSelection`
+// that `pickSpaceAttachments` call returned (its own
+// `selectionToken`/`generation` fields) and pass it to
 // `scopedSendAttachments` below.
 //
 // Every response is flat and carries no room revision -- the scoped
@@ -35,21 +34,16 @@ import {
 /**
  * Mirrors `ScopedAttachmentSelectionRef` (Deserialize, camelCase,
  * `deny_unknown_fields`) in `src-tauri/src/state/scoped_attachments.rs`
- * exactly: `selectionToken`/`generation`, and nothing else -- the Rust type
- * is a from-scratch sibling of legacy's own `SpaceAttachmentSelectionRefInput`
- * rather than a shared type (see that Rust file's own module doc,
- * "`SpaceAttachmentSelectionRefInput` is not reachable here"), so this
- * mirrors it the same way rather than importing `backend.ts`'s
- * `SpaceAttachmentSelectionRef`. Build one from a `SpaceAttachmentSelection`
- * (`pickSpaceAttachments`'s own return value) by picking exactly these two
- * fields back out.
+ * exactly: `selectionToken`/`generation`, and nothing else. Build one from a
+ * `SpaceAttachmentSelection` (`pickSpaceAttachments`'s own return value) by
+ * picking exactly these two fields back out.
  */
 export interface ScopedAttachmentSelectionRef {
   selectionToken: string;
   generation: number;
 }
 
-/** Distinct from `ScopedMessageSentResponse` even though the shape is identical -- the Rust response type is its own from-scratch struct, not a reuse of that sibling type (see `state/scoped_attachments.rs`'s own module doc), so this mirrors that choice rather than importing across bridge modules. */
+/** Distinct from `ScopedMessageSentResponse` even though the shape is identical -- the Rust response type is its own from-scratch struct, not a reuse of that sibling type, so this mirrors that choice rather than importing across bridge modules. */
 export interface ScopedSendAttachmentsResponse {
   messageId: string;
   operationId: string;

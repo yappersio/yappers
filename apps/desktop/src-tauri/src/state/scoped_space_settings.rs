@@ -226,12 +226,9 @@ fn parse_scoped_message_search_cursor(
         .ok_or_else(scoped_invalid_input)
 }
 
-/// The base64 decoder for a Space avatar's raw image bytes, mirroring the
-/// legacy `state/rooms.rs`'s own `decode_space_avatar` (private to that
-/// module's file, so not reachable here) byte for byte -- same bound
-/// ([`ROOM_AVATAR_ENCODED_BYTES`]), same alphabet, same canonical-encoding
-/// round-trip check -- but failing closed with `scoped_invalid_input`
-/// rather than that function's own legacy error code.
+/// The base64 decoder for a Space avatar's raw image bytes: bounded by
+/// [`ROOM_AVATAR_ENCODED_BYTES`], standard alphabet, and a canonical-encoding
+/// round-trip check, failing closed with `scoped_invalid_input`.
 fn decode_scoped_space_avatar(value: &str) -> Result<Vec<u8>, DesktopStateError> {
     let max_encoded_len = ROOM_AVATAR_ENCODED_BYTES.saturating_add(2) / 3 * 4;
     if value.is_empty() || value.len() > max_encoded_len {
@@ -1203,12 +1200,10 @@ mod tests {
     }
 
     /// The smallest valid PNG this codebase already trusts through the same
-    /// `hub_net::validate_room_avatar` pipeline the scoped avatar path uses
-    /// -- the exact literal `state/rooms.rs`'s own legacy avatar test
-    /// already sends through `set_space_avatar`. Reused rather than built
-    /// with the `image` crate's `PngEncoder` (what the hub-app-level
-    /// `scoped_room::space_avatar_tests` uses): `image` is not a dependency
-    /// of this crate.
+    /// `hub_net::validate_room_avatar` pipeline the scoped avatar path uses.
+    /// A literal rather than built with the `image` crate's `PngEncoder`
+    /// (what the hub-app-level `scoped_room::space_avatar_tests` uses):
+    /// `image` is not a dependency of this crate.
     const SAMPLE_AVATAR_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
     #[tokio::test]

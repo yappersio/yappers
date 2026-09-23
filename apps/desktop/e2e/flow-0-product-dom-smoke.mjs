@@ -798,7 +798,7 @@ async function captureRuntimeReadinessDiagnostic(page, clientId) {
   let diagnostic;
   try {
     diagnostic = await withTimeout(
-      oracle(page, "get_space_network_diagnostic", { spaceId: null }),
+      oracle(page, "get_network_diagnostic"),
       5_000,
       "Flow 0 readiness diagnostic timed out",
     );
@@ -1666,7 +1666,7 @@ async function attemptRevokedAuthoring({
 }
 
 async function senderAuthorityRejectionCount(page) {
-  const diagnostic = await oracle(page, "get_space_network_diagnostic");
+  const diagnostic = await oracle(page, "get_network_diagnostic");
   const records = diagnostic.friendPacketRejections;
   assert.ok(Array.isArray(records) && records.length <= 8);
   for (const record of records) {
