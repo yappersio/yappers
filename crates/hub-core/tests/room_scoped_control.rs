@@ -1,15 +1,19 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_epoch_key_grant::{
+        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
+    },
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
-        AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
-        RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, EncryptionKeyId, ManifestId,
+        RoomBrandingBlobHash, RoomBrandingId, RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
-        ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
+        ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
+        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
     },
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
@@ -17,7 +21,9 @@ use hub_core::{
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
     room_scoped_operation::*,
-    wire::{Ed25519Signature, SparseMerkleRoot, WireVersion},
+    wire::{
+        ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, SparseMerkleRoot, WireVersion,
+    },
 };
 
 fn cutoff() -> RoomScopedCutoffCommitment {
@@ -742,8 +748,9 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // CATEGORY_CREATED/CATEGORY_UPDATED/CATEGORY_ARCHIVED/
     // CHANNEL_PLACEMENT_SET since plan slice S20; 15 is SPACE_AVATAR_SET
     // since plan slice S24a; 16 is SPACE_JOIN_POLICY_SET since plan slice
-    // S25a; 17 is the first unassigned code.
-    for code in [0, 17, u16::MAX] {
+    // S25a; 17 is CHANNEL_KEY_EPOCH_SEALED since plan slice S27b1, owner
+    // decision 26; 18 is the first unassigned code.
+    for code in [0, 18, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -993,8 +1000,7 @@ fn space_avatar_set_rejects_zero_key_zero_hash_inconsistent_size_and_bad_image()
 fn space_avatar_set_kind_code_is_fifteen() {
     // Code 16 was still unassigned when this probe was written for S24a; it
     // is SPACE_JOIN_POLICY_SET as of plan slice S25a -- see
-    // `space_join_policy_set_kind_code_is_sixteen_and_seventeen_is_still_unknown`
-    // for that probe now.
+    // `space_join_policy_set_kind_code_is_sixteen` for that probe now.
     assert_eq!(RoomScopedControlKind::SPACE_AVATAR_SET.code(), 15);
     assert!(RoomScopedControlKind::from_code(15).is_ok());
 }
@@ -1056,8 +1062,192 @@ fn space_join_policy_set_rejects_unknown_policy_codes() {
 }
 
 #[test]
-fn space_join_policy_set_kind_code_is_sixteen_and_seventeen_is_still_unknown() {
+fn space_join_policy_set_kind_code_is_sixteen() {
+    // Code 17 was still unassigned when this probe was written for S25a; it
+    // is CHANNEL_KEY_EPOCH_SEALED as of plan slice S27b1 -- see
+    // `channel_key_epoch_sealed_kind_code_is_seventeen` for that probe now.
     assert_eq!(RoomScopedControlKind::SPACE_JOIN_POLICY_SET.code(), 16);
     assert!(RoomScopedControlKind::from_code(16).is_ok());
-    assert!(RoomScopedControlKind::from_code(17).is_err());
+}
+
+// ADR 0055 plan slice S27b1, owner decision 26: sealed channel epoch key
+// grants, moved into the channel's own operation log.
+
+/// A shape-valid, maximum-size [`ChannelEpochKeyGrant`] (455 canonical
+/// bytes, the same ceiling `crates/hub-core/tests/channel_key_epoch.rs`'s own
+/// `epoch_grant` fixture hits): every selector is a fixed 32/48/64-byte
+/// identity, so only the two `u32` generation varints and the `u64` sequence
+/// varint affect encoded length, and `u32::MAX`/`u64::MAX` push every one of
+/// them to its own maximum Postcard varint width.
+fn maximal_epoch_key_grant(
+    epoch_id: ChannelKeyEpochId,
+    grantor_account_id: AccountId,
+    grantor_device_id: DeviceId,
+    grantor_manifest_id: ManifestId,
+    target_device_id: DeviceId,
+) -> ChannelEpochKeyGrant {
+    ChannelEpochKeyGrant {
+        version: WireVersion::new(),
+        unsigned: ChannelEpochKeyGrantUnsigned {
+            version: WireVersion::new(),
+            aad: ChannelEpochKeyGrantAad {
+                version: WireVersion::new(),
+                epoch_id,
+                grantor_account_id,
+                grantor_device_id,
+                grantor_device_generation: u32::MAX,
+                grantor_manifest_id,
+                target_account_id: AccountId::from_bytes([40; 32]),
+                target_device_id,
+                target_device_generation: u32::MAX,
+                target_manifest_id: ManifestId::from_bytes([41; 32]),
+                target_encryption_key_id: EncryptionKeyId::from_bytes([42; 32]),
+                recipient_access_grant_operation_id: RoomOperationId::from_bytes([43; 32]),
+                grant_sequence: u64::MAX,
+            },
+            hpke_enc: HpkeEncapsulation::from_bytes([44; 32]),
+            wrapped_content_key: ContentKeyCiphertext::from_bytes([45; 48]),
+        },
+        device_signature: Ed25519Signature::from_bytes([46; 64]),
+    }
+}
+
+/// [`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] maximal grants (see
+/// [`maximal_epoch_key_grant`]) sharing one grantor and all naming
+/// `epoch_id`, with strictly ascending `target_device_id`s -- a shape-valid,
+/// maximum-size `grants` list.
+fn maximal_channel_key_epoch_sealed_grants(
+    epoch_id: ChannelKeyEpochId,
+) -> Vec<ChannelEpochKeyGrant> {
+    let grantor_account_id = AccountId::from_bytes([21; 32]);
+    let grantor_device_id = DeviceId::from_bytes([22; 32]);
+    let grantor_manifest_id = ManifestId::from_bytes([23; 32]);
+    (1..=ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS as u8)
+        .map(|target| {
+            maximal_epoch_key_grant(
+                epoch_id,
+                grantor_account_id,
+                grantor_device_id,
+                grantor_manifest_id,
+                DeviceId::from_bytes([target; 32]),
+            )
+        })
+        .collect()
+}
+
+fn channel_key_epoch_sealed(epoch_id: ChannelKeyEpochId) -> ChannelKeyEpochSealedAction {
+    ChannelKeyEpochSealedAction {
+        version: WireVersion::new(),
+        epoch_id,
+        grants: BoundedVec::new(maximal_channel_key_epoch_sealed_grants(epoch_id)).unwrap(),
+    }
+}
+
+#[test]
+fn channel_key_epoch_sealed_round_trips_and_hits_its_exact_bound() {
+    let epoch_id = ChannelKeyEpochId::from_bytes([9; 32]);
+    let action = channel_key_epoch_sealed(epoch_id);
+    action.validate_shape().unwrap();
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert_eq!(bytes.len(), ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ChannelKeyEpochSealedAction>(&bytes).unwrap(),
+        action
+    );
+
+    // Channel-authority only: this scope binds the sealed grants to one
+    // channel, so an otherwise identical Space-scoped envelope is out of
+    // partition, exactly as CHANNEL_KEY_EPOCH's own is.
+    let control = RoomScopedControlAction::channel_key_epoch_sealed(&action).unwrap();
+    let operation = envelope(&control, true);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action)
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&control, false)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+}
+
+#[test]
+fn channel_key_epoch_sealed_rejects_malformed_grant_lists() {
+    let epoch_id = ChannelKeyEpochId::from_bytes([9; 32]);
+    let valid = channel_key_epoch_sealed(epoch_id);
+    valid.validate_shape().unwrap();
+
+    // Zero epoch id.
+    let mut zero_epoch = valid.clone();
+    zero_epoch.epoch_id = ChannelKeyEpochId::from_bytes([0; 32]);
+    assert_eq!(
+        zero_epoch.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+
+    // Empty grants.
+    let empty = ChannelKeyEpochSealedAction {
+        grants: BoundedVec::new(vec![]).unwrap(),
+        ..valid.clone()
+    };
+    assert_eq!(
+        empty.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants)
+    );
+
+    // A grant that fails its own shape (zero target account id).
+    let mut invalid_grant = valid.clone();
+    let mut grants = invalid_grant.grants.into_inner();
+    grants[0].unsigned.aad.target_account_id = AccountId::from_bytes([0; 32]);
+    invalid_grant.grants = BoundedVec::new(grants).unwrap();
+    assert_eq!(
+        invalid_grant.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelEpochKeyGrant)
+    );
+
+    // A grant naming a different epoch than the action's own.
+    let mut epoch_mismatch = valid.clone();
+    let mut grants = epoch_mismatch.grants.into_inner();
+    grants[0].unsigned.aad.epoch_id = ChannelKeyEpochId::from_bytes([200; 32]);
+    epoch_mismatch.grants = BoundedVec::new(grants).unwrap();
+    assert_eq!(
+        epoch_mismatch.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants)
+    );
+
+    // Two grants from different grantors.
+    let mut mixed_grantor = valid.clone();
+    let mut grants = mixed_grantor.grants.into_inner();
+    grants[1].unsigned.aad.grantor_account_id = AccountId::from_bytes([99; 32]);
+    mixed_grantor.grants = BoundedVec::new(grants).unwrap();
+    assert_eq!(
+        mixed_grantor.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants)
+    );
+
+    // Unsorted targets.
+    let mut unsorted = valid.clone();
+    let mut grants = unsorted.grants.into_inner();
+    grants.swap(0, 1);
+    unsorted.grants = BoundedVec::new(grants).unwrap();
+    assert_eq!(
+        unsorted.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants)
+    );
+
+    // Duplicate targets.
+    let mut duplicate = valid.clone();
+    let mut grants = duplicate.grants.into_inner();
+    grants[1].unsigned.aad.target_device_id = grants[0].unsigned.aad.target_device_id;
+    duplicate.grants = BoundedVec::new(grants).unwrap();
+    assert_eq!(
+        duplicate.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants)
+    );
+}
+
+#[test]
+fn channel_key_epoch_sealed_kind_code_is_seventeen() {
+    assert_eq!(RoomScopedControlKind::CHANNEL_KEY_EPOCH_SEALED.code(), 17);
+    assert!(RoomScopedControlKind::from_code(17).is_ok());
+    assert!(RoomScopedControlKind::from_code(18).is_err());
 }

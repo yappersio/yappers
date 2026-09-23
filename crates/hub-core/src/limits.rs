@@ -167,6 +167,31 @@ pub const ROOM_SPACE_AVATAR_SET_ACTION_BYTES: usize = 143;
 /// byte counted elsewhere in this file) = 1 + 1 = 2. Every valid encoding is
 /// exactly this size, not merely bounded by it.
 pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
+/// ADR 0055 plan slice S27b1, owner decision 26: bound on the number of
+/// sealed channel epoch key grants one `CHANNEL_KEY_EPOCH_SEALED` operation
+/// carries for a single epoch (the ADR's own "carries up to 16 sealed grants
+/// for one epoch"). Deliberately independent of the larger
+/// `CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS` (32) the detached sync carrier
+/// batches (`hub_core::channel_epoch_key_grant`): this is one scoped
+/// operation's own body, bounded by `ROOM_SCOPED_CONTROL_BODY_BYTES` (8
+/// KiB), not a sync page.
+pub const ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS: usize = 16;
+/// Exact maximum canonical `CHANNEL_KEY_EPOCH_SEALED` body (ADR 0055 plan
+/// slice S27b1, owner decision 26): V1 byte + 32-byte epoch id + one-byte
+/// Postcard varint length prefix (`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`, 16,
+/// is well inside Postcard's one-byte varint range, same as every other
+/// closed-kind/count byte counted elsewhere in this file) for up to that
+/// many maximal `ChannelEpochKeyGrant`s (`CHANNEL_EPOCH_KEY_GRANT_BYTES`, 455
+/// each) = 1 + 32 + 1 + 16 * 455 = 7,314.
+pub const ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES: usize = 1
+    + 32
+    + 1
+    + ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS
+        * crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_BYTES;
+const _: () = assert!(
+    ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "channel key epoch sealed action must fit the scoped control body budget"
+);
 pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
 pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
     ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);

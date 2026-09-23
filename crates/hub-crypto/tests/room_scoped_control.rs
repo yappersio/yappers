@@ -331,7 +331,8 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                 | DecodedRoomScopedControlAction::CategoryArchived(_)
                 | DecodedRoomScopedControlAction::ChannelPlacementSet(_)
                 | DecodedRoomScopedControlAction::SpaceAvatarSet(_)
-                | DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => {
+                | DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
+                | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };
