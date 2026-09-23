@@ -38,11 +38,6 @@ use crate::{
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeConfig,
     RoutePublicationRuntimeError,
-    delivery_retry_runtime::RoomControlRetryDrivers,
-    rooms::{
-        ProductionRoomInviteRetryDriver, ProductionRoomJoinGrantRetryDriver,
-        ProductionRoomJoinRequestRetryDriver,
-    },
 };
 
 const MAX_ROUTE_REBUILD_RACE_ATTEMPTS: usize = 4;
@@ -106,7 +101,6 @@ pub struct AccountNetworkRuntimeConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkChildRuntime {
-    AttachmentReconciliation,
     ContentProviderLifecycle,
     ProtocolServer,
     MailboxPoll,
@@ -124,7 +118,6 @@ impl AccountNetworkChildRuntime {
     #[must_use]
     pub const fn as_code(self) -> &'static str {
         match self {
-            Self::AttachmentReconciliation => "attachment_reconciliation",
             Self::ContentProviderLifecycle => "content_provider_lifecycle",
             Self::ProtocolServer => "protocol_server",
             Self::MailboxPoll => "mailbox_poll",
@@ -273,17 +266,8 @@ impl AccountNetworkRuntime {
                     };
                 let mut starting_content =
                     StartingContent::new(server, serve, content.blobs().clone());
-                let attachment_reconciliation =
-                    crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime::spawn(
-                        Arc::clone(&app),
-                        starting_content.server().identity().account_id(),
-                        content.blobs().clone(),
-                        starting_content.server().signing_device(),
-                    );
-                starting_content.attachment_reconciliation = Some(attachment_reconciliation);
                 let lifecycle = match ContentProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
-                    content.blobs().clone(),
                     starting_content.server().signing_device(),
                     signals,
                     ContentProviderLifecycleRuntimeConfig::default(),
@@ -539,21 +523,11 @@ impl AccountNetworkRuntime {
         let manifest_devices = routes.manifest_devices.clone();
         let route_publication_startup_targets = routes.route_publication_startup_targets.clone();
         let endpoint = server.endpoint().clone();
-        let room_invite_driver = Arc::new(ProductionRoomInviteRetryDriver::new(Arc::clone(&app)));
-        let room_join_request_driver =
-            Arc::new(ProductionRoomJoinRequestRetryDriver::new(Arc::clone(&app)));
-        let room_join_grant_driver =
-            Arc::new(ProductionRoomJoinGrantRetryDriver::new(Arc::clone(&app)));
-        let delivery_retry = DeliveryRetryRuntime::spawn_with_room_control_drivers(
+        let delivery_retry = DeliveryRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             routes.delivery,
             config.delivery_retry,
-            RoomControlRetryDrivers::production(
-                room_invite_driver,
-                room_join_request_driver,
-                room_join_grant_driver,
-            ),
         )?;
         let mut backgrounds = StartingBackgrounds::new(delivery_retry);
         let manifest_refresh = match ManifestRefreshRetryRuntime::spawn(
@@ -1205,8 +1179,6 @@ fn is_route_rebuild_race(error: &AccountNetworkRuntimeError) -> bool {
 }
 
 struct AccountContentRuntimes {
-    attachment_reconciliation:
-        crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
     lifecycle: ContentProviderLifecycleRuntime,
     serve: ContentServePolicyRuntime,
     /// ADR 0055 plan slice S23c2b: this account's own content blob store,
@@ -1224,9 +1196,6 @@ struct StartingContent {
     server: Option<AccountProtocolServer>,
     serve: Option<ContentServePolicyRuntime>,
     blobs: FilesystemBlobStore,
-    attachment_reconciliation: Option<
-        crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
-    >,
     lifecycle: Option<ContentProviderLifecycleRuntime>,
 }
 
@@ -1240,7 +1209,6 @@ impl StartingContent {
             server: Some(server),
             serve: Some(serve),
             blobs,
-            attachment_reconciliation: None,
             lifecycle: None,
         }
     }
@@ -1254,9 +1222,6 @@ impl StartingContent {
     fn into_final(self) -> (AccountProtocolServer, AccountContentRuntimes) {
         let server = self.server.expect("staged content server is present");
         let content = AccountContentRuntimes {
-            attachment_reconciliation: self
-                .attachment_reconciliation
-                .expect("staged attachment reconciliation is present"),
             lifecycle: self
                 .lifecycle
                 .expect("staged content provider lifecycle is present"),
@@ -1268,13 +1233,6 @@ impl StartingContent {
 
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
         let mut first_failed = None;
-        if let Some(attachment_reconciliation) = self.attachment_reconciliation {
-            observe_child_shutdown(
-                &mut first_failed,
-                AccountNetworkChildRuntime::AttachmentReconciliation,
-                attachment_reconciliation.shutdown().await.is_err(),
-            );
-        }
         if let Some(lifecycle) = self.lifecycle {
             observe_child_shutdown(
                 &mut first_failed,
@@ -1299,11 +1257,6 @@ impl StartingContent {
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> Option<AccountNetworkChildRuntime> {
         let mut first_failed = None;
-        observe_child_shutdown(
-            &mut first_failed,
-            AccountNetworkChildRuntime::AttachmentReconciliation,
-            self.attachment_reconciliation.shutdown().await.is_err(),
-        );
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::ContentProviderLifecycle,

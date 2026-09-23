@@ -10,7 +10,7 @@ use hub_core::{
     hub_card::HubCard,
     ids::{
         AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, MailboxInboxId,
-        MailboxRequestId, ManifestId, RoomId, RoomOperationId,
+        MailboxRequestId, ManifestId,
     },
     limits::{
         ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS, RETRY_INITIAL_DELAY_MS,
@@ -28,7 +28,7 @@ use hub_core::{
         PayloadClass, WireVersion,
     },
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, verify_packet_signature};
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
     FriendRequestClient, FriendRequestClientError, HubConnectError, HubStreamError, IrohEndpoint,
@@ -153,9 +153,6 @@ pub struct DeliveryRetryReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExactDeliveryLane {
     Generic,
-    RoomInvite,
-    RoomJoinRequest,
-    RoomJoinGrant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -367,36 +364,6 @@ pub(crate) struct DeliveryRetryBatch {
     limit: usize,
     reset_backoff: bool,
     delivery_id: Option<DeliveryId>,
-    exact_owner: Option<ExactDeliveryOwner>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ExactDeliveryOwner {
-    Generic,
-    RoomInvite {
-        room_id: RoomId,
-        operation_id: RoomOperationId,
-    },
-    RoomJoinRequest(hub_store::RoomInviteDeliveryRecord),
-    RoomJoinGrant(hub_store::OutgoingRoomJoinGrantIntent),
-}
-
-impl ExactDeliveryOwner {
-    const fn is_typed(&self) -> bool {
-        matches!(
-            self,
-            Self::RoomInvite { .. } | Self::RoomJoinRequest(_) | Self::RoomJoinGrant(_)
-        )
-    }
-
-    const fn lane(&self) -> ExactDeliveryLane {
-        match self {
-            Self::Generic => ExactDeliveryLane::Generic,
-            Self::RoomInvite { .. } => ExactDeliveryLane::RoomInvite,
-            Self::RoomJoinRequest(_) => ExactDeliveryLane::RoomJoinRequest,
-            Self::RoomJoinGrant(_) => ExactDeliveryLane::RoomJoinGrant,
-        }
-    }
 }
 
 impl DeliveryRetryBatch {
@@ -406,7 +373,6 @@ impl DeliveryRetryBatch {
             limit,
             reset_backoff,
             delivery_id: None,
-            exact_owner: None,
         }
     }
 
@@ -420,56 +386,6 @@ impl DeliveryRetryBatch {
             limit: 1,
             reset_backoff,
             delivery_id: Some(delivery_id),
-            exact_owner: Some(ExactDeliveryOwner::Generic),
-        }
-    }
-
-    const fn room_invite_delivery(
-        now_ms: u64,
-        delivery_id: DeliveryId,
-        room_id: RoomId,
-        operation_id: RoomOperationId,
-        reset_backoff: bool,
-    ) -> Self {
-        Self {
-            now_ms,
-            limit: 1,
-            reset_backoff,
-            delivery_id: Some(delivery_id),
-            exact_owner: Some(ExactDeliveryOwner::RoomInvite {
-                room_id,
-                operation_id,
-            }),
-        }
-    }
-
-    fn room_join_request_delivery(
-        now_ms: u64,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-        reset_backoff: bool,
-    ) -> Self {
-        Self {
-            now_ms,
-            limit: 1,
-            reset_backoff,
-            delivery_id: Some(delivery_id),
-            exact_owner: Some(ExactDeliveryOwner::RoomJoinRequest(accepted_invite.clone())),
-        }
-    }
-
-    fn room_join_grant_delivery(
-        now_ms: u64,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-        reset_backoff: bool,
-    ) -> Self {
-        Self {
-            now_ms,
-            limit: 1,
-            reset_backoff,
-            delivery_id: Some(delivery_id),
-            exact_owner: Some(ExactDeliveryOwner::RoomJoinGrant(intent.clone())),
         }
     }
 }
@@ -970,79 +886,6 @@ impl<'app> DeliveryRetry<'app> {
         .await
     }
 
-    pub(crate) async fn flush_room_invite_delivery_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        plan: &crate::rooms::OutgoingRoomInvitePlan,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-        reset_backoff: bool,
-    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.ensure_room_invite_exact_delivery(target, plan, delivery_id)?;
-        self.flush_route_configured(
-            endpoint,
-            target,
-            None,
-            DeliveryRetryBatch::room_invite_delivery(
-                now_ms,
-                delivery_id,
-                plan.intent.invite.room_id,
-                plan.intent.invite.invite_operation_id,
-                reset_backoff,
-            ),
-        )
-        .await
-    }
-
-    pub(crate) async fn flush_room_join_request_delivery_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-        reset_backoff: bool,
-    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.ensure_room_join_request_exact_delivery(target, accepted_invite, delivery_id)?;
-        self.flush_route_configured(
-            endpoint,
-            target,
-            None,
-            DeliveryRetryBatch::room_join_request_delivery(
-                now_ms,
-                accepted_invite,
-                delivery_id,
-                reset_backoff,
-            ),
-        )
-        .await
-    }
-
-    pub(crate) async fn flush_room_join_grant_delivery_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-        reset_backoff: bool,
-    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        self.ensure_room_join_grant_exact_delivery(target, intent, delivery_id)?;
-        self.flush_route_configured(
-            endpoint,
-            target,
-            None,
-            DeliveryRetryBatch::room_join_grant_delivery(
-                now_ms,
-                intent,
-                delivery_id,
-                reset_backoff,
-            ),
-        )
-        .await
-    }
-
     pub(crate) async fn flush_route_configured(
         &self,
         endpoint: &IrohEndpoint,
@@ -1055,7 +898,6 @@ impl<'app> DeliveryRetry<'app> {
             limit,
             reset_backoff,
             delivery_id,
-            exact_owner,
         } = batch;
         let DeliveryRetryTarget {
             destination,
@@ -1064,20 +906,18 @@ impl<'app> DeliveryRetry<'app> {
             local_account,
             peer_account,
         } = target;
-        let exact_lane = exact_owner.as_ref().map(ExactDeliveryOwner::lane);
+        let exact_lane = delivery_id.map(|_| ExactDeliveryLane::Generic);
         let due = match delivery_id {
             Some(delivery_id) => vec![
-                self.require_pending_exact_delivery_for_route(
-                    exact_owner
-                        .as_ref()
-                        .ok_or(DeliveryRetryError::ExactDeliveryOwnerMissing)?,
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?,
+                self.app
+                    .store()
+                    .outbox()
+                    .require_pending_generic_delivery_for_route(
+                        local_account,
+                        peer_account,
+                        delivery_id,
+                    )?,
             ],
-            // Typed room-control lifecycles have their own authority-aware
-            // supervisor. This generic path must never double-send them.
             None => self.app.store().outbox().pending_generic_due_for_route(
                 if reset_backoff { u64::MAX } else { now_ms },
                 local_account,
@@ -1102,23 +942,15 @@ impl<'app> DeliveryRetry<'app> {
                 report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                 continue;
             }
-            delivery = match exact_owner.as_ref() {
-                Some(owner) => self.require_pending_exact_delivery_for_route(
-                    owner,
+            delivery = self
+                .app
+                .store()
+                .outbox()
+                .require_pending_generic_delivery_for_route(
                     local_account,
                     peer_account,
                     delivery_id,
-                )?,
-                None => self
-                    .app
-                    .store()
-                    .outbox()
-                    .require_pending_generic_delivery_for_route(
-                        local_account,
-                        peer_account,
-                        delivery_id,
-                    )?,
-            };
+                )?;
             match self.validate_final_friend_packet_content(&delivery.envelope) {
                 Ok(()) => {}
                 Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
@@ -1222,33 +1054,6 @@ impl<'app> DeliveryRetry<'app> {
                     )
                 });
                 continue;
-            }
-            if exact_owner
-                .as_ref()
-                .is_some_and(ExactDeliveryOwner::is_typed)
-            {
-                let current = self.current_exact_network_delivery(
-                    exact_owner
-                        .as_ref()
-                        .ok_or(DeliveryRetryError::ExactDeliveryOwnerMissing)?,
-                    local_device,
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?;
-                let Some(current) = current.filter(|current| snapshot.matches(current)) else {
-                    let guard = lock.lock().await;
-                    if let Some(current) = self.current_if_exact(snapshot)? {
-                        self.record_deferred(&current, now_ms)?;
-                        report.deferred = report.deferred.saturating_add(1);
-                    }
-                    drop(guard);
-                    report.exact_outcome =
-                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                    continue;
-                };
-                delivery = current;
-                envelope = delivery.envelope.clone();
             }
             match self.validate_final_friend_packet_content(&envelope) {
                 Ok(()) => {}
@@ -1497,39 +1302,6 @@ impl<'app> DeliveryRetry<'app> {
                 }
             }
             debug_assert!(!delivered);
-            if exact_owner
-                .as_ref()
-                .is_some_and(ExactDeliveryOwner::is_typed)
-            {
-                let current = self.current_exact_network_delivery(
-                    exact_owner
-                        .as_ref()
-                        .ok_or(DeliveryRetryError::ExactDeliveryOwnerMissing)?,
-                    local_device,
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?;
-                let Some(current) = current.filter(|current| snapshot.matches(current)) else {
-                    let guard = lock.lock().await;
-                    if let Some(current) = self.current_if_exact(snapshot)? {
-                        self.record_deferred(&current, now_ms)?;
-                        report.deferred = report.deferred.saturating_add(1);
-                        self.record_direct_diagnostic(
-                            local_account,
-                            &envelope,
-                            now_ms,
-                            diagnostic_outcome,
-                        );
-                    }
-                    drop(guard);
-                    report.exact_outcome =
-                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
-                    continue;
-                };
-                delivery = current;
-                envelope = delivery.envelope.clone();
-            }
             match self.validate_final_friend_packet_content(&envelope) {
                 Ok(()) => {}
                 Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
@@ -1587,925 +1359,6 @@ impl<'app> DeliveryRetry<'app> {
         }
         debug_assert!(exact_lane.is_none() || report.exact_outcome.is_some());
         Ok(report)
-    }
-
-    fn require_pending_exact_delivery_for_route(
-        &self,
-        owner: &ExactDeliveryOwner,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-    ) -> Result<hub_store::OutboxDelivery, DeliveryRetryError> {
-        match owner {
-            ExactDeliveryOwner::Generic => Ok(self
-                .app
-                .store()
-                .outbox()
-                .require_pending_generic_delivery_for_route(
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?),
-            ExactDeliveryOwner::RoomInvite { .. } => Ok(self
-                .app
-                .store()
-                .outbox()
-                .require_pending_room_invite_delivery_for_route(
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?
-                .delivery),
-            ExactDeliveryOwner::RoomJoinRequest(accepted_invite) => {
-                let pending = self
-                    .app
-                    .store()
-                    .outbox()
-                    .require_pending_room_join_request_delivery_for_route(
-                        local_account,
-                        peer_account,
-                        delivery_id,
-                    )?;
-                self.ensure_room_join_request_lifecycle(
-                    accepted_invite,
-                    &pending,
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?;
-                Ok(pending.delivery)
-            }
-            ExactDeliveryOwner::RoomJoinGrant(intent) => {
-                let pending = self
-                    .app
-                    .store()
-                    .outbox()
-                    .require_pending_room_join_grant_delivery_for_route(
-                        local_account,
-                        peer_account,
-                        delivery_id,
-                    )?;
-                self.ensure_room_join_grant_lifecycle(
-                    intent,
-                    &pending,
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?;
-                Ok(pending.delivery)
-            }
-        }
-    }
-
-    fn current_exact_network_delivery(
-        &self,
-        owner: &ExactDeliveryOwner,
-        local_device: &DeviceKeyBundle,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-    ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
-        match owner {
-            ExactDeliveryOwner::RoomInvite { .. } => self.current_room_invite_network_delivery(
-                local_device,
-                local_account,
-                peer_account,
-                delivery_id,
-            ),
-            ExactDeliveryOwner::RoomJoinRequest(accepted_invite) => self
-                .current_room_join_request_network_delivery(
-                    local_device,
-                    local_account,
-                    peer_account,
-                    accepted_invite,
-                    delivery_id,
-                ),
-            ExactDeliveryOwner::RoomJoinGrant(intent) => self
-                .current_room_join_grant_network_delivery(
-                    local_device,
-                    local_account,
-                    peer_account,
-                    intent,
-                    delivery_id,
-                ),
-            ExactDeliveryOwner::Generic => {
-                Err(DeliveryRetryError::GenericDeliveryInTypedReconciliation)
-            }
-        }
-    }
-
-    fn ensure_room_join_request_lifecycle(
-        &self,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        pending: &hub_store::PendingRoomJoinRequestDelivery,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let current_invite = self
-            .app
-            .store()
-            .room_invite_deliveries()
-            .get(
-                accepted_invite.local_account_id,
-                accepted_invite.invite.room_id,
-                accepted_invite.invite.invite_operation_id,
-            )?
-            .ok_or(DeliveryRetryError::RoomJoinRequestIdentityMismatch)?;
-        if &current_invite != accepted_invite
-            || accepted_invite.local_account_id != local_account
-            || accepted_invite.invite.target_account_id != local_account
-            || accepted_invite.invite.inviter_account_id != peer_account
-        {
-            return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-        }
-        let hub_store::RoomInviteDeliveryStatus::Accepted {
-            request_nonce,
-            delivery_id: accepted_delivery_id,
-            delivery_revision,
-            packet_id,
-            recipient_manifest_id,
-            accepted_at_ms,
-        } = accepted_invite.status
-        else {
-            return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-        };
-        let dispatch = &pending.dispatch;
-        let Some(binding) = dispatch.revisions.last() else {
-            return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-        };
-        let envelope = &pending.delivery.envelope;
-        if accepted_delivery_id != delivery_id
-            || dispatch.local_account_id != local_account
-            || dispatch.room_id != accepted_invite.invite.room_id
-            || dispatch.invite_operation_id != accepted_invite.invite.invite_operation_id
-            || dispatch.request_nonce != request_nonce
-            || dispatch.delivery_id != delivery_id
-            || dispatch.accepted_at_ms != accepted_at_ms
-            || dispatch.status != hub_store::OutgoingRoomJoinRequestDispatchStatus::Pending
-            || binding.revision != delivery_revision
-            || binding.packet_id != packet_id
-            || binding.recipient_manifest_id != recipient_manifest_id
-            || envelope.delivery_id != delivery_id
-            || envelope.delivery_revision != delivery_revision
-            || envelope.packet_id != packet_id
-            || envelope.from_account != local_account
-            || envelope.to_account != peer_account
-            || envelope.recipient_manifest_id != recipient_manifest_id
-            || envelope.kind != PacketKind::GENERIC
-        {
-            return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-        }
-        Ok(())
-    }
-
-    fn ensure_room_join_grant_lifecycle(
-        &self,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        pending: &hub_store::PendingRoomJoinGrantDelivery,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let current_intent = self
-            .app
-            .store()
-            .room_join_grants()
-            .outgoing_intent(
-                intent.local_account_id,
-                intent.grant.bootstrap_membership.room_id,
-                intent
-                    .grant
-                    .bootstrap_membership
-                    .membership_witness
-                    .operation_id,
-            )
-            .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?
-            .ok_or(DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
-        let dispatch = &pending.dispatch;
-        let envelope = &pending.delivery.envelope;
-        let Some(binding) = dispatch.revisions.last() else {
-            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-        };
-        if current_intent != *intent
-            || intent.local_account_id != local_account
-            || intent.grant.bootstrap_membership.provider_account_id != local_account
-            || intent.grant.bootstrap_membership.member_account_id != peer_account
-            || dispatch.local_account_id != local_account
-            || dispatch.room_id != intent.grant.bootstrap_membership.room_id
-            || dispatch.member_account_id != peer_account
-            || dispatch.grant_operation_id
-                != intent
-                    .grant
-                    .bootstrap_membership
-                    .membership_witness
-                    .operation_id
-            || dispatch.delivery_id != delivery_id
-            || dispatch.approved_at_ms != intent.approved_at_ms
-            || dispatch.status != hub_store::OutgoingRoomJoinGrantDispatchStatus::Pending
-            || binding.revision != envelope.delivery_revision
-            || binding.packet_id != envelope.packet_id
-            || binding.recipient_manifest_id != envelope.recipient_manifest_id
-            || envelope.delivery_id != delivery_id
-            || envelope.from_account != local_account
-            || envelope.to_account != peer_account
-            || envelope.created_at_ms != dispatch.dispatched_at_ms
-            || envelope.expires_at_ms.is_some()
-            || envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-        {
-            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-        }
-        Ok(())
-    }
-
-    fn ensure_room_join_request_exact_delivery(
-        &self,
-        target: DeliveryRetryTarget<'_>,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_request_lifecycle(
-            accepted_invite,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        if envelope.from_device != target.local_device.device_id()
-            || envelope.from_device_generation != target.local_device.generation()
-        {
-            return Err(DeliveryRetryError::DeliveryRouteMismatch);
-        }
-        let sender = self.app.current_manifest_authority(target.local_account)?;
-        ensure_room_join_request_sender_authorized(
-            sender.manifest(),
-            target.local_device,
-            envelope,
-            RoomJoinRequestSenderManifestPolicy::CurrentForSend,
-        )
-    }
-
-    fn ensure_room_join_request_retirement_delivery(
-        &self,
-        target: DeliveryRetryTarget<'_>,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_request_lifecycle(
-            accepted_invite,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        if envelope.from_device != target.local_device.device_id()
-            || envelope.from_device_generation != target.local_device.generation()
-        {
-            return Err(DeliveryRetryError::DeliveryRouteMismatch);
-        }
-        let sender = self.app.current_manifest_authority(target.local_account)?;
-        ensure_room_join_request_sender_authorized(
-            sender.manifest(),
-            target.local_device,
-            envelope,
-            RoomJoinRequestSenderManifestPolicy::HistoricalForMailboxRetirement,
-        )
-    }
-
-    fn ensure_room_join_grant_exact_delivery(
-        &self,
-        target: DeliveryRetryTarget<'_>,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        self.ensure_room_join_grant_current_authority(intent)?;
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_grant_lifecycle(
-            intent,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        if envelope.from_device != target.local_device.device_id()
-            || envelope.from_device_generation != target.local_device.generation()
-        {
-            return Err(DeliveryRetryError::DeliveryRouteMismatch);
-        }
-        let sender = self.app.current_manifest_authority(target.local_account)?;
-        ensure_room_join_grant_sender_authorized(
-            sender.manifest(),
-            target.local_device,
-            envelope,
-            RoomJoinGrantSenderManifestPolicy::CurrentForSend,
-        )
-    }
-
-    fn ensure_room_join_grant_retirement_delivery(
-        &self,
-        target: DeliveryRetryTarget<'_>,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_grant_lifecycle(
-            intent,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        if envelope.from_device != target.local_device.device_id()
-            || envelope.from_device_generation != target.local_device.generation()
-        {
-            return Err(DeliveryRetryError::DeliveryRouteMismatch);
-        }
-        let sender = self.app.current_manifest_authority(target.local_account)?;
-        ensure_room_join_grant_sender_authorized(
-            sender.manifest(),
-            target.local_device,
-            envelope,
-            RoomJoinGrantSenderManifestPolicy::HistoricalForMailboxRetirement,
-        )
-    }
-
-    fn current_room_join_request_network_delivery(
-        &self,
-        local_device: &DeviceKeyBundle,
-        local_account: AccountId,
-        peer_account: AccountId,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-    ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                local_account,
-                peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_request_lifecycle(
-            accepted_invite,
-            &pending,
-            local_account,
-            peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        let sender = self.app.current_manifest_authority(local_account)?;
-        if envelope.sender_manifest_id != sender.manifest().manifest_id {
-            return Ok(None);
-        }
-        let Some(entry) = sender
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-        else {
-            return Ok(None);
-        };
-        if envelope.from_device != local_device.device_id()
-            || envelope.from_device_generation != local_device.generation()
-            || entry.signing_public_key != local_device.signing_key().public_key()
-            || entry.encryption_public_key != local_device.encryption_key().public_key()
-        {
-            return Ok(None);
-        }
-        if verify_packet_signature(entry.signing_public_key, envelope).is_err() {
-            return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-        }
-        let Some(recipient) = self.app.store().hub_cards().current(peer_account)? else {
-            return Ok(None);
-        };
-        if envelope.recipient_manifest_id != recipient.manifest_id() {
-            return Ok(None);
-        }
-        Ok(Some(pending.delivery))
-    }
-
-    fn current_room_join_grant_network_delivery(
-        &self,
-        local_device: &DeviceKeyBundle,
-        local_account: AccountId,
-        peer_account: AccountId,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-    ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
-        self.ensure_room_join_grant_current_authority(intent)?;
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                local_account,
-                peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_grant_lifecycle(
-            intent,
-            &pending,
-            local_account,
-            peer_account,
-            delivery_id,
-        )?;
-        let envelope = &pending.delivery.envelope;
-        let sender = self.app.current_manifest_authority(local_account)?;
-        if envelope.sender_manifest_id != sender.manifest().manifest_id {
-            return Ok(None);
-        }
-        let Some(entry) = sender
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-        else {
-            return Ok(None);
-        };
-        if envelope.from_device != local_device.device_id()
-            || envelope.from_device_generation != local_device.generation()
-            || entry.signing_public_key != local_device.signing_key().public_key()
-            || entry.encryption_public_key != local_device.encryption_key().public_key()
-        {
-            return Ok(None);
-        }
-        if verify_packet_signature(entry.signing_public_key, envelope).is_err() {
-            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-        }
-        let Some(recipient) = self.app.store().hub_cards().current(peer_account)? else {
-            return Ok(None);
-        };
-        if envelope.recipient_manifest_id != recipient.manifest_id() {
-            return Ok(None);
-        }
-        Ok(Some(pending.delivery))
-    }
-
-    fn ensure_room_join_grant_current_authority(
-        &self,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-    ) -> Result<(), DeliveryRetryError> {
-        let authority = self
-            .app
-            .current_room_authority(intent.grant.bootstrap_membership.room_id)
-            .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
-        if !matches!(
-            crate::rooms::plan_current_join_grant_intent(intent, &authority),
-            crate::rooms::OutgoingRoomJoinGrantPlanStatus::Ready { .. }
-        ) {
-            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-        }
-        Ok(())
-    }
-
-    fn ensure_room_invite_exact_delivery(
-        &self,
-        target: DeliveryRetryTarget<'_>,
-        plan: &crate::rooms::OutgoingRoomInvitePlan,
-        delivery_id: DeliveryId,
-    ) -> Result<(), DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_invite_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        let delivery = pending.delivery;
-        if delivery.envelope.from_account != target.local_account
-            || delivery.envelope.to_account != target.peer_account
-            || delivery.envelope.from_device != target.local_device.device_id()
-            || delivery.envelope.from_device_generation != target.local_device.generation()
-            || plan.intent.local_account_id != target.local_account
-            || plan.intent.invite.target_account_id != target.peer_account
-        {
-            return Err(DeliveryRetryError::DeliveryRouteMismatch);
-        }
-        let dispatch = pending.dispatch;
-        if dispatch.local_account_id != plan.intent.local_account_id
-            || dispatch.room_id != plan.intent.invite.room_id
-            || dispatch.invite_operation_id != plan.intent.invite.invite_operation_id
-            || dispatch.delivery_id != delivery_id
-        {
-            return Err(DeliveryRetryError::RoomInvitePlanMismatch);
-        }
-        Ok(())
-    }
-
-    fn current_room_invite_network_delivery(
-        &self,
-        local_device: &DeviceKeyBundle,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-    ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_invite_delivery_for_route(
-                local_account,
-                peer_account,
-                delivery_id,
-            )?;
-        let envelope = &pending.delivery.envelope;
-        let sender = self.app.current_manifest_authority(local_account)?;
-        if envelope.sender_manifest_id != sender.manifest().manifest_id {
-            return Ok(None);
-        }
-        let Some(entry) = sender
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-        else {
-            return Ok(None);
-        };
-        if envelope.from_device != local_device.device_id()
-            || envelope.from_device_generation != local_device.generation()
-            || entry.signing_public_key != local_device.signing_key().public_key()
-            || entry.encryption_public_key != local_device.encryption_key().public_key()
-        {
-            return Ok(None);
-        }
-        if verify_packet_signature(entry.signing_public_key, envelope).is_err() {
-            return Err(DeliveryRetryError::RoomInvitePlanMismatch);
-        }
-        let Some(recipient) = self.app.store().hub_cards().current(peer_account)? else {
-            return Ok(None);
-        };
-        if envelope.recipient_manifest_id != recipient.manifest_id() {
-            return Ok(None);
-        }
-        Ok(Some(pending.delivery))
-    }
-
-    pub(crate) async fn retire_room_invite_mailbox_copy_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        plan: &crate::rooms::OutgoingRoomInvitePlan,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<bool, DeliveryRetryError> {
-        self.ensure_room_invite_exact_delivery(target, plan, delivery_id)?;
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_invite_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        let delivery = pending.delivery;
-        let Some(copy) = delivery.mailbox_copy else {
-            return Ok(true);
-        };
-        if copy.requested_copy_expires_at_ms > now_ms {
-            let Some(mailbox) = target.mailbox else {
-                return Ok(false);
-            };
-            if !self
-                .delete_mailbox_copy(
-                    endpoint,
-                    &mailbox.delete_target(),
-                    &delivery.envelope,
-                    copy,
-                    now_ms,
-                )
-                .await
-            {
-                return Ok(false);
-            }
-        }
-        let snapshot = DeliverySnapshot::new(&delivery);
-        let lock = self
-            .app
-            .delivery_lock(delivery_id)
-            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-        let guard = lock.lock().await;
-        let current = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_invite_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?
-            .delivery;
-        if !snapshot.matches(&current) || current.mailbox_copy != Some(copy) {
-            return Ok(false);
-        }
-        self.app.store().outbox().clear_mailbox_copy_if_matches(
-            delivery_id,
-            delivery.envelope.packet_id,
-            copy,
-        )?;
-        let cleared = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_invite_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )
-            .is_ok_and(|pending| {
-                snapshot.matches(&pending.delivery) && pending.delivery.mailbox_copy.is_none()
-            });
-        drop(guard);
-        if cleared {
-            self.app.publish_room_invalidation(
-                target.local_account,
-                crate::RoomInvalidation::LifecycleDelivery {
-                    room_id: plan.intent.invite.room_id,
-                },
-            );
-        }
-        Ok(cleared)
-    }
-
-    pub(crate) async fn retire_room_join_request_mailbox_copy_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        accepted_invite: &hub_store::RoomInviteDeliveryRecord,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<bool, DeliveryRetryError> {
-        self.ensure_room_join_request_retirement_delivery(target, accepted_invite, delivery_id)?;
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_request_lifecycle(
-            accepted_invite,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let delivery = pending.delivery;
-        let Some(copy) = delivery.mailbox_copy else {
-            return Ok(true);
-        };
-        if copy.requested_copy_expires_at_ms > now_ms {
-            let Some(mailbox) = target.mailbox else {
-                return Ok(false);
-            };
-            if !self
-                .delete_mailbox_copy(
-                    endpoint,
-                    &mailbox.delete_target(),
-                    &delivery.envelope,
-                    copy,
-                    now_ms,
-                )
-                .await
-            {
-                return Ok(false);
-            }
-        }
-        let snapshot = DeliverySnapshot::new(&delivery);
-        let lock = self
-            .app
-            .delivery_lock(delivery_id)
-            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-        let guard = lock.lock().await;
-        self.ensure_room_join_request_retirement_delivery(target, accepted_invite, delivery_id)?;
-        let current = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_request_lifecycle(
-            accepted_invite,
-            &current,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        if !snapshot.matches(&current.delivery) || current.delivery.mailbox_copy != Some(copy) {
-            return Ok(false);
-        }
-        self.app.store().outbox().clear_mailbox_copy_if_matches(
-            delivery_id,
-            delivery.envelope.packet_id,
-            copy,
-        )?;
-        self.ensure_room_join_request_retirement_delivery(target, accepted_invite, delivery_id)?;
-        let cleared = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_request_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )
-            .is_ok_and(|pending| {
-                self.ensure_room_join_request_lifecycle(
-                    accepted_invite,
-                    &pending,
-                    target.local_account,
-                    target.peer_account,
-                    delivery_id,
-                )
-                .is_ok()
-                    && snapshot.matches(&pending.delivery)
-                    && pending.delivery.mailbox_copy.is_none()
-            });
-        drop(guard);
-        if cleared {
-            self.app.publish_room_invalidation(
-                target.local_account,
-                crate::RoomInvalidation::LifecycleDelivery {
-                    room_id: accepted_invite.invite.room_id,
-                },
-            );
-        }
-        Ok(cleared)
-    }
-
-    pub(crate) async fn retire_room_join_grant_mailbox_copy_configured(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: DeliveryRetryTarget<'_>,
-        intent: &hub_store::OutgoingRoomJoinGrantIntent,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<bool, DeliveryRetryError> {
-        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
-        let pending = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_grant_lifecycle(
-            intent,
-            &pending,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        let delivery = pending.delivery;
-        let Some(copy) = delivery.mailbox_copy else {
-            return Ok(true);
-        };
-        if copy.requested_copy_expires_at_ms > now_ms {
-            let Some(mailbox) = target.mailbox else {
-                return Ok(false);
-            };
-            if !self
-                .delete_mailbox_copy(
-                    endpoint,
-                    &mailbox.delete_target(),
-                    &delivery.envelope,
-                    copy,
-                    now_ms,
-                )
-                .await
-            {
-                return Ok(false);
-            }
-        }
-        let snapshot = DeliverySnapshot::new(&delivery);
-        let lock = self
-            .app
-            .delivery_lock(delivery_id)
-            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-        let guard = lock.lock().await;
-        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
-        let current = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )?;
-        self.ensure_room_join_grant_lifecycle(
-            intent,
-            &current,
-            target.local_account,
-            target.peer_account,
-            delivery_id,
-        )?;
-        if !snapshot.matches(&current.delivery) || current.delivery.mailbox_copy != Some(copy) {
-            return Ok(false);
-        }
-        self.app.store().outbox().clear_mailbox_copy_if_matches(
-            delivery_id,
-            delivery.envelope.packet_id,
-            copy,
-        )?;
-        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
-        let cleared = self
-            .app
-            .store()
-            .outbox()
-            .require_pending_room_join_grant_delivery_for_route(
-                target.local_account,
-                target.peer_account,
-                delivery_id,
-            )
-            .is_ok_and(|pending| {
-                self.ensure_room_join_grant_lifecycle(
-                    intent,
-                    &pending,
-                    target.local_account,
-                    target.peer_account,
-                    delivery_id,
-                )
-                .is_ok()
-                    && snapshot.matches(&pending.delivery)
-                    && pending.delivery.mailbox_copy.is_none()
-            });
-        drop(guard);
-        if cleared {
-            self.app.publish_room_invalidation(
-                target.local_account,
-                crate::RoomInvalidation::LifecycleDelivery {
-                    room_id: intent.grant.bootstrap_membership.room_id,
-                },
-            );
-        }
-        Ok(cleared)
     }
 
     fn current_if_exact(
@@ -3217,84 +2070,12 @@ fn contact_is_accepted(
         }))
 }
 
-fn ensure_room_join_request_sender_authorized(
-    current_manifest: &hub_core::manifest::DeviceManifest,
-    local_device: &DeviceKeyBundle,
-    envelope: &hub_core::packet::PacketEnvelope,
-    manifest_policy: RoomJoinRequestSenderManifestPolicy,
-) -> Result<(), DeliveryRetryError> {
-    if manifest_policy == RoomJoinRequestSenderManifestPolicy::CurrentForSend
-        && envelope.sender_manifest_id != current_manifest.manifest_id
-    {
-        return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-    }
-    let entry = current_manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == envelope.from_device
-                && entry.device_generation == envelope.from_device_generation
-        })
-        .ok_or(DeliveryRetryError::RoomJoinRequestIdentityMismatch)?;
-    if entry.signing_public_key != local_device.signing_key().public_key()
-        || entry.encryption_public_key != local_device.encryption_key().public_key()
-        || verify_packet_signature(entry.signing_public_key, envelope).is_err()
-    {
-        return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RoomJoinRequestSenderManifestPolicy {
-    CurrentForSend,
-    HistoricalForMailboxRetirement,
-}
-
-fn ensure_room_join_grant_sender_authorized(
-    current_manifest: &hub_core::manifest::DeviceManifest,
-    local_device: &DeviceKeyBundle,
-    envelope: &hub_core::packet::PacketEnvelope,
-    manifest_policy: RoomJoinGrantSenderManifestPolicy,
-) -> Result<(), DeliveryRetryError> {
-    if manifest_policy == RoomJoinGrantSenderManifestPolicy::CurrentForSend
-        && envelope.sender_manifest_id != current_manifest.manifest_id
-    {
-        return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-    }
-    let entry = current_manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == envelope.from_device
-                && entry.device_generation == envelope.from_device_generation
-        })
-        .ok_or(DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
-    if entry.signing_public_key != local_device.signing_key().public_key()
-        || entry.encryption_public_key != local_device.encryption_key().public_key()
-        || verify_packet_signature(entry.signing_public_key, envelope).is_err()
-    {
-        return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
-    }
-    Ok(())
-}
-
 async fn run_bounded_mailbox_work<Output>(
     work: impl Future<Output = Output>,
 ) -> Result<Output, ()> {
     tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
         .await
         .map_err(|_| ())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RoomJoinGrantSenderManifestPolicy {
-    CurrentForSend,
-    HistoricalForMailboxRetirement,
 }
 
 fn current_peer_manifest_id(
@@ -3714,8 +2495,6 @@ pub enum DeliveryRetryError {
     AccountView(Box<hub_store::AccountViewCheckpointStoreError>),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
-    #[error(transparent)]
-    RoomInviteDelivery(#[from] hub_store::RoomInviteDeliveryStoreError),
     #[error("delivery retry manifest proof is invalid: {0}")]
     ManifestProof(Box<crate::FriendIngressError>),
     #[error(transparent)]
@@ -3734,16 +2513,6 @@ pub enum DeliveryRetryError {
     PacketExpired,
     #[error("delivery does not belong to the selected account route")]
     DeliveryRouteMismatch,
-    #[error("exact delivery owner is missing")]
-    ExactDeliveryOwnerMissing,
-    #[error("generic delivery entered typed-delivery reconciliation")]
-    GenericDeliveryInTypedReconciliation,
-    #[error("room invite delivery does not match its authorized plan")]
-    RoomInvitePlanMismatch,
-    #[error("room join request delivery does not match its accepted invite")]
-    RoomJoinRequestIdentityMismatch,
-    #[error("room join grant delivery does not match its durable grant intent")]
-    RoomJoinGrantIdentityMismatch,
     #[error("retry policy requires a positive base delay bounded by its maximum")]
     InvalidPolicy,
     #[error("friend packet revision authoring failed: {0}")]
@@ -3782,32 +2551,23 @@ mod tests {
     };
 
     use super::{
-        DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DeliveryRetryBatch, DeliveryRetryError,
-        DeliveryRetryTarget, DirectSendFailure, DirectSendHook, ExactDeliveryDeadlineBucket,
-        ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryOwner,
-        ExactDeliveryRetryOutcome, FAILOVER_MAILBOX_TIMEOUT, ManifestRefreshExit,
-        PeerDeliveryCandidate, PeerFailoverCursor, RetryPolicy,
-        RoomJoinRequestSenderManifestPolicy, ensure_room_join_request_sender_authorized,
-        exact_attempt_failure, exact_manifest_refresh_outcome, replace_exact_attempt_failure,
-        run_bounded_mailbox_work, select_failover_quantum,
+        DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DeliveryRetryBatch, DeliveryRetryTarget,
+        DirectSendFailure, DirectSendHook, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
+        ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryRetryOutcome,
+        FAILOVER_MAILBOX_TIMEOUT, ManifestRefreshExit, PeerDeliveryCandidate, PeerFailoverCursor,
+        RetryPolicy, exact_attempt_failure, exact_manifest_refresh_outcome,
+        replace_exact_attempt_failure, run_bounded_mailbox_work, select_failover_quantum,
     };
     use crate::HubApp;
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::{HubCard, HubCardUnsigned},
-        ids::{
-            AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
-            RoomId, RoomOperationId,
-        },
+        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
             RelayUrls, derive_manifest_id,
         },
-        room::{RoomName, RoomVisibility},
-        room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomInvite},
-        wire::{
-            ContentType, FriendSubmissionSecret, PacketKind, PacketNonce, PayloadClass, WireVersion,
-        },
+        wire::{ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, WireVersion},
     };
     use hub_crypto::{
         DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
@@ -4209,35 +2969,6 @@ mod tests {
         );
     }
 
-    fn accepted_room_invite() -> hub_store::RoomInviteDeliveryRecord {
-        hub_store::RoomInviteDeliveryRecord {
-            local_account_id: AccountId::from_bytes([1; 32]),
-            invite: RoomInvite {
-                version: WireVersion::new(),
-                room_id: RoomId::from_bytes([2; 32]),
-                invite_operation_id: RoomOperationId::from_bytes([3; 32]),
-                inviter_account_id: AccountId::from_bytes([4; 32]),
-                target_account_id: AccountId::from_bytes([1; 32]),
-                room_name: RoomName::new("room".to_owned()).unwrap(),
-                visibility: RoomVisibility::UNLISTED,
-            },
-            packet_id: PacketId::from_bytes([5; 32]),
-            delivery_id: DeliveryId::from_bytes([6; 16]),
-            sender_device_id: DeviceId::from_bytes([7; 32]),
-            sender_device_generation: 1,
-            sender_manifest_id: ManifestId::from_bytes([8; 32]),
-            received_at_ms: 9,
-            status: hub_store::RoomInviteDeliveryStatus::Accepted {
-                request_nonce: [10; 32],
-                delivery_id: DeliveryId::from_bytes([11; 16]),
-                delivery_revision: 2,
-                packet_id: PacketId::from_bytes([12; 32]),
-                recipient_manifest_id: ManifestId::from_bytes([13; 32]),
-                accepted_at_ms: 14,
-            },
-        }
-    }
-
     #[test]
     fn direct_send_hook_success_propagates_some_receipt() {
         let _: fn(hub_net::FriendReceipt) -> DirectSendHook =
@@ -4254,117 +2985,6 @@ mod tests {
         let validation = "self.validate_final_friend_packet_content(&envelope)";
         assert!(retry[..direct].contains(validation));
         assert!(retry[..mailbox].contains(validation));
-    }
-
-    #[test]
-    fn exact_batch_routes_generic_and_typed_owners_separately() {
-        let generic_route = DeliveryRetryBatch::route(1, 10, false);
-        assert!(generic_route.exact_owner.is_none());
-
-        let generic_delivery = DeliveryRetryBatch::delivery(2, DeliveryId::from_bytes([20; 16]));
-        assert_eq!(
-            generic_delivery.exact_owner,
-            Some(ExactDeliveryOwner::Generic)
-        );
-
-        let room_invite = DeliveryRetryBatch::room_invite_delivery(
-            3,
-            DeliveryId::from_bytes([21; 16]),
-            RoomId::from_bytes([22; 32]),
-            RoomOperationId::from_bytes([23; 32]),
-            false,
-        );
-        assert!(room_invite.exact_owner.as_ref().unwrap().is_typed());
-
-        let accepted_invite = accepted_room_invite();
-        let join_request = DeliveryRetryBatch::room_join_request_delivery(
-            4,
-            &accepted_invite,
-            DeliveryId::from_bytes([11; 16]),
-            true,
-        );
-        assert_eq!(
-            join_request.exact_owner,
-            Some(ExactDeliveryOwner::RoomJoinRequest(accepted_invite))
-        );
-    }
-
-    #[test]
-    fn join_request_retirement_sender_accepts_historical_manifest_for_authorized_device() {
-        let sender_account = AccountId::from_bytes([31; 32]);
-        let recipient_account = AccountId::from_bytes([32; 32]);
-        let sender = DeviceKeyBundle::generate(1, &mut PatternEntropy(160)).unwrap();
-        let recipient = DeviceKeyBundle::generate(1, &mut PatternEntropy(180)).unwrap();
-        let historical_sender = manifest(sender_account, &sender);
-        let recipient_manifest = manifest(recipient_account, &recipient);
-        let envelope = encrypt_packet_with_nonce(
-            &sender,
-            &historical_sender,
-            &recipient_manifest,
-            PacketMetadata {
-                delivery_id: DeliveryId::from_bytes([33; 16]),
-                delivery_revision: 0,
-                packet_seq: 1,
-                created_at_ms: 10,
-                expires_at_ms: None,
-                kind: PacketKind::GENERIC,
-                content_type: ContentType::new(ROOM_JOIN_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-                schema_version: 1,
-                payload_class: PayloadClass::INLINE,
-            },
-            PacketNonce::from_bytes([34; 24]),
-            b"room join request",
-            &mut PatternEntropy(200),
-        )
-        .unwrap();
-        let mut current_sender = historical_sender.clone();
-        current_sender.id_body.generation += 1;
-        current_sender.manifest_id = derive_manifest_id(&current_sender.id_body).unwrap();
-        assert_ne!(
-            envelope.sender_manifest_id, current_sender.manifest_id,
-            "fixture must represent manifest rotation"
-        );
-
-        assert!(matches!(
-            ensure_room_join_request_sender_authorized(
-                &current_sender,
-                &sender,
-                &envelope,
-                RoomJoinRequestSenderManifestPolicy::CurrentForSend,
-            ),
-            Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch)
-        ));
-        ensure_room_join_request_sender_authorized(
-            &current_sender,
-            &sender,
-            &envelope,
-            RoomJoinRequestSenderManifestPolicy::HistoricalForMailboxRetirement,
-        )
-        .unwrap();
-
-        let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(220)).unwrap();
-        let replacement_manifest = manifest(sender_account, &replacement);
-        assert!(matches!(
-            ensure_room_join_request_sender_authorized(
-                &replacement_manifest,
-                &sender,
-                &envelope,
-                RoomJoinRequestSenderManifestPolicy::HistoricalForMailboxRetirement,
-            ),
-            Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch)
-        ));
-
-        let mut tampered = envelope;
-        tampered.created_at_ms += 1;
-        assert!(matches!(
-            ensure_room_join_request_sender_authorized(
-                &current_sender,
-                &sender,
-                &tampered,
-                RoomJoinRequestSenderManifestPolicy::HistoricalForMailboxRetirement,
-            ),
-            Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch)
-        ));
     }
 
     #[tokio::test]
@@ -4675,7 +3295,7 @@ mod tests {
 
     #[test]
     fn exact_manifest_refresh_exits_always_classify_exact_delivery() {
-        let lane = Some(ExactDeliveryLane::RoomJoinRequest);
+        let lane = Some(ExactDeliveryLane::Generic);
         let cases = [
             (
                 ManifestRefreshExit::Deferred,

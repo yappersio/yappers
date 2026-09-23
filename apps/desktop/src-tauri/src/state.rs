@@ -41,7 +41,6 @@ const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
 const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
-const CONTENT_CLEANUP_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
@@ -69,8 +68,6 @@ pub use packet::{
 };
 mod content;
 pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
-mod content_lifecycle;
-use content_lifecycle::DesktopContentCleanupRuntime;
 mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
@@ -123,7 +120,6 @@ pub struct DesktopState {
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
-    content_cleanup_runtime: AsyncMutex<Option<DesktopContentCleanupRuntime>>,
     lifecycle_serialization: AsyncMutex<()>,
     terminal_shutdown_outcome: Mutex<Option<DesktopShutdownOutcome>>,
     shutdown_failure: Mutex<Option<DesktopNetworkFailure>>,
@@ -157,12 +153,12 @@ pub struct DesktopState {
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     account_lifecycle_gates: AsyncMutex<NetworkOperationTestGates>,
-    /// Parks `shutdown_network_with_content_deadlines` immediately before
+    /// Parks `shutdown_network_with_content_deadline` immediately before
     /// `shutdown_content_storage`, after `self.operations` has already been
     /// released for the network/mailbox teardown - lets tests observe that
     /// operations-only queries and post-flag commands are not blocked behind
     /// the rest of teardown. See M09 lock-narrowing notes on
-    /// `shutdown_network_with_content_deadlines`.
+    /// `shutdown_network_with_content_deadline`.
     #[cfg(test)]
     shutdown_teardown_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
@@ -174,7 +170,6 @@ pub struct DesktopShutdownOutcome {
     revision: Option<u64>,
     clean: bool,
     content_operations_drained: bool,
-    content_cleanup_drained: bool,
 }
 
 struct ShutdownCancellationGuard<'a> {
@@ -228,18 +223,11 @@ impl DesktopShutdownOutcome {
     }
 
     #[cfg(test)]
-    #[must_use]
-    pub const fn content_cleanup_drained(self) -> bool {
-        self.content_cleanup_drained
-    }
-
-    #[cfg(test)]
     pub(crate) const fn for_test(clean: bool) -> Self {
         Self {
             revision: None,
             clean,
             content_operations_drained: clean,
-            content_cleanup_drained: clean,
         }
     }
 }
@@ -885,7 +873,6 @@ impl DesktopState {
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
-            content_cleanup_runtime: AsyncMutex::new(None),
             lifecycle_serialization: AsyncMutex::new(()),
             terminal_shutdown_outcome: Mutex::new(None),
             shutdown_failure: Mutex::new(None),
@@ -976,11 +963,6 @@ impl DesktopState {
                     ),
                 );
                 *content_blobs = Some(blobs);
-                let mut cleanup_runtime = self.content_cleanup_runtime.lock().await;
-                if cleanup_runtime.is_none() {
-                    *cleanup_runtime =
-                        Some(DesktopContentCleanupRuntime::start(Arc::clone(&self.app)));
-                }
                 self.set_content_storage_degraded_for_generation(generation, report.degraded());
                 Ok(report)
             }
@@ -2118,17 +2100,13 @@ impl DesktopState {
     }
 
     pub async fn shutdown_network(&self) -> DesktopShutdownOutcome {
-        self.shutdown_network_with_content_deadlines(
-            CONTENT_OPERATION_DRAIN_TIMEOUT,
-            CONTENT_CLEANUP_DRAIN_TIMEOUT,
-        )
-        .await
+        self.shutdown_network_with_content_deadline(CONTENT_OPERATION_DRAIN_TIMEOUT)
+            .await
     }
 
-    async fn shutdown_network_with_content_deadlines(
+    async fn shutdown_network_with_content_deadline(
         &self,
         operation_drain_timeout: Duration,
-        cleanup_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
         self.app.close_content_operations();
         let shutdown_generation = {
@@ -2158,24 +2136,6 @@ impl DesktopState {
             .app
             .wait_for_content_operations(tokio::time::Instant::now() + operation_drain_timeout)
             .await;
-        let cleanup_runtime_clean = if content_operations_drained {
-            match self.content_cleanup_runtime.lock().await.take() {
-                Some(runtime) => {
-                    runtime
-                        .shutdown(tokio::time::Instant::now() + cleanup_drain_timeout)
-                        .await
-                }
-                None => true,
-            }
-        } else {
-            false
-        };
-        let content_cleanup_drained = self
-            .app
-            .drain_pending_content_cleanups(tokio::time::Instant::now() + cleanup_drain_timeout)
-            .await;
-        let content_clean =
-            content_operations_drained && cleanup_runtime_clean && content_cleanup_drained;
         // `self.operations` is not re-acquired here: `shutting_down` and the
         // network generation were already published atomically under the
         // first `self.operations` critical section above, before content
@@ -2185,16 +2145,15 @@ impl DesktopState {
         // when it reacquires `self.operations`, so a command that read the
         // flag as clear before it flipped is rejected there regardless of
         // whether shutdown itself is still holding `self.operations` at that
-        // moment. `network`, `embedded_mailbox`, `content_cleanup_runtime`
-        // and `content_blobs` each carry their own `AsyncMutex`, so the
-        // teardown below is already serialized against concurrent access to
-        // those resources without help from `self.operations`. Holding
-        // `self.operations` through this whole tail (as before M09) only
-        // blocked unrelated operations-only queries - e.g. `recent_activity`,
-        // `activity_page` - behind the full teardown for no correctness
-        // reason; see `start_network`, which bumps the same generation under
-        // a brief `self.operations` hold and then runs its own
-        // `network_owner_transition` + `network` work with it released.
+        // moment. `network`, `embedded_mailbox` and `content_blobs` each carry
+        // their own `AsyncMutex`, so the teardown below is already serialized
+        // against concurrent access to those resources without help from
+        // `self.operations`. Holding `self.operations` through this whole
+        // tail (as before M09) only blocked unrelated operations-only queries
+        // - e.g. `recent_activity`, `activity_page` - behind the full teardown
+        // for no correctness reason; see `start_network`, which bumps the same
+        // generation under a brief `self.operations` hold and then runs its
+        // own `network_owner_transition` + `network` work with it released.
         let (network_condition, network_clean) = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
@@ -2251,30 +2210,31 @@ impl DesktopState {
         } else {
             false
         };
-        if content_operations_drained && (!cleanup_runtime_clean || !blob_storage_clean) {
+        if content_operations_drained && !blob_storage_clean {
             let _ = self.record_shutdown_failure(DesktopNetworkFailure::ContentShutdown, true);
         }
         let recorded_failure = self.recorded_shutdown_failure();
-        let clean = content_clean
+        let clean = content_operations_drained
             && network_clean
             && mailbox_clean
             && blob_storage_clean
             && recorded_failure.is_none();
         let condition = if let Some(failure) = recorded_failure {
             NetworkCondition::failed(failure)
-        } else if !content_clean || !blob_storage_clean {
+        } else if !content_operations_drained || !blob_storage_clean {
             NetworkCondition::failed(DesktopNetworkFailure::ContentShutdown)
         } else {
             network_condition
         };
         let outcome = DesktopShutdownOutcome {
-            revision: self
-                .set_shutdown_condition(condition, Some(!content_clean || !blob_storage_clean)),
+            revision: self.set_shutdown_condition(
+                condition,
+                Some(!content_operations_drained || !blob_storage_clean),
+            ),
             clean,
             content_operations_drained,
-            content_cleanup_drained,
         };
-        if content_operations_drained && content_cleanup_drained {
+        if content_operations_drained {
             self.cache_terminal_shutdown_outcome(outcome);
         }
         cancellation.armed = false;

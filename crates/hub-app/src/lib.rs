@@ -12,8 +12,6 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
-mod account_room_branding;
-mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
@@ -78,17 +76,6 @@ mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
 mod retry_schedule;
-mod room_avatar_asset;
-mod room_branding_fetch;
-#[cfg(test)]
-mod room_branding_fetch_tests;
-mod room_join_link;
-mod room_membership_authoring;
-mod room_runtime;
-mod room_sibling_recovery;
-mod rooms;
-#[cfg(test)]
-mod rooms_tests;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
 #[cfg(all(test, windows))]
@@ -97,13 +84,6 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_room;
 mod search;
-mod space_attachment_fetch;
-mod space_attachment_open;
-mod space_attachment_reconcile;
-#[cfg(test)]
-mod space_attachment_reconcile_tests;
-mod space_attachment_reconciliation_runtime;
-mod space_attachment_state;
 mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
@@ -151,8 +131,6 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
-pub use account_room_branding::AccountRoomBrandingError;
-pub use account_space_attachment::AccountSpaceAttachmentError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
     AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
@@ -203,10 +181,7 @@ pub use content_gc::{
     ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
     collect_next_content_gc, recover_content_gc_claims,
 };
-pub use content_lifecycle::{
-    ContentAdmissionError, ContentCleanupCapacityError, ContentOperationLease,
-    MAX_PENDING_CONTENT_CLEANUPS,
-};
+pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
 pub use content_prepare::{
     ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
     prepare_outgoing_content,
@@ -279,7 +254,6 @@ pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 pub use hub_card_bootstrap_import::{
     AcceptedContactHubCardAdoptionError, HubCardBootstrapImportError,
 };
-pub use hub_net::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use inbox_processing_runtime::{
     InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
@@ -384,79 +358,6 @@ pub use relationship_publication_runtime::{
     RelationshipPublicationRuntimeTrigger,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
-pub use room_avatar_asset::{
-    ResolvedRoomAvatarAsset, RoomAvatarAssetMediaType, RoomAvatarAssetToken,
-    RoomAvatarAssetUnavailable,
-};
-pub use room_branding_fetch::{
-    RoomBrandingFetchError, RoomBrandingFetchOutcome, fetch_room_branding,
-};
-pub use room_join_link::{RoomJoinLink, RoomJoinLinkError};
-pub use room_membership_authoring::{
-    CreatedRoomWriteOutcome, RoomMembershipAuthoring, RoomMembershipAuthoringError,
-    RoomMembershipWrite, RoomMembershipWriteOutcome,
-};
-pub use room_runtime::{
-    JoinedSpaceLifecycleState, RoomAccessState, RoomDeliveryRuntimeEntry, RoomFreshnessDiagnostic,
-    RoomFreshnessDiagnosticLane, RoomFreshnessFailure, RoomFreshnessState,
-    RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection, RoomRuntimeEntry, RoomRuntimeError,
-    RoomRuntimeProjection, RoomRuntimeState, RoomUsabilityProjection, current_room_usability,
-};
-pub use room_sibling_recovery::{
-    RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,
-    RoomSiblingRecoverySourcePlan,
-};
-#[cfg(feature = "internal-test-hooks")]
-#[doc(hidden)]
-pub use rooms::RoomAvatarImportTestGate;
-pub use rooms::{
-    AttachmentFinalizeOwner, AttachmentImportOwner, AttachmentMessageAuthoringError,
-    AttachmentMessageAuthoringFailure, AttachmentMessageAuthoringOutcome,
-    AttachmentMessageRecovery, AttachmentMessageWrite, AuthoredRoomMemberProfileCard,
-    IncomingRoomInviteAction, IncomingRoomInviteQueryCursor, IncomingRoomInviteQueryPage,
-    IncomingRoomInviteQueryRecord, MAX_ROOM_HISTORY_PAGE_MESSAGES,
-    MAX_ROOM_INVITE_QUERY_PAGE_RECORDS, MAX_ROOM_LIST_PAGE_RECORDS, MAX_ROOM_MEMBER_PAGE_RECORDS,
-    MAX_ROOM_MESSAGE_SEARCH_PAGE_RECORDS, OutgoingRoomInviteAction, OutgoingRoomInvitePlan,
-    OutgoingRoomInvitePlanPage, OutgoingRoomInvitePlanStatus, OutgoingRoomInviteQueryCursor,
-    OutgoingRoomInviteQueryPage, OutgoingRoomInviteQueryRecord, OutgoingRoomInviteTargetPlanPage,
-    OutgoingRoomJoinGrantPlan, OutgoingRoomJoinGrantPlanStatus,
-    OutgoingRoomJoinGrantTargetPlanPage, PreparedAttachmentMessage, PreparedRoomAvatarUpdate,
-    RoomActivationRecoveryError, RoomApprovalJoinDecisionError, RoomApprovalJoinDecisionOutcome,
-    RoomApprovalJoinDecisionWrite, RoomApprovalJoinDenialOutcome, RoomApprovalJoinDenialWrite,
-    RoomApprovalJoinLinkAuthoringError, RoomApprovalJoinLinkRevokeOutcome,
-    RoomApprovalJoinLinkWriteOutcome, RoomApprovalJoinRequestAction, RoomApprovalJoinRequestError,
-    RoomApprovalJoinRequestQueryCursor, RoomApprovalJoinRequestQueryPage,
-    RoomApprovalJoinRequestQueryRecord, RoomAttachmentCreate, RoomAttachmentGrantError,
-    RoomAttachmentGrantOutcome, RoomAttachmentGrantTarget, RoomAvatarAuthoringFailure,
-    RoomAvatarFinalizeOwner, RoomAvatarImportOwner, RoomAvatarRecovery, RoomAvatarStage,
-    RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
-    RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
-    RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
-    RoomChannelCreateWithActiveSegmentError, RoomChannelCreateWithActiveSegmentOutcome,
-    RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
-    RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
-    RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
-    RoomDeliveryUseCases, RoomDetail, RoomDetailCategory, RoomDetailChannel, RoomDisplayNameUpdate,
-    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceUpdate, RoomGovernanceWrite,
-    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomInviteAuthorityState,
-    RoomInvitePlanningError, RoomJoinAcceptanceDeliveryState, RoomJoinAcceptanceError,
-    RoomJoinAcceptanceOutcome, RoomJoinAcceptanceWrite, RoomJoinApprovalError,
-    RoomJoinApprovalOutcome, RoomJoinApprovalWrite, RoomJoinGrantPlanningError,
-    RoomJoinRequestAction, RoomJoinRequestQueryCursor, RoomJoinRequestQueryPage,
-    RoomJoinRequestQueryRecord, RoomJoinRequestQueryState, RoomLifecycleQueryError, RoomList,
-    RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole, RoomMemberAction, RoomMemberCursor,
-    RoomMemberPage, RoomMemberProfile, RoomMemberProfileError, RoomMemberRecord, RoomMemberRole,
-    RoomMembershipState, RoomMessageActionOutcome, RoomMessageActionRequest,
-    RoomMessageActionUpdate, RoomMessageActionWrite, RoomMessageAllowedAction,
-    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord, RoomMessageSearchCursor,
-    RoomMessageSearchError, RoomMessageSearchPage, RoomMessageWrite, RoomMessageWriteOutcome,
-    RoomMetadataAuthoringError, RoomMetadataAvatarUpdate, RoomMetadataNameUpdate,
-    RoomMetadataUpdate, RoomMetadataWrite, RoomMetadataWriteOutcome, RoomQueryError,
-    RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome, RoomRetentionWrite,
-    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
-    RoomSummary, RoomUnreadReason, RoomUnreadState, RoomUnreadSummary, RoomUseCases,
-    RoomWriteOperation, RoomWriteOperationWait, StagedAttachmentMessage, StagedRoomAvatarUpdate,
-};
 pub use route_publication_runtime::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
     MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP,
@@ -494,26 +395,6 @@ pub use scoped_room::{
     spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
-pub use space_attachment_fetch::{
-    SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
-};
-pub use space_attachment_open::{
-    AuthorizedSpaceAttachmentOpen, SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome,
-    authorize_space_attachment_open, export_authorized_space_attachment,
-};
-#[cfg(feature = "internal-test-hooks")]
-#[doc(hidden)]
-pub use space_attachment_open::{
-    SpaceAttachmentExportTestGate, export_authorized_space_attachment_with_test_gates,
-};
-pub use space_attachment_reconcile::{
-    SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
-    reconcile_space_attachment_storage,
-};
-pub use space_attachment_state::{
-    SpaceAttachmentProviderClaimView, SpaceAttachmentStateError, SpaceAttachmentStateProjection,
-    SpaceAttachmentStatus, space_attachment_state,
-};
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
     StateInvalidationPublishError, StateInvalidationScope,
@@ -601,8 +482,6 @@ pub struct HubApp {
     local_device_route_operations: Mutex<()>,
     document_owners: sync::DocumentOwners,
     room_owners: sync::RoomOwners,
-    room_authority: sync::RoomAuthorityRegistry,
-    room_runtime: room_runtime::RoomRuntimeRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
@@ -614,104 +493,12 @@ pub struct HubApp {
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
-    physical_blob_operations: Arc<PhysicalBlobOperationCoordinator>,
+    physical_blob_operations: tokio::sync::Mutex<()>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     content_provider_health: Mutex<hub_net::ProviderHealth>,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
-    room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
-}
-
-pub(crate) struct PhysicalBlobOperationPermit<'a> {
-    coordinator: Arc<PhysicalBlobOperationCoordinator>,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-    _lifetime: std::marker::PhantomData<&'a ()>,
-}
-
-struct PhysicalBlobOperationCoordinator {
-    operation: Arc<tokio::sync::Mutex<()>>,
-    release_epoch: AtomicU64,
-    releases: tokio::sync::watch::Sender<u64>,
-}
-
-pub(crate) struct PhysicalBlobOperationReleaseWait {
-    observed_epoch: u64,
-    releases: tokio::sync::watch::Receiver<u64>,
-}
-
-impl PhysicalBlobOperationCoordinator {
-    fn new() -> Self {
-        let (releases, _) = tokio::sync::watch::channel(0);
-        Self {
-            operation: Arc::new(tokio::sync::Mutex::new(())),
-            release_epoch: AtomicU64::new(0),
-            releases,
-        }
-    }
-
-    #[cfg(test)]
-    fn from_operation(operation: Arc<tokio::sync::Mutex<()>>) -> Self {
-        let (releases, _) = tokio::sync::watch::channel(0);
-        Self {
-            operation,
-            release_epoch: AtomicU64::new(0),
-            releases,
-        }
-    }
-
-    fn operation(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.operation)
-    }
-
-    fn publish_release(&self) {
-        let epoch = self
-            .release_epoch
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        self.releases.send_replace(epoch);
-    }
-}
-
-impl PhysicalBlobOperationReleaseWait {
-    pub(crate) async fn released(mut self) {
-        if *self.releases.borrow_and_update() != self.observed_epoch {
-            return;
-        }
-        while self.releases.changed().await.is_ok() {
-            if *self.releases.borrow_and_update() != self.observed_epoch {
-                return;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-impl PhysicalBlobOperationPermit<'static> {
-    fn unguarded_for_registry_test(operation: Arc<tokio::sync::Mutex<()>>) -> Self {
-        Self {
-            coordinator: Arc::new(PhysicalBlobOperationCoordinator::from_operation(operation)),
-            guard: None,
-            _lifetime: std::marker::PhantomData,
-        }
-    }
-}
-
-impl PhysicalBlobOperationPermit<'_> {
-    fn belongs_to(&self, operation: &Arc<tokio::sync::Mutex<()>>) -> bool {
-        Arc::ptr_eq(&self.coordinator.operation, operation)
-    }
-}
-
-impl Drop for PhysicalBlobOperationPermit<'_> {
-    fn drop(&mut self) {
-        let guard = self.guard.take();
-        let released = guard.is_some();
-        drop(guard);
-        if released {
-            self.coordinator.publish_release();
-        }
-    }
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
@@ -792,50 +579,6 @@ pub struct AccountStateChange {
     account_id: hub_core::ids::AccountId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RoomInvalidation {
-    Room {
-        room_id: hub_core::ids::RoomId,
-    },
-    Core {
-        room_id: hub_core::ids::RoomId,
-        lifecycle: bool,
-    },
-    Authority {
-        room_id: hub_core::ids::RoomId,
-    },
-    JoinRequests {
-        room_id: hub_core::ids::RoomId,
-    },
-    Channel {
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-    },
-    ContentDocument {
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-        document_id: hub_core::ids::RoomDocumentId,
-    },
-    AuthorityChannel {
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-    },
-    LiveOutbox {
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-    },
-    LiveChannel {
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-    },
-    Lifecycle {
-        room_id: hub_core::ids::RoomId,
-    },
-    LifecycleDelivery {
-        room_id: hub_core::ids::RoomId,
-    },
-}
-
 impl AccountStateChange {
     #[must_use]
     pub const fn account_id(self) -> hub_core::ids::AccountId {
@@ -848,68 +591,6 @@ struct AccountAuthorityState {
     authority: Arc<CurrentManifestAuthority>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ReceiptApplySideEffectPlan {
-    lifecycle_delivery: Option<(hub_core::ids::RoomId, hub_core::ids::RoomOperationId)>,
-}
-
-fn receipt_apply_side_effect_plan(
-    owner: hub_store::AppliedOutboxDeliveryOwner,
-) -> ReceiptApplySideEffectPlan {
-    let lifecycle_delivery = match owner {
-        hub_store::AppliedOutboxDeliveryOwner::RoomInvite {
-            room_id,
-            operation_id,
-        }
-        | hub_store::AppliedOutboxDeliveryOwner::RoomJoinRequest {
-            room_id,
-            operation_id,
-        }
-        | hub_store::AppliedOutboxDeliveryOwner::RoomJoinGrant {
-            room_id,
-            operation_id,
-        } => Some((room_id, operation_id)),
-        hub_store::AppliedOutboxDeliveryOwner::Generic => None,
-    };
-    ReceiptApplySideEffectPlan { lifecycle_delivery }
-}
-
-#[cfg(test)]
-mod receipt_apply_side_effect_plan_tests {
-    use super::receipt_apply_side_effect_plan;
-    use hub_core::ids::{RoomId, RoomOperationId};
-    use hub_store::AppliedOutboxDeliveryOwner;
-
-    #[test]
-    fn typed_room_receipt_owners_plan_lifecycle_delivery() {
-        let room_id = RoomId::from_bytes([3; 32]);
-        let operation_id = RoomOperationId::from_bytes([4; 32]);
-        for owner in [
-            AppliedOutboxDeliveryOwner::RoomInvite {
-                room_id,
-                operation_id,
-            },
-            AppliedOutboxDeliveryOwner::RoomJoinRequest {
-                room_id,
-                operation_id,
-            },
-            AppliedOutboxDeliveryOwner::RoomJoinGrant {
-                room_id,
-                operation_id,
-            },
-        ] {
-            assert_eq!(
-                receipt_apply_side_effect_plan(owner).lifecycle_delivery,
-                Some((room_id, operation_id))
-            );
-        }
-        assert_eq!(
-            receipt_apply_side_effect_plan(AppliedOutboxDeliveryOwner::Generic).lifecycle_delivery,
-            None
-        );
-    }
-}
-
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
@@ -917,7 +598,6 @@ impl HubApp {
 
     fn from_shared_store(store: Arc<Store>) -> Self {
         let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
-        let physical_blob_operations = Arc::new(PhysicalBlobOperationCoordinator::new());
         Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
@@ -925,8 +605,6 @@ impl HubApp {
             local_device_route_operations: Mutex::new(()),
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
-            room_authority: sync::RoomAuthorityRegistry::new(physical_blob_operations.operation()),
-            room_runtime: room_runtime::RoomRuntimeRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
@@ -938,32 +616,22 @@ impl HubApp {
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
-            physical_blob_operations,
+            physical_blob_operations: tokio::sync::Mutex::new(()),
             physical_gc_recovery_cursor: Mutex::new(None),
             content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
-            room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry::default(),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
         }
     }
 
-    pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
-        let coordinator = Arc::clone(&self.physical_blob_operations);
-        PhysicalBlobOperationPermit {
-            guard: Some(coordinator.operation().lock_owned().await),
-            coordinator,
-            _lifetime: std::marker::PhantomData,
-        }
+    pub(crate) async fn acquire_physical_blob_operation(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.physical_blob_operations.lock().await
     }
 
     /// Admits one operation that may retain content storage or plaintext staging ownership.
     pub fn begin_content_operation(&self) -> Result<ContentOperationLease, ContentAdmissionError> {
         self.content_lifecycle.begin()
-    }
-
-    pub(crate) fn owns_content_operation(&self, lease: &ContentOperationLease) -> bool {
-        lease.belongs_to(&self.content_lifecycle)
     }
 
     /// Permanently closes managed content admission for this application instance.
@@ -974,63 +642,6 @@ impl HubApp {
     /// Waits until every pre-close content lease, including worker-owned clones, is released.
     pub async fn wait_for_content_operations(&self, deadline: tokio::time::Instant) -> bool {
         self.content_lifecycle.wait_for_drain(deadline).await
-    }
-
-    pub(crate) fn reserve_content_cleanup(
-        &self,
-    ) -> Result<content_lifecycle::ContentCleanupReservation, ContentCleanupCapacityError> {
-        self.content_lifecycle.reserve_cleanup()
-    }
-
-    /// Retries a bounded batch of due hidden-stage cleanup owners.
-    pub async fn retry_pending_content_cleanups(&self) {
-        self.content_lifecycle
-            .retry_cleanup_batch(MAX_PENDING_CONTENT_CLEANUPS, false)
-            .await;
-    }
-
-    /// Forces final cleanup attempts until no owner remains or the deadline expires.
-    pub async fn drain_pending_content_cleanups(&self, deadline: tokio::time::Instant) -> bool {
-        self.content_lifecycle.drain_cleanup(deadline).await
-    }
-
-    #[must_use]
-    pub fn pending_content_cleanup_count(&self) -> usize {
-        self.content_lifecycle.pending_cleanup_count()
-    }
-
-    pub fn subscribe_content_cleanup_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.content_lifecycle.subscribe_cleanup()
-    }
-
-    pub(crate) fn acquire_owned_physical_blob_operation_blocking(
-        self: &Arc<Self>,
-    ) -> PhysicalBlobOperationPermit<'static> {
-        let coordinator = Arc::clone(&self.physical_blob_operations);
-        PhysicalBlobOperationPermit {
-            guard: Some(coordinator.operation().blocking_lock_owned()),
-            coordinator,
-            _lifetime: std::marker::PhantomData,
-        }
-    }
-
-    pub(crate) fn try_acquire_physical_blob_operation_or_wait(
-        &self,
-    ) -> Result<PhysicalBlobOperationPermit<'_>, PhysicalBlobOperationReleaseWait> {
-        let coordinator = Arc::clone(&self.physical_blob_operations);
-        let mut releases = coordinator.releases.subscribe();
-        let observed_epoch = *releases.borrow_and_update();
-        match coordinator.operation().try_lock_owned() {
-            Ok(guard) => Ok(PhysicalBlobOperationPermit {
-                coordinator,
-                guard: Some(guard),
-                _lifetime: std::marker::PhantomData,
-            }),
-            Err(_) => Err(PhysicalBlobOperationReleaseWait {
-                observed_epoch,
-                releases,
-            }),
-        }
     }
 
     #[must_use]
@@ -1055,7 +666,6 @@ impl HubApp {
         let hub_store::OutboxReceiptApplyOutcome::Applied { delivery, .. } = outcome else {
             return;
         };
-        let plan = receipt_apply_side_effect_plan(delivery.owner);
         let _ = self.publish_state_invalidation(
             delivery.local_account_id,
             [StateInvalidationScope::Delivery {
@@ -1063,14 +673,6 @@ impl HubApp {
                 delivery_id: delivery.delivery_id,
             }],
         );
-        if let Some((room_id, operation_id)) = plan.lifecycle_delivery {
-            self.publish_room_invalidation(
-                delivery.local_account_id,
-                RoomInvalidation::LifecycleDelivery { room_id },
-            );
-            let _ =
-                self.clear_room_delivery_runtime(delivery.local_account_id, room_id, operation_id);
-        }
     }
 
     #[must_use]
@@ -1098,215 +700,7 @@ impl HubApp {
     }
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
-        self.room_avatar_assets.clear_account(account_id);
         let _ = self.account_changes.send(AccountStateChange { account_id });
-    }
-
-    pub(crate) fn publish_room_invalidation(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        effect: RoomInvalidation,
-    ) {
-        let invalidated_room_id = match effect {
-            RoomInvalidation::Room { room_id }
-            | RoomInvalidation::Core { room_id, .. }
-            | RoomInvalidation::Authority { room_id }
-            | RoomInvalidation::JoinRequests { room_id }
-            | RoomInvalidation::Channel { room_id, .. }
-            | RoomInvalidation::ContentDocument { room_id, .. }
-            | RoomInvalidation::AuthorityChannel { room_id, .. }
-            | RoomInvalidation::LiveOutbox { room_id, .. }
-            | RoomInvalidation::LiveChannel { room_id, .. }
-            | RoomInvalidation::Lifecycle { room_id }
-            | RoomInvalidation::LifecycleDelivery { room_id } => room_id,
-        };
-        if !matches!(effect, RoomInvalidation::JoinRequests { .. }) {
-            self.room_avatar_assets.clear_room(invalidated_room_id);
-        }
-        let scopes = match effect {
-            RoomInvalidation::Room { room_id } => {
-                vec![StateInvalidationScope::Space { room_id }]
-            }
-            RoomInvalidation::Core { room_id, lifecycle } => {
-                let mut scopes = vec![
-                    StateInvalidationScope::SpaceList,
-                    StateInvalidationScope::Space { room_id },
-                    StateInvalidationScope::SpaceAuthority { room_id },
-                ];
-                if lifecycle {
-                    scopes.push(StateInvalidationScope::SpaceLifecycle { room_id });
-                }
-                scopes
-            }
-            RoomInvalidation::Authority { room_id } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceAuthority { room_id },
-            ],
-            RoomInvalidation::JoinRequests { room_id } => {
-                vec![StateInvalidationScope::SpaceJoinRequests { room_id }]
-            }
-            RoomInvalidation::Channel {
-                room_id,
-                channel_id,
-            } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
-            RoomInvalidation::ContentDocument {
-                room_id,
-                channel_id,
-                document_id,
-            } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceDocumentContent {
-                    room_id,
-                    document_id,
-                },
-            ],
-            RoomInvalidation::AuthorityChannel {
-                room_id,
-                channel_id,
-            } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceAuthority { room_id },
-            ],
-            RoomInvalidation::LiveOutbox {
-                room_id,
-                channel_id,
-            } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceLiveOutbox { room_id },
-            ],
-            RoomInvalidation::LiveChannel {
-                room_id,
-                channel_id,
-            } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceAuthority { room_id },
-                StateInvalidationScope::SpaceLiveOutbox { room_id },
-            ],
-            RoomInvalidation::Lifecycle { room_id } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceLifecycle { room_id },
-            ],
-            RoomInvalidation::LifecycleDelivery { room_id } => vec![
-                StateInvalidationScope::Activity,
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceLifecycle { room_id },
-            ],
-        };
-        let _ = self.publish_state_invalidation(account_id, scopes);
-    }
-
-    pub fn room_runtime_projection(&self) -> Result<RoomRuntimeProjection, RoomRuntimeError> {
-        self.room_runtime.snapshot()
-    }
-
-    pub fn room_lifecycle_runtime_projection(
-        &self,
-        local_account_id: hub_core::ids::AccountId,
-    ) -> Result<RoomLifecycleRuntimeProjection, RoomRuntimeError> {
-        let current = self
-            .store()
-            .local_identity()
-            .map_err(|_| RoomRuntimeError::Unavailable)?
-            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
-        if current.account_id() != local_account_id {
-            return Err(RoomRuntimeError::AccountScopeMismatch);
-        }
-        self.room_runtime.lifecycle_snapshot(local_account_id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transition_room_runtime(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        state: RoomRuntimeState,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.transition_room_runtime_source(
-            account_id,
-            room_id,
-            room_runtime::RoomRuntimeSource::Sync,
-            Some(state),
-        )
-    }
-
-    pub(crate) fn transition_room_delivery_runtime(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        invite_operation_id: hub_core::ids::RoomOperationId,
-        state: RoomRuntimeState,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.transition_room_runtime_source(
-            account_id,
-            room_id,
-            room_runtime::RoomRuntimeSource::Delivery {
-                invite_operation_id,
-            },
-            Some(state),
-        )
-    }
-
-    pub(crate) fn clear_room_delivery_runtime(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        invite_operation_id: hub_core::ids::RoomOperationId,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.transition_room_runtime_source(
-            account_id,
-            room_id,
-            room_runtime::RoomRuntimeSource::Delivery {
-                invite_operation_id,
-            },
-            None,
-        )
-    }
-
-    pub(crate) fn transition_room_runtime_source(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        source: room_runtime::RoomRuntimeSource,
-        state: Option<RoomRuntimeState>,
-    ) -> Result<bool, RoomRuntimeError> {
-        let current = self
-            .store()
-            .local_identity()
-            .map_err(|_| RoomRuntimeError::Unavailable)?
-            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
-        if current.account_id() != account_id {
-            return Err(RoomRuntimeError::AccountScopeMismatch);
-        }
-        let changed = self.room_runtime.transition(room_id, source, state)?;
-        if changed {
-            let _ = self.publish_state_invalidation(
-                account_id,
-                [StateInvalidationScope::SpaceRuntime { room_id }],
-            );
-        }
-        Ok(changed)
     }
 
     pub(crate) fn signal_relationship_publication_failure(
@@ -1423,104 +817,6 @@ impl HubApp {
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::RelationshipSyncSession<'_>, sync::RelationshipSyncSessionError> {
         sync::RelationshipSyncSession::open(self, context, open, descriptor, local_budget)
-    }
-
-    pub fn open_room_document_sync_session(
-        &self,
-        device: std::sync::Arc<hub_crypto::DeviceKeyBundle>,
-        peer: &sync::AuthorizedRoomSyncPeer,
-        authenticated_endpoint_id: hub_core::ids::IrohEndpointId,
-        selector: hub_core::room_document::RoomDocumentIdBody,
-        budget: hub_core::device_sync::SyncBudget,
-    ) -> Result<sync::RoomDocumentSyncSession<'_>, sync::RoomDocumentSyncSessionError> {
-        sync::RoomDocumentSyncSession::open(
-            self,
-            device,
-            peer,
-            authenticated_endpoint_id,
-            selector,
-            budget,
-        )
-    }
-
-    pub fn rebind_local_room_authority(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<u64, sync::RoomDocumentAdmissionError> {
-        let identity = self
-            .store()
-            .local_identity()?
-            .ok_or(sync::RoomDocumentAdmissionError::RoomCoreProofUnavailable)?;
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let revision = sync::rebind_local_room_authority(self, identity.account_id(), room_id)?;
-        drop(guard);
-        self.publish_room_invalidation(
-            identity.account_id(),
-            RoomInvalidation::Authority { room_id },
-        );
-        Ok(revision)
-    }
-
-    pub fn current_room_authority(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<sync::CurrentRoomAuthority, sync::RoomAuthorityRegistryError> {
-        let local_account_id = self
-            .store()
-            .local_identity()?
-            .ok_or(sync::RoomAuthorityRegistryError::StaleAccountAuthority)?
-            .account_id();
-        self.room_authority.assert_current_account_authority(
-            self.store(),
-            local_account_id,
-            room_id,
-        )?;
-        let current = self.room_authority.current(room_id)?;
-        self.room_authority.assert_current_account_authority(
-            self.store(),
-            local_account_id,
-            room_id,
-        )?;
-        let stable = self.room_authority.current(room_id)?;
-        if stable.revision() != current.revision() {
-            return Err(sync::RoomAuthorityRegistryError::RevisionChanged {
-                expected: Some(current.revision()),
-                actual: Some(stable.revision()),
-            });
-        }
-        Ok(stable)
-    }
-
-    pub fn current_room_document(
-        &self,
-        selector: hub_core::room_document::RoomDocumentIdBody,
-    ) -> Result<sync::CurrentAcceptedRoomDocument, sync::RoomAuthorityRegistryError> {
-        let before = self.current_room_authority(selector.room_id)?.revision();
-        let document = self.room_authority.current_document(selector)?;
-        let after = self.current_room_authority(selector.room_id)?.revision();
-        if before != after {
-            return Err(sync::RoomAuthorityRegistryError::RevisionChanged {
-                expected: Some(before),
-                actual: Some(after),
-            });
-        }
-        Ok(document)
-    }
-
-    #[must_use]
-    pub const fn rooms(&self) -> RoomUseCases<'_> {
-        RoomUseCases::new(self)
-    }
-
-    #[must_use]
-    pub const fn room_delivery(&self) -> RoomDeliveryUseCases<'_> {
-        RoomDeliveryUseCases::new(self)
     }
 
     #[must_use]
@@ -1681,119 +977,6 @@ impl HubApp {
             (state.authority.governance().reduction().governance_heads == durable_frontier)
                 .then(|| Arc::clone(&state.authority))
         }))
-    }
-
-    pub fn apply_room_durability_claim(
-        &self,
-        claim: hub_core::room_durability::SignedRoomDurabilityClaim,
-        now_ms: u64,
-    ) -> Result<hub_room::RoomDurabilityApply, sync::RoomDurabilityAdmissionError> {
-        let room_id = claim.unsigned.room_id;
-        let channel_id = claim.unsigned.channel_id;
-        let apply = sync::apply_room_durability_claim(self, claim, now_ms)?;
-        self.rooms()
-            .retry_pending_message_retention(room_id, channel_id)
-            .map_err(|_| {
-                sync::RoomDurabilityAdmissionError::Authority(
-                    sync::RoomAuthorityRegistryError::DurableMismatch,
-                )
-            })?;
-        Ok(apply)
-    }
-
-    pub fn author_room_durability_claim(
-        &self,
-        device: &hub_crypto::DeviceKeyBundle,
-        checkpoint: hub_core::room_durability::RoomCheckpointIdBody,
-        issued_at_ms: u64,
-        retain_until_ms: Option<u64>,
-    ) -> Result<
-        hub_core::room_durability::SignedRoomDurabilityClaim,
-        sync::RoomDurabilityAdmissionError,
-    > {
-        sync::author_room_durability_claim(self, device, checkpoint, issued_at_ms, retain_until_ms)
-    }
-
-    pub fn apply_room_content_provider_claim(
-        &self,
-        claim: hub_core::content_provider::ContentProviderClaim,
-        now_ms: u64,
-    ) -> Result<hub_store::ContentProviderApply, sync::RoomContentProviderError> {
-        sync::apply_room_content_provider_claim(self, claim, now_ms)
-    }
-
-    pub fn apply_room_branding_provider_claim(
-        &self,
-        claim: hub_core::room_branding_provider::RoomBrandingProviderClaim,
-        now_ms: u64,
-    ) -> Result<hub_room::RoomBrandingProviderApply, sync::RoomBrandingProviderError> {
-        sync::apply_room_branding_provider_claim(self, claim, now_ms)
-    }
-
-    pub async fn author_room_branding_provider_claim(
-        &self,
-        blobs: &hub_net::FilesystemBlobStore,
-        device: &hub_crypto::DeviceKeyBundle,
-        room_id: hub_core::ids::RoomId,
-        available: bool,
-        issued_at_ms: u64,
-    ) -> Result<
-        hub_core::room_branding_provider::RoomBrandingProviderClaim,
-        sync::RoomBrandingProviderError,
-    > {
-        sync::author_room_branding_provider_claim(
-            self,
-            blobs,
-            device,
-            room_id,
-            available,
-            issued_at_ms,
-        )
-        .await
-    }
-
-    pub async fn author_room_content_provider_claim(
-        &self,
-        blobs: &hub_net::FilesystemBlobStore,
-        device: &hub_crypto::DeviceKeyBundle,
-        room_id: hub_core::ids::RoomId,
-        attachment_id: hub_core::ids::RoomAttachmentId,
-        content_id: hub_core::ids::ContentId,
-        available: bool,
-        resource_signals: ContentResourceSignals,
-        issued_at_ms: u64,
-    ) -> Result<hub_core::content_provider::ContentProviderClaim, sync::RoomContentProviderError>
-    {
-        sync::author_room_content_provider_claim(
-            self,
-            blobs,
-            device,
-            room_id,
-            attachment_id,
-            content_id,
-            available,
-            resource_signals,
-            issued_at_ms,
-        )
-        .await
-    }
-
-    pub fn apply_room_provider_hint(
-        &self,
-        hint: hub_core::room_live::SignedRoomProviderHint,
-        now_ms: u64,
-    ) -> Result<hub_room::RoomProviderApply, sync::RoomProviderLifecycleError> {
-        sync::apply_room_provider_hint(self, hint, now_ms)
-    }
-
-    pub fn author_room_provider_hint(
-        &self,
-        device: &hub_crypto::DeviceKeyBundle,
-        room_id: hub_core::ids::RoomId,
-        available: bool,
-        issued_at_ms: u64,
-    ) -> Result<hub_core::room_live::SignedRoomProviderHint, sync::RoomProviderLifecycleError> {
-        sync::author_room_provider_hint(self, device, room_id, available, issued_at_ms)
     }
 
     pub fn authorize_sync_peer(
@@ -2048,11 +1231,6 @@ impl HubApp {
     #[must_use]
     pub const fn profile_authoring(&self) -> ProfileAuthoring<'_> {
         ProfileAuthoring::new(self)
-    }
-
-    #[must_use]
-    pub const fn room_membership_authoring(&self) -> RoomMembershipAuthoring<'_> {
-        RoomMembershipAuthoring::new(self)
     }
 
     pub fn rebuild_account(

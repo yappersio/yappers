@@ -248,32 +248,6 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
-        let room_lifecycle_id = match content {
-            SupportedFriendPacketContent::RoomInvite => {
-                Some(decode_canonical_body::<hub_core::room_join::RoomInvite>(&plaintext)?.room_id)
-            }
-            SupportedFriendPacketContent::RoomJoinRequest => Some(
-                decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(&plaintext)?.room_id,
-            ),
-            SupportedFriendPacketContent::RoomJoinGranted => Some(
-                decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(&plaintext)?
-                    .bootstrap_membership
-                    .room_id,
-            ),
-            SupportedFriendPacketContent::TextPlain
-            | SupportedFriendPacketContent::ContentOffer
-            | SupportedFriendPacketContent::ContentProviderClaim
-            | SupportedFriendPacketContent::ContentVerifiedReceipt
-            | SupportedFriendPacketContent::StreamOffer
-            | SupportedFriendPacketContent::StreamAccept
-            | SupportedFriendPacketContent::StreamReject
-            | SupportedFriendPacketContent::StreamStop
-            | SupportedFriendPacketContent::AudioOffer
-            | SupportedFriendPacketContent::AudioAccept
-            | SupportedFriendPacketContent::AudioReject
-            | SupportedFriendPacketContent::AudioStop
-            | SupportedFriendPacketContent::Opaque => None,
-        };
         #[cfg(test)]
         if let Some(hook) = &self.before_store_receive {
             hook();
@@ -356,38 +330,6 @@ impl FriendPacketIngress {
                             &plaintext,
                             now_ms,
                             &mut OsEntropy,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::RoomJoinRequest => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_room_join_request_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::RoomJoinGranted => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_room_join_granted_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
-                            build_receipt,
-                        )?,
-                    SupportedFriendPacketContent::RoomInvite => self
-                        .app
-                        .store()
-                        .inbox()
-                        .receive_room_invite_with_prepared_authority(
-                            &verified_packet,
-                            &prepared_accepted,
-                            &plaintext,
-                            now_ms,
                             build_receipt,
                         )?,
                     SupportedFriendPacketContent::ContentOffer => {
@@ -551,14 +493,6 @@ impl FriendPacketIngress {
                 [StateInvalidationScope::Conversation {
                     peer_account_id: envelope.from_account,
                 }],
-            );
-        }
-        if outcome.kind == InboxReceiveKind::NewDelivery
-            && let Some(room_id) = room_lifecycle_id
-        {
-            self.app.publish_room_invalidation(
-                envelope.to_account,
-                crate::RoomInvalidation::Lifecycle { room_id },
             );
         }
         self.prepare_durable_receipt(outcome.receipt)

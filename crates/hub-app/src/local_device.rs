@@ -520,10 +520,7 @@ impl HubApp {
             identity.account_id(),
             VaultRecordKind::Device,
         ))?;
-        let unlocked = validate_unlocked(identity, vault)?;
-        self.rooms()
-            .repair_local_creator_intents(unlocked.signing_device());
-        Ok(unlocked)
+        validate_unlocked(identity, vault)
     }
 
     pub async fn unlock_local_device_platform_user(
@@ -538,10 +535,7 @@ impl HubApp {
                 VaultRecordKind::Device,
             ))
             .await?;
-        let unlocked = validate_unlocked(identity, vault)?;
-        self.rooms()
-            .repair_local_creator_intents(unlocked.signing_device());
-        Ok(unlocked)
+        validate_unlocked(identity, vault)
     }
 
     pub fn unlock_local_device_password(
@@ -555,10 +549,7 @@ impl HubApp {
             password,
             now_ms,
         )?;
-        let unlocked = validate_unlocked(identity, vault)?;
-        self.rooms()
-            .repair_local_creator_intents(unlocked.signing_device());
-        Ok(unlocked)
+        validate_unlocked(identity, vault)
     }
 
     fn local_identity(&self) -> Result<LocalIdentity, LocalDeviceUnlockError> {

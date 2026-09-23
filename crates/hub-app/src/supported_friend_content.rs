@@ -7,9 +7,6 @@ use hub_core::{
     },
     content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
-    room_join::{
-        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
-    },
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -24,9 +21,6 @@ const CURRENT_SCHEMA_VERSION: u16 = 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SupportedFriendPacketContent {
     TextPlain,
-    RoomJoinRequest,
-    RoomJoinGranted,
-    RoomInvite,
     ContentOffer,
     ContentProviderClaim,
     ContentVerifiedReceipt,
@@ -60,9 +54,6 @@ impl SupportedFriendPacketContent {
     fn from_content_type(content_type: &str) -> Result<Self, UnsupportedFriendPacketContent> {
         match content_type {
             MESSAGE_ARCHIVE_CONTENT_TYPE => Ok(Self::TextPlain),
-            ROOM_JOIN_REQUEST_CONTENT_TYPE => Ok(Self::RoomJoinRequest),
-            ROOM_JOIN_GRANTED_CONTENT_TYPE => Ok(Self::RoomJoinGranted),
-            ROOM_INVITE_CONTENT_TYPE => Ok(Self::RoomInvite),
             CONTENT_OFFER_CONTENT_TYPE => Ok(Self::ContentOffer),
             CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => Ok(Self::ContentProviderClaim),
             CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => Ok(Self::ContentVerifiedReceipt),
@@ -82,9 +73,6 @@ impl SupportedFriendPacketContent {
     const fn payload_class(self) -> PayloadClass {
         match self {
             Self::TextPlain
-            | Self::RoomJoinRequest
-            | Self::RoomJoinGranted
-            | Self::RoomInvite
             | Self::ContentProviderClaim
             | Self::ContentVerifiedReceipt
             | Self::Opaque => PayloadClass::INLINE,
@@ -121,21 +109,6 @@ mod tests {
             (
                 SupportedFriendPacketContent::TextPlain,
                 MESSAGE_ARCHIVE_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::RoomJoinRequest,
-                ROOM_JOIN_REQUEST_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::RoomJoinGranted,
-                ROOM_JOIN_GRANTED_CONTENT_TYPE,
-                PayloadClass::INLINE,
-            ),
-            (
-                SupportedFriendPacketContent::RoomInvite,
-                ROOM_INVITE_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
@@ -235,6 +208,20 @@ mod tests {
             ),
             Err(UnsupportedFriendPacketContent::ContentType)
         );
+        for retired in [
+            hub_core::room_join::ROOM_INVITE_CONTENT_TYPE,
+            hub_core::room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
+            hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE,
+        ] {
+            assert_eq!(
+                SupportedFriendPacketContent::validate(
+                    retired,
+                    CURRENT_SCHEMA_VERSION,
+                    PayloadClass::INLINE,
+                ),
+                Err(UnsupportedFriendPacketContent::ContentType)
+            );
+        }
         assert_eq!(
             SupportedFriendPacketContent::validate(
                 MESSAGE_ARCHIVE_CONTENT_TYPE,

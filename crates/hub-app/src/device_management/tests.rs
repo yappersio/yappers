@@ -14,7 +14,6 @@ use hub_core::{
     },
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::RelationshipLaneFreezeOpening,
-    room_cutoff::RoomLaneMap,
     wire::{
         AccountOperationKind, DeviceOperationKind, GovernanceActionKind, RelationshipEventKind,
         WireVersion,
@@ -147,10 +146,7 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
         revoke.unsigned.id_body.action_payload.as_slice(),
     )
     .unwrap();
-    assert_eq!(
-        payload.room_lane_map_root,
-        Some(RoomLaneMap::from_untrusted_heads(&[]).unwrap().root())
-    );
+    assert_eq!(payload.room_lane_map_root, None);
 }
 
 #[test]

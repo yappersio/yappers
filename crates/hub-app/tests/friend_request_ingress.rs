@@ -14,9 +14,8 @@ use hub_app::{
     FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
     LocalDiagnosticFriendPacketFailure, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, RoomCreate, RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
-    RoomJoinRequestQueryCursor, RoomJoinRequestQueryState, StateInvalidationScope,
-    prepare_content_download, prepare_outgoing_content, reconcile_content_pins,
+    RetryPolicy, StateInvalidationScope, prepare_content_download, prepare_outgoing_content,
+    reconcile_content_pins,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -52,10 +51,8 @@ use hub_core::{
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
-    room::{RoomLimitProfile, RoomVisibility},
     room_join::{
-        ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinGranted,
-        RoomJoinRequest,
+        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
     },
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
@@ -533,71 +530,6 @@ fn content_offer_body(
         },
         offer,
     )
-}
-
-fn room_join_body(
-    sender: &AccountFixture,
-    receiver_manifest: &hub_core::manifest::DeviceManifest,
-    request: &RoomJoinRequest,
-    marker: u8,
-) -> FriendPacketBody {
-    let plaintext = encode_canonical_body(request).unwrap();
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.proof.manifest,
-        receiver_manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([marker; 16]),
-            delivery_revision: 0,
-            packet_seq: u64::from(marker),
-            created_at_ms: 1_200,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(ROOM_JOIN_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut PatternEntropy(marker.wrapping_add(1)),
-    )
-    .unwrap();
-    FriendPacketBody {
-        version: WireVersion::new(),
-        authority: sender.authority(&packet),
-        packet,
-    }
-}
-
-fn room_join_grant_body(
-    sender: &AccountFixture,
-    receiver_manifest: &hub_core::manifest::DeviceManifest,
-    grant: &RoomJoinGranted,
-) -> FriendPacketBody {
-    let plaintext = encode_canonical_body(grant).unwrap();
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.proof.manifest,
-        receiver_manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([64; 16]),
-            delivery_revision: 0,
-            packet_seq: 3,
-            created_at_ms: 1_300,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new(ROOM_JOIN_GRANTED_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut PatternEntropy(65),
-    )
-    .unwrap();
-    FriendPacketBody {
-        version: WireVersion::new(),
-        authority: sender.authority(&packet),
-        packet,
-    }
 }
 
 fn fixed_time() -> u64 {
@@ -1285,76 +1217,83 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
 
 #[tokio::test]
 async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 34);
-    let receiver_device_id = receiver.device.device_id();
-    let receiver_device_generation = receiver.device.generation();
-    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
-    let body = generic_body_with_metadata(
-        &sender,
-        &receiver,
+    // The retired legacy room control content types are refused exactly like
+    // any other content type outside the friend packet registry.
+    for content_type in [
         "application/x-hub-unknown",
-        1,
-        PayloadClass::INLINE,
-    );
-    let packet_id = body.packet.packet_id;
-    let receiver_proof_bytes = receiver.proof_bytes();
-    let receiver_account = receiver.root.account_id();
-    let temp = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
-    let ingress = FriendPacketIngress::with_clock(
-        Arc::clone(&app),
-        Arc::new(receiver.device),
-        receiver_proof_bytes,
-        fixed_time,
-    )
-    .unwrap();
-
-    let error = ingress.receive_test(live.peer(), body).unwrap_err();
-
-    assert!(matches!(
-        error,
-        FriendPacketIngressError::UnsupportedFriendPacketContent
-    ));
-    assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
-    let diagnostics = app
-        .activity()
-        .recent_local_diagnostics(receiver_account, 2)
+        ROOM_INVITE_CONTENT_TYPE,
+        ROOM_JOIN_REQUEST_CONTENT_TYPE,
+        ROOM_JOIN_GRANTED_CONTENT_TYPE,
+    ] {
+        let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
+        let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 34);
+        let receiver_device_id = receiver.device.device_id();
+        let receiver_device_generation = receiver.device.generation();
+        let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+        let body =
+            generic_body_with_metadata(&sender, &receiver, content_type, 1, PayloadClass::INLINE);
+        let packet_id = body.packet.packet_id;
+        let receiver_proof_bytes = receiver.proof_bytes();
+        let receiver_account = receiver.root.account_id();
+        let temp = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+        let ingress = FriendPacketIngress::with_clock(
+            Arc::clone(&app),
+            Arc::new(receiver.device),
+            receiver_proof_bytes,
+            fixed_time,
+        )
         .unwrap();
-    assert_eq!(diagnostics.len(), 1);
-    let diagnostic = &diagnostics[0];
-    assert_eq!(
-        diagnostic.observation.protocol,
-        LocalDiagnosticProtocol::FriendPacket
-    );
-    assert_eq!(
-        diagnostic.observation.direction,
-        LocalDiagnosticDirection::Inbound
-    );
-    assert_eq!(
-        diagnostic.observation.outcome,
-        LocalDiagnosticOutcome::Rejected
-    );
-    assert_eq!(
-        diagnostic.friend_packet_failure,
-        Some(LocalDiagnosticFriendPacketFailure::Payload)
-    );
-    assert!(
-        app.store()
-            .activity_publications()
-            .page(
-                hub_store::ActivityPublicationSelector {
-                    account_id: receiver_account,
-                    device_id: receiver_device_id,
-                    device_generation: receiver_device_generation,
-                },
-                None,
-                1,
-            )
-            .unwrap()
-            .records
-            .is_empty()
-    );
+
+        let error = ingress.receive_test(live.peer(), body).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                FriendPacketIngressError::UnsupportedFriendPacketContent
+            ),
+            "{content_type} must be refused as unsupported"
+        );
+        assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+        let diagnostics = app
+            .activity()
+            .recent_local_diagnostics(receiver_account, 2)
+            .unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(
+            diagnostic.observation.protocol,
+            LocalDiagnosticProtocol::FriendPacket
+        );
+        assert_eq!(
+            diagnostic.observation.direction,
+            LocalDiagnosticDirection::Inbound
+        );
+        assert_eq!(
+            diagnostic.observation.outcome,
+            LocalDiagnosticOutcome::Rejected
+        );
+        assert_eq!(
+            diagnostic.friend_packet_failure,
+            Some(LocalDiagnosticFriendPacketFailure::Payload)
+        );
+        assert!(
+            app.store()
+                .activity_publications()
+                .page(
+                    hub_store::ActivityPublicationSelector {
+                        account_id: receiver_account,
+                        device_id: receiver_device_id,
+                        device_generation: receiver_device_generation,
+                    },
+                    None,
+                    1,
+                )
+                .unwrap()
+                .records
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -1911,450 +1850,6 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
             if id == prepared.offer.descriptor.binding.content_id
     ));
     blobs.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn room_join_packet_persists_with_receipt_and_survives_restart() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 17);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 38);
-    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
-    let receiver_account = receiver.root.account_id();
-    let sender_account = sender.root.account_id();
-    let receiver_proof = receiver.proof_bytes();
-    let receiver_card = receiver.card();
-    let friend_request = request_body(&sender, &receiver);
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 38);
-    let receiver_device = Arc::new(receiver.device);
-    let request_ingress = FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&receiver_device),
-        receiver_proof.clone(),
-        fixed_time,
-    )
-    .unwrap();
-    request_ingress
-        .receive_test(live.peer(), FriendControlBody::Request(friend_request))
-        .unwrap();
-    app.friend_authoring()
-        .accept(
-            Arc::clone(&receiver_device),
-            receiver_proof.clone(),
-            &receiver_card,
-            sender_account,
-            FriendRequestId::from_bytes([41; 16]),
-            2_500,
-            &mut PatternEntropy(91),
-        )
-        .unwrap();
-
-    let room = app
-        .rooms()
-        .create_room(
-            &receiver_device,
-            RoomCreate {
-                idempotency_key: [71; 32],
-                name: "Join test".to_owned(),
-                visibility: RoomVisibility::UNLISTED,
-                join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
-                limits: RoomLimitProfile {
-                    max_channels: 8,
-                    max_categories: 8,
-                    segment_max_operations: 128,
-                    segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
-                },
-            },
-            2_600,
-        )
-        .await
-        .unwrap();
-    let invite = app
-        .rooms()
-        .create_invite(
-            &receiver_device,
-            room.room_id,
-            sender_account,
-            room.room_revision,
-            2_700,
-        )
-        .await
-        .unwrap();
-    app.rebuild_account_view(receiver_account).unwrap();
-    let request = RoomJoinRequest {
-        version: WireVersion::new(),
-        room_id: room.room_id,
-        invite_operation_id: invite.operation_id.unwrap(),
-        requester_account_id: sender_account,
-        request_nonce: [73; 32],
-    };
-    let body = room_join_body(&sender, &receiver.proof.manifest, &request, 63);
-    let packet_id = body.packet.packet_id;
-    let packet_ingress = FriendPacketIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&receiver_device),
-        receiver_proof,
-        later_time,
-    )
-    .unwrap();
-    let first_receipt = packet_ingress
-        .receive_test(live.peer(), body.clone())
-        .unwrap();
-    let replayed_receipt = packet_ingress.receive_test(live.peer(), body).unwrap();
-    assert_eq!(first_receipt, replayed_receipt);
-    let replacement = RoomJoinRequest {
-        request_nonce: [74; 32],
-        ..request.clone()
-    };
-    packet_ingress
-        .receive_test(
-            live.peer(),
-            room_join_body(&sender, &receiver.proof.manifest, &replacement, 74),
-        )
-        .unwrap();
-    assert!(
-        app.store()
-            .inbox()
-            .lookup_receipt(packet_id)
-            .unwrap()
-            .is_some()
-    );
-    let stored = app
-        .store()
-        .room_join_requests()
-        .get(
-            receiver_account,
-            request.room_id,
-            sender_account,
-            request.request_nonce,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.request, request);
-    let pending = app
-        .rooms()
-        .pending_join_requests_page(receiver_account, room.room_id, None, 10)
-        .unwrap();
-    assert_eq!(pending.records.len(), 2);
-    assert_eq!(pending.records[0].room_id, room.room_id);
-    assert_eq!(pending.records[0].requester_account_id, sender_account);
-    assert_eq!(
-        pending.records[0].invite_operation_id,
-        request.invite_operation_id
-    );
-    assert_eq!(pending.records[0].request_nonce, request.request_nonce);
-    assert_eq!(pending.records[0].state, RoomJoinRequestQueryState::Pending);
-    assert_eq!(
-        pending.records[0].allowed_actions,
-        vec![RoomJoinRequestAction::Approve]
-    );
-    assert!(matches!(
-        app.rooms()
-            .pending_join_requests(sender_account, room.room_id, 10),
-        Err(RoomJoinApprovalError::AccountMismatch)
-    ));
-    assert!(matches!(
-        app.rooms().pending_join_requests_page(
-            receiver_account,
-            room.room_id,
-            Some(RoomJoinRequestQueryCursor::new(
-                AccountId::from_bytes([99; 32]),
-                room.room_id,
-                pending.room_revision,
-                [1; 32],
-                sender_account,
-                request.request_nonce,
-            )),
-            10,
-        ),
-        Err(RoomJoinApprovalError::CursorScopeMismatch)
-    ));
-    assert!(matches!(
-        app.rooms().pending_join_requests_page(
-            receiver_account,
-            room.room_id,
-            Some(RoomJoinRequestQueryCursor::new(
-                receiver_account,
-                room.room_id,
-                pending.room_revision + 1,
-                [1; 32],
-                sender_account,
-                request.request_nonce,
-            )),
-            10,
-        ),
-        Err(RoomJoinApprovalError::StaleCursor)
-    ));
-    assert!(matches!(
-        app.rooms().approve_join_request(
-            &receiver_device,
-            room.room_id,
-            sender_account,
-            request.request_nonce,
-            pending.room_revision + 1,
-            3_000,
-        )
-        .await,
-        Err(RoomJoinApprovalError::StaleRevision {
-            expected,
-            actual,
-        }) if expected == pending.room_revision + 1 && actual == pending.room_revision
-    ));
-    let approved = app
-        .rooms()
-        .approve_join_request(
-            &receiver_device,
-            room.room_id,
-            sender_account,
-            request.request_nonce,
-            pending.room_revision,
-            3_100,
-        )
-        .await
-        .unwrap();
-    assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
-    assert_eq!(approved.request_nonce, request.request_nonce);
-    assert_eq!(approved.grant.bootstrap_membership.room_id, room.room_id);
-    assert_eq!(
-        approved.grant.bootstrap_membership.member_account_id,
-        sender_account
-    );
-    assert_eq!(
-        approved.grant.bootstrap_membership.membership_witness,
-        hub_core::room_join::RoomMembershipWitness::admin_grant(approved.grant_operation_id)
-    );
-    assert_eq!(
-        approved.grant.bootstrap_membership.provider_account_id,
-        receiver_account
-    );
-    assert_ne!(approved.grant.bootstrap_membership.bootstrap_nonce, [0; 32]);
-    assert_eq!(
-        app.store()
-            .room_join_grants()
-            .outgoing_intent(receiver_account, room.room_id, approved.grant_operation_id)
-            .unwrap()
-            .unwrap()
-            .grant,
-        approved.grant
-    );
-    let remaining = app
-        .rooms()
-        .pending_join_requests(receiver_account, room.room_id, 10)
-        .unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].request_nonce, replacement.request_nonce);
-    assert!(remaining[0].allowed_actions.is_empty());
-    assert!(
-        app.current_room_authority(room.room_id)
-            .unwrap()
-            .core()
-            .governance()
-            .state()
-            .is_member(sender_account)
-    );
-    let repeated = app
-        .rooms()
-        .approve_join_request(
-            &receiver_device,
-            room.room_id,
-            sender_account,
-            request.request_nonce,
-            pending.room_revision,
-            3_200,
-        )
-        .await
-        .unwrap();
-    assert_eq!(repeated.write, RoomJoinApprovalWrite::AlreadyApproved);
-    assert_eq!(repeated.request_nonce, request.request_nonce);
-    assert_ne!(repeated.request_nonce, replacement.request_nonce);
-    assert_eq!(repeated.grant_operation_id, approved.grant_operation_id);
-    assert_eq!(repeated.grant, approved.grant);
-    drop(packet_ingress);
-    drop(request_ingress);
-    drop(app);
-
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        reopened
-            .store()
-            .room_join_requests()
-            .get(
-                receiver_account,
-                request.room_id,
-                sender_account,
-                request.request_nonce,
-            )
-            .unwrap()
-            .unwrap()
-            .status,
-        hub_store::RoomJoinRequestStatus::Approved {
-            grant_operation_id: approved.grant_operation_id,
-            room_revision: approved.room_revision,
-            approved_at_ms: 3_100,
-        }
-    );
-    assert_eq!(
-        reopened
-            .store()
-            .room_join_grants()
-            .outgoing_intent(receiver_account, room.room_id, approved.grant_operation_id)
-            .unwrap()
-            .unwrap()
-            .grant,
-        approved.grant
-    );
-}
-
-#[tokio::test]
-async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
-    let provider = AccountFixture::new(SENDER_MNEMONIC, 20);
-    let member = AccountFixture::new(RECEIVER_MNEMONIC, 41);
-    let live = support::live_authenticated_peer(provider.endpoint_secret.clone()).await;
-    let provider_account = provider.root.account_id();
-    let member_account = member.root.account_id();
-    let member_proof = member.proof_bytes();
-    let member_card = member.card();
-    let member_manifest = member.proof.manifest.clone();
-    let friend_request = request_body(&provider, &member);
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &member, RECEIVER_MNEMONIC, 41);
-    let member_device = Arc::new(member.device);
-    let request_ingress = FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&member_device),
-        member_proof.clone(),
-        fixed_time,
-    )
-    .unwrap();
-    request_ingress
-        .receive_test(live.peer(), FriendControlBody::Request(friend_request))
-        .unwrap();
-    app.friend_authoring()
-        .accept(
-            Arc::clone(&member_device),
-            member_proof.clone(),
-            &member_card,
-            provider_account,
-            FriendRequestId::from_bytes([41; 16]),
-            2_500,
-            &mut PatternEntropy(92),
-        )
-        .unwrap();
-
-    let grant = RoomJoinGranted {
-        version: WireVersion::new(),
-        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
-            version: WireVersion::new(),
-            room_id: hub_core::ids::RoomId::from_bytes([82; 32]),
-            member_account_id: member_account,
-            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
-                hub_core::ids::RoomOperationId::from_bytes([83; 32]),
-            ),
-            provider_account_id: provider_account,
-            bootstrap_nonce: [84; 32],
-        },
-        origin: hub_core::room_join::RoomAdminGrantOrigin::targeted_invite(
-            hub_core::ids::RoomOperationId::from_bytes([85; 32]),
-        ),
-    };
-    let body = room_join_grant_body(&provider, &member_manifest, &grant);
-    let packet_id = body.packet.packet_id;
-    let packet_ingress = FriendPacketIngress::with_clock(
-        Arc::clone(&app),
-        Arc::clone(&member_device),
-        member_proof,
-        later_time,
-    )
-    .unwrap();
-    let mut invalidations = app.subscribe_state_invalidations();
-    let first_receipt = packet_ingress
-        .receive_test(live.peer(), body.clone())
-        .unwrap();
-    let replayed_receipt = packet_ingress.receive_test(live.peer(), body).unwrap();
-    assert_eq!(first_receipt, replayed_receipt);
-    let invalidation = invalidations.try_recv().unwrap();
-    assert_eq!(invalidation.account_id, member_account);
-    assert_eq!(
-        invalidation.scopes.as_slice(),
-        [
-            StateInvalidationScope::Space {
-                room_id: grant.bootstrap_membership.room_id,
-            },
-            StateInvalidationScope::SpaceLifecycle {
-                room_id: grant.bootstrap_membership.room_id,
-            },
-        ]
-    );
-    assert!(matches!(
-        invalidations.try_recv(),
-        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-    ));
-    assert!(
-        app.store()
-            .inbox()
-            .lookup_receipt(packet_id)
-            .unwrap()
-            .is_some()
-    );
-    let stored = app
-        .store()
-        .room_join_grants()
-        .get(
-            member_account,
-            hub_store::RoomJoinGrantDirection::Incoming,
-            grant.bootstrap_membership.room_id,
-            grant.bootstrap_membership.membership_witness.operation_id,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.grant, grant);
-    assert_eq!(stored.packet_id, packet_id);
-    assert_eq!(stored.recorded_at_ms, 1_300);
-    assert!(
-        app.store()
-            .room_core()
-            .get(grant.bootstrap_membership.room_id)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        app.current_room_authority(grant.bootstrap_membership.room_id)
-            .is_err()
-    );
-
-    drop(packet_ingress);
-    drop(request_ingress);
-    drop(app);
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        reopened
-            .store()
-            .room_join_grants()
-            .get(
-                member_account,
-                hub_store::RoomJoinGrantDirection::Incoming,
-                grant.bootstrap_membership.room_id,
-                grant.bootstrap_membership.membership_witness.operation_id,
-            )
-            .unwrap()
-            .unwrap()
-            .grant,
-        grant
-    );
-    assert!(
-        reopened
-            .store()
-            .room_core()
-            .get(grant.bootstrap_membership.room_id)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        reopened
-            .current_room_authority(grant.bootstrap_membership.room_id)
-            .is_err()
-    );
 }
 
 #[test]
@@ -3082,7 +2577,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         receiver_device.generation(),
     )
     .unwrap();
-    let mut retry_runtime = DeliveryRetryRuntime::spawn_generic_only(
+    let mut retry_runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&reopened),
         client.clone(),
         Vec::new(),
@@ -3928,7 +3423,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let packet_id = authored_packet.packet.packet.packet_id;
     let packet_ciphertext_bytes =
         u64::try_from(authored_packet.packet.packet.ciphertext.len()).unwrap();
-    let runtime = DeliveryRetryRuntime::spawn_generic_only(
+    let runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
         Vec::new(),
@@ -4123,7 +3618,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .unwrap();
     runtime.shutdown().await.unwrap();
 
-    let mut restarted_runtime = DeliveryRetryRuntime::spawn_generic_only(
+    let mut restarted_runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
         vec![

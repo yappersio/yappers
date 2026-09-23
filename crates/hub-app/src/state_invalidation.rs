@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomDocumentId, RoomId};
+use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
@@ -25,25 +25,6 @@ pub enum StateInvalidationScope {
     SpaceChannel {
         room_id: RoomId,
         channel_id: RoomChannelId,
-    },
-    SpaceAuthority {
-        room_id: RoomId,
-    },
-    SpaceJoinRequests {
-        room_id: RoomId,
-    },
-    SpaceDocumentContent {
-        room_id: RoomId,
-        document_id: RoomDocumentId,
-    },
-    SpaceLiveOutbox {
-        room_id: RoomId,
-    },
-    SpaceLifecycle {
-        room_id: RoomId,
-    },
-    SpaceRuntime {
-        room_id: RoomId,
     },
 }
 
@@ -253,26 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn join_request_change_has_one_exact_scope() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(5);
-        let room_id = RoomId::from_bytes([6; RoomId::BYTE_LEN]);
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::JoinRequests { room_id },
-        );
-
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [StateInvalidationScope::SpaceJoinRequests { room_id }]
-        );
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-    }
-
-    #[test]
     fn invalid_scope_set_and_sequence_overflow_do_not_send() {
         let publisher = StateInvalidationPublisher::new();
         let mut receiver = publisher.subscribe();
@@ -301,145 +262,5 @@ mod tests {
         }
 
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Lagged(1))));
-    }
-
-    #[test]
-    fn room_delivery_change_invalidates_lifecycle_and_activity() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(6);
-        let room_id = RoomId::from_bytes([7; RoomId::BYTE_LEN]);
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::LifecycleDelivery { room_id },
-        );
-
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [
-                StateInvalidationScope::Activity,
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceLifecycle { room_id },
-            ],
-        );
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-    }
-
-    #[test]
-    fn live_channel_change_has_an_exact_outbox_wake_scope() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(8);
-        let room_id = RoomId::from_bytes([9; RoomId::BYTE_LEN]);
-        let channel_id = RoomChannelId::from_bytes([10; RoomChannelId::BYTE_LEN]);
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::LiveChannel {
-                room_id,
-                channel_id,
-            },
-        );
-
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceAuthority { room_id },
-                StateInvalidationScope::SpaceLiveOutbox { room_id },
-            ]
-        );
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-    }
-
-    #[test]
-    fn content_document_change_has_ui_and_lifecycle_content_scopes_only() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(14);
-        let room_id = RoomId::from_bytes([15; RoomId::BYTE_LEN]);
-        let channel_id = RoomChannelId::from_bytes([16; RoomChannelId::BYTE_LEN]);
-        let document_id = RoomDocumentId::from_bytes([17; RoomDocumentId::BYTE_LEN]);
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::ContentDocument {
-                room_id,
-                channel_id,
-                document_id,
-            },
-        );
-
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceDocumentContent {
-                    room_id,
-                    document_id,
-                },
-            ]
-        );
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
-    }
-
-    #[test]
-    fn authority_and_live_outbox_changes_have_disjoint_exact_scopes() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(11);
-        let room_id = RoomId::from_bytes([12; RoomId::BYTE_LEN]);
-        let channel_id = RoomChannelId::from_bytes([13; RoomChannelId::BYTE_LEN]);
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::AuthorityChannel {
-                room_id,
-                channel_id,
-            },
-        );
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceAuthority { room_id },
-            ]
-        );
-
-        app.publish_room_invalidation(
-            account_id,
-            crate::RoomInvalidation::LiveOutbox {
-                room_id,
-                channel_id,
-            },
-        );
-        assert_eq!(
-            receiver.try_recv().unwrap().scopes.as_slice(),
-            [
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-                StateInvalidationScope::SpaceLiveOutbox { room_id },
-            ]
-        );
     }
 }

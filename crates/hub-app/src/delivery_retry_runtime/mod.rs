@@ -15,9 +15,6 @@ use crate::{
     },
 };
 
-mod room_invites;
-mod room_join_grants;
-mod room_join_requests;
 mod scheduler;
 
 pub const MAX_DELIVERY_RETRY_ROUTES: usize = 512;
@@ -258,30 +255,6 @@ impl DeliveryRetryRoute {
             )
             .await
     }
-
-    fn room_invite_route(&self) -> room_invites::RoomInviteRetryRoute {
-        room_invites::RoomInviteRetryRoute::new(
-            Arc::clone(&self.local_device),
-            self.local_account,
-            self.peer_account,
-        )
-    }
-
-    fn room_join_request_route(&self) -> room_join_requests::RoomJoinRequestRetryRoute {
-        room_join_requests::RoomJoinRequestRetryRoute::new(
-            Arc::clone(&self.local_device),
-            self.local_account,
-            self.peer_account,
-        )
-    }
-
-    fn room_join_grant_route(&self) -> room_join_grants::RoomJoinGrantRetryRoute {
-        room_join_grants::RoomJoinGrantRetryRoute::new(
-            Arc::clone(&self.local_device),
-            self.local_account,
-            self.peer_account,
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,33 +301,6 @@ pub struct DeliveryRetryRuntimeReport {
     pub mailbox_acknowledged: u32,
     pub mailbox_failed: u32,
     pub failed_routes: u32,
-    pub room_invites_planned: u32,
-    pub room_invites_ready: u32,
-    pub room_invites_terminal: u32,
-    pub room_invites_deferred: u32,
-    pub room_invites_attempted: u32,
-    pub room_invites_delivered: u32,
-    pub room_invites_failed: u32,
-    pub room_invites_mailbox_acknowledged: u32,
-    pub room_invites_mailbox_failed: u32,
-    pub room_join_requests_planned: u32,
-    pub room_join_requests_ready: u32,
-    pub room_join_requests_terminal: u32,
-    pub room_join_requests_deferred: u32,
-    pub room_join_requests_attempted: u32,
-    pub room_join_requests_delivered: u32,
-    pub room_join_requests_failed: u32,
-    pub room_join_requests_mailbox_acknowledged: u32,
-    pub room_join_requests_mailbox_failed: u32,
-    pub room_join_grants_planned: u32,
-    pub room_join_grants_ready: u32,
-    pub room_join_grants_terminal: u32,
-    pub room_join_grants_deferred: u32,
-    pub room_join_grants_attempted: u32,
-    pub room_join_grants_delivered: u32,
-    pub room_join_grants_failed: u32,
-    pub room_join_grants_mailbox_acknowledged: u32,
-    pub room_join_grants_mailbox_failed: u32,
     pub exact: ExactDeliveryRetryDiagnostics,
 }
 
@@ -468,64 +414,14 @@ pub struct DeliveryRetryRuntime {
     join: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct RoomControlRetryDrivers {
-    room_invite: Option<Arc<dyn RoomInviteRetryDriver>>,
-    room_join_request: Option<Arc<dyn RoomJoinRequestRetryDriver>>,
-    room_join_grant: Option<Arc<dyn RoomJoinGrantRetryDriver>>,
-}
-
-impl RoomControlRetryDrivers {
-    pub(crate) fn production(
-        room_invite: Arc<dyn RoomInviteRetryDriver>,
-        room_join_request: Arc<dyn RoomJoinRequestRetryDriver>,
-        room_join_grant: Arc<dyn RoomJoinGrantRetryDriver>,
-    ) -> Self {
-        Self {
-            room_invite: Some(room_invite),
-            room_join_request: Some(room_join_request),
-            room_join_grant: Some(room_join_grant),
-        }
-    }
-
-    fn room_invite(&self) -> Option<&Arc<dyn RoomInviteRetryDriver>> {
-        self.room_invite.as_ref()
-    }
-
-    fn room_join_request(&self) -> Option<&Arc<dyn RoomJoinRequestRetryDriver>> {
-        self.room_join_request.as_ref()
-    }
-
-    fn room_join_grant(&self) -> Option<&Arc<dyn RoomJoinGrantRetryDriver>> {
-        self.room_join_grant.as_ref()
-    }
-}
-
 impl DeliveryRetryRuntime {
-    /// Starts generic delivery retry without typed room-control reconciliation.
-    pub fn spawn_generic_only(
+    /// Starts delivery retry for the given routes. Routes prove transport
+    /// eligibility only.
+    pub fn spawn(
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
         initial_routes: Vec<DeliveryRetryRoute>,
         config: DeliveryRetryRuntimeConfig,
-    ) -> Result<Self, DeliveryRetryRuntimeError> {
-        Self::spawn_with_room_control_drivers(
-            app,
-            endpoint,
-            initial_routes,
-            config,
-            RoomControlRetryDrivers::default(),
-        )
-    }
-
-    /// Runs generic delivery retry plus independently authorized room-control
-    /// supervisors. Routes prove transport eligibility only.
-    pub(crate) fn spawn_with_room_control_drivers(
-        app: Arc<HubApp>,
-        endpoint: IrohEndpoint,
-        initial_routes: Vec<DeliveryRetryRoute>,
-        config: DeliveryRetryRuntimeConfig,
-        room_control_drivers: RoomControlRetryDrivers,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
         let wake_rx = app.delivery_retry_wakes.subscribe();
@@ -541,7 +437,6 @@ impl DeliveryRetryRuntime {
             command_rx,
             snapshot_tx,
             startup_reply,
-            room_control_drivers,
         )?;
         Ok(Self {
             commands,
@@ -653,18 +548,6 @@ impl DeliveryRetryRuntime {
         Ok(())
     }
 }
-
-pub(crate) use room_invites::{
-    RoomInviteRetryDriver, RoomInviteRetryDriverOutcome, RoomInviteRetryRoute,
-};
-pub(crate) use room_join_grants::{
-    ExactRoomJoinGrantDelivery, RoomJoinGrantRetryDriver, RoomJoinGrantRetryDriverOutcome,
-    RoomJoinGrantRetryRoute,
-};
-pub(crate) use room_join_requests::{
-    ExactRoomJoinRequestDelivery, RoomJoinRequestRetryDriver, RoomJoinRequestRetryDriverOutcome,
-    RoomJoinRequestRetryRoute,
-};
 
 impl Drop for DeliveryRetryRuntime {
     fn drop(&mut self) {

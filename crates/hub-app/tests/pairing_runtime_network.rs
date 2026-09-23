@@ -17,7 +17,6 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{DeviceId, IrohEndpointId, MailboxInboxId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
-    room::{RoomLimitProfile, RoomVisibility},
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -774,38 +773,6 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
                 1,
             )
             .unwrap();
-        let created = approver
-            .rooms()
-            .create_room(
-                device.signing_device(),
-                hub_app::RoomCreate {
-                    idempotency_key: [0x93; 32],
-                    name: "Paired recovery".to_owned(),
-                    visibility: RoomVisibility::UNLISTED,
-                    join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
-                    limits: RoomLimitProfile {
-                        max_channels: 8,
-                        max_categories: 8,
-                        segment_max_operations: 128,
-                        segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
-                    },
-                },
-                2,
-            )
-            .await
-            .unwrap();
-        assert!(
-            approver
-                .rebuild_account_view(joined.identity.account_id())
-                .unwrap()
-                .snapshot
-                .id_body
-                .created_rooms
-                .as_slice()
-                .iter()
-                .any(|room| room.room_id == created.room_id),
-            "room creation must durably publish creator recovery metadata"
-        );
         let joiner_node = joiner
             .unlock_local_device_windows()
             .unwrap()
@@ -838,18 +805,6 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
             .profile
             .unwrap();
         assert_eq!(profile.display_name.as_str(), "After Pairing");
-        assert!(
-            joiner
-                .rebuild_account_view(joined.identity.account_id())
-                .unwrap()
-                .snapshot
-                .id_body
-                .created_rooms
-                .as_slice()
-                .iter()
-                .any(|room| room.room_id == created.room_id),
-            "paired joiner must sync creator recovery metadata"
-        );
 
         joiner_node.shutdown().await;
         approver_network.shutdown().await.unwrap();

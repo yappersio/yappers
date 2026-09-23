@@ -4,20 +4,17 @@
 //! serialization and nothing encodes it, so an invite cannot leave the
 //! issuing process -- while the invitee is by definition on another
 //! machine, which leaves G15's "out-of-band ticket" with no way to actually
-//! travel. This module gives the ticket the same kind of shareable text
-//! form `room_join_link` already gives `RoomJoinLink` on the legacy path:
-//! an ASCII, prefixed, single-token string that is safe to paste into a
-//! chat message, carries its own version and checksum, and either parses
-//! back to the exact ticket that was encoded or fails closed.
+//! travel. This module gives the ticket a shareable text form: an ASCII,
+//! prefixed, single-token string that is safe to paste into a chat
+//! message, carries its own version and checksum, and either parses back
+//! to the exact ticket that was encoded or fails closed.
 //!
 //! Layout, before `BASE64URL_NOPAD`: a version byte, the ticket's own
 //! `room_id` (fixed width), the issuing device's [`ScopedEndpointHint`] in
 //! that type's own encoding (its endpoint id, direct addresses and relay
-//! URLs), the `invite_operation` encoded through the same canonical-body
-//! codec `room_join_link` uses for its own descriptors
-//! (`encode_descriptor`/`decode_descriptor`, parameterized here over
-//! `SignedRoomScopedOperation` instead of a join descriptor type), and a
-//! trailing checksum over everything before it. `room_id` and the hint are
+//! URLs), the `invite_operation` encoded through its canonical body
+//! (`encode_descriptor`/`decode_descriptor`), and a trailing checksum over
+//! everything before it. `room_id` and the hint are
 //! copied in and out directly rather than folded into the canonical body:
 //! `CanonicalBody` is sealed to `hub-core`, so this crate cannot implement
 //! it for an app-defined type such as `ScopedInviteTicket` itself. Only the
@@ -74,9 +71,7 @@ const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
 /// independent of `SignedRoomScopedOperation::MAX_BODY_BYTES` (which bounds
 /// the decode below and is shared with much larger operation kinds, e.g.
 /// messages, so it is not a useful size hint for an invite specifically).
-/// Mirrors `room_join_link::ROOM_JOIN_LINK_VISIBLE_CHARS`'s own reasoning
-/// and magnitude, and is mirrored itself as the desktop frontend's
-/// `SCOPED_INVITE_LINK_MAX_CHARS`.
+/// Mirrored as the desktop frontend's `SCOPED_INVITE_LINK_MAX_CHARS`.
 ///
 /// Worst case since ADR 0055 plan slice S17b: the fixed 37 bytes, a hint at
 /// every bound of its encoding (`ScopedEndpointHint::MAX_ENCODED_BYTES`,
@@ -556,8 +551,7 @@ mod tests {
 
         // An unsupported version -- the id-only version 1 layout included --
         // is rejected before the checksum is even consulted, so it does not
-        // need recomputing here (mirrors `room_join_link`'s own
-        // `bad_version` case).
+        // need recomputing here.
         binary[0] = SCOPED_INVITE_LINK_VERSION - 1;
         let bad_version = format!(
             "{SCOPED_INVITE_LINK_PREFIX}{}",

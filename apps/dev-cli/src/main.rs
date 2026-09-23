@@ -8,7 +8,7 @@ use hub_net::{alpn_label, hub_alpns};
 
 use commands::{
     OutputMode, account::AccountCommand, device::DeviceCommand, friend::FriendCommand,
-    hub_key::HubKeyCommand, room::RoomCommand, store::StoreCommand,
+    hub_key::HubKeyCommand, store::StoreCommand,
 };
 
 #[derive(Debug, Parser)]
@@ -50,11 +50,6 @@ enum Command {
     Friend {
         #[command(subcommand)]
         command: FriendCommand,
-    },
-    /// Create, inspect, and write native rooms.
-    Room {
-        #[command(subcommand)]
-        command: RoomCommand,
     },
     /// Run the two-node direct and offline-mailbox delivery spike.
     DirectSpike {
@@ -136,7 +131,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Command::Device { command } => Box::pin(commands::device::run(command, output)).await?,
         Command::HubKey { command } => Box::pin(commands::hub_key::run(command, output)).await?,
         Command::Friend { command } => Box::pin(commands::friend::run(command, output)).await?,
-        Command::Room { command } => Box::pin(commands::room::run(command, output)).await?,
         Command::DirectSpike { data_root } => {
             if output.is_json() {
                 return Err("direct-spike does not support --json".into());

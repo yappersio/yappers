@@ -371,7 +371,6 @@ impl HubApp {
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
-        self.rooms().recover_for_account_activation(account_id)?;
         self.clear_pending_relationship_publication_error(account_id)
             .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;
         Ok(())
@@ -631,8 +630,6 @@ pub enum LocalAccountActivationError {
     ),
     #[error("initial account runtime rebuild failed")]
     Runtime(#[source] Box<HubAccountRebuildError>),
-    #[error("room recovery during account activation failed")]
-    RoomRecovery(#[source] Box<crate::RoomActivationRecoveryError>),
 }
 
 impl From<AccountCoreRecoveryError> for LocalAccountActivationError {
@@ -656,12 +653,6 @@ impl From<crate::RelationshipPublicationActivationRecoveryError> for LocalAccoun
 impl From<HubAccountRebuildError> for LocalAccountActivationError {
     fn from(error: HubAccountRebuildError) -> Self {
         Self::Runtime(Box::new(error))
-    }
-}
-
-impl From<crate::RoomActivationRecoveryError> for LocalAccountActivationError {
-    fn from(error: crate::RoomActivationRecoveryError) -> Self {
-        Self::RoomRecovery(Box::new(error))
     }
 }
 

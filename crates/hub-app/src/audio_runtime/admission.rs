@@ -74,6 +74,9 @@ pub(super) enum AdmissionPhase {
 pub(super) enum AdmissionError {
     Changed,
     Unavailable,
+    /// Room-scoped live audio fails closed until scoped voice (M12) replaces
+    /// the legacy room authority it was admitted against.
+    RoomScopeUnsupported,
 }
 
 pub(super) fn load_snapshot(
@@ -129,7 +132,7 @@ pub(super) fn load_snapshot(
     }
 
     let peer_account_id = peer_account(record.context, local_role);
-    require_scope_authority(app, &local_checkpoint, &record, peer_account_id)?;
+    require_scope_authority(&local_checkpoint, &record, peer_account_id)?;
     let peer_manifest = app
         .store()
         .hub_cards()
@@ -164,7 +167,6 @@ pub(super) fn load_snapshot(
 }
 
 fn require_scope_authority(
-    app: &HubApp,
     local_checkpoint: &AccountViewCheckpoint,
     record: &AudioSessionRecord,
     peer_account_id: AccountId,
@@ -188,43 +190,7 @@ fn require_scope_authority(
                 Err(AdmissionError::Changed)
             }
         }
-        AudioScopeKind::ROOM => {
-            let room_id = record
-                .context
-                .scope
-                .room_id
-                .ok_or(AdmissionError::Changed)?;
-            let reference = record
-                .context
-                .scope
-                .room_authority
-                .ok_or(AdmissionError::Changed)?;
-            let room = app
-                .current_room_authority(room_id)
-                .map_err(|_| AdmissionError::Unavailable)?;
-            let state = room.core().governance().state();
-            if state.is_banned(record.context.offerer.account_id)
-                || state.is_banned(record.context.answerer.account_id)
-                || !state.is_member(record.context.offerer.account_id)
-                || !state.is_member(record.context.answerer.account_id)
-            {
-                return Err(AdmissionError::Changed);
-            }
-            let heads = room.core().authority_heads();
-            let current = match heads {
-                [] => reference.epoch == 0 && reference.governance_operation_id.is_none(),
-                [head] => {
-                    reference.epoch == head.logical_height
-                        && reference.governance_operation_id == Some(head.operation_id)
-                }
-                _ => false,
-            };
-            if current {
-                Ok(())
-            } else {
-                Err(AdmissionError::Changed)
-            }
-        }
+        AudioScopeKind::ROOM => Err(AdmissionError::RoomScopeUnsupported),
         _ => Err(AdmissionError::Changed),
     }
 }

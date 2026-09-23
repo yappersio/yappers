@@ -31,7 +31,6 @@ const FLOW_0_EVIDENCE_KEYS_WITH_FAILURE_DIAGNOSTICS = [
   ...FLOW_0_EVIDENCE_KEYS.slice(8),
 ];
 const CHILD_RUNTIME_STATES = new Set([
-  "attachment_reconciliation",
   "content_provider_lifecycle",
   "protocol_server",
   "mailbox_poll",

@@ -402,7 +402,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_b_account,
         now_ms(),
     )?;
-    let mut retry = DeliveryRetryRuntime::spawn_generic_only(
+    let mut retry = DeliveryRetryRuntime::spawn(
         Arc::clone(&node_a_app),
         node_a_router.endpoint().clone(),
         vec![retry_route],

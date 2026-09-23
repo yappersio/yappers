@@ -1349,7 +1349,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
         retry_now,
     )
     .unwrap();
-    let mut retry_runtime = DeliveryRetryRuntime::spawn_generic_only(
+    let mut retry_runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
         Vec::new(),

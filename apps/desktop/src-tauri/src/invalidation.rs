@@ -37,15 +37,6 @@ pub(crate) enum InvalidationScope {
         space_id: String,
         channel_id: String,
     },
-    SpaceLifecycle {
-        space_id: String,
-    },
-    SpaceJoinRequests {
-        space_id: String,
-    },
-    SpaceRuntime {
-        space_id: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -225,26 +216,6 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
         } => InvalidationScope::SpaceChannel {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceAuthority { room_id } => InvalidationScope::Space {
-            space_id: encode_id(room_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceDocumentContent { room_id, .. } => InvalidationScope::Space {
-            space_id: encode_id(room_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceLiveOutbox { room_id } => InvalidationScope::Space {
-            space_id: encode_id(room_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceLifecycle { room_id } => InvalidationScope::SpaceLifecycle {
-            space_id: encode_id(room_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceJoinRequests { room_id } => {
-            InvalidationScope::SpaceJoinRequests {
-                space_id: encode_id(room_id.as_bytes()),
-            }
-        }
-        StateInvalidationScope::SpaceRuntime { room_id } => InvalidationScope::SpaceRuntime {
-            space_id: encode_id(room_id.as_bytes()),
         },
     }
 }

@@ -17,7 +17,7 @@ async fn retry_runtime_ticks_and_shuts_down_cleanly() {
     .bind()
     .await
     .unwrap();
-    let mut runtime = DeliveryRetryRuntime::spawn_generic_only(
+    let mut runtime = DeliveryRetryRuntime::spawn(
         app,
         endpoint.clone(),
         Vec::new(),

@@ -16,7 +16,7 @@ use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, ScopedLink,
-    SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
+    live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 use tokio::sync::mpsc;
@@ -30,7 +30,7 @@ use crate::{
     PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
-    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig, SpaceBlobPreflightAuthorityService},
+    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig},
 };
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
@@ -130,17 +130,6 @@ impl AccountProtocolServer {
         let authority_manifest_id = authority.manifest().manifest_id;
         let authority_manifest = authority.manifest().clone();
         let device = node.shared_signing_device();
-        if let Some(content) = content {
-            try_with_node_shutdown!(
-                crate::space_attachment_reconcile::reconcile_space_attachments_with_device(
-                    &app,
-                    content.blobs(),
-                    device.as_ref(),
-                    now_ms,
-                )
-                .await
-            );
-        }
         let friend_request = try_with_node_shutdown!(FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
@@ -270,42 +259,14 @@ impl AccountProtocolServer {
                 }
             };
         }
-        let space_blob_permits = content.map(|_| hub_net::SpaceBlobPermitBook::default());
-        if let (Some(content), Some(permits)) = (content, space_blob_permits.as_ref()) {
-            let service = match SpaceBlobPreflightAuthorityService::new(
+        let content_runtime = content.map(|content| {
+            ContentServePolicyRuntime::spawn(
                 Arc::clone(&app),
-                identity,
-                Arc::clone(&device),
+                identity.account_id(),
                 content.blobs().clone(),
-            ) {
-                Ok(service) => service,
-                Err(error) => {
-                    shutdown_endpoint.close().await;
-                    return Err(error.into());
-                }
-            };
-            builder = match builder.accept_handler(
-                HubProtocol::SpaceBlobPreflight,
-                SpaceBlobPreflightHandler::new(local_endpoint_id, service, permits.clone()),
-            ) {
-                Ok(builder) => builder,
-                Err(error) => {
-                    shutdown_endpoint.close().await;
-                    return Err(error.into());
-                }
-            };
-        }
-        let content_runtime = content
-            .zip(space_blob_permits.as_ref())
-            .map(|(content, permits)| {
-                ContentServePolicyRuntime::spawn(
-                    Arc::clone(&app),
-                    identity.account_id(),
-                    content.blobs().clone(),
-                    permits.clone(),
-                    content.signals(),
-                )
-            });
+                content.signals(),
+            )
+        });
         if let (Some(content), Some(runtime)) = (content, content_runtime.as_ref()) {
             builder = match builder.accept_blob_protocol(
                 content
@@ -473,10 +434,6 @@ pub enum AccountProtocolServerError {
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     LocalHubCard(#[from] LocalHubCardError),
-    #[error(transparent)]
-    SpaceAttachmentReconciliation(#[from] crate::SpaceAttachmentReconciliationError),
-    #[error(transparent)]
-    SpaceBlobPreflight(#[from] hub_net::SpaceBlobPreflightServiceError),
     #[error(transparent)]
     FriendRequest(Box<FriendIngressError>),
     #[error(transparent)]

@@ -6,9 +6,7 @@ use super::super::{
     ExactDeliveryRetryDiagnostics,
 };
 use super::{
-    MAX_CANDIDATES_PER_CLASS_QUANTUM, PeerOwnerQueue, ensure_cursor,
-    join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
-    merge_room_join_request_report, publish_snapshot, remove_cursor, reset_cursor,
+    MAX_CANDIDATES_PER_CLASS_QUANTUM, PeerOwnerQueue, merge_report, publish_snapshot,
     run_cancellable_peer_work,
 };
 
@@ -20,53 +18,6 @@ use crate::{
 #[test]
 fn class_quantum_is_exactly_one_candidate() {
     assert_eq!(MAX_CANDIDATES_PER_CLASS_QUANTUM, 1);
-}
-
-#[test]
-fn cursor_upsert_preserves_existing_cursor_and_initializes_new_route() {
-    let existing = (
-        AccountId::from_bytes([1; 32]),
-        AccountId::from_bytes([2; 32]),
-    );
-    let new = (
-        AccountId::from_bytes([3; 32]),
-        AccountId::from_bytes([4; 32]),
-    );
-    let mut cursors = std::collections::BTreeMap::from([(existing, Some(7_u8))]);
-
-    ensure_cursor(&mut cursors, existing);
-    ensure_cursor(&mut cursors, new);
-
-    assert_eq!(cursors.get(&existing), Some(&Some(7)));
-    assert_eq!(cursors.get(&new), Some(&None));
-
-    remove_cursor(&mut cursors, &existing);
-    assert!(!cursors.contains_key(&existing));
-    assert_eq!(cursors.get(&new), Some(&None));
-}
-
-#[test]
-fn exact_wake_resets_only_the_target_route_cursor() {
-    let target = (
-        AccountId::from_bytes([1; 32]),
-        AccountId::from_bytes([2; 32]),
-    );
-    let other = (
-        AccountId::from_bytes([3; 32]),
-        AccountId::from_bytes([4; 32]),
-    );
-    let missing = (
-        AccountId::from_bytes([5; 32]),
-        AccountId::from_bytes([6; 32]),
-    );
-    let mut cursors = std::collections::BTreeMap::from([(target, Some(7_u8)), (other, Some(8_u8))]);
-
-    reset_cursor(&mut cursors, &target);
-    reset_cursor(&mut cursors, &missing);
-
-    assert_eq!(cursors.get(&target), Some(&None));
-    assert_eq!(cursors.get(&other), Some(&Some(8)));
-    assert!(!cursors.contains_key(&missing));
 }
 
 #[test]
@@ -230,18 +181,6 @@ fn batched_reports_saturatingly_accumulate_every_route() {
             failed_routes: 2,
             mailbox_acknowledged: 4,
             mailbox_failed: 5,
-            room_invites_planned: 3,
-            room_invites_terminal: 2,
-            room_invites_mailbox_acknowledged: 6,
-            room_invites_mailbox_failed: 7,
-            room_join_requests_planned: 8,
-            room_join_requests_terminal: 9,
-            room_join_requests_mailbox_acknowledged: 10,
-            room_join_requests_mailbox_failed: 11,
-            room_join_grants_planned: 12,
-            room_join_grants_terminal: 13,
-            room_join_grants_mailbox_acknowledged: 14,
-            room_join_grants_mailbox_failed: 15,
             ..DeliveryRetryRuntimeReport::default()
         },
     );
@@ -250,103 +189,6 @@ fn batched_reports_saturatingly_accumulate_every_route() {
     assert_eq!(total.failed_routes, 2);
     assert_eq!(total.mailbox_acknowledged, 4);
     assert_eq!(total.mailbox_failed, 5);
-    assert_eq!(total.room_invites_planned, 3);
-    assert_eq!(total.room_invites_terminal, 2);
-    assert_eq!(total.room_invites_mailbox_acknowledged, 6);
-    assert_eq!(total.room_invites_mailbox_failed, 7);
-    assert_eq!(total.room_join_requests_planned, 8);
-    assert_eq!(total.room_join_requests_terminal, 9);
-    assert_eq!(total.room_join_requests_mailbox_acknowledged, 10);
-    assert_eq!(total.room_join_requests_mailbox_failed, 11);
-    assert_eq!(total.room_join_grants_planned, 12);
-    assert_eq!(total.room_join_grants_terminal, 13);
-    assert_eq!(total.room_join_grants_mailbox_acknowledged, 14);
-    assert_eq!(total.room_join_grants_mailbox_failed, 15);
-}
-
-#[test]
-fn join_grant_report_updates_generic_and_typed_totals() {
-    let mut total = DeliveryRetryRuntimeReport::default();
-    merge_room_join_grant_report(
-        &mut total,
-        super::super::room_join_grants::RoomJoinGrantSupervisorReport {
-            planned: 1,
-            ready: 2,
-            terminal: 3,
-            deferred: 4,
-            attempted: 5,
-            delivered: 6,
-            failed: 7,
-            mailbox_acknowledged: 8,
-            mailbox_failed: 9,
-            exact: Default::default(),
-        },
-    );
-
-    assert_eq!(total.attempted, 5);
-    assert_eq!(total.delivered, 6);
-    assert_eq!(total.deferred, 4);
-    assert_eq!(total.mailbox_acknowledged, 8);
-    assert_eq!(total.mailbox_failed, 9);
-    assert_eq!(total.room_join_grants_planned, 1);
-    assert_eq!(total.room_join_grants_ready, 2);
-    assert_eq!(total.room_join_grants_terminal, 3);
-    assert_eq!(total.room_join_grants_deferred, 4);
-    assert_eq!(total.room_join_grants_attempted, 5);
-    assert_eq!(total.room_join_grants_delivered, 6);
-    assert_eq!(total.room_join_grants_failed, 7);
-    assert_eq!(total.room_join_grants_mailbox_acknowledged, 8);
-    assert_eq!(total.room_join_grants_mailbox_failed, 9);
-}
-
-#[test]
-fn stale_or_removed_join_grant_cursor_resets_but_scope_errors_do_not() {
-    use crate::rooms::RoomJoinGrantPlanningError;
-
-    assert!(join_grant_cursor_should_reset(
-        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::StaleCursor)
-    ));
-    assert!(join_grant_cursor_should_reset(
-        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::InvalidCursor)
-    ));
-    assert!(!join_grant_cursor_should_reset(
-        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::CursorScopeMismatch)
-    ));
-}
-
-#[test]
-fn join_request_report_updates_generic_and_typed_totals() {
-    let mut total = DeliveryRetryRuntimeReport::default();
-    merge_room_join_request_report(
-        &mut total,
-        super::super::room_join_requests::RoomJoinRequestSupervisorReport {
-            planned: 1,
-            ready: 2,
-            terminal: 3,
-            deferred: 4,
-            attempted: 5,
-            delivered: 6,
-            failed: 7,
-            mailbox_acknowledged: 8,
-            mailbox_failed: 9,
-            exact: Default::default(),
-        },
-    );
-
-    assert_eq!(total.attempted, 5);
-    assert_eq!(total.delivered, 6);
-    assert_eq!(total.deferred, 4);
-    assert_eq!(total.mailbox_acknowledged, 8);
-    assert_eq!(total.mailbox_failed, 9);
-    assert_eq!(total.room_join_requests_planned, 1);
-    assert_eq!(total.room_join_requests_ready, 2);
-    assert_eq!(total.room_join_requests_terminal, 3);
-    assert_eq!(total.room_join_requests_deferred, 4);
-    assert_eq!(total.room_join_requests_attempted, 5);
-    assert_eq!(total.room_join_requests_delivered, 6);
-    assert_eq!(total.room_join_requests_failed, 7);
-    assert_eq!(total.room_join_requests_mailbox_acknowledged, 8);
-    assert_eq!(total.room_join_requests_mailbox_failed, 9);
 }
 
 #[test]
@@ -378,7 +220,7 @@ fn runtime_report(outcome: ExactDeliveryRetryOutcome) -> DeliveryRetryRuntimeRep
 fn failure_free_snapshots_preserve_historical_failure_representative() {
     let (snapshots, _) = tokio::sync::watch::channel::<Option<DeliveryRetryRuntimeSnapshot>>(None);
     let failure = ExactDeliveryFailure {
-        lane: ExactDeliveryLane::RoomJoinRequest,
+        lane: ExactDeliveryLane::Generic,
         stage: ExactDeliveryFailureStage::Timeout,
         code: NonZeroU16::new(41).unwrap(),
     };
@@ -392,7 +234,7 @@ fn failure_free_snapshots_preserve_historical_failure_representative() {
         DeliveryRetryTrigger::Interval,
         runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(
             ExactDeliveryBackoff {
-                lane: ExactDeliveryLane::RoomJoinRequest,
+                lane: ExactDeliveryLane::Generic,
                 attempt_count: 3,
                 deadline_bucket: ExactDeliveryDeadlineBucket::WithinFiveMinutes,
             },
@@ -434,12 +276,12 @@ fn failure_free_snapshots_preserve_historical_failure_representative() {
 #[test]
 fn failure_representative_is_deterministic_and_new_sweep_replaces_retained_one() {
     let first = ExactDeliveryFailure {
-        lane: ExactDeliveryLane::RoomJoinGrant,
+        lane: ExactDeliveryLane::Generic,
         stage: ExactDeliveryFailureStage::Frame,
         code: NonZeroU16::new(30).unwrap(),
     };
     let second = ExactDeliveryFailure {
-        lane: ExactDeliveryLane::RoomInvite,
+        lane: ExactDeliveryLane::Generic,
         stage: ExactDeliveryFailureStage::Connect,
         code: NonZeroU16::new(10).unwrap(),
     };
@@ -472,14 +314,14 @@ fn failure_representative_is_deterministic_and_new_sweep_replaces_retained_one()
 }
 
 #[test]
-fn backoff_representative_prefers_earliest_deadline_across_lanes() {
+fn backoff_representative_prefers_earliest_deadline() {
     let later = ExactDeliveryBackoff {
         lane: ExactDeliveryLane::Generic,
         attempt_count: 1,
         deadline_bucket: ExactDeliveryDeadlineBucket::Later,
     };
     let urgent = ExactDeliveryBackoff {
-        lane: ExactDeliveryLane::RoomJoinGrant,
+        lane: ExactDeliveryLane::Generic,
         attempt_count: 9,
         deadline_bucket: ExactDeliveryDeadlineBucket::WithinThirtySeconds,
     };

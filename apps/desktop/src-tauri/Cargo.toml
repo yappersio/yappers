@@ -48,6 +48,5 @@ hub-audio-platform.workspace = true
 
 [dev-dependencies]
 redb.workspace = true
-hub-app = { workspace = true, features = ["internal-test-hooks"] }
 hub-viewbase = { path = "../../../crates/hub-viewbase" }
 tempfile = "=3.20.0"

@@ -6,9 +6,6 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-[features]
-internal-test-hooks = []
-
 [dependencies]
 automerge.workspace = true
 blake3.workspace = true

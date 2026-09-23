@@ -645,7 +645,7 @@ async fn stale_device_revoke_result_does_not_publish_state() {
     .expect("stale device revoke test must not hang");
 }
 
-/// M09: `shutdown_network_with_content_deadlines` releases `self.operations`
+/// M09: `shutdown_network_with_content_deadline` releases `self.operations`
 /// before running network/mailbox/content teardown (it is only held briefly,
 /// up front, to publish `shutting_down` and bump the network generation).
 /// This exercises the three invariants that release depends on: operations-

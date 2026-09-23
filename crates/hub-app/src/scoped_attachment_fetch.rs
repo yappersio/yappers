@@ -12,14 +12,11 @@
 //! own [`hub_net::IrohEndpoint`], its content blob store
 //! (`crate::AccountContentRuntimeConfig::blobs`), and its
 //! [`crate::scoped_room::ScopedRoomSessionRuntime`]. This module's own
-//! entry point is `pub(crate)`, not `pub`: unlike the legacy
-//! `crate::space_attachment_fetch::fetch_space_attachment_ciphertext` (which
-//! any caller can invoke directly, taking every piece as a parameter), this
-//! one's per-content-id concurrency guard ([`ScopedAttachmentFetchGuards`],
-//! see its own doc) only actually protects callers that share one instance
-//! of it -- exactly the guard `AccountNetworkRuntime` holds for its whole
-//! lifetime -- so the only sanctioned way in is through that runtime's own
-//! method.
+//! entry point is `pub(crate)`, not `pub`: its per-content-id concurrency
+//! guard ([`ScopedAttachmentFetchGuards`], see its own doc) only actually
+//! protects callers that share one instance of it -- exactly the guard
+//! `AccountNetworkRuntime` holds for its whole lifetime -- so the only
+//! sanctioned way in is through that runtime's own method.
 //!
 //! # The reference is the authority, not the peer
 //!
@@ -65,11 +62,9 @@
 //! # The GET itself: reused machinery, not a new transfer path
 //!
 //! [`attempt_scoped_attachment_transfer`] never speaks a bespoke protocol:
-//! it calls the exact same [`hub_net::FilesystemBlobStore::prepare_space_blob_fetch`]/
-//! [`hub_net::FilesystemBlobStore::execute_space_blob_fetch`] pair the
-//! legacy Space attachment path already uses
-//! (`crate::space_attachment_fetch::fetch_space_attachment_ciphertext`),
-//! which already verify the downloaded bytes' BLAKE3 stream and exact size
+//! it calls the [`hub_net::FilesystemBlobStore::prepare_space_blob_fetch`]/
+//! [`hub_net::FilesystemBlobStore::execute_space_blob_fetch`] pair, which
+//! already verify the downloaded bytes' BLAKE3 stream and exact size
 //! against whatever hash/size this call passes in -- always the local
 //! reference's own, never a peer's claim (see above). If the blob is
 //! already locally complete (a rare edge -- this device once held it but
@@ -116,8 +111,7 @@
 //! own `scoped_room::attachment_authoring` installs custody for an
 //! attachment this device *authors*: a durable
 //! [`hub_net::ScopedAttachmentPin`] (`FilesystemBlobStore::install_verified_scoped_attachment_pin`,
-//! new in this slice, the fetch-side sibling of the legacy path's
-//! `install_verified_space_attachment_pin`) plus a durable
+//! new in this slice) plus a durable
 //! `hub_store::PhysicalBlobOwnerKind::ScopedAttachment(content_id)` owner
 //! row -- the exact row [`crate::ScopedAttachmentState`]'s own resolution
 //! (`scoped_attachment_blob_is_local`) already reads to decide `Available`
@@ -128,9 +122,8 @@
 //! install can ever leave something to unwind: if recording ownership fails
 //! after a fresh pin was just inserted, this removes that exact pin
 //! (`FilesystemBlobStore::remove_scoped_attachment_pin_if_hash`, also new in
-//! this slice) before returning the error, the same "install, then unpin
-//! alone on a later failure" shape
-//! `crate::space_attachment_fetch::promote_ciphertext` already uses.
+//! this slice) before returning the error: install, then unpin alone on a
+//! later failure.
 //!
 //! # Concurrency: one fetch per content id at a time
 //!
@@ -314,9 +307,8 @@ pub enum ScopedAttachmentTransferError {
     /// Connecting to the provider's endpoint over [`iroh_blobs::ALPN`]
     /// failed -- unreachable, refused, or the connection dropped before the
     /// Blob GET could even start. The underlying Iroh error is not
-    /// preserved (the legacy Space attachment fetch path discards it the
-    /// same way, for the same reason: nothing downstream of this module
-    /// branches on which exact transport failure occurred).
+    /// preserved: nothing downstream of this module branches on which exact
+    /// transport failure occurred.
     #[error("connecting to the provider's endpoint over iroh-blobs failed")]
     Connect,
     #[error(transparent)]
@@ -562,10 +554,9 @@ impl Drop for ScopedAttachmentFetchGuard<'_> {
 /// shape; `pub(crate)` because only [`crate::AccountNetworkRuntime::fetch_scoped_attachment`]
 /// -- the one caller that shares `guards` correctly across every fetch this
 /// account ever runs -- is a sanctioned way in.
-// Mirrors `crate::space_attachment_fetch::fetch_space_attachment_ciphertext`'s
-// own shape: every parameter is a distinct piece `AccountNetworkRuntime`
-// owns, none of which naturally group into one struct without inventing a
-// caller-visible type for no other purpose.
+// Every parameter is a distinct piece `AccountNetworkRuntime` owns, none of
+// which naturally group into one struct without inventing a caller-visible
+// type for no other purpose.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn fetch_scoped_attachment_ciphertext(
     app: Arc<HubApp>,
