@@ -436,7 +436,7 @@ fn bootstrap_mutual_membership(
     member
         .app
         .scoped_rooms()
-        .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+        .import_operations(room_id, space_ops, Vec::new())
         .unwrap();
     let request = member
         .app
@@ -451,7 +451,7 @@ fn bootstrap_mutual_membership(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
     accept_op

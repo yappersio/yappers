@@ -197,7 +197,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;

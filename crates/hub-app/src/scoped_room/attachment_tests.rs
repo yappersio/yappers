@@ -409,7 +409,7 @@ async fn attachment_reference_to_origin_in_another_channel_never_resolves() {
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![signed], vec![object], Vec::new())
+        .import_operations(room_id, vec![signed], vec![object])
         .unwrap();
     assert!(report.admitted.contains(&operation_id), "{report:?}");
 
@@ -532,7 +532,7 @@ fn build_message_with_attachment_reference(
     let epoch_key = owner
         .app
         .scoped_rooms()
-        .resolve_channel_epoch_key(room_id, owner.device(), epoch_id)
+        .resolve_channel_epoch_key(room_id, channel_id, owner.device(), epoch_id)
         .unwrap()
         .expect("owner resolves its own freshly granted epoch key");
 

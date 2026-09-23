@@ -71,23 +71,24 @@
 //!    to the new member's own local store (its own copy of every operation
 //!    above, plus every message's already-durable channel object).
 //!
-//! ## Channel epoch key grants reach the new member too (owner decision 20)
+//! ## Channel epoch key grants reach the new member too (owner decisions 20, 26)
 //!
-//! Step 4's epoch key grant is committed to the issuer's own store exactly
-//! like the channel's `CHANNEL_KEY_EPOCH` announcement and every other
-//! operation that step admits -- there is nothing join-exchange-specific
-//! left to do about it here. Once both sides fall through to the ordinary
-//! sync loop ([`super::sync::spawn_from_established_stream`]), the new
-//! member already reads as a current Space/channel member from the
-//! issuer's own local state, so [`super::sync::visible_scopes_for_peer`]
-//! names its channel scope and [`super::sync::serve_want_ops`] (or, for a
-//! message sent after the join finishes, [`super::sync::send_live_admission`])
-//! attaches the new member's own devices' current channel epoch key grant to
-//! the very first `OpsPush` that serves the channel's operations
-//! ([`super::sync::epoch_key_grants_for_peer`] -- see that module's own
-//! "Channel epoch key grants"). Nothing about that path is specific to a
-//! freshly joined member: it is the exact mechanism any already-member
-//! peer's own catch-up or live push already goes through.
+//! Step 4's epoch key grant is committed to the issuer's own store as an
+//! ordinary `CHANNEL_KEY_EPOCH_SEALED` operation in the channel's own scope
+//! (ADR 0055 plan slice S27b2), chained right after the channel's
+//! `CHANNEL_KEY_EPOCH` announcement and every other operation that step
+//! admits -- there is nothing join-exchange-specific left to do about it
+//! here. Once both sides fall through to the ordinary sync loop
+//! ([`super::sync::spawn_from_established_stream`]), the new member already
+//! reads as a current Space/channel member from the issuer's own local
+//! state, so [`super::sync::visible_scopes_for_peer`] names its channel
+//! scope and [`super::sync::serve_want_ops`] (or, for a message sent after
+//! the join finishes, [`super::sync::send_live_admission`]) serves the
+//! sealed operation exactly like every other channel operation -- no
+//! separate per-device grant attachment step exists any more. Nothing about
+//! that path is specific to a freshly joined member: it is the exact
+//! mechanism any already-member peer's own catch-up or live push already
+//! goes through.
 //!
 //! This step's own echo is always fully drained (invitee) or delivered
 //! (issuer) before either side hands the stream to that ordinary loop:
@@ -441,7 +442,6 @@ async fn finish_ticket_join(
     let report = use_cases.admit_batch_from_peer(
         room_id,
         vec![operation.clone()],
-        Vec::new(),
         Vec::new(),
         peer_account_id,
     )?;

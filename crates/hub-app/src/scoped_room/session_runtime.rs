@@ -22,12 +22,11 @@
 //!   already started is picked up on the very next tick, with no separate
 //!   "new room" event needed; the same is true of a peer whose endpoint
 //!   only just became resolvable.
-//! - Under a bound (ADR 0055 plan slice S27; [`ScopedSessionFanout`] stays
-//!   unbounded by default until S27b, see its `Default` impl), this device
-//!   does **not** dial every other current member -- see
-//!   [`ScopedSessionFanout`] (owner decision 24) and [`reconcile_targets`]'s
-//!   own doc for the full bounded selection: per room, at most
-//!   [`ScopedSessionFanout::outbound_target_per_room`] members are kept
+//! - Under a bound (ADR 0055 plan slice S27, owner decision 24; see
+//!   [`ScopedSessionFanout`]'s own `Default` impl), this device does
+//!   **not** dial every other current member -- see [`reconcile_targets`]'s
+//!   own doc for the full bounded selection: per room, at most 5
+//!   ([`ScopedSessionFanout::outbound_target_per_room`]) members are kept
 //!   dialed at once (recently-sessioned members preferred, the rest chosen
 //!   at random each pass), counting both a live session in either direction
 //!   and an attempt already in flight. A Space with fewer other members
@@ -53,10 +52,10 @@
 //!   irrelevant for the responder role, see that function's own doc) drives
 //!   either the join exchange or the ordinary sync loop as appropriate --
 //!   this runtime never has to branch on that itself. The one exception
-//!   (ADR 0055 plan slice S27): a peer this handshake classifies an
-//!   ordinary `Member`, in a room whose inbound side already holds
-//!   [`ScopedSessionFanout::inbound_limit_per_room`] live sessions, is
-//!   refused a typed `BUSY` close instead -- see
+//!   (ADR 0055 plan slice S27, owner decision 24): a peer this handshake
+//!   classifies an ordinary `Member`, in a room whose inbound side already
+//!   holds 15 ([`ScopedSessionFanout::inbound_limit_per_room`]) live
+//!   sessions, is refused a typed `BUSY` close instead -- see
 //!   [`run_inbound_accept`]/[`sync::refuse_inbound_member_busy`]. An
 //!   `Invitee` join or a join-link `Requester` exchange is never refused by
 //!   this cap.
@@ -270,33 +269,29 @@ pub(crate) struct ScopedSessionFanout {
     /// keep a live outbound-or-inbound session with at once -- counted
     /// together, in either direction, by [`reconcile_targets`]. Decision
     /// 24's value is 5, "the active view size the MVP plan gives live
-    /// gossip, revisited from B1's measurement"; the default stays
-    /// unbounded until S27b (see the `Default` impl).
+    /// gossip, revisited from B1's measurement" (see the `Default` impl).
     pub(crate) outbound_target_per_room: usize,
     /// How many live sessions a room may hold on this device's inbound
     /// (accepting) side before a further ordinary-member dialer is refused
-    /// `BUSY` (see [`run_inbound_accept`]). Decision 24's value is 15
-    /// (unbounded by default until S27b), deliberately larger
-    /// than `outbound_target_per_room`: a device many other members happen
-    /// to prefer must still accept them, so it never becomes any one
-    /// member's single point of failure, but not without bound either.
+    /// `BUSY` (see [`run_inbound_accept`]). Decision 24's value is 15,
+    /// deliberately larger than `outbound_target_per_room`: a device many
+    /// other members happen to prefer must still accept them, so it never
+    /// becomes any one member's single point of failure, but not without
+    /// bound either.
     pub(crate) inbound_limit_per_room: usize,
 }
 
-/// Unbounded for now: every member is dialed and no inbound member session
-/// is refused, exactly as before this slice. Operations relay across any
-/// connected session graph, but channel epoch key grants do not yet: a
-/// grant reaches only its own target's direct sessions with the issuer, so
-/// under a bound a member that never meets the issuer could never decrypt
-/// the channel. ADR 0055 owner decision 26 (plan slice S27b) carries grants
-/// as channel operations and then turns decision 24's bound of 5 outbound
-/// and 15 inbound on here; until then the bound is exercised only by tests
-/// that pass explicit limits to [`ScopedRoomSessionRuntime::spawn_with_fanout`].
+/// Decision 24's own values: 5 outbound, 15 inbound. ADR 0055 owner
+/// decision 26 (plan slice S27b2) carries a channel's sealed epoch keys as
+/// ordinary channel operations, which replicate across any connected
+/// session graph exactly like every other operation, so this bound no
+/// longer strands a member that never meets a channel's issuer directly --
+/// see [`super::sync`]'s own module doc, "Channel epoch key grants".
 impl Default for ScopedSessionFanout {
     fn default() -> Self {
         Self {
-            outbound_target_per_room: usize::MAX,
-            inbound_limit_per_room: usize::MAX,
+            outbound_target_per_room: 5,
+            inbound_limit_per_room: 15,
         }
     }
 }

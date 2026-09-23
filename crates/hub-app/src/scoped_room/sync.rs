@@ -34,17 +34,17 @@
 //! 3. **On an incoming `WantOps`:** resolve every requested id against the
 //!    *same* visible-scope set this side would send heads for (never a
 //!    scope the peer may not see), then answer with
-//!    [`RoomScopedFrameKind::OpsPush`] batches -- the resolved operations,
-//!    each `MESSAGE` operation's channel object, and (ADR 0055 owner
-//!    decision 20) every channel epoch key grant the requesting peer's own
-//!    devices may need for a channel it may see -- chunked to respect the
-//!    frame's per-kind bounds. See "Channel epoch key grants" below for
-//!    exactly how that last part is resolved.
-//! 4. **On an incoming `OpsPush`:** feed the operations, objects and epoch
-//!    key grants into [`super::ScopedRoomUseCases::admit_batch`] in one
-//!    call. Operations still `Pending` on a named missing reference are
-//!    chased with one more `WantOps` naming exactly those ids; see
-//!    "Unknown-reference rounds" below for the bound on this.
+//!    [`RoomScopedFrameKind::OpsPush`] batches -- the resolved operations
+//!    and each `MESSAGE` operation's channel object -- chunked to respect
+//!    the frame's per-kind bounds. A sealed channel epoch key travels as an
+//!    ordinary `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan
+//!    slice S27b2, owner decision 26), so it needs no separate resolution
+//!    here; see "Channel epoch key grants" below.
+//! 4. **On an incoming `OpsPush`:** feed the operations and objects into
+//!    [`super::ScopedRoomUseCases::admit_batch`] in one call. Operations
+//!    still `Pending` on a named missing reference are chased with one more
+//!    `WantOps` naming exactly those ids; see "Unknown-reference rounds"
+//!    below for the bound on this.
 //! 5. **Anti-entropy:** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
 //!    [`tokio::time::interval`], so a paused-clock test can drive it), redo
 //!    step 1 unconditionally.
@@ -232,30 +232,18 @@
 //! disagrees with this side's about whether a join was still needed),
 //! never a leftover from this session's own join phase.
 //!
-//! ## Channel epoch key grants (ADR 0055 owner decision 20)
+//! ## Channel epoch key grants (ADR 0055 plan slice S27b2, owner decision 26)
 //!
-//! [`hub_core::room_scoped_session::RoomScopedFrameKind::OpsPush`]'s
-//! `epoch_key_grants` field carries detached
-//! [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`]s -- the
-//! retired per-message carrier this field replaced outright (there is one
-//! unreleased wire version and no compatibility to keep). Both `serve_want_ops`
-//! and `send_live_admission` (steps 3 and 6 above) call
-//! [`epoch_key_grants_for_peer`] to attach every one of the requesting
-//! peer's own devices' *current* epoch key grants for a channel it may see,
-//! restricted to exactly the channels [`visible_scopes_for_peer`] already
-//! names -- so a peer is never served a grant for a channel, or a
-//! superseded epoch, it may not see. On the receiving side,
-//! [`process_inbound_ops_push`] hands the frame's own `epoch_key_grants`
-//! straight to [`super::ScopedRoomUseCases::admit_batch_from_peer`], which
-//! verifies and durably stores each one exactly as
-//! [`super::ScopedRoomUseCases::admit_batch`] already does for one supplied
-//! directly (`import_operations`). Nothing in this loop opens a grant with a
-//! live device key: that stays a read-time concern
+//! A channel's sealed epoch keys are ordinary `CHANNEL_KEY_EPOCH_SEALED`
+//! control operations in the channel's own `CHANNEL_AUTHORITY` scope now,
+//! not a separate detached carrier this loop resolves or serves -- they
+//! replicate exactly like any other channel operation, through steps 1-4
+//! above, deduplicated by operation id and caught up by anti-entropy after
+//! time offline. Nothing in this loop opens a grant with a live device key:
+//! that stays a read-time concern
 //! (`super::ScopedRoomUseCases::resolve_channel_epoch_key`, via
 //! `send_text`/`messages`), which lazily opens and process-locally caches a
-//! device's own grant the first time it is actually needed -- exactly once
-//! it is durably admitted here, "later messages decrypt" already holds
-//! without this loop itself ever touching key material.
+//! device's own grant the first time it is actually needed.
 //!
 //! ## Attachment permit requests (ADR 0055 plan slice S23c2a, owner decision 21)
 //!
@@ -393,7 +381,6 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, LimitError},
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
@@ -408,15 +395,14 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage, RoomScopedCloseCode,
-        RoomScopedEpochKeyGrantBatch, RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList,
-        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
-        RoomScopedWantOpsList,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
+        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole, RoomScopedWantOpsList,
     },
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
@@ -480,14 +466,6 @@ const SCOPED_SYNC_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// exists purely so an unanticipated stall ends the session with a typed
 /// `Protocol` error at a specific step instead of hanging silently.
 const SCOPED_SYNC_LOOP_STEP_TIMEOUT: Duration = Duration::from_secs(90);
-/// Per-device scan cap passed to
-/// [`hub_store::Store::room_scoped_channel_epoch_grants_for_target`] in
-/// [`epoch_key_grants_for_peer`]. Generous relative to the wire frame's own
-/// [`hub_core::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS`]
-/// (32) bound -- this slice's own scenarios never approach it -- so the
-/// later filter down to a peer's currently visible channels' *current*
-/// epochs is very unlikely to have anything relevant scanned away.
-const SCOPED_SYNC_EPOCH_GRANT_SCAN_LIMIT: usize = 256;
 /// ADR 0055 plan slice S26: soft ceiling on live-push bytes
 /// ([`WriterQueue::enqueue_live`]) buffered for [`spawn_frame_writer`]'s
 /// task at once -- see the module doc's "Writer task" for the policy this
@@ -1722,11 +1700,7 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::OpsPush {
-            ops,
-            objects,
-            epoch_key_grants,
-        } => {
+        RoomScopedFrameKind::OpsPush { ops, objects } => {
             handle_ops_push(
                 app,
                 room_id,
@@ -1734,7 +1708,6 @@ async fn handle_inbound_frame(
                 queue,
                 ops.into_inner(),
                 objects.into_inner(),
-                epoch_key_grants.into_inner(),
                 chase_budget,
                 authority_relay,
             )
@@ -2217,7 +2190,7 @@ pub(super) fn handle_authority_response_page(
     // exactly who delivered the now-unblockable operations in the first
     // place (module doc), so nothing here echoes them straight back to it.
     app.scoped_rooms()
-        .admit_batch_from_peer(room_id, Vec::new(), Vec::new(), Vec::new(), peer_account_id)
+        .admit_batch_from_peer(room_id, Vec::new(), Vec::new(), peer_account_id)
         .map_err(ScopedSyncError::App)?;
 
     Ok(())
@@ -2279,65 +2252,6 @@ pub(super) fn visible_scopes_for_peer(
         }
     }
     Ok(scopes)
-}
-
-/// ADR 0055 owner decision 20: every one of `peer_account_id`'s own current
-/// devices' channel epoch key grants for a *current* epoch of a channel
-/// scope in `visible` (see the module doc's "Channel epoch key grants").
-/// `visible` must be exactly the set [`visible_scopes_for_peer`] already
-/// computed for this same call -- this never widens it, so a peer already
-/// known unable to see a channel is never handed a grant for it, even if
-/// this device's own store still holds one (for example, from before a
-/// membership change this device has not yet folded). Returns no grants at
-/// all, never an error, for a peer this device cannot yet name any devices
-/// for ([`super::ScopedRoomUseCases::peer_active_device_ids`]'s own
-/// "not yet known" case) or for a call whose `visible` names no channel
-/// scope at all -- either way there is simply nothing this round to serve.
-fn epoch_key_grants_for_peer(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    peer_account_id: AccountId,
-    visible: &[RoomScopeIdBody],
-) -> Result<Vec<ChannelEpochKeyGrant>, ScopedSyncError> {
-    let use_cases = app.scoped_rooms();
-    let mut current_epoch_ids = BTreeSet::new();
-    for scope in visible {
-        if scope.kind != RoomScopeKind::CHANNEL_AUTHORITY {
-            continue;
-        }
-        let Some(channel_id) = scope.channel_id else {
-            continue;
-        };
-        if let Some(epoch_id) = use_cases
-            .channel_current_epoch_id(room_id, channel_id)
-            .map_err(ScopedSyncError::App)?
-        {
-            current_epoch_ids.insert(epoch_id);
-        }
-    }
-    if current_epoch_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let store = app.store();
-    let mut grants = Vec::new();
-    for device_id in use_cases
-        .peer_active_device_ids(room_id, peer_account_id)
-        .map_err(ScopedSyncError::App)?
-    {
-        for grant in store
-            .room_scoped_channel_epoch_grants_for_target(
-                device_id,
-                SCOPED_SYNC_EPOCH_GRANT_SCAN_LIMIT,
-            )
-            .map_err(ScopedRoomError::from)?
-        {
-            if current_epoch_ids.contains(&grant.unsigned.aad.epoch_id) {
-                grants.push(grant);
-            }
-        }
-    }
-    Ok(grants)
 }
 
 /// Sends one full heads round (module doc step 1/5) and, in the same pass,
@@ -2589,14 +2503,13 @@ async fn serve_want_ops(
         return Ok(());
     }
     let ops: Vec<SignedRoomScopedOperation> = resolved.into_iter().map(|(_, op)| op).collect();
-    let epoch_key_grants = epoch_key_grants_for_peer(app, room_id, peer_account_id, &visible)?;
     // ADR 0055 plan slice S26: a `WantOps` *response* is must-deliver, not
     // droppable -- see `WriterQueue::enqueue_required`'s own doc and the
     // module doc's "Writer task". The returned "was everything enqueued"
     // bool is meaningless for `PushKind::Required` (always `true` when
     // `Ok`), so it is discarded here same as `send_all_heads`/`handle_heads`
     // already discard `enqueue_required`'s own `Ok(())`.
-    send_ops_push_batches(store, queue, PushKind::Required, ops, epoch_key_grants)
+    send_ops_push_batches(store, queue, PushKind::Required, ops)
         .await
         .map(|_everything_sent| ())
 }
@@ -2608,19 +2521,11 @@ async fn handle_ops_push(
     queue: &WriterQueue,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
-    epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
 ) -> Result<(), ScopedSyncError> {
-    let outcome = process_inbound_ops_push(
-        app,
-        room_id,
-        peer_account_id,
-        ops,
-        objects,
-        epoch_key_grants,
-        chase_budget,
-    )?;
+    let outcome =
+        process_inbound_ops_push(app, room_id, peer_account_id, ops, objects, chase_budget)?;
     if !outcome.missing.is_empty() {
         send_want_ops(queue, &outcome.missing).await?;
     }
@@ -2756,7 +2661,6 @@ pub(super) fn process_inbound_ops_push(
     peer_account_id: AccountId,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
-    epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     chase_budget: &mut ChaseBudget,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let store_objects: Vec<RoomScopedAdmissionObject> = objects
@@ -2767,25 +2671,16 @@ pub(super) fn process_inbound_ops_push(
         })
         .collect();
 
-    // ADR 0055 owner decision 20: the frame's own `epoch_key_grants` go
-    // straight to `admit_batch_from_peer`, exactly as one supplied directly
-    // through `import_operations` would -- see the module doc's "Channel
-    // epoch key grants". ADR 0055 plan slice S26: this batch's own origin
-    // is exactly `peer_account_id` -- this session's own authenticated
-    // peer is who pushed it -- so it goes through the peer-attributed
-    // entry point, never the plain `admit_batch` every other caller here
-    // uses. See `registry::ScopedLiveAdmission::origin`'s own doc for why
-    // that distinction is what stops `send_live_admission` from echoing it
+    // ADR 0055 plan slice S26: this batch's own origin is exactly
+    // `peer_account_id` -- this session's own authenticated peer is who
+    // pushed it -- so it goes through the peer-attributed entry point,
+    // never the plain `admit_batch` every other caller here uses. See
+    // `registry::ScopedLiveAdmission::origin`'s own doc for why that
+    // distinction is what stops `send_live_admission` from echoing it
     // straight back to this same peer.
     let use_cases = app.scoped_rooms();
     let report = use_cases
-        .admit_batch_from_peer(
-            room_id,
-            ops,
-            store_objects,
-            epoch_key_grants,
-            peer_account_id,
-        )
+        .admit_batch_from_peer(room_id, ops, store_objects, peer_account_id)
         .map_err(ScopedSyncError::App)?;
 
     let mut missing_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
@@ -2900,7 +2795,6 @@ async fn send_live_admission(
     if visible_ops.is_empty() {
         return Ok(());
     }
-    let epoch_key_grants = epoch_key_grants_for_peer(app, room_id, peer_account_id, &visible)?;
     // ADR 0055 plan slice S26: a live push is an optimisation, not the
     // correctness path -- heads plus `WantOps` already is (see the module
     // doc's "Writer task"). If the writer queue is already too full to
@@ -2909,8 +2803,7 @@ async fn send_live_admission(
     // exactly what got dropped -- the same round `note_visible_scopes_grew`
     // above already triggers for a visibility change -- so the peer's own
     // `handle_heads` chases whatever it finds missing from there.
-    let everything_sent =
-        send_ops_push_batches(store, queue, PushKind::Live, visible_ops, epoch_key_grants).await?;
+    let everything_sent = send_ops_push_batches(store, queue, PushKind::Live, visible_ops).await?;
     if !everything_sent {
         send_heads_for_scopes(store, &visible, queue).await?;
     }
@@ -2918,10 +2811,7 @@ async fn send_live_admission(
 }
 
 /// One operation's companion channel object, if it is a `MESSAGE` whose
-/// object this device holds. Channel epoch key grants ride on the frame
-/// alongside these -- see [`epoch_key_grants_for_peer`] and
-/// [`send_ops_push_batches`] -- rather than per operation, since one grant
-/// covers every message in a channel's current epoch, not one object.
+/// object this device holds.
 fn resolve_object_for_operation(
     store: &Store,
     operation: &SignedRoomScopedOperation,
@@ -2963,11 +2853,6 @@ enum PushKind {
 /// (`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`,
 /// `ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`), starting a fresh frame whenever
 /// the next operation (and its own object) would overflow either of them.
-/// `epoch_key_grants` rides on the *first* frame this call flushes only --
-/// the caller ([`serve_want_ops`]/[`send_live_admission`], via
-/// [`epoch_key_grants_for_peer`]) already resolved the complete set the
-/// peer needs for this round, so repeating it on every frame of the same
-/// round would only spend bytes, never add information.
 ///
 /// Returns whether every resulting frame was actually enqueued (ADR 0055
 /// plan slice S26): always `true` when `kind` is [`PushKind::Required`]
@@ -2981,11 +2866,9 @@ async fn send_ops_push_batches(
     queue: &WriterQueue,
     kind: PushKind,
     ops: Vec<SignedRoomScopedOperation>,
-    epoch_key_grants: Vec<ChannelEpochKeyGrant>,
 ) -> Result<bool, ScopedSyncError> {
     let mut current_ops: Vec<SignedRoomScopedOperation> = Vec::new();
     let mut current_objects: Vec<RoomScopedObjectPush> = Vec::new();
-    let mut pending_epoch_key_grants = Some(epoch_key_grants);
     let mut everything_sent = true;
 
     for operation in ops {
@@ -2995,9 +2878,8 @@ async fn send_ops_push_batches(
             && (current_ops.len() + 1 > ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
                 || current_objects.len() + added_objects > ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH)
         {
-            let grants = pending_epoch_key_grants.take().unwrap_or_default();
             everything_sent &=
-                flush_ops_push(queue, kind, &mut current_ops, &mut current_objects, grants).await?;
+                flush_ops_push(queue, kind, &mut current_ops, &mut current_objects).await?;
         }
         current_ops.push(operation);
         if let Some(object) = object {
@@ -3005,9 +2887,8 @@ async fn send_ops_push_batches(
         }
     }
     if !current_ops.is_empty() {
-        let grants = pending_epoch_key_grants.take().unwrap_or_default();
         everything_sent &=
-            flush_ops_push(queue, kind, &mut current_ops, &mut current_objects, grants).await?;
+            flush_ops_push(queue, kind, &mut current_ops, &mut current_objects).await?;
     }
     Ok(everything_sent)
 }
@@ -3017,14 +2898,12 @@ async fn flush_ops_push(
     kind: PushKind,
     ops: &mut Vec<SignedRoomScopedOperation>,
     objects: &mut Vec<RoomScopedObjectPush>,
-    epoch_key_grants: Vec<ChannelEpochKeyGrant>,
 ) -> Result<bool, ScopedSyncError> {
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::OpsPush {
             ops: RoomScopedOpsList::new(std::mem::take(ops))?,
             objects: RoomScopedObjectBatch::new(std::mem::take(objects))?,
-            epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(epoch_key_grants)?,
         },
     };
     match kind {

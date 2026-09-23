@@ -42,11 +42,11 @@ mod peer_governance;
 mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
-    MAX_ROOM_SCOPED_ADMISSION_EPOCH_KEY_GRANTS, MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS,
-    MAX_ROOM_SCOPED_ADMISSION_OBJECTS, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS,
-    MAX_ROOM_SCOPED_KNOWN_ROOMS, MAX_ROOM_SCOPED_KNOWN_SCOPES, RoomScopedAdmissionBatch,
-    RoomScopedAdmissionError, RoomScopedAdmissionItem, RoomScopedAdmissionObject,
-    RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads,
+    MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS, MAX_ROOM_SCOPED_ADMISSION_OBJECTS,
+    MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS,
+    MAX_ROOM_SCOPED_KNOWN_SCOPES, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
+    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
+    RoomScopedAdmissionScopeHeads,
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};

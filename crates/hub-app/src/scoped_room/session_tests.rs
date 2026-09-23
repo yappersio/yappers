@@ -228,12 +228,7 @@ async fn member_handshake_exchanges_and_persists_authorities() {
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -248,7 +243,7 @@ async fn member_handshake_exchanges_and_persists_authorities() {
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert_eq!(report.admitted, vec![accept_op.unsigned.operation_id]);
 
@@ -340,12 +335,7 @@ async fn peer_authority_resolves_after_restart() {
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -360,7 +350,7 @@ async fn peer_authority_resolves_after_restart() {
     owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     owner
         .app
@@ -475,12 +465,7 @@ async fn forged_proof_is_rejected() {
     attacker
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("attacker imports space ops");
     let request = attacker
         .app
@@ -495,7 +480,7 @@ async fn forged_proof_is_rejected() {
     owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op], Vec::new())
         .expect("owner imports acceptance");
 
     let network = MemoryNetwork::new();

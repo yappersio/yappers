@@ -40,15 +40,15 @@
 //!    this fold is [`ScopedAdmissionPendingReason::MissingReference`]
 //!    (owner decision 17); anything the reducer rejects outright is
 //!    [`ScopedAdmissionRejectReason::Authorization`].
-//! 4. **One atomic commit** -- every genuinely new admission, the channel
-//!    objects whose publication was admitted, and (ADR 0055 owner decision
-//!    20, K2b) the detached channel epoch key grants whose own
-//!    `CHANNEL_KEY_EPOCH` announcement is admitted (in this same call or
-//!    durably already) and whose grantor and target each resolve to a real,
-//!    signature-verified device, are committed together in exactly one
-//!    [`hub_store::Store::commit_room_scoped_admission`] call. Nothing this
-//!    module rejects, and no object or epoch key grant this module cannot
-//!    verify, is ever stored.
+//! 4. **One atomic commit** -- every genuinely new admission and the channel
+//!    objects whose publication was admitted are committed together in
+//!    exactly one [`hub_store::Store::commit_room_scoped_admission`] call.
+//!    Nothing this module rejects, and no object this module cannot verify,
+//!    is ever stored. A sealed channel epoch key travels as an ordinary
+//!    `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan slice S27b2,
+//!    owner decision 26), authorized by steps 1-3 exactly like any other
+//!    operation -- there is no longer a separate detached-grant resolution
+//!    step here.
 //!
 //! A candidate's companion objects -- whether supplied on this exact call or
 //! carried forward from an earlier call's [`registry::PendingScopedOperation`]
@@ -60,14 +60,7 @@
 //! never re-supplies the object a still-pending `MESSAGE` operation needed
 //! on the call that first saw it, so without carrying it forward here,
 //! admitting that operation later would leave its ciphertext permanently
-//! unrecoverable even though the operation itself is durably admitted. An
-//! epoch key grant is never part of this per-operation carry-forward: unlike
-//! an object, it depends only on its own announcement, never on one
-//! particular pending `MESSAGE`, so this module simply re-resolves every
-//! epoch key grant a caller supplies against current durable state on every
-//! call, and a grant that cannot yet be resolved is dropped for this call
-//! rather than buffered (a caller that still needs it delivered supplies it
-//! again later).
+//! unrecoverable even though the operation itself is durably admitted.
 //!
 //! No Automerge/CRDT document is built anywhere on this path (the
 //! "quadratic staging" risk this slice's plan calls out): every dependency
@@ -81,17 +74,14 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{
-        AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        AccountId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
     room_scoped_support::RoomScopedSupportOperation,
     wire::WireVersion,
@@ -208,42 +198,6 @@ fn object_for_operation(
     carried_objects.get(&digest).cloned().into_iter().collect()
 }
 
-/// Every [`ChannelKeyEpochId`] this room's local state already knows an
-/// admitted `CHANNEL_KEY_EPOCH` announcement for: every such announcement
-/// durably known across every channel [`super::projection::known_channel_ids`]
-/// names for `room_id`, plus every one decoded out of `newly_admitted` itself
-/// (which may not be durable yet when this runs, mid-batch, ahead of step
-/// 4c's own commit -- see [`ScopedRoomUseCases::admit_batch`]'s step 4b).
-/// Scans every locally known channel rather than resolving one exact channel
-/// from a grant's own `epoch_id` alone, since a channel epoch key grant's
-/// AAD carries only that opaque digest, never the `room_id`/`channel_id`
-/// preimage it was derived from.
-fn known_channel_epoch_ids(
-    store: &hub_store::Store,
-    room_id: RoomId,
-    newly_admitted: &[SignedRoomScopedOperation],
-) -> Result<BTreeSet<ChannelKeyEpochId>, ScopedRoomError> {
-    let mut epoch_ids = BTreeSet::new();
-    for channel_id in super::projection::known_channel_ids(store, room_id)? {
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        for operation in authoring::fetch_scope_operations(store, channel_scope)? {
-            if let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
-                decode_room_scoped_control_action(&operation)
-            {
-                epoch_ids.insert(derive_channel_key_epoch_id(&action.epoch)?);
-            }
-        }
-    }
-    for operation in newly_admitted {
-        if let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
-            decode_room_scoped_control_action(operation)
-        {
-            epoch_ids.insert(derive_channel_key_epoch_id(&action.epoch)?);
-        }
-    }
-    Ok(epoch_ids)
-}
-
 impl ScopedRoomUseCases {
     /// The full S10 inbound admission pipeline, with no known origin
     /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
@@ -258,9 +212,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
-        self.admit_batch_with_origin(room_id, operations, objects, epoch_key_grants, None)
+        self.admit_batch_with_origin(room_id, operations, objects, None)
     }
 
     /// [`Self::admit_batch`], attributed to the peer account whose session
@@ -276,10 +229,9 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
         origin: AccountId,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
-        self.admit_batch_with_origin(room_id, operations, objects, epoch_key_grants, Some(origin))
+        self.admit_batch_with_origin(room_id, operations, objects, Some(origin))
     }
 
     /// The full S10 inbound admission pipeline: see the module documentation
@@ -291,7 +243,6 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
         origin: Option<AccountId>,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
         #[cfg(test)]
@@ -306,9 +257,7 @@ impl ScopedRoomUseCases {
         // alongside a still-pending operation (see the module doc and
         // `registry::PendingScopedOperation`). Later insertions win on a
         // key collision, but a byte-identical resend is expected to be the
-        // only way that happens in practice. `epoch_key_grants` is not part
-        // of this per-operation pool (see the module doc): it is resolved
-        // fresh against current state in step 4b below instead.
+        // only way that happens in practice.
         let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
@@ -520,98 +469,13 @@ impl ScopedRoomUseCases {
             }
         }
 
-        // Step 4b (ADR 0055 owner decision 20): which detached channel
-        // epoch key grants this batch may store -- the named epoch's own
-        // `CHANNEL_KEY_EPOCH` announcement must be known (just admitted
-        // above, or already durable across every locally known channel of
-        // this room), and both the grantor and target device must resolve
-        // to a real, signature-verified entry of a resolvable account
-        // authority. Anything that fails any of these checks is silently
-        // omitted, not an error for the batch: an epoch key grant is not
-        // itself an admitted operation this report tracks, and (unlike a
-        // per-message grant before it) is never buffered as pending either
-        // -- see the module doc.
-        let known_epoch_ids = known_channel_epoch_ids(store, room_id, &newly_admitted)?;
-        let mut epoch_key_grants_to_commit = Vec::new();
-        for grant in epoch_key_grants {
-            if grant.validate_shape().is_err() {
-                continue;
-            }
-            let aad = grant.unsigned.aad;
-
-            if !known_epoch_ids.contains(&aad.epoch_id) {
-                continue;
-            }
-
-            if !resolved_authorities.contains_key(&aad.grantor_account_id) {
-                match self.resolve_authority(room_id, aad.grantor_account_id) {
-                    Ok(authority) => {
-                        resolved_authorities.insert(aad.grantor_account_id, authority);
-                    }
-                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
-                    Err(other) => return Err(other),
-                }
-            }
-            // Extract an owned copy of exactly what each check needs (a
-            // `Copy` public key, a `bool`) immediately, so no borrow of
-            // `resolved_authorities` is ever still live when this loop
-            // later mutates it for the other side's lookup.
-            let Some(grantor_signing_public_key) = resolved_authorities
-                .get(&aad.grantor_account_id)
-                .expect("just resolved or already cached above")
-                .manifests()
-                .active_device(
-                    aad.grantor_account_id,
-                    aad.grantor_manifest_id,
-                    aad.grantor_device_id,
-                    aad.grantor_device_generation,
-                )
-                .map(|entry| entry.signing_public_key)
-            else {
-                continue;
-            };
-            if hub_crypto::verify_channel_epoch_key_grant_signature(
-                grantor_signing_public_key,
-                &grant,
-            )
-            .is_err()
-            {
-                continue;
-            }
-
-            if !resolved_authorities.contains_key(&aad.target_account_id) {
-                match self.resolve_authority(room_id, aad.target_account_id) {
-                    Ok(authority) => {
-                        resolved_authorities.insert(aad.target_account_id, authority);
-                    }
-                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
-                    Err(other) => return Err(other),
-                }
-            }
-            let target_device_known = resolved_authorities
-                .get(&aad.target_account_id)
-                .expect("just resolved or already cached above")
-                .manifests()
-                .active_device(
-                    aad.target_account_id,
-                    aad.target_manifest_id,
-                    aad.target_device_id,
-                    aad.target_device_generation,
-                )
-                .is_some();
-            if !target_device_known {
-                continue;
-            }
-
-            epoch_key_grants_to_commit.push(grant);
-        }
-
-        // Step 4c: exactly one atomic commit for everything this call
-        // admits.
-        if !newly_admitted.is_empty()
-            || !objects_to_commit.is_empty()
-            || !epoch_key_grants_to_commit.is_empty()
-        {
+        // Step 4b: exactly one atomic commit for everything this call
+        // admits. A sealed channel epoch key is an ordinary operation now
+        // (ADR 0055 plan slice S27b2, owner decision 26), authorized by
+        // steps 1-3 above exactly like any other operation, so it is
+        // already part of `newly_admitted` here -- there is no separate
+        // grant list to resolve or commit.
+        if !newly_admitted.is_empty() || !objects_to_commit.is_empty() {
             let authorities_for_commit = resolved_authorities
                 .into_iter()
                 .map(|(account_id, authority)| ((room_id, account_id), authority))
@@ -621,7 +485,6 @@ impl ScopedRoomUseCases {
                 operations: BoundedVec::new(newly_admitted)?,
                 objects: BoundedVec::new(objects_to_commit)?,
                 key_grants: BoundedVec::new(Vec::new())?,
-                epoch_key_grants: BoundedVec::new(epoch_key_grants_to_commit)?,
             };
             // B1a: timed narrowly around the commit call alone -- dropped
             // explicitly right after it, rather than left to fall out at

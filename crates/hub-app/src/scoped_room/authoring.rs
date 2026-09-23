@@ -8,27 +8,38 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_epoch_key_grant::ChannelEpochKeyGrant,
+    codec::encode_canonical_body,
     fractional_index::OrderKey,
     ids::{
-        AccountId, DeviceId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
     },
+    limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
+    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_generation_id,
         derive_room_scope_id,
     },
     room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_control::{
+        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomScopedControlAction,
+        decode_room_scoped_control_action,
+    },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-        RoomScopedOperationAuthority, SignedRoomScopedOperation,
+        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+        SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     wire::WireVersion,
 };
+use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedSpaceState;
 use hub_store::Store;
 
-use super::{ScopedChannelNeighbors, ScopedRoomError};
+use super::{ScopedChannelNeighbors, ScopedRoomError, require_admit};
 
 /// Every read this module performs against the durable admission store uses
 /// this bound, matching `hub_room::MAX_SCOPED_LOG_ACTIONS`: the S3 reducer's
@@ -222,6 +233,24 @@ pub(super) fn fetch_state(
     room_id: RoomId,
     scopes: &[RoomScopeIdBody],
 ) -> Result<ScopedSpaceState, ScopedRoomError> {
+    fetch_state_with(store, room_id, scopes, &[])
+}
+
+/// [`fetch_state`], plus `extra`: operations already authored and signed
+/// earlier in the same atomic batch, but not yet committed to the store
+/// (ADR 0055 plan slice S27b2). A caller chaining several operations in one
+/// author lane -- [`author_channel_key_epoch_sealed_operations`]'s own
+/// per-chunk `require_admit` check -- needs each one checked against a
+/// state that already includes every operation this batch itself authored
+/// so far, since the store does not hold any of them yet. `extra` wins over
+/// a same-id durable row (unreachable in practice: a freshly authored
+/// operation's content-derived id can never already be durable).
+pub(super) fn fetch_state_with(
+    store: &Store,
+    room_id: RoomId,
+    scopes: &[RoomScopeIdBody],
+    extra: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceState, ScopedRoomError> {
     let mut by_id: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
     for scope in scopes {
         for operation in fetch_scope_operations(store, *scope)? {
@@ -229,6 +258,9 @@ pub(super) fn fetch_state(
                 .entry(operation.unsigned.operation_id)
                 .or_insert(operation);
         }
+    }
+    for operation in extra {
+        by_id.insert(operation.unsigned.operation_id, operation.clone());
     }
     let operations: Vec<_> = by_id.into_values().collect();
     #[cfg(test)]
@@ -532,35 +564,126 @@ pub(super) fn space_member_accounts(
     Ok(members)
 }
 
-/// This call's next strictly-increasing grant sequence for one exact
-/// (grantor device, target device) pair (G10, reused by K2b for channel
-/// epoch key grants): the durable high-water
-/// (`Store::room_scoped_key_grant_sequence`) plus however many sequences
-/// `cache` has already handed out for `target_device_id` earlier in the
-/// *same* authoring call. A single durable read per target device per call,
-/// seeded into `cache` on first use and incremented locally after that, is
-/// required whenever one call seals more than one artifact (for example
-/// several retained epochs' worth of history) to the same device: reading
-/// the durable high-water fresh each time would hand out the same sequence
-/// more than once, since nothing is committed yet mid-call for a later read
-/// to see.
-pub(super) fn next_epoch_grant_sequence(
+/// Groups `grants` by [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrantAad::epoch_id`],
+/// sorts each group by strictly ascending `target_device_id` and drops an
+/// exact duplicate target within a group, then chunks each group to at most
+/// [`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] entries -- exactly the shape
+/// [`hub_core::room_scoped_control::ChannelKeyEpochSealedAction::validate_shape`]
+/// requires of one operation's own `grants` field (ADR 0055 plan slice
+/// S27b2, owner decision 26). Two different epochs never share a chunk.
+/// Grouping is keyed through a [`BTreeMap`] purely for a deterministic
+/// (ascending epoch id) chunk order, not because callers depend on it. Pure
+/// and independent of any store, signing or clock, so it is unit-tested
+/// directly.
+pub(super) fn group_and_chunk_epoch_key_grants(
+    grants: Vec<ChannelEpochKeyGrant>,
+) -> Vec<Vec<ChannelEpochKeyGrant>> {
+    let mut by_epoch: BTreeMap<ChannelKeyEpochId, Vec<ChannelEpochKeyGrant>> = BTreeMap::new();
+    for grant in grants {
+        by_epoch
+            .entry(grant.unsigned.aad.epoch_id)
+            .or_default()
+            .push(grant);
+    }
+    let mut chunks = Vec::new();
+    for (_epoch_id, mut group) in by_epoch {
+        group.sort_by_key(|grant| grant.unsigned.aad.target_device_id);
+        group.dedup_by_key(|grant| grant.unsigned.aad.target_device_id);
+        for chunk in group.chunks(ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS) {
+            chunks.push(chunk.to_vec());
+        }
+    }
+    chunks
+}
+
+/// Wraps `grants` into one or more signed `CHANNEL_KEY_EPOCH_SEALED`
+/// operations ([`group_and_chunk_epoch_key_grants`]), each chained
+/// immediately after `predecessor` in `channel_id`'s own `CHANNEL_AUTHORITY`
+/// scope -- continuing `predecessor`'s own author-seq lane one step at a
+/// time (`author_seq = predecessor's + 1`, `previous_operation_id =
+/// Some(predecessor's id)`, then the same for the next chunk against the
+/// one before it) and never reading the store's own current heads for
+/// causal parents: `predecessor` already names every head the store had
+/// before this batch, and the store does not hold `predecessor` (or any
+/// earlier chunk this call already produced) yet, so `causal_parents` is
+/// simply empty for each of these operations. `created_at_ms` is
+/// `predecessor`'s own timestamp, never earlier than the operation each
+/// sealed operation depends on. Each operation is checked with
+/// `require_admit` against a state that already includes every operation
+/// authored earlier in this same call ([`fetch_state_with`]), `predecessor`
+/// included. Shared by
+/// [`super::ScopedRoomUseCases::announce_initial_channel_epoch`] (sealing a
+/// fresh epoch to every current channel member) and
+/// [`super::ScopedRoomUseCases::grant_channel_access`] (sealing one
+/// member's own current-and-retained epochs, via
+/// [`super::ScopedRoomUseCases::seal_channel_epochs_to_member`]). An empty
+/// `grants` list simply returns no operations.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn author_channel_key_epoch_sealed_operations(
     store: &Store,
-    cache: &mut BTreeMap<DeviceId, u64>,
-    grantor_device_id: DeviceId,
-    target_device_id: DeviceId,
-) -> Result<u64, ScopedRoomError> {
-    let current = match cache.get(&target_device_id) {
-        Some(sequence) => *sequence,
-        None => store
-            .room_scoped_key_grant_sequence(grantor_device_id, target_device_id)?
-            .unwrap_or(0),
-    };
-    let next = current
-        .checked_add(1)
-        .ok_or(ScopedRoomError::GrantSequenceExhausted)?;
-    cache.insert(target_device_id, next);
-    Ok(next)
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+    predecessor: &SignedRoomScopedOperation,
+    grants: Vec<ChannelEpochKeyGrant>,
+    now_ms: u64,
+) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+    let space = space_scope(room_id);
+    let channel = channel_scope(room_id, channel_id);
+    let authority = channel_grant_authority(room_id, channel_id)?;
+
+    let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
+    let mut previous_operation_id = predecessor.unsigned.operation_id;
+    let mut author_seq = predecessor.unsigned.id_body.author_seq;
+
+    for chunk in group_and_chunk_epoch_key_grants(grants) {
+        let Some(first) = chunk.first() else {
+            continue;
+        };
+        let epoch_id = first.unsigned.aad.epoch_id;
+        let action = ChannelKeyEpochSealedAction {
+            version: WireVersion::new(),
+            epoch_id,
+            grants: BoundedVec::new(chunk)?,
+        };
+        let control = RoomScopedControlAction::channel_key_epoch_sealed(&action)?;
+        author_seq = author_seq
+            .checked_add(1)
+            .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: channel,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq,
+            previous_operation_id: Some(previous_operation_id),
+            causal_parents: BoundedVec::new(Vec::new())?,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+
+        let mut extra = Vec::with_capacity(operations.len() + 1);
+        extra.push(predecessor.clone());
+        extra.extend(operations.iter().cloned());
+        let state = fetch_state_with(store, room_id, &[space, channel], &extra)?;
+        require_admit(&state, &signed)?;
+
+        previous_operation_id = operation_id;
+        operations.push(signed);
+    }
+    Ok(operations)
 }
 
 /// The scopes an already-signed operation itself names: its own scope, the
@@ -583,4 +706,112 @@ pub(super) fn relevant_scopes_for_operation(
         by_scope_id.insert(derive_room_scope_id(&scope)?, scope);
     }
     Ok(by_scope_id.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        channel_epoch_key_grant::{ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned},
+        ids::EncryptionKeyId,
+        wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation},
+    };
+
+    /// A shape-irrelevant fixture grant naming `epoch_marker`/`device_marker`
+    /// as its own epoch id/target device -- [`group_and_chunk_epoch_key_grants`]
+    /// is pure and never validates shape (that is `hub_room`'s own reducer
+    /// job), so every other field is a fixed, otherwise-meaningless value.
+    fn grant(epoch_marker: u8, device_marker: u8) -> ChannelEpochKeyGrant {
+        let aad = ChannelEpochKeyGrantAad {
+            version: WireVersion::new(),
+            epoch_id: ChannelKeyEpochId::from_bytes([epoch_marker; 32]),
+            grantor_account_id: AccountId::from_bytes([1; 32]),
+            grantor_device_id: DeviceId::from_bytes([2; 32]),
+            grantor_device_generation: 1,
+            grantor_manifest_id: ManifestId::from_bytes([3; 32]),
+            target_account_id: AccountId::from_bytes([4; 32]),
+            target_device_id: DeviceId::from_bytes([device_marker; 32]),
+            target_device_generation: 1,
+            target_manifest_id: ManifestId::from_bytes([5; 32]),
+            target_encryption_key_id: EncryptionKeyId::from_bytes([6; 32]),
+            recipient_access_grant_operation_id: RoomOperationId::from_bytes([7; 32]),
+            grant_sequence: 1,
+        };
+        ChannelEpochKeyGrant {
+            version: WireVersion::new(),
+            unsigned: ChannelEpochKeyGrantUnsigned {
+                version: WireVersion::new(),
+                aad,
+                hpke_enc: HpkeEncapsulation::from_bytes([8; 32]),
+                wrapped_content_key: ContentKeyCiphertext::from_bytes([9; 48]),
+            },
+            device_signature: Ed25519Signature::from_bytes([10; 64]),
+        }
+    }
+
+    fn target_device_marker(grant: &ChannelEpochKeyGrant) -> u8 {
+        grant.unsigned.aad.target_device_id.as_bytes()[0]
+    }
+
+    /// ADR 0055 plan slice S27b2: 17 grants for one epoch (one over the
+    /// `ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS` bound of 16) become two
+    /// chunks -- 16 then 1 -- each sorted by strictly ascending target
+    /// device, with a duplicate target dropped rather than carried through
+    /// to either chunk.
+    #[test]
+    fn seventeen_grants_for_one_epoch_become_two_chunks_sorted_and_deduped() {
+        let mut grants: Vec<ChannelEpochKeyGrant> =
+            (1..=17_u8).map(|device| grant(1, device)).collect();
+        grants.push(grant(1, 5)); // exact duplicate target device
+        grants.reverse(); // deliberately unsorted input
+
+        let chunks = group_and_chunk_epoch_key_grants(grants);
+
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert_eq!(chunks[0].len(), ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS);
+        assert_eq!(chunks[1].len(), 1);
+
+        for chunk in &chunks {
+            let devices: Vec<u8> = chunk.iter().map(target_device_marker).collect();
+            let mut sorted = devices.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                devices, sorted,
+                "each chunk must be sorted by strictly ascending target device"
+            );
+        }
+
+        let mut all_devices: Vec<u8> = chunks.iter().flatten().map(target_device_marker).collect();
+        all_devices.sort_unstable();
+        assert_eq!(
+            all_devices,
+            (1..=17_u8).collect::<Vec<_>>(),
+            "the duplicate target device is dropped; every other device is kept exactly once"
+        );
+    }
+
+    /// Two different epochs' grants, even for the same target device, never
+    /// share one chunk.
+    #[test]
+    fn two_epochs_never_share_a_chunk() {
+        let grants = vec![grant(1, 9), grant(2, 9)];
+
+        let chunks = group_and_chunk_epoch_key_grants(grants);
+
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert_eq!(chunks[0].len(), 1);
+        assert_eq!(chunks[1].len(), 1);
+        assert_ne!(
+            chunks[0][0].unsigned.aad.epoch_id, chunks[1][0].unsigned.aad.epoch_id,
+            "each chunk must carry exactly one epoch's own grants"
+        );
+    }
+
+    /// An empty input produces no chunks at all -- the degenerate case
+    /// [`super::ScopedRoomUseCases::seal_channel_epochs_to_member`] relies
+    /// on for a channel with no admitted epoch yet.
+    #[test]
+    fn no_grants_produce_no_chunks() {
+        assert!(group_and_chunk_epoch_key_grants(Vec::new()).is_empty());
+    }
 }

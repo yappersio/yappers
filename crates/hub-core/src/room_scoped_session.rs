@@ -19,7 +19,6 @@ use serde::{
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    channel_epoch_key_grant::{CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS, ChannelEpochKeyGrant},
     channel_object::ChannelObjectCommitment,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
@@ -65,13 +64,6 @@ pub type RoomScopedOpsList =
     BoundedVec<SignedRoomScopedOperation, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS>;
 pub type RoomScopedObjectBatch =
     BoundedVec<RoomScopedObjectPush, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH>;
-/// ADR 0055 owner decision 20: `OpsPush`'s detached-grant slot, retargeted
-/// from the retired per-message `ChannelObjectKeyGrant` to one channel's
-/// epoch key grant per entry. There is one unreleased wire version and no
-/// compatibility to keep (owner decision item 10), so this replaces the
-/// field outright rather than adding a second one alongside it.
-pub type RoomScopedEpochKeyGrantBatch =
-    BoundedVec<ChannelEpochKeyGrant, CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS>;
 pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_WANT_OPERATIONS>;
 pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
 /// One bounded page of the G11 peer account-authority exchange (see
@@ -784,11 +776,6 @@ pub enum RoomScopedFrameKind {
     OpsPush {
         ops: RoomScopedOpsList,
         objects: RoomScopedObjectBatch,
-        /// ADR 0055 owner decision 20: the channel epoch key grants the
-        /// sender is sealing to the receiving peer's own devices for the
-        /// channels among `ops`/`objects` it may see -- never per message,
-        /// unlike the retired carrier this field replaces.
-        epoch_key_grants: RoomScopedEpochKeyGrantBatch,
     },
     WantOps {
         operation_ids: RoomScopedWantOpsList,
@@ -935,22 +922,13 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
-            Self::OpsPush {
-                ops,
-                objects,
-                epoch_key_grants,
-            } => {
+            Self::OpsPush { ops, objects } => {
                 for op in ops.as_slice() {
                     op.validate_integrity()
                         .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
                 }
                 for object in objects.as_slice() {
                     object.validate_shape()?;
-                }
-                for grant in epoch_key_grants.as_slice() {
-                    grant
-                        .validate_shape()
-                        .map_err(|_| RoomScopedSessionShapeError::InvalidEpochKeyGrant)?;
                 }
                 Ok(())
             }
@@ -1129,15 +1107,11 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(heads)?;
                 tuple.serialize_element(page)?;
             }
-            Self::OpsPush {
-                ops,
-                objects,
-                epoch_key_grants,
-            } => {
+            Self::OpsPush { ops, objects } => {
                 tuple.serialize_element(&2_u16)?;
                 tuple.serialize_element(ops)?;
                 tuple.serialize_element(objects)?;
-                tuple.serialize_element(epoch_key_grants)?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
             Self::WantOps { operation_ids } => {
@@ -1321,17 +1295,13 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let objects = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        let epoch_key_grants = sequence
-                            .next_element()?
+                        sequence
+                            .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                         sequence
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
-                        RoomScopedFrameKind::OpsPush {
-                            ops,
-                            objects,
-                            epoch_key_grants,
-                        }
+                        RoomScopedFrameKind::OpsPush { ops, objects }
                     }
                     3 => {
                         let operation_ids = sequence
@@ -1746,8 +1716,6 @@ pub enum RoomScopedSessionShapeError {
     InvalidObject,
     #[error("room scoped object push ciphertext length does not match its commitment")]
     ObjectCiphertextLengthMismatch,
-    #[error("room scoped detached channel epoch key grant is invalid")]
-    InvalidEpochKeyGrant,
     #[error("room scoped id selector must not be empty")]
     EmptySelector,
     #[error("room scoped id selector must be nonzero and strictly sorted")]

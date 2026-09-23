@@ -1,16 +1,23 @@
-//! Detached exact-device channel epoch key grants. Shape validation
-//! establishes no authority.
+//! Exact-device channel epoch key grants: the channel access issuer seals
+//! the epoch key once per currently authorized device rather than sealing a
+//! fresh grant per message. Shape validation establishes no authority.
 //!
 //! Mirrors [`crate::channel_object_grant`] exactly, retargeted at one
-//! channel epoch key (ADR 0055 owner decision 20) instead of one detached
-//! channel-object content key: the channel access issuer seals the epoch
-//! key once per currently authorized device rather than sealing a fresh
-//! grant per message.
+//! channel epoch key (ADR 0055 owner decision 20) instead of one
+//! channel-object content key. Through ADR 0055 plan slice S27b1, a grant
+//! rode a detached carrier outside the channel's own operation log
+//! (`ChannelEpochKeyGrantPage`, over `RoomScopedFrameKind::OpsPush`); S27b2
+//! (owner decision 26) retired that carrier and moved every grant this
+//! module defines into the channel's own log instead, sealed by up to
+//! [`hub_core::limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] per
+//! `CHANNEL_KEY_EPOCH_SEALED` control operation
+//! (`hub_core::room_scoped_control::ChannelKeyEpochSealedAction`). The
+//! grant and its AAD shape defined here are unchanged; only their transport
+//! moved.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalShapeError, private},
     ids::{AccountId, ChannelKeyEpochId, DeviceId, EncryptionKeyId, ManifestId, RoomOperationId},
     wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
@@ -20,8 +27,6 @@ pub const CHANNEL_EPOCH_KEY_GRANT_INFO: &[u8] = b"hub.channel-epoch-key-grant.v1
 pub const CHANNEL_EPOCH_KEY_GRANT_AAD_BYTES: usize = 309;
 pub const CHANNEL_EPOCH_KEY_GRANT_UNSIGNED_BYTES: usize = 390;
 pub const CHANNEL_EPOCH_KEY_GRANT_BYTES: usize = 455;
-pub const CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS: usize = 32;
-pub const CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES: usize = 64 * 1_024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelEpochKeyGrantAad {
@@ -53,13 +58,6 @@ pub struct ChannelEpochKeyGrant {
     pub version: WireVersion,
     pub unsigned: ChannelEpochKeyGrantUnsigned,
     pub device_signature: Ed25519Signature,
-}
-
-/// A bounded batch, with no completeness, absence or pagination assertion.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelEpochKeyGrantPage {
-    pub version: WireVersion,
-    pub grants: BoundedVec<ChannelEpochKeyGrant, CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS>,
 }
 
 impl ChannelEpochKeyGrantAad {
@@ -106,15 +104,6 @@ impl ChannelEpochKeyGrant {
     }
 }
 
-impl ChannelEpochKeyGrantPage {
-    pub fn validate_shape(&self) -> Result<(), ChannelEpochKeyGrantShapeError> {
-        for grant in self.grants.as_slice() {
-            grant.validate_shape()?;
-        }
-        Ok(())
-    }
-}
-
 macro_rules! canonical {
     ($ty:ty, $name:literal, $limit:expr) => {
         impl private::Sealed for $ty {}
@@ -142,11 +131,6 @@ canonical!(
     ChannelEpochKeyGrant,
     "channel-epoch-key-grant-v1",
     CHANNEL_EPOCH_KEY_GRANT_BYTES
-);
-canonical!(
-    ChannelEpochKeyGrantPage,
-    "channel-epoch-key-grant-page-v1",
-    CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES
 );
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

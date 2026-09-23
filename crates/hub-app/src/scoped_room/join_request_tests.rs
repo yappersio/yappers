@@ -112,7 +112,6 @@ fn setup_space_membership(
             authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
                 .unwrap(),
             Vec::new(),
-            Vec::new(),
         )
         .unwrap();
     assert!(
@@ -134,7 +133,7 @@ fn setup_space_membership(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 

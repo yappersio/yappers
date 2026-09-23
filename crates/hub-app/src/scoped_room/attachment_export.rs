@@ -146,7 +146,7 @@ impl ScopedRoomUseCases {
                 })?;
         let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
         let epoch_key = self
-            .resolve_channel_epoch_key(room_id, device, epoch_id)?
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
                 room_id,
                 channel_id,

@@ -251,7 +251,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
@@ -327,7 +326,6 @@ impl ScopedRoomUseCases {
         self.commit_one(
             room_id,
             signed,
-            Vec::new(),
             Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],

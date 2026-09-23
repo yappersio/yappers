@@ -1,8 +1,5 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::{
-        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
-    },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
     },
@@ -15,9 +12,9 @@ use hub_core::{
         RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ContentId, DeviceId, EncryptionKeyId,
-        GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash,
-        ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+        AccountId, CiphertextBlobHash, ContentId, DeviceId, GovernanceOpId, IrohEndpointId,
+        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId,
+        RoomOperationId, RoomScopeId,
     },
     limits::{ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
     manifest_authority::ManifestAuthorityCommitment,
@@ -32,9 +29,9 @@ use hub_core::{
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{
-        ContentKeyCiphertext, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
-        HpkeEncapsulation, KeyWrapSuite, RoomScopedAttachmentPermitNonce,
-        RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion, X25519PublicKey,
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, KeyWrapSuite,
+        RoomScopedAttachmentPermitNonce, RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
+        WireVersion, X25519PublicKey,
     },
 };
 
@@ -116,33 +113,6 @@ fn object_push(len: usize) -> RoomScopedObjectPush {
     RoomScopedObjectPush {
         commitment: object_commitment(len as u64),
         ciphertext: BoundedBytes::new(vec![9_u8; len]).unwrap(),
-    }
-}
-
-fn epoch_key_grant(sequence: u64) -> ChannelEpochKeyGrant {
-    ChannelEpochKeyGrant {
-        version: WireVersion::new(),
-        unsigned: ChannelEpochKeyGrantUnsigned {
-            version: WireVersion::new(),
-            aad: ChannelEpochKeyGrantAad {
-                version: WireVersion::new(),
-                epoch_id: ChannelKeyEpochId::from_bytes([1; 32]),
-                grantor_account_id: AccountId::from_bytes([4; 32]),
-                grantor_device_id: DeviceId::from_bytes([5; 32]),
-                grantor_device_generation: 1,
-                grantor_manifest_id: ManifestId::from_bytes([6; 32]),
-                target_account_id: AccountId::from_bytes([7; 32]),
-                target_device_id: DeviceId::from_bytes([8; 32]),
-                target_device_generation: 1,
-                target_manifest_id: ManifestId::from_bytes([9; 32]),
-                target_encryption_key_id: EncryptionKeyId::from_bytes([10; 32]),
-                recipient_access_grant_operation_id: RoomOperationId::from_bytes([11; 32]),
-                grant_sequence: sequence,
-            },
-            hpke_enc: HpkeEncapsulation::from_bytes([12; 32]),
-            wrapped_content_key: ContentKeyCiphertext::from_bytes([13; 48]),
-        },
-        device_signature: Ed25519Signature::from_bytes([14; 64]),
     }
 }
 
@@ -283,7 +253,6 @@ fn ops_push_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![anchor()]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
-        epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1)]).unwrap(),
     }
 }
 
@@ -780,15 +749,9 @@ fn ops_push_and_want_respect_bounds() {
     RoomScopedOpsList::new(vec![op.clone(); 32]).unwrap();
     assert!(RoomScopedOpsList::new(vec![op.clone(); 33]).is_err());
 
-    // ADR 0055 owner decision 20: `OpsPush.epoch_key_grants` bounds at 32
-    // entries, exactly like every other `ChannelEpochKeyGrantPage`-style list.
-    RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1); 32]).unwrap();
-    assert!(RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1); 33]).is_err());
-
     let ok = RoomScopedFrameKind::OpsPush {
         ops: RoomScopedOpsList::new(vec![op; 32]).unwrap(),
         objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
-        epoch_key_grants: RoomScopedEpochKeyGrantBatch::new(vec![epoch_key_grant(1)]).unwrap(),
     };
     ok.validate_shape().unwrap();
 

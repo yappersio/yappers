@@ -818,7 +818,7 @@ mod sibling_protocol_tests {
             .expect("read server's space scope operations");
         client_app
             .scoped_rooms()
-            .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+            .import_operations(room_id, space_ops, Vec::new())
             .expect("client imports space ops");
         let request = client_app
             .scoped_rooms()
@@ -830,7 +830,7 @@ mod sibling_protocol_tests {
             .expect("client accepts invite");
         let report = server_app
             .scoped_rooms()
-            .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new())
             .expect("server imports client's acceptance");
         assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 

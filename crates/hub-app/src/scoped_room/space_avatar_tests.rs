@@ -126,7 +126,7 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -145,7 +145,6 @@ fn sync_space_scope(from: &TestAccount, into: &TestAccount, room_id: RoomId) {
             room_id,
             authoring::fetch_scope_operations(from.app.store(), authoring::space_scope(room_id))
                 .unwrap(),
-            Vec::new(),
             Vec::new(),
         )
         .unwrap();

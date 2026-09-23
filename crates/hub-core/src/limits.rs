@@ -170,11 +170,11 @@ pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
 /// ADR 0055 plan slice S27b1, owner decision 26: bound on the number of
 /// sealed channel epoch key grants one `CHANNEL_KEY_EPOCH_SEALED` operation
 /// carries for a single epoch (the ADR's own "carries up to 16 sealed grants
-/// for one epoch"). Deliberately independent of the larger
-/// `CHANNEL_EPOCH_KEY_GRANT_PAGE_ITEMS` (32) the detached sync carrier
-/// batches (`hub_core::channel_epoch_key_grant`): this is one scoped
-/// operation's own body, bounded by `ROOM_SCOPED_CONTROL_BODY_BYTES` (8
-/// KiB), not a sync page.
+/// for one epoch"). This is one scoped operation's own body, bounded by
+/// `ROOM_SCOPED_CONTROL_BODY_BYTES` (8 KiB); a channel with more than 16
+/// currently authorized devices for one epoch simply sees more than one
+/// `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice S27b2:
+/// `hub_app::scoped_room::authoring::group_and_chunk_epoch_key_grants`).
 pub const ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS: usize = 16;
 /// Exact maximum canonical `CHANNEL_KEY_EPOCH_SEALED` body (ADR 0055 plan
 /// slice S27b1, owner decision 26): V1 byte + 32-byte epoch id + one-byte
@@ -437,24 +437,19 @@ pub const ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES: usize = ROOM_SCOPED_SESSION_O
     .expect("room scoped objects-batch byte budget overflowed")
     .checked_add(64)
     .expect("room scoped objects-batch byte budget overflowed");
-// Reuses the existing detached epoch-key-grant page ceiling (ADR 0055 owner
-// decision 20): `OpsPush.epoch_key_grants` is bounded the same way an
-// existing `ChannelEpochKeyGrantPage` already is.
-pub const ROOM_SCOPED_SESSION_EPOCH_KEY_GRANTS_BATCH_BYTES: usize =
-    crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES;
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_BYTES
     .checked_mul(ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS)
     .expect("room scoped ops-push operations byte budget overflowed")
     .checked_add(64)
     .expect("room scoped ops-push operations byte budget overflowed");
 /// Dominant `RoomScopedFrameKind` variant: up to 32 maximum-size signed
-/// operations plus their companion objects and detached epoch key grants in
-/// one push. This is a worst-case safety ceiling, comfortably inside
-/// `PEAK_FRAME_HEAP_BYTES`, not a typical single-message push size.
+/// operations plus their companion objects in one push (ADR 0055 plan slice
+/// S27b2: a sealed channel epoch key travels as an ordinary operation now,
+/// not a separate batch field). This is a worst-case safety ceiling,
+/// comfortably inside `PEAK_FRAME_HEAP_BYTES`, not a typical single-message
+/// push size.
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
     .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
-    .expect("room scoped ops-push byte budget overflowed")
-    .checked_add(ROOM_SCOPED_SESSION_EPOCH_KEY_GRANTS_BATCH_BYTES)
     .expect("room scoped ops-push byte budget overflowed")
     .checked_add(128)
     .expect("room scoped ops-push byte budget overflowed");

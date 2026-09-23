@@ -188,8 +188,8 @@ use hub_core::{
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, RoomCategoryId, RoomChannelId,
-        RoomId, RoomMessageId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, IrohEndpointId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomMessageId, RoomOperationId,
     },
     manifest_authority::ManifestAuthorityCommitment,
     room::RoomName,
@@ -711,7 +711,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::SpaceList,
@@ -814,7 +813,6 @@ impl ScopedRoomUseCases {
                 room_id,
                 signed,
                 Vec::new(),
-                Vec::new(),
                 &authorities,
                 vec![
                     StateInvalidationScope::Space { room_id },
@@ -846,9 +844,13 @@ impl ScopedRoomUseCases {
     /// epoch key to every current device of every account currently holding
     /// channel access -- for this slice's own `create_channel`, called right
     /// after the owner's self-grant is committed, that is exactly the
-    /// owner's own devices (ADR 0055 owner decision 20). Committed in one
-    /// atomic batch alongside the announcement, and this device's own
-    /// opened key is warmed into the process-local cache
+    /// owner's own devices (ADR 0055 owner decision 20). The seals ride as
+    /// one or more `CHANNEL_KEY_EPOCH_SEALED` operations, chained
+    /// immediately after the announcement in the same author lane and
+    /// committed in the same atomic batch as it (ADR 0055 plan slice
+    /// S27b2, owner decision 26:
+    /// [`authoring::author_channel_key_epoch_sealed_operations`]), and this
+    /// device's own opened key is warmed into the process-local cache
     /// [`Self::resolve_channel_epoch_key`] reads first, so this device never
     /// has to re-open its own just-sealed self-grant.
     fn announce_initial_channel_epoch(
@@ -928,7 +930,6 @@ impl ScopedRoomUseCases {
         entropy.fill(&mut key_bytes)?;
         let epoch_key = ChannelEpochKey::try_from_bytes(key_bytes)?;
 
-        let mut sequence_cache = BTreeMap::new();
         let mut grants = Vec::new();
         for member_account_id in authoring::channel_member_accounts(store, room_id, channel_id)? {
             let Some(recipient_access_grant_operation_id) =
@@ -944,12 +945,6 @@ impl ScopedRoomUseCases {
                 .active_devices
                 .as_slice()
             {
-                let grant_sequence = authoring::next_epoch_grant_sequence(
-                    store,
-                    &mut sequence_cache,
-                    device.device_id(),
-                    entry.device_id,
-                )?;
                 let aad = ChannelEpochKeyGrantAad {
                     version: WireVersion::new(),
                     epoch_id,
@@ -965,7 +960,13 @@ impl ScopedRoomUseCases {
                         &entry.encryption_public_key,
                     ),
                     recipient_access_grant_operation_id,
-                    grant_sequence,
+                    // ADR 0055 plan slice S27b2: the enclosing
+                    // `CHANNEL_KEY_EPOCH_SEALED` operation is itself
+                    // deduplicated and causally ordered, so this per-
+                    // (grantor, target) sequence no longer orders anything
+                    // -- see `ChannelEpochKeyGrantAad::validate_shape`,
+                    // which only requires it nonzero.
+                    grant_sequence: 1,
                 };
                 let grant = hub_crypto::seal_channel_epoch_key_grant(
                     device,
@@ -978,25 +979,34 @@ impl ScopedRoomUseCases {
             }
         }
 
+        let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
+            store,
+            device,
+            room_id,
+            channel_id,
+            account_id,
+            manifest_id,
+            &signed,
+            grants,
+            now_ms,
+        )?;
+
+        let mut operations = Vec::with_capacity(1 + sealed_operations.len());
+        operations.push(signed);
+        operations.extend(sealed_operations);
+
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        // ADR 0055 plan slice S18: no invalidation scopes. This operation's
-        // own effect (sealing an epoch key) has no currently observable
-        // projection of its own -- neither `ScopedChannelSummary` nor
-        // `ScopedSpaceMember` carries an epoch or key-material field -- and
-        // its only caller, `create_channel`, already publishes
+        // ADR 0055 plan slice S18: no invalidation scopes. This batch's own
+        // effect (announcing and sealing an epoch key) has no currently
+        // observable projection of its own -- neither `ScopedChannelSummary`
+        // nor `ScopedSpaceMember` carries an epoch or key-material field --
+        // and its only caller, `create_channel`, already publishes
         // `Space`/`SpaceChannel` for the channel's own creation immediately
         // before this runs and again for the owner's self-grant immediately
         // after; a third identical publish here would tell no subscriber
         // anything new.
-        self.commit_one(
-            room_id,
-            signed,
-            Vec::new(),
-            grants,
-            &authorities,
-            Vec::new(),
-        )?;
+        self.commit_operations(room_id, operations, Vec::new(), &authorities, Vec::new())?;
 
         self.app
             .scoped_room_runtime
@@ -1097,6 +1107,21 @@ impl ScopedRoomUseCases {
             operation_id,
             include_history,
         )?;
+        let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
+            store,
+            device,
+            room_id,
+            channel_id,
+            account_id,
+            manifest_id,
+            &signed,
+            epoch_grants,
+            now_ms,
+        )?;
+
+        let mut operations = Vec::with_capacity(1 + sealed_operations.len());
+        operations.push(signed);
+        operations.extend(sealed_operations);
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -1105,11 +1130,10 @@ impl ScopedRoomUseCases {
         // `ScopedChannelSummary` (and this channel's own place in a member
         // list) reflects -- the channel list (`Space`) and this channel's
         // own scope.
-        self.commit_one(
+        self.commit_operations(
             room_id,
-            signed,
+            operations,
             Vec::new(),
-            epoch_grants,
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -1174,10 +1198,11 @@ impl ScopedRoomUseCases {
         let subject_manifest_id = subject_authority.current_manifest().manifest_id;
 
         let mut entropy = OsEntropy;
-        let mut sequence_cache = BTreeMap::new();
         let mut grants = Vec::new();
         for epoch_id in epoch_ids {
-            let Some(epoch_key) = self.resolve_channel_epoch_key(room_id, device, epoch_id)? else {
+            let Some(epoch_key) =
+                self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+            else {
                 continue;
             };
             for entry in subject_authority
@@ -1186,12 +1211,6 @@ impl ScopedRoomUseCases {
                 .active_devices
                 .as_slice()
             {
-                let grant_sequence = authoring::next_epoch_grant_sequence(
-                    self.app.store(),
-                    &mut sequence_cache,
-                    device.device_id(),
-                    entry.device_id,
-                )?;
                 let aad = ChannelEpochKeyGrantAad {
                     version: WireVersion::new(),
                     epoch_id,
@@ -1207,7 +1226,11 @@ impl ScopedRoomUseCases {
                         &entry.encryption_public_key,
                     ),
                     recipient_access_grant_operation_id,
-                    grant_sequence,
+                    // ADR 0055 plan slice S27b2: see
+                    // `announce_initial_channel_epoch`'s identical comment --
+                    // the enclosing `CHANNEL_KEY_EPOCH_SEALED` operation
+                    // itself dedupes and orders grants now.
+                    grant_sequence: 1,
                 };
                 let grant = hub_crypto::seal_channel_epoch_key_grant(
                     device,
@@ -1324,7 +1347,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
@@ -1421,7 +1443,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
@@ -1514,7 +1535,6 @@ impl ScopedRoomUseCases {
         self.commit_one(
             room_id,
             signed,
-            Vec::new(),
             Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
@@ -1646,7 +1666,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -1743,7 +1762,6 @@ impl ScopedRoomUseCases {
         self.commit_one(
             room_id,
             signed.clone(),
-            Vec::new(),
             Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
@@ -1886,7 +1904,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
         )?;
@@ -2001,7 +2018,6 @@ impl ScopedRoomUseCases {
         self.commit_one(
             room_id,
             signed.clone(),
-            Vec::new(),
             Vec::new(),
             &authorities,
             vec![
@@ -2188,14 +2204,7 @@ impl ScopedRoomUseCases {
         // S18 brief's own "if it is observable" test, nothing is published
         // here; `send_text` publishes once a lane's first genuinely visible
         // effect (a message) exists.
-        self.commit_one(
-            room_id,
-            signed,
-            Vec::new(),
-            Vec::new(),
-            &authorities,
-            Vec::new(),
-        )?;
+        self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
         Ok(())
     }
 
@@ -2261,7 +2270,7 @@ impl ScopedRoomUseCases {
         )?;
         let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
         let epoch_key = self
-            .resolve_channel_epoch_key(room_id, device, epoch_id)?
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
                 room_id,
                 channel_id,
@@ -2355,7 +2364,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             vec![object],
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -2455,7 +2463,7 @@ impl ScopedRoomUseCases {
         )?;
         let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
         let epoch_key = self
-            .resolve_channel_epoch_key(room_id, device, epoch_id)?
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
                 room_id,
                 channel_id,
@@ -2568,7 +2576,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             vec![object],
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -2712,7 +2719,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             Vec::new(),
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },
@@ -2784,21 +2790,19 @@ impl ScopedRoomUseCases {
         )?)
     }
 
-    /// Moves already-signed scoped operations (plus any channel objects and
-    /// detached channel epoch key grants they need) into this store,
-    /// delegating the full inbound admission pipeline (ADR 0055 plan slice
-    /// S10: integrity, historical signature, direct dependencies, S3
-    /// authorization, one atomic commit) to [`Self::admit_batch`]. `Pending`
-    /// operations (missing evidence, or an unregistered author authority)
-    /// join the room's bounded pending buffer and are retried on this and
-    /// every later call, including one supplying no new operations;
-    /// `Reject`ed operations are dropped permanently and reported. Unlike a
-    /// pending operation, an epoch key grant this call cannot yet resolve
-    /// (its own `CHANNEL_KEY_EPOCH` announcement is not admitted anywhere
-    /// yet) is simply not committed this round -- K2b, owner decision 20 --
-    /// never buffered; a caller that still needs it delivered later
-    /// (`super::sync`'s own live/anti-entropy push, or a retried direct
-    /// call) simply supplies it again.
+    /// Moves already-signed scoped operations (plus any channel objects they
+    /// need) into this store, delegating the full inbound admission
+    /// pipeline (ADR 0055 plan slice S10: integrity, historical signature,
+    /// direct dependencies, S3 authorization, one atomic commit) to
+    /// [`Self::admit_batch`]. `Pending` operations (missing evidence, or an
+    /// unregistered author authority) join the room's bounded pending
+    /// buffer and are retried on this and every later call, including one
+    /// supplying no new operations; `Reject`ed operations are dropped
+    /// permanently and reported. A sealed channel epoch key travels as an
+    /// ordinary `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan
+    /// slice S27b2, owner decision 26), so it follows exactly this same
+    /// pending/rejected treatment -- there is no longer a separate detached
+    /// grant that this call resolves or silently drops on its own.
     ///
     /// This method's return type is the original, narrower S6 report shape,
     /// kept for source compatibility: `pending` names only the still-waiting
@@ -2813,9 +2817,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
     ) -> Result<ScopedImportReport, ScopedRoomError> {
-        let report = self.admit_batch(room_id, operations, objects, epoch_key_grants)?;
+        let report = self.admit_batch(room_id, operations, objects)?;
         Ok(ScopedImportReport {
             admitted: report.admitted,
             pending: report
@@ -2834,12 +2837,15 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// Resolves this device's own usable key for `epoch_id` (ADR 0055 owner
-    /// decision 20): the process-local cache
+    /// Resolves this device's own usable key for `epoch_id` in `channel_id`
+    /// (ADR 0055 owner decision 20): the process-local cache
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
     /// process has already opened it this run, else this device's own
-    /// durable, restart-safe self-sealed `ChannelEpochKeyGrant`
-    /// (`Store::room_scoped_channel_epoch_grant`), opened fresh with
+    /// durable self-sealed [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`],
+    /// folded from the channel's admitted `CHANNEL_KEY_EPOCH_SEALED`
+    /// operations (ADR 0055 plan slice S27b2, owner decision 26:
+    /// `hub_room::ScopedSpaceState::channel_epoch_key_grant`, never a
+    /// detached store row any more), opened fresh with
     /// [`hub_crypto::open_channel_epoch_key_grant`] and cached for the rest
     /// of this process's lifetime.
     ///
@@ -2850,19 +2856,17 @@ impl ScopedRoomUseCases {
     /// [`Self::messages`] surface it as
     /// `ChannelEpochKeyUnavailable`/`KeyPending` rather than failing outright.
     ///
-    /// K2b never calls [`hub_store::Store::put_channel_epoch_key`]/
-    /// `room_scoped_channel_epoch_key`: `hub_crypto::ChannelEpochKey`
-    /// exposes no public accessor for its own raw bytes (by design -- see
-    /// that type's doc comment -- every other secret key type in
-    /// `hub-crypto` keeps the same boundary), so this crate has no way to
-    /// hand `put_channel_epoch_key` the bytes its own signature asks for.
-    /// Re-deriving the key from this device's own signed, durable self-grant
-    /// on first use avoids ever needing to -- see the K2b report for the
-    /// exact hub-crypto accessor that would let a future slice cache raw
-    /// bytes in that row instead.
+    /// This device's own opened key material is never durably stored raw:
+    /// `hub_crypto::ChannelEpochKey` exposes no public accessor for its own
+    /// bytes (by design -- see that type's doc comment -- every other
+    /// secret key type in `hub-crypto` keeps the same boundary), so this
+    /// crate has no way to persist it outside the process-local cache
+    /// above. Re-deriving the key from this device's own signed, durable
+    /// self-grant on first use after a restart avoids ever needing to.
     fn resolve_channel_epoch_key(
         &self,
         room_id: RoomId,
+        channel_id: RoomChannelId,
         local_device: &DeviceKeyBundle,
         epoch_id: ChannelKeyEpochId,
     ) -> Result<Option<Arc<ChannelEpochKey>>, ScopedRoomError> {
@@ -2873,11 +2877,10 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let Some(grant) = self
-            .app
-            .store()
-            .room_scoped_channel_epoch_grant(epoch_id, local_device.device_id())?
-        else {
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(self.app.store(), room_id, &[space, channel])?;
+        let Some(grant) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
             return Ok(None);
         };
         let aad = grant.unsigned.aad;
@@ -2902,7 +2905,7 @@ impl ScopedRoomUseCases {
         let epoch_key = hub_crypto::open_channel_epoch_key_grant(
             local_device,
             grantor_device.signing_public_key,
-            &grant,
+            grant,
         )?;
         Ok(Some(
             self.app
@@ -2915,11 +2918,11 @@ impl ScopedRoomUseCases {
     /// folded state alone -- no device key material needed, since a
     /// `CHANNEL_KEY_EPOCH` announcement's id is folded by every member
     /// identically regardless of who can open any grant for it (only
-    /// [`Self::resolve_channel_epoch_key`] needs a device). `pub(super)` so
-    /// [`sync::epoch_key_grants_for_peer`] can restrict a served grant set to
-    /// exactly the channel's *current* epoch, never a superseded one this
-    /// device's store might still hold a grant row for. `Ok(None)` for a
-    /// channel with no epoch admitted yet.
+    /// [`Self::resolve_channel_epoch_key`] needs a device). Test-only: since
+    /// ADR 0055 plan slice S27b2 no production path needs the id apart from
+    /// the state it is folded from. `Ok(None)` for a channel with no epoch
+    /// admitted yet.
+    #[cfg(test)]
     pub(super) fn channel_current_epoch_id(
         &self,
         room_id: RoomId,
@@ -2934,36 +2937,6 @@ impl ScopedRoomUseCases {
         Ok(Some(derive_channel_key_epoch_id(
             &current_epoch.epoch_id_body,
         )?))
-    }
-
-    /// `peer_account_id`'s own current device ids for `room_id`, from
-    /// [`Self::resolve_authority`]. `pub(super)` so
-    /// [`sync::epoch_key_grants_for_peer`] can look up which of the peer's
-    /// devices to serve a channel epoch key grant to. Empty (never an
-    /// error) when this device does not yet have the peer's authority --
-    /// exactly [`Self::resolve_channel_epoch_key`]'s own treatment of the
-    /// same "not yet known" case -- since a sync loop step that cannot name
-    /// any of the peer's devices simply has nothing to serve this round; the
-    /// next heads/anti-entropy round tries again once this device's own
-    /// state catches up.
-    pub(super) fn peer_active_device_ids(
-        &self,
-        room_id: RoomId,
-        peer_account_id: AccountId,
-    ) -> Result<Vec<DeviceId>, ScopedRoomError> {
-        let authority = match self.resolve_authority(room_id, peer_account_id) {
-            Ok(authority) => authority,
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(Vec::new()),
-            Err(other) => return Err(other),
-        };
-        Ok(authority
-            .current_manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .map(|entry| entry.device_id)
-            .collect())
     }
 
     /// `peer_account_id`'s own current devices' stable Iroh endpoint
@@ -2981,9 +2954,10 @@ impl ScopedRoomUseCases {
     /// current devices' own claimed `iroh_endpoint_id` is already sitting in
     /// its manifest, with no separate route/hint lookup required. Empty
     /// (never an error) when this device does not yet have the peer's
-    /// authority at all -- exactly [`Self::peer_active_device_ids`]'s own
-    /// treatment of the same "not yet known" case; the caller records that
-    /// and retries later rather than treating it as a failure.
+    /// authority at all -- the same "not yet known" treatment
+    /// [`Self::resolve_channel_epoch_key`] gives a still-unresolved grantor
+    /// authority; the caller records that and retries later rather than
+    /// treating it as a failure.
     pub(super) fn peer_active_endpoint_ids(
         &self,
         room_id: RoomId,
@@ -3148,63 +3122,98 @@ impl ScopedRoomUseCases {
             .map_err(|_| ScopedRoomError::RoomLockUnavailable)
     }
 
-    /// Commits one freshly authored operation, its companion channel
-    /// objects (a `MESSAGE`'s own ciphertext) and its companion detached
-    /// channel epoch key grants (a fresh `CHANNEL_KEY_EPOCH` announcement's
-    /// or a `CHANNEL_ACCESS_GRANTED`'s own seals) in one atomic batch. Every
-    /// authoring call site in this module passes `Vec::new()` for
-    /// `key_grants`: per-message key grants are retired (ADR 0055 owner
-    /// decision 20), and the per-message table this batch field still
-    /// addresses is now purely a hub-store implementation detail this app
-    /// no longer authors into.
+    /// Commits one freshly authored operation and its companion channel
+    /// objects (a `MESSAGE`'s own ciphertext) in one atomic batch. Thin
+    /// wrapper around [`Self::commit_operations`] for the (still by far the
+    /// most common) single-operation case; see that method's own doc for
+    /// everything else, including `invalidation_scopes`.
+    fn commit_one(
+        &self,
+        room_id: RoomId,
+        operation: SignedRoomScopedOperation,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+    ) -> Result<(), ScopedRoomError> {
+        self.commit_operations(
+            room_id,
+            vec![operation],
+            objects,
+            authorities,
+            invalidation_scopes,
+        )
+    }
+
+    /// Commits every operation in `operations` -- in the given order, which
+    /// must already be dependency order (each operation's own
+    /// `previous_operation_id`/`causal_parents` naming only an earlier
+    /// entry or something already durable) -- plus their companion channel
+    /// objects, in one atomic [`RoomScopedAdmissionBatch`]. ADR 0055 plan
+    /// slice S27b2: a channel epoch announcement or access grant and the
+    /// `CHANNEL_KEY_EPOCH_SEALED` operation(s) that seal it are authored as
+    /// a chained sequence in the same author lane
+    /// ([`authoring::author_channel_key_epoch_sealed_operations`]) and
+    /// committed together here -- there is no longer a separate detached
+    /// grant list on the batch. Every authoring call site in this module
+    /// passes `Vec::new()` for the batch's own per-message `key_grants`:
+    /// that path is retired (ADR 0055 owner decision 20), and the table it
+    /// still addresses is now purely a hub-store implementation detail this
+    /// app no longer authors into.
     ///
     /// `invalidation_scopes` (ADR 0055 plan slice S18) is the exact
-    /// `StateInvalidationScope` set this one operation's own visible effect
+    /// `StateInvalidationScope` set this batch's own visible effect
     /// warrants -- each call site chooses it for itself (see that call
     /// site's own comment) rather than this method inferring one
     /// generically, because the same operation kind can mean different
     /// things to different queries (a channel's founding `CHANNEL_CREATED`
     /// and its immediately following `CHANNEL_KEY_EPOCH` announcement both
     /// commit through here, but only the former is anything a projection
-    /// shows today). An empty vector -- an operation with no currently
-    /// observable projection effect, such as that epoch announcement or
-    /// opening a writer lane -- publishes nothing at all, never an
+    /// shows today). An empty vector -- a batch with no currently
+    /// observable projection effect, such as an epoch announcement and its
+    /// seals, or opening a writer lane -- publishes nothing at all, never an
     /// empty-scopes publisher error. `author_account_id` (below) is always
-    /// the local account: this method only ever commits an operation this
-    /// device just signed, never one admitted from a peer -- that path is
+    /// the local account, read off the batch's first operation: this method
+    /// only ever commits operations this device just signed, all by the
+    /// same author, never one admitted from a peer -- that path is
     /// `admission::ScopedRoomUseCases::admit_batch`, which publishes for
     /// itself once its own commit lands. Publishing is best-effort exactly
     /// like every other `publish_state_invalidation` caller in this crate
     /// (see `crate::rooms::read_state`'s own call for the house pattern
     /// this mirrors): a discarded error here -- nobody currently
     /// subscribed, or a publisher fault -- must never unwind a write that,
-    /// by this point, has already committed.
-    fn commit_one(
+    /// by this point, has already committed. A caller with nothing to
+    /// commit (`operations` empty) is a no-op: nothing is written and
+    /// nothing is published.
+    fn commit_operations(
         &self,
         room_id: RoomId,
-        operation: SignedRoomScopedOperation,
+        operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        epoch_key_grants: Vec<ChannelEpochKeyGrant>,
         authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
         invalidation_scopes: Vec<StateInvalidationScope>,
     ) -> Result<(), ScopedRoomError> {
-        let author_account_id = operation.unsigned.id_body.author_account_id;
+        let Some(author_account_id) = operations
+            .first()
+            .map(|operation| operation.unsigned.id_body.author_account_id)
+        else {
+            return Ok(());
+        };
         let batch = RoomScopedAdmissionBatch {
             room_id,
-            operations: BoundedVec::new(vec![operation])?,
+            operations: BoundedVec::new(operations)?,
             objects: BoundedVec::new(objects)?,
             key_grants: BoundedVec::new(Vec::new())?,
-            epoch_key_grants: BoundedVec::new(epoch_key_grants)?,
         };
         self.app.store().commit_room_scoped_admission(
             &batch,
             authorities,
             authoring::SCOPED_ROOM_WORK_LIMIT,
         )?;
-        // ADR 0055 plan slice S11b1: fan the freshly committed operation out
-        // to every connected sync session live, so it need not wait for the
-        // next anti-entropy tick. `batch` is only ever borrowed above, so its
-        // own operation list is still available to publish from here.
+        // ADR 0055 plan slice S11b1: fan the freshly committed operations
+        // out to every connected sync session live, so they need not wait
+        // for the next anti-entropy tick. `batch` is only ever borrowed
+        // above, so its own operation list is still available to publish
+        // from here.
         self.app.scoped_room_runtime.publish_live(
             room_id,
             registry::ScopedLiveAdmission {
@@ -3217,7 +3226,7 @@ impl ScopedRoomUseCases {
         );
         // ADR 0055 plan slice S18: wake this device's own query layer, the
         // scoped-path counterpart of what every legacy room write already
-        // does (see `commit_one`'s own doc comment above).
+        // does (see this method's own doc comment above).
         if !invalidation_scopes.is_empty() {
             let _ = self
                 .app

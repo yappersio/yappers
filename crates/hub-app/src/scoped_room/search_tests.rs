@@ -6,27 +6,21 @@
 //! session anywhere in this file, matching `super::projection_tests`'s own
 //! scope.
 //!
-//! `TestAccount`/`setup_owned_channel`/`setup_shared_channel`/
-//! `move_writer_lane`/`deliver_channel_epoch_grant`/`channel_grant_id` are a
-//! trimmed, independent copy of `projection_tests`'s own same-named
-//! helpers -- that file's own doc comment already explains why sibling test
-//! modules in this crate each keep their own copy rather than sharing one
-//! across a module boundary neither needs to cross for any other reason.
+//! `TestAccount`/`setup_owned_channel` are a trimmed, independent copy of
+//! `projection_tests`'s own same-named helpers -- that file's own doc
+//! comment already explains why sibling test modules in this crate each
+//! keep their own copy rather than sharing one across a module boundary
+//! neither needs to cross for any other reason.
 
 use std::sync::Arc;
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
-    channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
     content::ContentFileName,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    room_operation::RoomOperationKind,
+    ids::{RoomChannelId, RoomId},
     wire::ContentType,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::FilesystemBlobStore;
-use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
@@ -46,7 +40,6 @@ use super::{
 struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,
-    identity: LocalIdentity,
     unlocked: UnlockedLocalDevice,
 }
 
@@ -55,27 +48,20 @@ impl TestAccount {
         let dir = tempfile::tempdir().expect("create test data directory");
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
         let vault_password = VaultPassword::new(password);
-        let outcome = app
-            .create_account(InitialVaultProtector::Password(&vault_password))
+        app.create_account(InitialVaultProtector::Password(&vault_password))
             .expect("create account");
-        let identity = outcome.account().identity();
         let unlocked = app
             .unlock_local_device_password(&vault_password, 1)
             .expect("unlock device");
         Self {
             _dir: dir,
             app,
-            identity,
             unlocked,
         }
     }
 
     fn device(&self) -> &DeviceKeyBundle {
         self.unlocked.signing_device()
-    }
-
-    fn account_id(&self) -> AccountId {
-        self.identity.account_id()
     }
 }
 
@@ -103,235 +89,6 @@ fn setup_owned_channel(owner: &TestAccount, base_ms: u64) -> (RoomId, RoomChanne
         .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 20)
         .unwrap();
     (room_id, channel_id)
-}
-
-/// Creates a Space and one channel as `owner`, invites and admits `member`
-/// as a channel-access-granted member, and opens both devices' writer
-/// lanes -- needed by the key-material test below, where `owner` and
-/// `member` must be two independent stores. Consumes `base_ms .. base_ms +
-/// 65`.
-fn setup_shared_channel(
-    owner: &TestAccount,
-    member: &TestAccount,
-    base_ms: u64,
-) -> (RoomId, RoomChannelId) {
-    let member_account = member.account_id();
-
-    let space = owner
-        .app
-        .scoped_rooms()
-        .create_space(owner.device(), "Space", base_ms)
-        .unwrap();
-    let room_id = space.room_id;
-    let channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", base_ms + 10)
-        .unwrap();
-
-    member.app.scoped_rooms().register_account_authority(
-        owner
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-    owner.app.scoped_rooms().register_account_authority(
-        member
-            .app
-            .scoped_rooms()
-            .local_account_authority(room_id)
-            .unwrap(),
-    );
-
-    let ticket = owner
-        .app
-        .scoped_rooms()
-        .invite(owner.device(), room_id, member_account, base_ms + 20)
-        .unwrap();
-    let report = member
-        .app
-        .scoped_rooms()
-        .import_operations(
-            room_id,
-            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
-                .unwrap(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap();
-    assert!(
-        report.rejected.is_empty(),
-        "space import rejected: {report:?}"
-    );
-
-    let request = member
-        .app
-        .scoped_rooms()
-        .request_join(member.device(), &ticket, base_ms + 30)
-        .unwrap();
-    let accept_op = member
-        .app
-        .scoped_rooms()
-        .accept_join(member.device(), &ticket, request, base_ms + 40)
-        .unwrap();
-
-    let report = owner
-        .app
-        .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
-        .unwrap();
-    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
-
-    owner
-        .app
-        .scoped_rooms()
-        .grant_channel_access(
-            owner.device(),
-            room_id,
-            channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
-            true,
-            base_ms + 50,
-        )
-        .unwrap();
-
-    let report = member
-        .app
-        .scoped_rooms()
-        .import_operations(
-            room_id,
-            authoring::fetch_scope_operations(
-                owner.app.store(),
-                authoring::channel_scope(room_id, channel_id),
-            )
-            .unwrap(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap();
-    assert!(
-        report.rejected.is_empty(),
-        "channel import rejected: {report:?}"
-    );
-
-    owner
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(owner.device(), room_id, channel_id, base_ms + 60)
-        .unwrap();
-    member
-        .app
-        .scoped_rooms()
-        .ensure_writer_lane(member.device(), room_id, channel_id, base_ms + 65)
-        .unwrap();
-
-    (room_id, channel_id)
-}
-
-/// This account's current `CHANNEL_ACCESS_GRANTED` operation ID for
-/// `subject_account_id`, read back out of `account`'s own folded state.
-fn channel_grant_id(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    subject_account_id: AccountId,
-) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        account.app.store(),
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
-    state
-        .channel_access_grant(channel_id, subject_account_id)
-        .expect("account holds a channel access grant")
-}
-
-/// Moves one author's complete writer lane (its `OPENED` control operation
-/// plus every message so far) from `from_app` to `to_app`, along with every
-/// message's channel object. No key material moves with the lane: `to_app`
-/// reads [`ScopedMessageContent::KeyPending`] for everything moved here
-/// until [`deliver_channel_epoch_grant`] separately delivers the channel's
-/// own epoch key grant.
-fn move_writer_lane(
-    from_app: &Arc<HubApp>,
-    to_app: &Arc<HubApp>,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    author_account_id: AccountId,
-    grant_id: RoomOperationId,
-) {
-    let writer = authoring::writer_scope(room_id, channel_id, author_account_id, grant_id);
-    let lane_ops =
-        authoring::fetch_scope_operations(from_app.store(), writer).expect("read writer lane");
-    let mut objects = Vec::new();
-    for operation in &lane_ops {
-        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
-            continue;
-        }
-        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
-        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
-            .expect("derive object id");
-        if let Some(object) = from_app
-            .store()
-            .room_scoped_object(object_id)
-            .expect("read object")
-        {
-            objects.push(object);
-        }
-    }
-    let report = to_app
-        .scoped_rooms()
-        .import_operations(room_id, lane_ops, objects, Vec::new())
-        .expect("import writer lane");
-    assert!(report.rejected.is_empty(), "lane rejected: {report:?}");
-}
-
-/// Copies `room_id`/`channel_id`'s current channel epoch key grant
-/// addressed to `target_device_id`, from `from_app`'s own store (where the
-/// channel's issuer already sealed it) into `to_app`'s store. `to_app` must
-/// already locally know the channel's own `CHANNEL_KEY_EPOCH` announcement
-/// (part of its channel scope, imported by `setup_shared_channel`) before
-/// this call succeeds.
-fn deliver_channel_epoch_grant(
-    from_app: &Arc<HubApp>,
-    to_app: &Arc<HubApp>,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    target_device_id: DeviceId,
-) {
-    let state = authoring::fetch_state(
-        from_app.store(),
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
-    let epoch = state
-        .channel_key_epoch(channel_id)
-        .expect("channel has an admitted epoch");
-    let epoch_id =
-        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
-    let grant = from_app
-        .store()
-        .room_scoped_channel_epoch_grant(epoch_id, target_device_id)
-        .expect("read channel epoch key grant")
-        .expect("target device has a channel epoch key grant");
-    let report = to_app
-        .scoped_rooms()
-        .import_operations(room_id, Vec::new(), Vec::new(), vec![grant])
-        .expect("import channel epoch key grant");
-    assert!(
-        report.rejected.is_empty(),
-        "epoch key grant import rejected: {report:?}"
-    );
 }
 
 #[test]
@@ -650,60 +407,6 @@ async fn attachment_file_name_match_without_text_hit() {
         .search_messages(owner.device(), room_id, channel_id, "invoice", None, 10)
         .unwrap();
     assert!(miss.results.is_empty(), "{miss:?}");
-}
-
-#[test]
-fn message_without_epoch_key_yields_no_results_until_grant_delivered() {
-    let owner = TestAccount::create("s22-owner-6");
-    let member = TestAccount::create("s22-member-6");
-    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
-    let owner_account = owner.account_id();
-
-    let sent = owner
-        .app
-        .scoped_rooms()
-        .send_text(
-            owner.device(),
-            room_id,
-            channel_id,
-            "hidden treasure",
-            5_000,
-        )
-        .unwrap();
-
-    let owner_grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
-    move_writer_lane(
-        &owner.app,
-        &member.app,
-        room_id,
-        channel_id,
-        owner_account,
-        owner_grant_id,
-    );
-
-    let pending = member
-        .app
-        .scoped_rooms()
-        .search_messages(member.device(), room_id, channel_id, "treasure", None, 10)
-        .unwrap();
-    assert!(pending.results.is_empty(), "{pending:?}");
-    assert!(pending.next_cursor.is_none());
-
-    deliver_channel_epoch_grant(
-        &owner.app,
-        &member.app,
-        room_id,
-        channel_id,
-        member.device().device_id(),
-    );
-
-    let found = member
-        .app
-        .scoped_rooms()
-        .search_messages(member.device(), room_id, channel_id, "treasure", None, 10)
-        .unwrap();
-    assert_eq!(found.results.len(), 1, "{found:?}");
-    assert_eq!(found.results[0].create_operation_id, sent.operation_id);
 }
 
 #[test]

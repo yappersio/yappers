@@ -211,7 +211,7 @@ fn join_space(
     member
         .app
         .scoped_rooms()
-        .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+        .import_operations(room_id, space_ops, Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -226,7 +226,7 @@ fn join_space(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -313,7 +313,7 @@ fn join_space_with_members(
         member
             .app
             .scoped_rooms()
-            .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+            .import_operations(room_id, space_ops, Vec::new())
             .expect("member imports space ops");
         let request = member
             .app
@@ -330,7 +330,7 @@ fn join_space_with_members(
         let report = owner
             .app
             .scoped_rooms()
-            .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new())
             .expect("owner imports acceptance");
         assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -1151,7 +1151,6 @@ async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
 /// it actually has -- see `ScopedSessionFanout::inbound_limit_per_room`'s
 /// own doc for why the same shared count this bounds also covers a
 /// device's own outbound sessions).
-#[ignore = "needs S27b: channel epoch key grants do not relay, so a member without a session to the issuer cannot decrypt"]
 #[tokio::test(start_paused = true)]
 async fn bounded_fanout_still_converges_a_message_to_every_member() {
     let fanout = session_runtime::ScopedSessionFanout {
@@ -1288,7 +1287,6 @@ async fn bounded_fanout_still_converges_a_message_to_every_member() {
 /// Space member from the start (`join_space_with_members` registers every
 /// pair's authority up front), so its own reconciliation loop has a real
 /// second candidate to fall back to rather than only ever retrying `hub`.
-#[ignore = "needs S27b: channel epoch key grants do not relay, so a member without a session to the issuer cannot decrypt"]
 #[tokio::test(start_paused = true)]
 async fn busy_refused_member_still_converges_through_another_member() {
     let hub = TestAccount::create("s27-busy-hub").await;

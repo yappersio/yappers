@@ -1395,7 +1395,9 @@ impl ScopedRoomUseCases {
         };
         let epoch_id =
             derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
-        let Some(epoch_key) = self.resolve_channel_epoch_key(room_id, device, epoch_id)? else {
+        let Some(epoch_key) =
+            self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+        else {
             return Ok(ScopedMessageContent::KeyPending);
         };
 
@@ -1642,7 +1644,9 @@ impl ScopedRoomUseCases {
             // without one, stay cache-only -- see this method's own "Key
             // material" doc for why each caller gets the treatment it does.
             let epoch_key = match local_device {
-                Some(device) => self.resolve_channel_epoch_key(room_id, device, epoch_id)?,
+                Some(device) => {
+                    self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+                }
                 None => self
                     .app
                     .scoped_room_runtime

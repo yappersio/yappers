@@ -229,7 +229,7 @@ impl ScopedRoomUseCases {
         )?;
         let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
         let epoch_key = self
-            .resolve_channel_epoch_key(room_id, device, epoch_id)?
+            .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
                 room_id,
                 channel_id,
@@ -369,14 +369,7 @@ impl ScopedRoomUseCases {
             // projection of its own until a message references it (see
             // `hub_room::scoped_space::authorize_attachment`'s own doc
             // comment) -- nothing to invalidate yet.
-            self.commit_one(
-                room_id,
-                signed,
-                Vec::new(),
-                Vec::new(),
-                &authorities,
-                Vec::new(),
-            )?;
+            self.commit_one(room_id, signed, Vec::new(), &authorities, Vec::new())?;
 
             attachment_refs.push(ChannelMessageAttachmentReference {
                 version: WireVersion::new(),
@@ -481,7 +474,6 @@ impl ScopedRoomUseCases {
             room_id,
             signed,
             vec![object],
-            Vec::new(),
             &authorities,
             vec![
                 StateInvalidationScope::Space { room_id },

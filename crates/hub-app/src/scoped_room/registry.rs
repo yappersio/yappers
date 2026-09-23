@@ -15,7 +15,8 @@
 //! report for the exact follow-up this defers. The epoch key cache is a pure
 //! performance amortization, never the sole record of a key: every entry is
 //! always re-derivable from this device's own durable, restart-safe
-//! `ChannelEpochKeyGrant` self-grant (see `super::mod`'s
+//! `CHANNEL_KEY_EPOCH_SEALED` self-grant, folded from the channel's own
+//! operation log (ADR 0055 plan slice S27b2; see `super::mod`'s
 //! `resolve_channel_epoch_key`), so losing this cache (a restart, or simply
 //! never having warmed it) costs one extra HPKE-open, never data.
 
@@ -45,17 +46,17 @@ pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
 /// Bounds the combined ciphertext bytes of every pending entry's own
 /// buffered companion objects, for one room (ADR 0055 plan slice S11b1's
 /// own fix -- see [`PendingScopedOperation`]: a pending operation must keep
-/// its own companion channel object and detached key grants until it is
-/// finally admitted or rejected, not just its bare operation id, or a
-/// message admitted a round after its own object first arrived would have
-/// that ciphertext silently and permanently dropped, since a later "chase"
-/// `WantOps`/`OpsPush` round names only the missing reference and never
-/// re-supplies it). Computed as G10's inline ciphertext cap (16 KiB) times
+/// its own companion channel object until it is finally admitted or
+/// rejected, not just its bare operation id, or a message admitted a round
+/// after its own object first arrived would have that ciphertext silently
+/// and permanently dropped, since a later "chase" `WantOps`/`OpsPush` round
+/// names only the missing reference and never re-supplies it). Computed as
+/// G10's inline ciphertext cap (16 KiB) times
 /// [`MAX_PENDING_IMPORT_OPERATIONS`], the worst case where every pending
 /// entry carries one maximum-size object. Exceeding it evicts the oldest
-/// whole entry (operation plus its own objects and key grants) rather than
-/// erroring: a room that is simply behind on causal history should keep
-/// making room for its newest pending work, not refuse it outright.
+/// whole entry (operation plus its own objects) rather than erroring: a
+/// room that is simply behind on causal history should keep making room for
+/// its newest pending work, not refuse it outright.
 const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OPERATIONS;
 
 /// One still-pending operation, together with the exact companion channel
@@ -68,14 +69,10 @@ const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OP
 /// the missing reference) never re-supplies it. An operation that the
 /// reducer ends up rejecting instead of admitting never becomes one of
 /// these (its objects are dropped, exactly as an outright rejection already
-/// dropped the operation itself).
-///
-/// K2b (owner decision 20): a channel epoch key grant is not per-message, so
-/// it is never part of this per-operation bundle -- unlike a channel
-/// object, it depends only on its own `CHANNEL_KEY_EPOCH` announcement
-/// being admitted, never on any one particular pending `MESSAGE` operation.
-/// `admit_batch` resolves epoch grants against the durable store directly on
-/// every call instead (see `super::admission`'s module doc).
+/// dropped the operation itself). A sealed channel epoch key is an ordinary
+/// operation now (ADR 0055 plan slice S27b2, owner decision 26), so it
+/// needs no separate carry-forward treatment here: it is authorized and
+/// admitted exactly like any other operation.
 #[derive(Clone, Debug)]
 pub(super) struct PendingScopedOperation {
     pub(super) operation: SignedRoomScopedOperation,
@@ -221,10 +218,9 @@ impl ScopedRoomRuntime {
     }
 
     /// A copy of the room's currently buffered pending operations (each with
-    /// its own companion objects/key grants), left in place. Reading
-    /// without removing means an error partway through `import_operations`
-    /// never silently drops operations a previous call had already accepted
-    /// as pending.
+    /// its own companion objects), left in place. Reading without removing
+    /// means an error partway through `import_operations` never silently
+    /// drops operations a previous call had already accepted as pending.
     pub(super) fn peek_pending(&self, room_id: RoomId) -> Vec<PendingScopedOperation> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.get(&room_id).cloned().unwrap_or_default()
@@ -235,9 +231,8 @@ impl ScopedRoomRuntime {
     /// rather than storing an empty `Vec`. If the combined companion-object
     /// bytes across `entries` would exceed
     /// [`MAX_PENDING_IMPORT_OBJECT_BYTES`], the oldest whole entries (in
-    /// `entries`' own order) are evicted -- operation, objects and key
-    /// grants together -- until back within bound, per that constant's own
-    /// doc comment.
+    /// `entries`' own order) are evicted -- operation and objects together
+    /// -- until back within bound, per that constant's own doc comment.
     pub(super) fn set_pending(&self, room_id: RoomId, mut entries: Vec<PendingScopedOperation>) {
         while pending_object_bytes(&entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
             && !entries.is_empty()

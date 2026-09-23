@@ -69,10 +69,9 @@ use std::{
 };
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -298,45 +297,6 @@ fn channel_grant_id(
         .expect("account holds a channel access grant")
 }
 
-/// Copies `room_id`/`channel_id`'s current channel epoch key grant addressed
-/// to `target_device_id` from `from_app`'s own store into `to_app`'s --
-/// mirrors `tests.rs`'s/`projection_tests.rs`'s own `deliver_channel_epoch_grant`.
-fn deliver_channel_epoch_grant(
-    from_app: &Arc<HubApp>,
-    to_app: &Arc<HubApp>,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    target_device_id: DeviceId,
-) {
-    let state = authoring::fetch_state(
-        from_app.store(),
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
-    let epoch = state
-        .channel_key_epoch(channel_id)
-        .expect("channel has an admitted epoch");
-    let epoch_id =
-        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
-    let grant = from_app
-        .store()
-        .room_scoped_channel_epoch_grant(epoch_id, target_device_id)
-        .expect("read channel epoch key grant")
-        .expect("target device has a channel epoch key grant");
-    let report = to_app
-        .scoped_rooms()
-        .import_operations(room_id, Vec::new(), Vec::new(), vec![grant])
-        .expect("import channel epoch key grant");
-    assert!(
-        report.rejected.is_empty(),
-        "epoch key grant import rejected: {report:?}"
-    );
-}
-
 /// One exact operation from `scope`'s own durable history, by a raw,
 /// uninstrumented store point lookup (`hub_store::Store::room_scoped_durable_operation`,
 /// the same primitive `admission.rs`'s own duplicate check uses) -- never
@@ -449,7 +409,6 @@ fn b1_admission_and_read_cost_by_channel_depth() {
             room_id,
             space_scope_operations(&owner.app, room_id),
             Vec::new(),
-            Vec::new(),
         )
         .expect("member imports space ops");
     assert!(
@@ -469,7 +428,7 @@ fn b1_admission_and_read_cost_by_channel_depth() {
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -493,19 +452,11 @@ fn b1_admission_and_read_cost_by_channel_depth() {
             room_id,
             channel_scope_operations(&owner.app, room_id, channel_id),
             Vec::new(),
-            Vec::new(),
         )
         .expect("member imports channel ops");
     assert!(
         report.rejected.is_empty(),
         "channel import rejected: {report:?}"
-    );
-    deliver_channel_epoch_grant(
-        &owner.app,
-        &member.app,
-        room_id,
-        channel_id,
-        member.device().device_id(),
     );
 
     owner
@@ -569,7 +520,7 @@ fn b1_admission_and_read_cost_by_channel_depth() {
             let import_report = member
                 .app
                 .scoped_rooms()
-                .import_operations(room_id, ops, objects, Vec::new())
+                .import_operations(room_id, ops, objects)
                 .unwrap_or_else(|error| {
                     panic!("round {round_index} message {offset} import failed: {error:?}")
                 });
@@ -929,7 +880,7 @@ async fn b1_delivery_latency_by_member_count() {
             let report = member
                 .app
                 .scoped_rooms()
-                .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+                .import_operations(room_id, space_ops, Vec::new())
                 .expect("member imports space ops");
             assert!(
                 report.rejected.is_empty(),
@@ -948,7 +899,7 @@ async fn b1_delivery_latency_by_member_count() {
             let report = owner
                 .app
                 .scoped_rooms()
-                .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+                .import_operations(room_id, vec![accept_op.clone()], Vec::new())
                 .expect("owner imports acceptance");
             assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
         }

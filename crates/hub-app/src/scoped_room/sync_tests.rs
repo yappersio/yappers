@@ -24,7 +24,6 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{
     bounded::BoundedBytes,
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
@@ -249,12 +248,7 @@ fn join_space(
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -269,7 +263,7 @@ fn join_space(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -311,12 +305,7 @@ fn invite_and_join(
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -331,7 +320,7 @@ fn invite_and_join(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
@@ -952,7 +941,6 @@ async fn unknown_reference_rounds_are_bounded() {
         owner_account,
         vec![second_op],
         Vec::new(),
-        Vec::new(),
         &mut chase_budget,
     )
     .expect("round 1 stays pending, not an error");
@@ -970,7 +958,6 @@ async fn unknown_reference_rounds_are_bounded() {
             owner_account,
             Vec::new(),
             Vec::new(),
-            Vec::new(),
             &mut chase_budget,
         )
         .unwrap_or_else(|error| {
@@ -985,7 +972,6 @@ async fn unknown_reference_rounds_are_bounded() {
         &importer.app,
         room_id,
         owner_account,
-        Vec::new(),
         Vec::new(),
         Vec::new(),
         &mut chase_budget,
@@ -1038,33 +1024,11 @@ async fn duplicate_push_is_idempotent() {
     ops.extend(writer_ops);
 
     // `ops` carries the channel's own `CHANNEL_KEY_EPOCH` announcement
-    // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`, so the matching
-    // epoch key grant owner already sealed to member's device can be pushed
-    // in the very same batch -- exactly how `sync::serve_want_ops` attaches
-    // one over the real wire (see that module's "Channel epoch key grants").
-    let owner_state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold owner state");
-    let epoch_id = derive_channel_key_epoch_id(
-        &owner_state
-            .channel_key_epoch(channel_id)
-            .expect("channel has an epoch")
-            .epoch_id_body,
-    )
-    .expect("derive epoch id");
-    let epoch_grant = owner
-        .app
-        .store()
-        .room_scoped_channel_epoch_grant(epoch_id, member.device().device_id())
-        .expect("read owner's store")
-        .expect("owner sealed member's epoch grant");
-
+    // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED` and member's own
+    // sealed `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice
+    // S27b2: `setup_pending_channel`'s own `grant_channel_access` call
+    // already committed it into the channel scope `channel_ops` reads back)
+    // -- no separate epoch key grant to push alongside this batch any more.
     let mut chase_rounds = sync::ChaseBudget::default();
     // ADR 0055 plan slice S26: `owner_account` is this batch's own real
     // origin -- member is importing exactly what owner authored.
@@ -1074,7 +1038,6 @@ async fn duplicate_push_is_idempotent() {
         owner_account,
         ops.clone(),
         objects.clone(),
-        vec![epoch_grant.clone()],
         &mut chase_rounds,
     )
     .expect("first push admits");
@@ -1086,7 +1049,6 @@ async fn duplicate_push_is_idempotent() {
         owner_account,
         ops,
         objects,
-        vec![epoch_grant],
         &mut chase_rounds,
     )
     .expect("duplicate push is idempotent, not an error");
@@ -3001,12 +2963,7 @@ async fn space_avatar_permit_grants_member_with_no_channel() {
     let report = member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports the avatar operation");
     assert!(report.admitted.contains(&avatar_operation_id), "{report:?}");
 
@@ -3112,12 +3069,7 @@ async fn space_avatar_permit_refuses_not_live_after_replace() {
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports both avatar operations");
 
     let network = MemoryNetwork::new();
@@ -3188,12 +3140,7 @@ async fn space_avatar_permit_refuses_when_not_custodied() {
     member
         .app
         .scoped_rooms()
-        .import_operations(
-            room_id,
-            space_ops(&owner.app, room_id),
-            Vec::new(),
-            Vec::new(),
-        )
+        .import_operations(room_id, space_ops(&owner.app, room_id), Vec::new())
         .expect("member imports the avatar operation");
 
     // Roles reversed: `member` is now the provider under test (it holds the

@@ -1,8 +1,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::{
-        CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES, ChannelEpochKeyGrant, ChannelEpochKeyGrantAad,
-        ChannelEpochKeyGrantPage, ChannelEpochKeyGrantUnsigned,
+        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
     },
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{decode_canonical_body, encode_canonical_body},
@@ -404,20 +403,6 @@ fn channel_epoch_key_grant_round_trips_and_hits_exact_ceilings() {
             assert_eq!((aad.len(), unsigned.len(), signed.len()), (309, 390, 455));
         }
     }
-
-    let value = epoch_grant(u32::MAX, u64::MAX);
-    let page = ChannelEpochKeyGrantPage {
-        version: WireVersion::new(),
-        grants: BoundedVec::new(vec![value.clone(); 32]).unwrap(),
-    };
-    let bytes = encode_canonical_body(&page).unwrap();
-    assert_eq!(bytes.len(), 2 + 32 * 455);
-    assert!(bytes.len() <= CHANNEL_EPOCH_KEY_GRANT_PAGE_BYTES);
-    assert_eq!(
-        decode_canonical_body::<ChannelEpochKeyGrantPage>(&bytes).unwrap(),
-        page
-    );
-    assert!(BoundedVec::<ChannelEpochKeyGrant, 32>::new(vec![value; 33]).is_err());
 }
 
 #[test]

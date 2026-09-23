@@ -79,7 +79,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 179] = [
+const EXPECTED_TABLES: [&str; 176] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -98,9 +98,6 @@ const EXPECTED_TABLES: [&str; 179] = [
     "room_scoped_admission_key_grants",
     "room_scoped_admission_grant_sequence",
     "room_scoped_admission_revision",
-    "room_scoped_admission_epoch_key_grants",
-    "room_scoped_admission_epoch_keys",
-    "room_scoped_admission_epoch_announcements",
     "room_scoped_read_markers",
     "room_scoped_join_requests",
     "meta",
@@ -263,7 +260,7 @@ const EXPECTED_TABLES: [&str; 179] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 58);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 59);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -768,15 +765,12 @@ fn baseline_fifty_five_without_epoch_admission_preserves_database_and_vault() {
         .unwrap()
         .insert("schema_version", 55)
         .unwrap();
-    // Schema 55 predates durable storage for detached channel epoch key
-    // grants and the locally opened epoch key material they unwrap to (ADR
-    // 0055 owner decision 20, slice K2a); a genuine schema-55 database has
-    // none of its three tables.
-    for name in [
-        "room_scoped_admission_epoch_key_grants",
-        "room_scoped_admission_epoch_keys",
-        "room_scoped_admission_epoch_announcements",
-    ] {
+    // Schema 55 predates the scoped read-marker table (schema 57, ADR 0055
+    // plan slice S7a) and the join-request book (schema 58, slice S25b1); a
+    // genuine schema-55 database has neither. The detached epoch-grant
+    // tables it also lacked (added in 56) were removed again in schema 59
+    // (owner decision 26), so they are no longer part of the difference.
+    for name in ["room_scoped_read_markers", "room_scoped_join_requests"] {
         assert!(
             write
                 .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
@@ -866,6 +860,46 @@ fn baseline_fifty_seven_without_join_requests_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema57-test-vault");
+}
+
+#[test]
+fn baseline_fifty_eight_with_epoch_key_grants_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema58-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 58)
+        .unwrap();
+    // Schema 58 still carries the detached channel epoch key grant/key/
+    // announcement tables ADR 0055 plan slice S27b2 (owner decision 26)
+    // removes: a genuine schema-58 database has all three, even though a
+    // fresh store at the current schema no longer creates them.
+    for name in [
+        "room_scoped_admission_epoch_key_grants",
+        "room_scoped_admission_epoch_keys",
+        "room_scoped_admission_epoch_announcements",
+    ] {
+        write
+            .open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema58-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

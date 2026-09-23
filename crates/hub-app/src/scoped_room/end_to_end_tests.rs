@@ -197,7 +197,7 @@ fn join_space(
     member
         .app
         .scoped_rooms()
-        .import_operations(room_id, space_ops, Vec::new(), Vec::new())
+        .import_operations(room_id, space_ops, Vec::new())
         .expect("member imports space ops");
     let request = member
         .app
@@ -212,7 +212,7 @@ fn join_space(
     let report = owner
         .app
         .scoped_rooms()
-        .import_operations(room_id, vec![accept_op.clone()], Vec::new(), Vec::new())
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .expect("owner imports acceptance");
     assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
