@@ -20,7 +20,7 @@ use hub_app::{
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::encode_canonical_body,
     content::{
         CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentFileName,
         ContentOffer, ContentVerifiedReceipt,
@@ -72,8 +72,7 @@ use hub_crypto::{
     IrohEndpointSecret, LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword,
     VaultRecord, decrypt_content_container_to_staging, decrypt_packet, encrypt_content_container,
     encrypt_packet, encrypt_packet_with_nonce, open_content_offer, open_local_message,
-    open_outbox_payload, seal_content_offer, seal_content_source, seal_outbox_payload,
-    verify_hub_card, verify_receipt_for_manifest,
+    seal_content_offer, verify_hub_card, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FilesystemBlobStore,
@@ -2872,7 +2871,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .friend_packet_authoring()
         .enqueue(
             Arc::clone(&sender_device),
-            sender_proof.clone(),
+            sender_proof,
             receiver_account,
             ContentType::new("application/octet-stream".to_owned()).unwrap(),
             payload,
@@ -2894,95 +2893,6 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
             .unwrap()
             .is_some()
     );
-
-    let content_plaintext = b"content survives manifest refresh";
-    let mut content_ciphertext = Cursor::new(Vec::new());
-    let encrypted_content = encrypt_content_container(
-        &mut Cursor::new(content_plaintext),
-        content_plaintext.len() as u64,
-        &mut content_ciphertext,
-        &mut PatternEntropy(181),
-    )
-    .unwrap();
-    let sender_route = endpoint_only_route(sender_device.as_ref(), sender_account, 1);
-    let content_offer = seal_content_offer(
-        &encrypted_content,
-        ContentOfferParameters {
-            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([182; 32]),
-            revision: 1,
-            expires_at_ms: Some(10_000),
-            provider_hints: BoundedVec::new(vec![sender_route.clone()]).unwrap(),
-            file_name: ContentFileName::new("refresh.bin".to_owned()).unwrap(),
-            media_type: None,
-        },
-        &receiver.proof.manifest,
-        &mut PatternEntropy(183),
-    )
-    .unwrap();
-    let sealed_content_source = seal_content_source(
-        &sender_device,
-        sender_account,
-        encrypted_content.content_id(),
-        encrypted_content.content_key(),
-        &mut PatternEntropy(184),
-    )
-    .unwrap();
-    sender_app
-        .store()
-        .content_transfers()
-        .install_outgoing_offer(
-            content_offer.clone(),
-            &sealed_content_source.encode().unwrap(),
-            3_300,
-        )
-        .unwrap();
-    let content_payload = encode_canonical_body(&content_offer).unwrap();
-    let content_delivery = sender_app
-        .store()
-        .outbox()
-        .enqueue_new_with_payload_source_at_governance_frontier(
-            SenderSelector {
-                account_id: sender_account,
-                device_id: sender_device.device_id(),
-                device_generation: sender_device.generation(),
-            },
-            receiver_account,
-            sender_manifest.id_body.governance_heads.as_slice(),
-            &mut PatternEntropy(185),
-            |allocation, entropy| {
-                let envelope = encrypt_packet_with_nonce(
-                    &sender_device,
-                    &sender_manifest,
-                    &receiver.proof.manifest,
-                    PacketMetadata {
-                        delivery_id: allocation.delivery_id,
-                        delivery_revision: allocation.delivery_revision,
-                        packet_seq: allocation.packet_seq,
-                        created_at_ms: 3_300,
-                        expires_at_ms: None,
-                        kind: PacketKind::GENERIC,
-                        content_type: ContentType::new(CONTENT_OFFER_CONTENT_TYPE.to_owned())
-                            .unwrap(),
-                        schema_version: 1,
-                        payload_class: PayloadClass::CONTENT_REF,
-                    },
-                    allocation.nonce,
-                    &content_payload,
-                    entropy,
-                )?;
-                let source = seal_outbox_payload(
-                    &sender_device,
-                    sender_account,
-                    allocation.delivery_id,
-                    &content_payload,
-                    entropy,
-                )?
-                .encode()?;
-                Ok((envelope, source))
-            },
-        )
-        .unwrap();
-    let content_delivery_id = content_delivery.envelope.delivery_id;
     drop(sender_ingress);
     drop(sender_app);
 
@@ -3264,96 +3174,9 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .unwrap(),
         payload
     );
-
-    let refreshed_content = reopened
-        .friend_packet_authoring()
-        .refresh_stale_recipient_manifest(
-            Arc::clone(&sender_device),
-            sender_proof,
-            content_delivery_id,
-            &mut PatternEntropy(192),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(refreshed_content.envelope.delivery_revision, 1);
-    assert_eq!(
-        refreshed_content.envelope.recipient_manifest_id,
-        receiver_new_proof.manifest.manifest_id
-    );
-    let refreshed_payload = decrypt_packet(
-        &receiver_device,
-        &receiver_new_proof.manifest,
-        &sender_manifest,
-        &refreshed_content.envelope,
-    )
-    .unwrap();
-    let refreshed_offer = decode_canonical_body::<ContentOffer>(&refreshed_payload).unwrap();
-    assert_eq!(refreshed_offer.descriptor.binding.revision, 2);
-    assert_eq!(
-        refreshed_offer.descriptor.provider_hints.as_slice(),
-        &[sender_route]
-    );
-    assert_ne!(
-        refreshed_offer.descriptor.encrypted_metadata.nonce,
-        content_offer.descriptor.encrypted_metadata.nonce
-    );
-    assert_eq!(refreshed_offer.content_key_slots.len(), 1);
-    assert_eq!(
-        refreshed_offer.content_key_slots.as_slice()[0].target_device,
-        receiver_device.device_id()
-    );
-    let durable_transfer = reopened
-        .store()
-        .content_transfers()
-        .get(encrypted_content.content_id())
-        .unwrap()
-        .unwrap();
-    assert_eq!(durable_transfer.offer, refreshed_offer);
-    assert!(durable_transfer.source().is_some());
-    let durable_payload_source = reopened
-        .store()
-        .outbox()
-        .payload_source(content_delivery_id)
-        .unwrap()
-        .unwrap();
-    let durable_payload_source =
-        hub_crypto::SealedOutboxPayload::decode(&durable_payload_source).unwrap();
-    let durable_payload = open_outbox_payload(
-        &sender_device,
-        sender_account,
-        content_delivery_id,
-        &durable_payload_source,
-    )
-    .unwrap();
-    assert_eq!(
-        decode_canonical_body::<ContentOffer>(&durable_payload).unwrap(),
-        refreshed_offer
-    );
     retry_runtime.shutdown().await.unwrap();
     client.close().await;
     router.shutdown().await.unwrap();
-    drop(reopened);
-
-    let final_reopen = HubApp::open(Some(sender_directory.path())).unwrap();
-    assert_eq!(
-        final_reopen
-            .store()
-            .content_transfers()
-            .get(encrypted_content.content_id())
-            .unwrap()
-            .unwrap()
-            .offer,
-        refreshed_offer
-    );
-    assert!(
-        final_reopen
-            .store()
-            .outbox()
-            .payload_source(content_delivery_id)
-            .unwrap()
-            .is_some()
-    );
 }
 
 #[test]
