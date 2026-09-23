@@ -37,6 +37,10 @@
 //!   (owner included, matching the ADR's own "an *N*-member Space" usage)
 //!   [`b1_delivery_latency_by_member_count`] runs, one full scenario per
 //!   value.
+//! - `HUB_B1_SETTLE_SECS` (default `90`): real-second bound
+//!   [`b1_delivery_latency_by_member_count`] allows the live scoped-room
+//!   session graph to reach every member from the owner before panicking --
+//!   see [`settle_session_topology`]'s own doc.
 //! - `HUB_B1_MESSAGES` (default `200`): messages the sender authors per
 //!   member-count run in [`b1_delivery_latency_by_member_count`], one every
 //!   100 ms of real time.
@@ -44,6 +48,9 @@
 //!   `<HUB_B1_REPORT_DIR>/<test name>.json` (the directory is created if
 //!   missing). Either way, both tests also print a compact human summary
 //!   with `println!`.
+//! - `RUST_LOG`: when set, [`b1_delivery_latency_by_member_count`] installs a
+//!   `tracing` subscriber, so the session runtime's own diagnostics show why
+//!   a session graph did not form (see [`init_test_logging`]).
 //!
 //! `TestAccount`/`RuntimeAccount` and the small per-account helpers below are
 //! trimmed, adapted copies of `tests.rs`'s/`projection_tests.rs`'s (in-process
@@ -62,7 +69,7 @@
 //! ever JSON-encodes untrusted or free-form text, so no escaping is needed.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -685,29 +692,172 @@ impl RuntimeAccount {
     }
 }
 
-/// Hard ceiling for [`wait_for`], mirroring `end_to_end_tests.rs`'s own
-/// `WAIT_FOR_HARD_BOUND` -- real seconds here, not virtual ones, since this
-/// test never pauses its clock.
-const B1_SETTLE_BOUND: Duration = Duration::from_secs(90);
-
-/// Polls `condition` every 20ms of real time until it is `true`, bounded by
-/// [`B1_SETTLE_BOUND`]. `describe_failure` is called only if the bound is
-/// hit, so building a detailed message (naming exactly which member never
-/// settled) costs nothing on the common path. Copied and adapted from
-/// `end_to_end_tests.rs`'s own `wait_for`.
-async fn wait_for(mut condition: impl FnMut() -> bool, describe_failure: impl Fn() -> String) {
-    let deadline = tokio::time::Instant::now() + B1_SETTLE_BOUND;
-    loop {
-        if condition() {
-            return;
+/// One poll of every runtime's own
+/// [`ScopedRoomSessionRuntime::connected_peers`] for `room_id`:
+/// `own_counts[i]` is `accounts[i]`'s own reported live-session count
+/// (index-aligned with both `runtimes` and `accounts`, owner at index `0`,
+/// matching how both are built in [`b1_delivery_latency_by_member_count`]),
+/// and the returned adjacency is the *undirected* closure of every reported
+/// edge: an edge counts as soon as either endpoint reports it. Each side of
+/// a session installs it into its own state independently
+/// (`session_runtime.rs`'s own `install_session` runs once per side, on
+/// that side's own handshake completion), so the two sides can briefly
+/// disagree around install or teardown; requiring both directions to agree
+/// before counting an edge would only make settling flakier for no real
+/// benefit. Used by both [`settle_session_topology`]'s own poll loop and the
+/// one-shot post-delivery snapshot in [`poll_session_topology`].
+async fn poll_session_graph(
+    runtimes: &[ScopedRoomSessionRuntime],
+    accounts: &[AccountId],
+    room_id: RoomId,
+) -> (Vec<usize>, BTreeMap<AccountId, BTreeSet<AccountId>>) {
+    let mut own_counts = Vec::with_capacity(runtimes.len());
+    let mut adjacency: BTreeMap<AccountId, BTreeSet<AccountId>> = accounts
+        .iter()
+        .map(|&account| (account, BTreeSet::new()))
+        .collect();
+    for (runtime, &account) in runtimes.iter().zip(accounts) {
+        let peers = runtime.connected_peers(room_id).await;
+        own_counts.push(peers.len());
+        for peer in peers {
+            adjacency.entry(account).or_default().insert(peer);
+            adjacency.entry(peer).or_default().insert(account);
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "condition never became true within {B1_SETTLE_BOUND:?}: {}",
-            describe_failure()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    (own_counts, adjacency)
+}
+
+/// BFS hop distance from `owner` to every account reachable from it over the
+/// undirected graph `adjacency` describes ([`poll_session_graph`]'s own
+/// result). An account absent from the returned map was not reached at all
+/// at the time of that poll.
+fn hop_distances_from_owner(
+    adjacency: &BTreeMap<AccountId, BTreeSet<AccountId>>,
+    owner: AccountId,
+) -> BTreeMap<AccountId, usize> {
+    let mut distances = BTreeMap::new();
+    distances.insert(owner, 0_usize);
+    let mut frontier = VecDeque::new();
+    frontier.push_back(owner);
+    while let Some(current) = frontier.pop_front() {
+        let current_distance = distances[&current];
+        let Some(neighbors) = adjacency.get(&current) else {
+            continue;
+        };
+        for &neighbor in neighbors {
+            if distances.contains_key(&neighbor) {
+                continue;
+            }
+            distances.insert(neighbor, current_distance + 1);
+            frontier.push_back(neighbor);
+        }
+    }
+    distances
+}
+
+/// One point-in-time read of the live scoped-room session graph in a
+/// `b1_delivery_latency_by_member_count` run, in report shape: the owner's
+/// and each member's own live session count
+/// (`connected_peers(room_id).len()`), and each member's BFS hop distance
+/// from the owner. Replaces this test's former authority-based
+/// `owner_live_sessions`/`member_live_sessions_*` fields, which counted
+/// known peer-governance authorities (a much weaker, misleadingly-named
+/// signal -- see this module's own top doc) rather than anything about live
+/// sessions. `member_live_sessions`/`member_hops` are index-aligned with the
+/// run's own `members`. `None` in `member_hops` means the graph this
+/// snapshot polled did not reach that member at all;
+/// [`settle_session_topology`] itself never returns one with any `None` in
+/// it, but the post-delivery snapshot from [`poll_session_topology`] can.
+struct SessionTopology {
+    owner_live_sessions: usize,
+    member_live_sessions: Vec<usize>,
+    member_hops: Vec<Option<usize>>,
+}
+
+impl SessionTopology {
+    /// Builds a report-shaped snapshot from one [`poll_session_graph`]
+    /// call's results: `own_counts`/`accounts` are that call's own
+    /// parameter and first return value, and `hops` is
+    /// [`hop_distances_from_owner`]'s own result over its second one.
+    fn from_poll(
+        accounts: &[AccountId],
+        owner_account: AccountId,
+        own_counts: &[usize],
+        hops: &BTreeMap<AccountId, usize>,
+    ) -> Self {
+        debug_assert_eq!(accounts.first().copied(), Some(owner_account));
+        Self {
+            owner_live_sessions: own_counts[0],
+            member_live_sessions: own_counts[1..].to_vec(),
+            member_hops: accounts[1..]
+                .iter()
+                .map(|account| hops.get(account).copied())
+                .collect(),
+        }
+    }
+
+    /// Min, max and mean of [`Self::member_live_sessions`]; `(0, 0, 0.0)`
+    /// for zero members, which never happens here (every run has the owner
+    /// plus at least one other member).
+    fn member_live_sessions_stats(&self) -> (usize, usize, f64) {
+        let min = self.member_live_sessions.iter().copied().min().unwrap_or(0);
+        let max = self.member_live_sessions.iter().copied().max().unwrap_or(0);
+        let mean = if self.member_live_sessions.is_empty() {
+            0.0
+        } else {
+            self.member_live_sessions.iter().sum::<usize>() as f64
+                / self.member_live_sessions.len() as f64
+        };
+        (min, max, mean)
+    }
+
+    /// The largest hop distance among reachable members; `None` if every
+    /// member is unreachable (only possible for a post-delivery snapshot).
+    fn max_hop_distance(&self) -> Option<usize> {
+        self.member_hops.iter().copied().flatten().max()
+    }
+
+    fn to_json(&self) -> String {
+        let (min, max, mean) = self.member_live_sessions_stats();
+        let hop_items: Vec<String> = self
+            .member_hops
+            .iter()
+            .map(|hop| json_optional_usize(*hop))
+            .collect();
+        format!(
+            "{{\"owner_live_sessions\":{},\"member_live_sessions_min\":{min},\
+             \"member_live_sessions_max\":{max},\"member_live_sessions_mean\":{mean:.4},\
+             \"member_hop_distances\":[{}],\"max_hop_distance\":{}}}",
+            self.owner_live_sessions,
+            hop_items.join(","),
+            json_optional_usize(self.max_hop_distance()),
+        )
+    }
+}
+
+/// Renders `value` as a JSON number, or the JSON `null` literal for `None`
+/// -- this module's hand-written JSON (see this module's own top doc) never
+/// omits a key, so an absent reading (an unreachable member's hop distance)
+/// still needs a valid token in its place.
+fn json_optional_usize(value: Option<usize>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "null".to_string(),
+    }
+}
+
+/// Installs a `tracing` subscriber when `RUST_LOG` is set, so the session
+/// runtime's own `tracing::debug!`/`tracing::warn!` diagnostics become
+/// visible, and stays silent otherwise. Copied from `end_to_end_tests.rs`'s
+/// own same-named helper, per this module's copying convention.
+fn init_test_logging() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+    });
 }
 
 /// Cooperatively yields so any already-queued, non-timer work settles.
@@ -718,19 +868,82 @@ async fn settle() {
     }
 }
 
-/// Whether `local`'s store has completed a peer-governance exchange with
-/// `peer` -- the same signal `end_to_end_tests.rs`'s own `wait_for` uses as
-/// "a session with this peer has been established at least once". The
-/// harness pre-registers every account's authority with every other (see
-/// the test's own setup comment), so each member admits every other
-/// member's acceptance and the runtimes dial the full mesh they would
-/// today.
-fn has_session(app: &Arc<HubApp>, local: AccountId, peer: AccountId) -> bool {
-    app.store()
-        .peer_governance()
-        .snapshot(local, peer)
-        .unwrap_or(None)
-        .is_some()
+/// Default bound for [`settle_session_topology`], in real seconds --
+/// overridable via `HUB_B1_SETTLE_SECS`; see this module's own top doc.
+const DEFAULT_B1_SETTLE_SECS: usize = 90;
+
+/// One immediate poll of the live-session topology, with no waiting -- used
+/// for the post-delivery snapshot in [`b1_delivery_latency_by_member_count`],
+/// where "the graph no longer reaches every member" is itself an
+/// interesting diagnostic rather than a failure (unlike at settle, nothing
+/// here requires full reachability).
+async fn poll_session_topology(
+    runtimes: &[ScopedRoomSessionRuntime],
+    accounts: &[AccountId],
+    owner_account: AccountId,
+    room_id: RoomId,
+) -> SessionTopology {
+    let (own_counts, adjacency) = poll_session_graph(runtimes, accounts, room_id).await;
+    let hops = hop_distances_from_owner(&adjacency, owner_account);
+    SessionTopology::from_poll(accounts, owner_account, &own_counts, &hops)
+}
+
+/// Polls the live scoped-room session graph (see [`poll_session_graph`])
+/// every `POLL_INTERVAL` of real time until every account in `accounts`
+/// other than `owner_account` is BFS-reachable from it over that graph,
+/// bounded by `HUB_B1_SETTLE_SECS` real seconds (default
+/// [`DEFAULT_B1_SETTLE_SECS`], matching `end_to_end_tests.rs`'s own
+/// `WAIT_FOR_HARD_BOUND`/this module's former `B1_SETTLE_BOUND`). Reachable
+/// here means reachable at all, possibly through other members, not only
+/// directly from the owner: ADR 0055 plan slice S27's bounded fan-out (owner
+/// decision 24) caps every device at 5 outbound and 15 inbound member
+/// sessions per Space, so once a run has more members than that a member
+/// can only ever be settled through a relay, never a direct owner session.
+/// The condition itself needs `.await`
+/// ([`ScopedRoomSessionRuntime::connected_peers`] is an async runtime
+/// command), so this is its own loop rather than a call through a
+/// sync-condition helper like `end_to_end_tests.rs`'s own `wait_for`. Panics
+/// naming exactly which members never became reachable and every runtime's
+/// own live-session count if the bound is hit.
+async fn settle_session_topology(
+    runtimes: &[ScopedRoomSessionRuntime],
+    accounts: &[AccountId],
+    owner_account: AccountId,
+    room_id: RoomId,
+) -> SessionTopology {
+    const POLL_INTERVAL: Duration = Duration::from_millis(200);
+    let settle_bound =
+        Duration::from_secs(env_usize("HUB_B1_SETTLE_SECS", DEFAULT_B1_SETTLE_SECS) as u64);
+    let deadline = tokio::time::Instant::now() + settle_bound;
+    loop {
+        let topology = poll_session_topology(runtimes, accounts, owner_account, room_id).await;
+        if topology.member_hops.iter().all(Option::is_some) {
+            return topology;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let unreachable: Vec<String> = topology
+                .member_hops
+                .iter()
+                .enumerate()
+                .filter(|(_, hop)| hop.is_none())
+                .map(|(index, _)| format!("{:?}", accounts[index + 1]))
+                .collect();
+            let mut peer_counts = vec![format!("owner={}", topology.owner_live_sessions)];
+            peer_counts.extend(
+                topology
+                    .member_live_sessions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, count)| format!("member[{index}]={count}")),
+            );
+            panic!(
+                "session graph never reached every member within {settle_bound:?}: \
+                 unreachable={unreachable:?} peer_counts=[{}]",
+                peer_counts.join(", ")
+            );
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One non-blocking sweep: for every member, advances its own delivery
@@ -788,17 +1001,20 @@ fn sweep_delivery(
 /// channel and grants it to every member in one call
 /// (`grant_channel_access_to_members`, `channel_members.rs`), starts one
 /// full [`ScopedRoomSessionRuntime`] per account over a shared
-/// [`MemoryNetwork`], waits for every member to establish a session with the
-/// owner, then has the owner send [`env_usize`]`("HUB_B1_MESSAGES", 200)`
-/// messages at a steady one-per-100ms real-time pace and measures, for each
-/// message, the time until every other member's store durably holds it. See
-/// this module's own top doc for the env vars and [`has_session`]'s own doc
-/// for why this harness measures a star topology (owner-centred) rather than
-/// a full mesh.
+/// [`MemoryNetwork`], waits for every member to become reachable from the
+/// owner over the live scoped-room session graph -- not necessarily by a
+/// direct session with the owner, see [`settle_session_topology`]'s own doc
+/// for why -- then has the owner send [`env_usize`]`("HUB_B1_MESSAGES",
+/// 200)` messages at a steady one-per-100ms real-time pace and measures, for
+/// each message, the time until every other member's store durably holds
+/// it, split both by delivery window and by each member's own hop distance
+/// from the owner at settle. See this module's own top doc for the env
+/// vars.
 #[ignore = "ADR 0055 plan slice B1a baseline measurement: run alone via --exact, \
             see this crate's scoped_room::b1_measurement_tests module doc"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn b1_delivery_latency_by_member_count() {
+    init_test_logging();
     let member_counts = env_member_counts();
     let message_count = env_usize("HUB_B1_MESSAGES", 200);
     const MESSAGE_INTERVAL: Duration = Duration::from_millis(100);
@@ -962,23 +1178,13 @@ async fn b1_delivery_latency_by_member_count() {
             ));
         }
 
+        let accounts: Vec<AccountId> = std::iter::once(owner_account)
+            .chain(members.iter().map(RuntimeAccount::account_id))
+            .collect();
+
         let settle_start = Instant::now();
-        wait_for(
-            || {
-                members
-                    .iter()
-                    .all(|member| has_session(&owner.app, owner_account, member.account_id()))
-            },
-            || {
-                let missing: Vec<_> = members
-                    .iter()
-                    .filter(|member| !has_session(&owner.app, owner_account, member.account_id()))
-                    .map(RuntimeAccount::account_id)
-                    .collect();
-                format!("owner never established a session with: {missing:?}")
-            },
-        )
-        .await;
+        let settle_topology =
+            settle_session_topology(&runtimes, &accounts, owner_account, room_id).await;
         settle().await;
         let settle_elapsed = settle_start.elapsed();
 
@@ -1080,24 +1286,30 @@ async fn b1_delivery_latency_by_member_count() {
         }
         let phases = metrics::snapshot();
 
-        let owner_live_sessions = members
-            .iter()
-            .filter(|member| has_session(&owner.app, owner_account, member.account_id()))
-            .count();
-        let member_live_sessions: Vec<usize> = members
-            .iter()
-            .map(|member| usize::from(has_session(&member.app, member.account_id(), owner_account)))
-            .collect();
-        let member_live_sessions_min = member_live_sessions.iter().copied().min().unwrap_or(0);
-        let member_live_sessions_max = member_live_sessions.iter().copied().max().unwrap_or(0);
+        let post_topology =
+            poll_session_topology(&runtimes, &accounts, owner_account, room_id).await;
 
+        // `by_window` (every member together, keyed by where in the send
+        // sequence a message fell) is the same aggregation this report has
+        // always had; `by_hop` sits next to it, keyed instead by the
+        // member's own hop distance from the owner measured at settle (a
+        // member's hop distance is fixed for the run: the graph only grows
+        // more connected as more sessions come up, never loses the shortest
+        // path this measured), so the two are filled in one pass over
+        // `latencies` rather than two.
         let mut by_window: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
-        for member_latencies in &latencies {
+        let mut by_hop: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for (member_index, member_latencies) in latencies.iter().enumerate() {
+            let hop = settle_topology.member_hops[member_index];
             for (message_index, duration) in member_latencies.iter().enumerate() {
+                let latency_ms = duration.as_secs_f64() * 1000.0;
                 by_window
                     .entry(message_index / WINDOW)
                     .or_default()
-                    .push(duration.as_secs_f64() * 1000.0);
+                    .push(latency_ms);
+                if let Some(hop) = hop {
+                    by_hop.entry(hop).or_default().push(latency_ms);
+                }
             }
         }
         let mut window_json_items = Vec::with_capacity(by_window.len());
@@ -1119,23 +1331,54 @@ async fn b1_delivery_latency_by_member_count() {
                 values.len(),
             ));
         }
+        let mut hop_json_items = Vec::with_capacity(by_hop.len());
+        for (hop, mut values) in by_hop {
+            values.sort_by(|a, b| a.partial_cmp(b).expect("finite latency"));
+            let p50 = percentile_ms(&values, 0.50);
+            let p95 = percentile_ms(&values, 0.95);
+            let max = values.last().copied().unwrap_or(0.0);
+            println!(
+                "B1d members={total_members} hop={hop} samples={} p50_ms={p50:.3} \
+                 p95_ms={p95:.3} max_ms={max:.3}",
+                values.len(),
+            );
+            hop_json_items.push(format!(
+                "{{\"hop\":{hop},\"samples\":{},\"p50_ms\":{p50:.4},\
+                 \"p95_ms\":{p95:.4},\"max_ms\":{max:.4}}}",
+                values.len(),
+            ));
+        }
 
+        let (settle_min, settle_max, settle_mean) = settle_topology.member_live_sessions_stats();
         println!(
-            "B1d members={total_members} settle_ms={:.1} owner_live_sessions={owner_live_sessions} \
-             member_live_sessions(min={member_live_sessions_min},max={member_live_sessions_max})",
+            "B1d members={total_members} settle_ms={:.1} settle_owner_live_sessions={} \
+             settle_member_live_sessions(min={settle_min},max={settle_max},mean={settle_mean:.2}) \
+             settle_max_hop_distance={:?}",
             settle_elapsed.as_secs_f64() * 1000.0,
+            settle_topology.owner_live_sessions,
+            settle_topology.max_hop_distance(),
+        );
+        let (post_min, post_max, post_mean) = post_topology.member_live_sessions_stats();
+        println!(
+            "B1d members={total_members} post_delivery_owner_live_sessions={} \
+             post_delivery_member_live_sessions(min={post_min},max={post_max},mean={post_mean:.2}) \
+             post_delivery_max_hop_distance={:?}",
+            post_topology.owner_live_sessions,
+            post_topology.max_hop_distance(),
         );
 
         run_json_items.push(format!(
             "{{\"member_count\":{total_members},\"messages\":{message_count},\
              \"message_interval_ms\":{},\"settle_ms\":{:.1},\
-             \"owner_live_sessions\":{owner_live_sessions},\
-             \"member_live_sessions_min\":{member_live_sessions_min},\
-             \"member_live_sessions_max\":{member_live_sessions_max},\
-             \"windows\":[{}],\"phases\":{}}}",
+             \"session_topology_at_settle\":{},\
+             \"session_topology_after_delivery\":{},\
+             \"windows\":[{}],\"by_hop\":[{}],\"phases\":{}}}",
             MESSAGE_INTERVAL.as_millis(),
             settle_elapsed.as_secs_f64() * 1000.0,
+            settle_topology.to_json(),
+            post_topology.to_json(),
             window_json_items.join(","),
+            hop_json_items.join(","),
             phases_json(&phases),
         ));
 
