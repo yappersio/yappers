@@ -20,7 +20,7 @@ const CHANNEL_ID = "b".repeat(64);
 describe("ScopedChannelSearchPanel", () => {
   it("opens on a query field and a prompt, not a fabricated loading or result state", () => {
     const html = renderToStaticMarkup(
-      <I18nProvider locale="en">
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <ScopedChannelSearchPanel
           accountId="acc-1"
           spaceId={SPACE_ID}

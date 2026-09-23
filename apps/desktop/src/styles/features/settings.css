@@ -155,6 +155,24 @@
   font: inherit;
 }
 
+.settings-language-options {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.settings-language-option {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  color: var(--hub-text-primary);
+  font-family: var(--hub-font-body);
+  font-size: var(--hub-type-body-size);
+}
+
 .settings-appearance-preview {
   min-height: calc(var(--hub-space-20) * 2);
   display: grid;

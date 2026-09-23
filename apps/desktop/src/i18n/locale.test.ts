@@ -1,26 +1,26 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_LOCALE, preferredLocale, resolveLocale } from "./locale";
+import { DEFAULT_LOCALE, isLocale, preferredLocale } from "./locale";
 
-describe("locale resolution", () => {
+describe("locale normalization", () => {
   it.each(["en", "en-US", "EN-us", "en_US", " En-US "])(
     "normalizes supported locale %s",
     (input) => {
-      expect(resolveLocale(input)).toBe("en");
+      expect(preferredLocale([input])).toBe("en");
     },
   );
 
   it.each(["tr", "tr-TR", "TR_tr"])(
     "normalizes supported locale %s",
     (input) => {
-      expect(resolveLocale(input)).toBe("tr");
+      expect(preferredLocale([input])).toBe("tr");
     },
   );
 
-  it.each(["fr-FR", "", "   ", null, undefined])(
+  it.each(["fr-FR", "", "   "])(
     "falls back for unsupported locale %s",
     (input) => {
-      expect(resolveLocale(input)).toBe(DEFAULT_LOCALE);
+      expect(preferredLocale([input])).toBe(DEFAULT_LOCALE);
     },
   );
 });
@@ -46,4 +46,17 @@ describe("preferredLocale", () => {
   it("returns the default locale when preferences are undefined", () => {
     expect(preferredLocale(undefined)).toBe(DEFAULT_LOCALE);
   });
+});
+
+describe("isLocale", () => {
+  it.each(["en", "tr"])("accepts the exact supported code %s", (input) => {
+    expect(isLocale(input)).toBe(true);
+  });
+
+  it.each(["EN", "en-US", "tr_TR", "fr", "", " en", "system"])(
+    "rejects anything that is not an exact supported code: %s",
+    (input) => {
+      expect(isLocale(input)).toBe(false);
+    },
+  );
 });

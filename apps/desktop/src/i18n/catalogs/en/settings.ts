@@ -23,9 +23,13 @@ export const settingsMessages = {
   languageSectionTitle: "Language & region",
   languageDescription:
     "Language and regional formatting used by this device.",
-  englishLanguage: "English",
-  englishOnly:
-    "English is the only bundled language. No language selector is shown until another catalog ships.",
+  languagePickerLabel: "Choose the interface language",
+  languageSystem: (resolved: string): string => `System default (${resolved})`,
+  languageAppliesImmediately: "Applies immediately, on this device only.",
+  languageNames: {
+    en: "English",
+    tr: "Türkçe",
+  },
   profileTitle: "Profile",
   profileDescription:
     "Signed account details shown according to the relationship privacy boundary.",

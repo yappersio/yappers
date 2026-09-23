@@ -8,11 +8,15 @@ function normalizeLanguageTag(input: string): string {
   return language;
 }
 
-export function resolveLocale(input: unknown): Locale {
-  if (typeof input !== "string") return DEFAULT_LOCALE;
-
-  const language = normalizeLanguageTag(input);
-  return supportedLocales.find((locale) => locale === language) ?? DEFAULT_LOCALE;
+/**
+ * Strict membership check against the exact supported locale codes -- no
+ * case-folding or region stripping, unlike `preferredLocale`. Used to
+ * validate a value this app wrote itself earlier (e.g. a stored locale
+ * preference), where an unsupported value should be treated as absent
+ * rather than fuzzily coerced to `DEFAULT_LOCALE`.
+ */
+export function isLocale(input: string): input is Locale {
+  return (supportedLocales as readonly string[]).includes(input);
 }
 
 /**

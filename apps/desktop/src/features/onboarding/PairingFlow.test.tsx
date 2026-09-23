@@ -6,7 +6,7 @@ import { PairingFlow } from "./PairingFlow";
 describe("interrupted pairing", () => {
   for (const discard_started of [false, true]) {
     it(`offers only discard with prior cleanup ${discard_started}`, () => {
-      const html = renderToStaticMarkup(<I18nProvider locale="en"><PairingFlow
+      const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}><PairingFlow
         pairing={{ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" }}
         pending={false} error={null} onCancel={() => {}} onRetry={() => {}} onResume={() => {}}
       /></I18nProvider>);
@@ -16,7 +16,7 @@ describe("interrupted pairing", () => {
     });
   }
   it("cancelling offers no action before backend completion", () => {
-    const html = renderToStaticMarkup(<I18nProvider locale="en"><PairingFlow
+    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}><PairingFlow
       pairing={{ session_id: "orphan", state: "cancelling" }} pending={false} error={null}
       onCancel={() => {}} onRetry={() => {}} onResume={() => {}}
     /></I18nProvider>);

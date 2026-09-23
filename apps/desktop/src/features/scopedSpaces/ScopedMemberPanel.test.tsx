@@ -43,7 +43,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
 function render(isOwner: boolean, entry: ScopedSpaceMembersEntry | null = readyEntry) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <I18nProvider locale="en">
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <ScopedMemberPanel spaceId={SPACE_ID} isOwner={isOwner} entry={entry} onClose={() => {}} />
       </I18nProvider>
     </MemoryRouter>,

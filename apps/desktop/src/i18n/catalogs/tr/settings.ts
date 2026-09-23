@@ -23,9 +23,13 @@ export const settingsMessages: MessageCatalog["settings"] = {
   languageTitle: "Dil",
   languageSectionTitle: "Dil ve bölge",
   languageDescription: "Bu cihazın kullandığı dil ve bölgesel biçimlendirme.",
-  englishLanguage: "İngilizce",
-  englishOnly:
-    "İngilizce, birlikte sunulan tek dildir. Başka bir katalog yayınlanana kadar dil seçici gösterilmez.",
+  languagePickerLabel: "Arayüz dilini seç",
+  languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,
+  languageAppliesImmediately: "Yalnızca bu cihazda, hemen uygulanır.",
+  languageNames: {
+    en: "English",
+    tr: "Türkçe",
+  },
   profileTitle: "Profil",
   profileDescription:
     "İmzalı hesap bilgileri, ilişki gizlilik sınırına göre gösterilir.",

@@ -2589,10 +2589,22 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page
     .getByRole("heading", { name: "Language & region", exact: true })
     .waitFor();
-  assert.match(
-    await page.locator(".settings-pane").innerText(),
-    /English is the only bundled language/u,
-    "direct language route did not explain current catalog availability",
+  assert.equal(
+    await page
+      .getByRole("radio", { name: "System default (English)", exact: true })
+      .isChecked(),
+    true,
+    "direct language route did not default to the System option",
+  );
+  assert.equal(
+    await page.getByRole("radio", { name: "English", exact: true }).isChecked(),
+    false,
+    "direct language route pre-checked the explicit English option",
+  );
+  assert.equal(
+    await page.getByRole("radio", { name: "Türkçe", exact: true }).count(),
+    1,
+    "direct language route did not offer the Türkçe option",
   );
   await navigateProductRouter(page, "/settings/general", {
     state: { accountId: accountA },

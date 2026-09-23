@@ -6,7 +6,7 @@ import { AppContent } from "./AppStates";
 
 function startupError(code: string) {
   return renderToStaticMarkup(
-    <I18nProvider locale="en">
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <AppContent
         state={{ kind: "error", code }}
         onboardingStage={{ kind: "startup_error", code }}

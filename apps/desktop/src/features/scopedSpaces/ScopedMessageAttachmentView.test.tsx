@@ -23,7 +23,7 @@ function attachment(state: ScopedAttachmentState): ScopedMessageAttachment {
 
 function render(state: ScopedAttachmentState) {
   return renderToStaticMarkup(
-    <I18nProvider locale="en">
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ul>
         <ScopedMessageAttachmentView
           spaceId={SPACE_ID}

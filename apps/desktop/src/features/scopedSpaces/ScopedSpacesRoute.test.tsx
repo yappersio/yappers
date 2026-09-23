@@ -29,7 +29,7 @@ const SPACE_ID = "a".repeat(64);
 function renderRouteAt(path: string) {
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[path]}>
-      <I18nProvider locale="en">
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <Routes>
           <Route path="/spaces" element={<ScopedSpacesRoute accountId="acc-1" />} />
           <Route
@@ -101,7 +101,7 @@ describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => 
     };
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <I18nProvider locale="en">
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
           <ScopedSpaceRail
             accountId="acc-1"
             entry={entry}
@@ -130,7 +130,7 @@ describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => 
     };
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <I18nProvider locale="en">
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
           <ScopedSpaceRail accountId="acc-1" entry={entry} spaces={[]} activeSpaceId={null} />
         </I18nProvider>
       </MemoryRouter>,
@@ -157,7 +157,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
   it("groups channels under their categories (uncategorised first), badges unread counts and marks a no-access channel unavailable", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <I18nProvider locale="en">
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
           <ScopedChannelSidebar
             accountId="acc-1"
             spaceId="space-owned"
@@ -195,7 +195,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
   it("shows the create-channel trigger, Space settings and per-channel reorder controls only for the Space owner", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <I18nProvider locale="en">
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
           <ScopedChannelSidebar
             accountId="acc-1"
             spaceId="space-owned"

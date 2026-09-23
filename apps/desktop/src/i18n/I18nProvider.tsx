@@ -1,8 +1,13 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 
 import { enCatalog } from "./catalogs/en";
 import { trCatalog } from "./catalogs/tr";
-import { resolveLocale } from "./locale";
+import { preferredLocale } from "./locale";
+import {
+  resolveLocalePreference,
+  writeLocalePreference,
+  type LocalePreference,
+} from "./localePreference";
 import type { Locale, MessageCatalog } from "./types";
 
 const catalogs: Record<Locale, MessageCatalog> = {
@@ -19,25 +24,51 @@ interface I18nContextValue {
   locale: Locale;
   localeTag: string;
   messages: MessageCatalog;
+  /** The device's stored language choice: "system", or a pinned locale. */
+  preference: LocalePreference;
+  /** What `preference: "system"` currently resolves to on this device. */
+  systemLocale: Locale;
+  /** Changes the language choice: persists it, updates state, and applies it. */
+  setPreference(next: LocalePreference): void;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({
-  locale,
+  initialPreference,
+  systemLanguages,
   children,
 }: {
-  locale: Locale;
+  /** Seeds the provider's internal preference state on first render only
+   *  -- later changes go through `setPreference`, not through this prop,
+   *  exactly like any other `useState(initialValue)`. */
+  initialPreference: LocalePreference;
+  systemLanguages: readonly string[];
   children: ReactNode;
 }) {
-  const resolvedLocale = resolveLocale(locale);
+  const [preference, setPreferenceState] = useState<LocalePreference>(initialPreference);
+  const locale = resolveLocalePreference(preference, systemLanguages);
+  const systemLocale = preferredLocale(systemLanguages);
+
   const value = useMemo<I18nContextValue>(
     () => ({
-      locale: resolvedLocale,
-      localeTag: localeTags[resolvedLocale],
-      messages: catalogs[resolvedLocale],
+      locale,
+      localeTag: localeTags[locale],
+      messages: catalogs[locale],
+      preference,
+      systemLocale,
+      setPreference: (next: LocalePreference) => {
+        writeLocalePreference(next);
+        setPreferenceState(next);
+        if (typeof document !== "undefined") {
+          document.documentElement.lang = resolveLocalePreference(
+            next,
+            systemLanguages,
+          );
+        }
+      },
     }),
-    [resolvedLocale],
+    [locale, preference, systemLocale, systemLanguages],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

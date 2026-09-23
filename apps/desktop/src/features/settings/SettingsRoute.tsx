@@ -10,6 +10,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
+import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import {
   isSettingsSectionId,
   SettingsNavigator,
@@ -29,7 +30,7 @@ export function SettingsRoute({
   onSnapshot(snapshot: AppSnapshot): void;
   onRefresh(): Promise<void>;
 }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const navigate = useNavigate();
   const { section } = useParams();
   const activeSection = isSettingsSectionId(section) ? section : "profile";
@@ -63,7 +64,7 @@ export function SettingsRoute({
               <div className="settings-info-row">
                 <div>
                   <strong>{messages.settings.languageTitle}</strong>
-                  <p>{messages.settings.englishOnly}</p>
+                  <p>{messages.settings.languageNames[locale]}</p>
                 </div>
                 <span>{messages.settings.scopeDevice}</span>
               </div>
@@ -78,20 +79,7 @@ export function SettingsRoute({
             />
           )}
           {activeSection === "appearance" && <SettingsAppearanceSection />}
-          {activeSection === "language" && (
-            <InfoSection
-              title={messages.settings.languageSectionTitle}
-              description={messages.settings.languageDescription}
-            >
-              <div className="settings-info-row">
-                <div>
-                  <strong>{messages.settings.englishLanguage}</strong>
-                  <p>{messages.settings.englishOnly}</p>
-                </div>
-                <span>{messages.settings.scopeDevice}</span>
-              </div>
-            </InfoSection>
-          )}
+          {activeSection === "language" && <SettingsLanguageSection />}
           {activeSection === "privacy" && (
             <InfoSection
               title={messages.settings.privacyTitle}

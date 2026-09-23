@@ -28,7 +28,7 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
 function render(props: Partial<Parameters<typeof ScopedMessageRow>[0]> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <I18nProvider locale="en">
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <ScopedMessageRow
           accountId={LOCAL_ACCOUNT_ID}
           spaceId={SPACE_ID}

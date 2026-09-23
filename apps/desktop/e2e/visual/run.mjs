@@ -487,12 +487,7 @@ async function arrangeSettingsRoot(page) {
   await pane
     .getByRole("heading", { name: "General", exact: true })
     .waitFor();
-  await pane
-    .getByText(
-      "English is the only bundled language. No language selector is shown until another catalog ships.",
-      { exact: true },
-    )
-    .waitFor();
+  await pane.getByText("English", { exact: true }).waitFor();
 }
 
 async function arrangeSettingsAppearance(page) {
