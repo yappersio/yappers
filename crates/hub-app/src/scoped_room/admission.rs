@@ -414,8 +414,11 @@ impl ScopedRoomUseCases {
                         // Unreachable given the reducer's own fixed-point
                         // invariant, extended or not (a leftover operation's
                         // final verdict is always `Pending` or `Reject`,
-                        // never `Admit`); kept total rather than panicking.
-                        ScopedAuthorization::Admit | ScopedAuthorization::Reject(_) => Vec::new(),
+                        // never `Admit` or `NoEffect`); kept total rather
+                        // than panicking.
+                        ScopedAuthorization::Admit
+                        | ScopedAuthorization::NoEffect(_)
+                        | ScopedAuthorization::Reject(_) => Vec::new(),
                     };
                     report.pending.push(ScopedAdmissionPending {
                         operation_id,

@@ -25,11 +25,13 @@ use crate::{
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
-        ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES,
+        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
+        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -41,7 +43,7 @@ use crate::{
     room_scope::RoomScopeKind,
     room_scoped_operation::{RoomScopedGrantKind, SignedRoomScopedOperation},
     room_target_join::SignedRoomTargetJoinRequest,
-    wire::{SparseMerkleRoot, WireVersion},
+    wire::WireVersion,
 };
 
 macro_rules! closed_kind {
@@ -119,7 +121,17 @@ closed_kind!(
     APPROVAL = 2,
     OPEN = 3
 );
-closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
+// ADR 0055 owner decision 28: `GRANT_REVOKED` in the Space scope is a kick,
+// `ACCOUNT_BANNED` a ban, and `MEMBER_LEFT` a member's own voluntary exit --
+// authored by its own subject, needing no permission bit, ending the named
+// membership incarnation with a cutoff of the subject's own chains like a
+// kick does, and never a ban.
+closed_kind!(
+    RoomScopedDenialKind,
+    GRANT_REVOKED = 1,
+    ACCOUNT_BANNED = 2,
+    MEMBER_LEFT = 3
+);
 // Single closed variant today; a future authority scheme gets its own code
 // without a wire-breaking change to the enclosing action.
 closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
@@ -136,22 +148,88 @@ closed_kind!(
     ROTATED = 3
 );
 
+/// The last accepted position of one author chain of a denial's subject
+/// (ADR 0055 owner decision 28): a denial's author states exactly what it had
+/// admitted, chain by chain, instead of committing to a map a receiver would
+/// have to reconstruct. `writer_grant_operation_id` absent names the
+/// subject's chain in the enclosing operation's own scope -- its Space-scope
+/// chain in a denial, its channel-authority chain in a channel cutoff record;
+/// present, it names the subject's writer lane under that channel access
+/// grant in the record's own channel. A chain a list leaves out has cutoff 0
+/// (nothing of it is accepted), so a listed chain always keeps at least its
+/// first operation and one set of cutoffs has exactly one encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomScopedCutoffCommitment {
-    pub lane_count: u32,
-    pub lane_map_root: SparseMerkleRoot,
-    /// Complete paged historical-head and predecessor proof; not the enclosing
-    /// operation ID, which would introduce a hash cycle.
-    pub witness_manifest: [u8; 32],
+pub struct RoomScopedChainCutoff {
+    pub writer_grant_operation_id: Option<RoomOperationId>,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    /// The chain's last accepted `author_seq`: an operation of the chain at
+    /// or below it is judged with the permission it had, one above it loses
+    /// that permission.
+    pub author_seq: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl RoomScopedChainCutoff {
+    /// The chain this cutoff names; a list is strictly ascending by it.
+    #[must_use]
+    pub fn chain(&self) -> (Option<RoomOperationId>, DeviceId, u32) {
+        (
+            self.writer_grant_operation_id,
+            self.device_id,
+            self.device_generation,
+        )
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self
+            .writer_grant_operation_id
+            .is_some_and(|grant| grant.as_bytes() == &[0; 32])
+            || self.device_id.as_bytes() == &[0; 32]
+            || self.device_generation == 0
+            || self.author_seq == 0
+        {
+            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+        }
+        Ok(())
+    }
+}
+
+/// A denial's or a channel cutoff record's chain cutoffs: at most
+/// [`ROOM_SCOPED_CHAIN_CUTOFFS`] entries, strictly ascending by
+/// [`RoomScopedChainCutoff::chain`].
+pub type RoomScopedChainCutoffs = BoundedVec<RoomScopedChainCutoff, ROOM_SCOPED_CHAIN_CUTOFFS>;
+
+fn validate_chain_cutoffs(
+    cutoffs: &RoomScopedChainCutoffs,
+) -> Result<(), RoomScopedControlShapeError> {
+    let cutoffs = cutoffs.as_slice();
+    for cutoff in cutoffs {
+        cutoff.validate_shape()?;
+    }
+    if cutoffs
+        .windows(2)
+        .any(|pair| pair[0].chain() >= pair[1].chain())
+    {
+        return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
+    }
+    Ok(())
+}
+
+/// Ends a subject's standing in the Space (ADR 0055 owner decision 28): a
+/// kick (`GRANT_REVOKED`) or a leave (`MEMBER_LEFT`) ends the membership
+/// incarnation it names, a ban (`ACCOUNT_BANNED`) names none and holds until
+/// an unban observes it. In the Space scope `cutoffs` lists only the
+/// subject's own Space-scope chains -- no channel id, lane or count, which
+/// only the channel's own [`RoomPublicDenialCutoffAction`] carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedDenialAction {
     pub version: WireVersion,
     pub kind: RoomScopedDenialKind,
     pub subject_account_id: AccountId,
+    /// The membership incarnation a kick or a leave ends: the subject's
+    /// `TARGET_INVITE_ACCEPTED` operation.
     pub grant_operation_id: Option<RoomOperationId>,
-    pub cutoff: RoomScopedCutoffCommitment,
+    pub cutoffs: RoomScopedChainCutoffs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,12 +239,16 @@ pub struct RoomObservedUnbanAction {
     pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One channel's cutoff record for a Space denial (ADR 0055 owner decision
+/// 28), in that channel's own scope so only its members ever see it: the
+/// subject's channel-authority chains and writer lanes in this channel, as
+/// the record's author had admitted them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomPublicDenialCutoffAction {
     pub version: WireVersion,
     pub public_denial_id: RoomOperationId,
     pub subject_account_id: AccountId,
-    pub cutoff: RoomScopedCutoffCommitment,
+    pub cutoffs: RoomScopedChainCutoffs,
 }
 
 /// Immutable access/history incarnation, conditional on full authority replay.
@@ -730,29 +812,22 @@ impl RoomChannelAccessGrantedAction {
     }
 }
 
-impl RoomScopedCutoffCommitment {
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.lane_count as usize > ROOM_LANE_MAP_HEADS
-            || self.witness_manifest == [0; 32]
-            || (self.lane_count == 0) != (self.lane_map_root.as_bytes() == &[0; 32])
-        {
-            return Err(RoomScopedControlShapeError::InvalidCutoff);
-        }
-        Ok(())
-    }
-}
-
 impl RoomScopedDenialAction {
+    /// A kick or a leave names a nonzero membership incarnation, a ban none;
+    /// the chain cutoffs are shape-valid and strictly ascending. Whether a
+    /// Space-scope denial names a writer lane is a partition question
+    /// [`decode_room_scoped_control_action`] answers, not a shape one.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self.subject_account_id.as_bytes() == &[0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         match (self.kind, self.grant_operation_id) {
-            (RoomScopedDenialKind::GRANT_REVOKED, Some(id)) if id.as_bytes() != &[0; 32] => {}
+            (RoomScopedDenialKind::GRANT_REVOKED | RoomScopedDenialKind::MEMBER_LEFT, Some(id))
+                if id.as_bytes() != &[0; 32] => {}
             (RoomScopedDenialKind::ACCOUNT_BANNED, None) => {}
             _ => return Err(RoomScopedControlShapeError::InvalidGrant),
         }
-        self.cutoff.validate_shape()
+        validate_chain_cutoffs(&self.cutoffs)
     }
 }
 
@@ -786,7 +861,7 @@ impl RoomPublicDenialCutoffAction {
         {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
-        self.cutoff.validate_shape()
+        validate_chain_cutoffs(&self.cutoffs)
     }
 }
 
@@ -938,8 +1013,9 @@ impl RoomScopedControlAction {
 }
 
 /// Does not verify the device signature, issuer permission, referenced grant,
-/// observed-ban causality, witness completeness, current effective denial,
-/// subject membership, permission-source dependencies, or history eligibility.
+/// observed-ban causality, chain cutoffs against history, current effective
+/// denial, subject membership, permission-source dependencies, or history
+/// eligibility.
 pub fn decode_room_scoped_control_action(
     operation: &SignedRoomScopedOperation,
 ) -> Result<DecodedRoomScopedControlAction, RoomScopedControlDecodeError> {
@@ -957,8 +1033,17 @@ pub fn decode_room_scoped_control_action(
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_proof.is_some();
     let allowed = match &decoded {
+        // A Space-scope denial names no writer lane: its cutoffs cover only
+        // the subject's own Space-scope chains (ADR 0055 owner decision 28),
+        // and every channel's lanes travel in that channel's own record.
         DecodedRoomScopedControlAction::Denial(body) => {
-            public || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
+            let space_chains_only = body
+                .cutoffs
+                .as_slice()
+                .iter()
+                .all(|cutoff| cutoff.writer_grant_operation_id.is_none());
+            (public && space_chains_only)
+                || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
         }
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
         DecodedRoomScopedControlAction::PublicDenialCutoff(_) => channel,
@@ -1230,12 +1315,60 @@ pub fn validate_channel_key_epoch_sealed_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 owner decision 28): a leave (`MEMBER_LEFT`) is
+/// authored by its own subject, and a kick or a ban never is -- leaving is
+/// the self-service form of ending one's own membership. Does not verify the
+/// device signature, the author's permission, the named membership
+/// incarnation or the cutoffs against any history.
+pub fn validate_scoped_denial_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedDenialContextError> {
+    let DecodedRoomScopedControlAction::Denial(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomScopedDenialContextError::WrongAction);
+    };
+    let self_authored = operation.unsigned.id_body.author_account_id == action.subject_account_id;
+    if self_authored != (action.kind == RoomScopedDenialKind::MEMBER_LEFT) {
+        return Err(RoomScopedDenialContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only (ADR 0055 owner decision 28): `record` is a channel cutoff
+/// record for exactly `denial`, a Space-scope denial of the same subject in
+/// the same room. Does not verify either signature, the record author's
+/// permission, or its cutoffs against any history.
+pub fn validate_public_denial_cutoff_context(
+    denial: &SignedRoomScopedOperation,
+    record: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedDenialContextError> {
+    let DecodedRoomScopedControlAction::Denial(denied) = decode_room_scoped_control_action(denial)?
+    else {
+        return Err(RoomScopedDenialContextError::WrongAction);
+    };
+    let DecodedRoomScopedControlAction::PublicDenialCutoff(cutoff) =
+        decode_room_scoped_control_action(record)?
+    else {
+        return Err(RoomScopedDenialContextError::WrongAction);
+    };
+    let denial_body = &denial.unsigned.id_body;
+    if denial_body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE
+        || denial_body.scope.room_id != record.unsigned.id_body.scope.room_id
+        || cutoff.public_denial_id != denial.unsigned.operation_id
+        || cutoff.subject_account_id != denied.subject_account_id
+    {
+        return Err(RoomScopedDenialContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 macro_rules! canonical {
-    ($body:ty, $name:literal) => {
+    ($body:ty, $name:literal, $limit:ident) => {
         impl private::Sealed for $body {}
         impl CanonicalBody for $body {
             const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = ROOM_SCOPED_CONTROL_BODY_BYTES;
+            const MAX_BODY_BYTES: usize = $limit;
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
                 <$body>::validate_shape(self)
                     .map_err(|_| CanonicalShapeError::new("invalid scoped control body"))
@@ -1243,8 +1376,16 @@ macro_rules! canonical {
         }
     };
 }
-canonical!(RoomScopedDenialAction, "room-scoped-denial-action-v1");
-canonical!(RoomObservedUnbanAction, "room-observed-unban-action-v1");
+canonical!(
+    RoomScopedDenialAction,
+    "room-scoped-denial-action-v1",
+    ROOM_SCOPED_DENIAL_ACTION_BYTES
+);
+canonical!(
+    RoomObservedUnbanAction,
+    "room-observed-unban-action-v1",
+    ROOM_OBSERVED_UNBAN_ACTION_BYTES
+);
 impl private::Sealed for RoomTargetInviteAction {}
 impl CanonicalBody for RoomTargetInviteAction {
     const BODY_NAME: &'static str = "room-target-invite-action-v1";
@@ -1283,7 +1424,8 @@ impl CanonicalBody for RoomChannelAccessGrantedAction {
 }
 canonical!(
     RoomPublicDenialCutoffAction,
-    "room-public-denial-cutoff-action-v1"
+    "room-public-denial-cutoff-action-v1",
+    ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedGenesisIdBody {}
 impl CanonicalBody for RoomScopedGenesisIdBody {
@@ -1403,8 +1545,8 @@ pub enum RoomScopedControlShapeError {
     ZeroIdentifier,
     #[error("denial grant does not match its kind")]
     InvalidGrant,
-    #[error("invalid cutoff count/root/manifest")]
-    InvalidCutoff,
+    #[error("chain cutoffs must be nonzero and strictly ascending by chain")]
+    InvalidChainCutoffs,
     #[error("observed bans must be nonempty, sorted, unique and nonzero")]
     InvalidObservedBans,
     #[error("target invite expiry must be nonzero")]
@@ -1531,6 +1673,16 @@ pub enum ChannelKeyEpochSealedContextError {
     #[error("channel key epoch sealed context has the wrong control action")]
     WrongAction,
     #[error("channel key epoch sealed scope or grantor binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomScopedDenialContextError {
+    #[error("denial context has the wrong control action")]
+    WrongAction,
+    #[error("denial author, subject or cutoff record binding does not match")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

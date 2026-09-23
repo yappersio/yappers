@@ -54,6 +54,7 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
     for name in [
         "ban",
         "revoke",
+        "leave",
         "unban",
         "cutoff",
         "access_all",
@@ -278,8 +279,8 @@ fn target_invite_signatures_bind_actor_target_nonce_window_and_permission_proof(
 }
 
 #[test]
-fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_set() {
-    for name in ["ban", "revoke", "unban", "cutoff"] {
+fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_set() {
+    for name in ["ban", "revoke", "leave", "unban", "cutoff"] {
         let (device, signed) = signed(name);
         for change_subject in [false, true] {
             let changed = match decode_room_scoped_control_action(&signed).unwrap() {
@@ -289,7 +290,9 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                     } else if body.grant_operation_id.is_some() {
                         body.grant_operation_id = Some(RoomOperationId::from_bytes([20; 32]));
                     } else {
-                        body.cutoff.witness_manifest = [20; 32];
+                        // Admitting nothing of the subject is a different,
+                        // equally valid cutoff list.
+                        body.cutoffs = hub_core::bounded::BoundedVec::new(Vec::new()).unwrap();
                     }
                     RoomScopedControlAction::denial(&body).unwrap()
                 }

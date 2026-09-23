@@ -347,10 +347,6 @@ pub enum IdentifierDomain {
     RoomScopedRoomId,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
-    RoomScopedLaneMapKey,
-    RoomScopedLaneMapValue,
-    RoomScopedCutoffPage,
-    RoomScopedCutoffWitness,
 }
 
 impl IdentifierDomain {
@@ -433,10 +429,6 @@ impl IdentifierDomain {
             Self::RoomScopedRoomId => "hub.room-scoped-room-id.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
-            Self::RoomScopedLaneMapKey => "hub.room-scoped-lane-map-key.v1",
-            Self::RoomScopedLaneMapValue => "hub.room-scoped-lane-map-value.v1",
-            Self::RoomScopedCutoffPage => "hub.room-scoped-cutoff-page.v1",
-            Self::RoomScopedCutoffWitness => "hub.room-scoped-cutoff-witness.v1",
         }
     }
 }

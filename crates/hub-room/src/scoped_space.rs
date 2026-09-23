@@ -31,22 +31,25 @@
 //! [`authorize_scoped_operation`] is the pure per-operation decision this
 //! reducer is built from: given the state admitted so far and one candidate
 //! operation, it returns [`ScopedAuthorization::Admit`],
-//! [`ScopedAuthorization::Pending`] (naming the exact missing evidence, which
-//! may simply not have arrived yet), or [`ScopedAuthorization::Reject`] (a
-//! permanent, typed reason). It authenticates nothing: signature and
-//! historical-manifest verification are the caller's responsibility, exactly
-//! as for every other scoped-support helper in this crate.
+//! [`ScopedAuthorization::NoEffect`] (admitted as causal evidence only, see
+//! "Denials" below), [`ScopedAuthorization::Pending`] (naming the exact
+//! missing evidence, which may simply not have arrived yet), or
+//! [`ScopedAuthorization::Reject`] (a permanent, typed reason). It
+//! authenticates nothing: signature and historical-manifest verification
+//! are the caller's responsibility, exactly as for every other
+//! scoped-support helper in this crate.
 //!
 //! Non-claims: this module does not implement RBAC roles, invite expiry
 //! beyond the strict `[issued_at, expires_at)` window already checked by
-//! `hub-core`, bans/revokes, writer-lane rollover/repair, or any generation
-//! beyond genesis. Every one of those is a typed
-//! [`ScopedRejectReason::Unsupported`] rejection, never a panic. Message
-//! edit and delete (ADR 0055 plan slice S21) *are* implemented: see
+//! `hub-core`, a channel's own grant revoke (plan slice S34), writer-lane
+//! rollover/repair, or any generation beyond genesis. Every one of those is
+//! a typed [`ScopedRejectReason::Unsupported`] rejection, never a panic.
+//! Message edit and delete (ADR 0055 plan slice S21) *are* implemented: see
 //! [`authorize_message_edited`] and [`authorize_moderation`]. So is an
 //! attachment's own origin admission (ADR 0055 plan slice S23, owner
 //! decision 21): see [`authorize_attachment`] for what that is -- and, just
-//! as importantly, is not.
+//! as importantly, is not. So are kick, ban, unban and leave (plan slice
+//! S31a, owner decision 28): see "Denials" below.
 //!
 //! # Two phases
 //!
@@ -64,19 +67,58 @@
 //! The split is sound because governance is decidable from governance
 //! alone. No governance authorization or fold reads what only content
 //! populates (writer lanes, deleted messages, message edits, attachment
-//! origins). Governance does resolve five operation-id references against
-//! the admitted set content shares -- its own direct dependencies, an
-//! acceptance's or cancellation's invite, an access grant's membership and
-//! a sealed grant's access grant -- but none of them admits on a content
+//! origins). Governance does resolve operation-id references against the
+//! admitted set content shares -- its own direct dependencies, an
+//! acceptance's or cancellation's invite, an access grant's membership, a
+//! sealed grant's access grant, a kick's membership, an unban's bans and a
+//! channel cutoff record's denial -- but none of them admits on a content
 //! operation: a direct dependency that resolves to one is a
 //! `CrossScopeDependency` rejection (see
-//! [`validate_governance_dependencies`]), and the other four go on to look
-//! the id up in governance state no content operation ever writes, which
-//! fails and rejects. So content can only turn a governance verdict from
-//! `Pending` into `Reject`, never into `Admit`: a fixed point over both
-//! kinds admits exactly the governance phase one admits, and a governance
-//! operation phase one leaves unadmitted is never admissible against the
-//! final state either.
+//! [`validate_governance_dependencies`]), and the others go on to look the
+//! id up in governance state no content operation ever writes, or decode it
+//! as the governance action it must be, which fails and rejects even for
+//! content without effect. So content can only turn a governance verdict
+//! from `Pending` into `Reject`, never into `Admit` or `NoEffect`: a fixed
+//! point over both kinds admits exactly the governance phase one admits,
+//! and a governance operation phase one leaves unadmitted is never
+//! admissible against the final state either.
+//!
+//! # Denials
+//!
+//! A kick, ban or leave (ADR 0055 owner decision 28) states, chain by chain,
+//! what its author had admitted of its subject: the Space-scope denial lists
+//! the subject's Space-scope author chains, and each channel's own cutoff
+//! record (`PUBLIC_DENIAL_CUTOFF`, in that channel's scope) lists the
+//! subject's channel-authority chains and writer lanes there. An operation
+//! of the subject at or below its chain's cutoff is judged with the
+//! permission it had; one above it, or in a chain the list leaves out, lost
+//! that permission. Concurrent cutoffs intersect, so the smallest wins.
+//! Wall clocks and arrival order never decide anything.
+//!
+//! An operation that lost its permission this way is admitted *without
+//! effect* ([`ScopedAuthorization::NoEffect`]) rather than rejected: it is
+//! signed, well-formed causal evidence that other members may already have
+//! built on, so it stays admitted and every operation naming it still
+//! resolves, while nothing reads it as having happened. So is every
+//! operation that rests on such an operation -- a join through an invite
+//! without effect, an access grant naming a membership without effect,
+//! content in the lane of an access grant without effect.
+//!
+//! A denial concurrent with operations of its subject makes them lose their
+//! permission retroactively, which one pass over canonical order cannot see
+//! when it folds such an operation first. Phase one therefore folds again
+//! with every denial and channel cutoff record the previous pass admitted
+//! enforced from the start, until a pass admits exactly what it enforced --
+//! at once for a Space with neither -- or it would repeat an earlier pass
+//! (see [`admit_enforcing`]). Each pass is a pure function of the operation
+//! set, so the result is too.
+//!
+//! Content is judged in phase two against the final denials and records
+//! only: a subject's content in a lane whose membership incarnation a
+//! denial ended waits (`Pending`) until that channel's record for the
+//! denial is admitted, never silently accepted, and is then judged against
+//! its lane's cutoff. That depends on nothing but final governance and the
+//! operation itself, which keeps [`extend_scoped_space`] exact.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -101,17 +143,19 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scope::RoomScopeIdBody,
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochSealedAction,
         DecodedRoomScopedControlAction, RoomCategoryArchivedAction, RoomCategoryCreatedAction,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelPlacementSetAction,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        validate_category_created_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_channel_key_epoch_sealed_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        RoomObservedUnbanAction, RoomPublicDenialCutoffAction, RoomScopedChainCutoffs,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, validate_category_created_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_channel_key_epoch_sealed_context, validate_public_denial_cutoff_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
@@ -265,6 +309,94 @@ pub struct ScopedSpaceJoinPolicyState {
     pub policy: RoomScopedJoinPolicy,
 }
 
+/// A denial's or a channel cutoff record's chain cutoffs, keyed by chain
+/// (ADR 0055 owner decision 28): a writer lane's access grant (`None` for
+/// the enclosing scope's own chain), device and device generation, to the
+/// chain's last accepted `author_seq`. A chain the map leaves out has
+/// cutoff 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopedChainCutoffs(BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>);
+
+impl ScopedChainCutoffs {
+    fn from_list(cutoffs: &RoomScopedChainCutoffs) -> Self {
+        Self(
+            cutoffs
+                .as_slice()
+                .iter()
+                .map(|cutoff| (cutoff.chain(), cutoff.author_seq))
+                .collect(),
+        )
+    }
+
+    /// The last accepted `author_seq` of one chain: 0 when it is not listed.
+    #[must_use]
+    pub fn cutoff(
+        &self,
+        writer_grant_operation_id: Option<RoomOperationId>,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> u64 {
+        self.0
+            .get(&(writer_grant_operation_id, device_id, device_generation))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Concurrent cutoffs intersect: a chain both list keeps the smaller
+    /// cutoff, and a chain either leaves out keeps nothing.
+    fn intersect(&self, other: &Self) -> Self {
+        let mut kept = BTreeMap::new();
+        for (chain, author_seq) in &self.0 {
+            if let Some(other_seq) = other.0.get(chain) {
+                kept.insert(*chain, (*author_seq).min(*other_seq));
+            }
+        }
+        Self(kept)
+    }
+}
+
+/// One admitted denial with effect (ADR 0055 owner decision 28): a kick,
+/// ban or leave of `subject_account_id`, the subject's Space-scope chain
+/// cutoffs it states, and the membership incarnations it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceDenial {
+    pub kind: RoomScopedDenialKind,
+    pub subject_account_id: AccountId,
+    pub cutoffs: ScopedChainCutoffs,
+    /// The founding operations of the incarnations this denial ends: the one
+    /// a kick or a leave names; for a ban, every incarnation of its subject
+    /// founded in the ban's causal past that no denial there already ended.
+    pub ended: BTreeSet<RoomOperationId>,
+}
+
+/// One channel's cutoff for one denial (ADR 0055 owner decision 28): the
+/// intersection of every admitted `PUBLIC_DENIAL_CUTOFF` record for it in
+/// that channel, and those records' own operation ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedDenialRecord {
+    pub record_operation_ids: BTreeSet<RoomOperationId>,
+    pub cutoffs: ScopedChainCutoffs,
+}
+
+/// One effective `CHANNEL_ACCESS_GRANTED`: its channel, subject and the
+/// membership incarnation it was granted under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScopedAccessGrant {
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    membership_operation_id: RoomOperationId,
+}
+
+/// Denials and channel cutoff records an earlier pass of the same
+/// governance phase admitted with effect, enforced from the start of the
+/// next pass (see "Denials" in the module documentation and
+/// [`admit_enforcing`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScopedEnforcement {
+    denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
+    records: BTreeMap<(RoomOperationId, RoomChannelId), ScopedDenialRecord>,
+}
+
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
@@ -275,15 +407,25 @@ pub struct ScopedSpaceJoinPolicyState {
 pub struct ScopedSpaceState {
     room_id: RoomId,
     genesis: Option<ScopedSpaceGenesis>,
-    /// Account to its current membership incarnation: the genesis operation
+    /// Account to its latest membership incarnation: the genesis operation
     /// for the owner, the accepting `TARGET_INVITE_ACCEPTED` operation for
-    /// every other member.
+    /// every other member. An incarnation a denial ended, or an account an
+    /// effective ban holds, is no current membership (see
+    /// [`ScopedSpaceState::membership`]).
     memberships: BTreeMap<AccountId, RoomOperationId>,
+    /// Every effective membership incarnation's founding operation to its
+    /// account, ended or not (ADR 0055 owner decision 28).
+    incarnations: BTreeMap<RoomOperationId, AccountId>,
     invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
     channels: BTreeMap<RoomChannelId, ScopedSpaceChannel>,
-    /// (channel, subject account) to the exact `CHANNEL_ACCESS_GRANTED`
-    /// operation ID that is the subject's current writer-scope authority.
-    channel_access_grants: BTreeMap<(RoomChannelId, AccountId), RoomOperationId>,
+    /// Every effective `CHANNEL_ACCESS_GRANTED`, keyed by its own operation
+    /// id: the writer-scope authority of every lane under it.
+    access_grants: BTreeMap<RoomOperationId, ScopedAccessGrant>,
+    /// (channel, subject account) to every effective access grant for it,
+    /// at most one per membership incarnation; the one whose incarnation is
+    /// still current is the subject's current writer-scope authority (see
+    /// [`ScopedSpaceState::channel_access_grant`]).
+    channel_access_grants: BTreeMap<(RoomChannelId, AccountId), BTreeSet<RoomOperationId>>,
     /// (channel, account, access-grant operation ID) to the set of that
     /// grant's device lanes that have an admitted `OPENED`.
     writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
@@ -341,12 +483,27 @@ pub struct ScopedSpaceState {
     /// boundary between what this reducer decides about an attachment and
     /// what it leaves entirely to the layer that decrypts message payloads.
     attachment_origins: BTreeMap<RoomOperationId, ScopedAttachmentOrigin>,
+    /// Every admitted denial with effect: kicks, bans and leaves (ADR 0055
+    /// owner decision 28).
+    denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
+    /// Each ban an admitted unban with effect observed, to those unbans: a
+    /// ban no unban observed is effective.
+    unbans: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// (denial, channel) to that channel's intersected cutoff records.
+    denial_records: BTreeMap<(RoomOperationId, RoomChannelId), ScopedDenialRecord>,
+    /// What the governance phase enforced ahead of admission in its last
+    /// pass (see [`admit_enforcing`]).
+    enforced: Arc<ScopedEnforcement>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
     /// reference against the exact evidence that admitted it. Shared behind
     /// an `Arc` (ADR 0055 plan slice S28b) so cloning a state -- where every
     /// [`extend_scoped_space`] starts -- never deep-copies an operation.
     admitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+    /// Every admitted operation that has no effect, and why (ADR 0055 owner
+    /// decision 28): causal evidence other operations may name, never read
+    /// as having happened.
+    ineffective: BTreeMap<RoomOperationId, ScopedRejectReason>,
     rejected: BTreeMap<RoomOperationId, ScopedRejectReason>,
 }
 
@@ -356,8 +513,10 @@ impl ScopedSpaceState {
             room_id,
             genesis: None,
             memberships: BTreeMap::new(),
+            incarnations: BTreeMap::new(),
             invites: BTreeMap::new(),
             channels: BTreeMap::new(),
+            access_grants: BTreeMap::new(),
             channel_access_grants: BTreeMap::new(),
             writer_lanes: BTreeMap::new(),
             channel_key_epochs: BTreeMap::new(),
@@ -369,7 +528,12 @@ impl ScopedSpaceState {
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
             attachment_origins: BTreeMap::new(),
+            denials: BTreeMap::new(),
+            unbans: BTreeMap::new(),
+            denial_records: BTreeMap::new(),
+            enforced: Arc::default(),
             admitted: BTreeMap::new(),
+            ineffective: BTreeMap::new(),
             rejected: BTreeMap::new(),
         }
     }
@@ -403,23 +567,81 @@ impl ScopedSpaceState {
         self.genesis.as_ref().map(|genesis| genesis.operation_id)
     }
 
+    /// The account's current membership incarnation: its latest one, unless
+    /// a kick, ban or leave ended it or an effective ban holds the account
+    /// (ADR 0055 owner decision 28).
     #[must_use]
     pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
-        self.memberships.get(&account_id).copied()
+        let founding = *self.memberships.get(&account_id)?;
+        if self.incarnation_ended(founding) || self.is_banned(account_id) {
+            return None;
+        }
+        Some(founding)
     }
 
     #[must_use]
     pub fn is_member(&self, account_id: AccountId) -> bool {
-        self.memberships.contains_key(&account_id)
+        self.membership(account_id).is_some()
+    }
+
+    /// Every current member and its current membership incarnation, in
+    /// ascending account order (see [`ScopedSpaceState::membership`]).
+    pub fn members(&self) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {
+        self.memberships
+            .keys()
+            .filter_map(|account_id| Some((*account_id, self.membership(*account_id)?)))
+    }
+
+    /// Whether an effective ban holds the account: an admitted ban with
+    /// effect that no admitted unban with effect observed (ADR 0055 owner
+    /// decision 28).
+    #[must_use]
+    pub fn is_banned(&self, account_id: AccountId) -> bool {
+        self.effective_bans(account_id).next().is_some()
+    }
+
+    /// Every effective ban of the account, by its operation id: what an
+    /// unban of it must name.
+    pub fn effective_bans(
+        &self,
+        account_id: AccountId,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.denials
+            .iter()
+            .filter(move |(denial_id, denial)| {
+                denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                    && denial.subject_account_id == account_id
+                    && !self.unbans.contains_key(*denial_id)
+            })
+            .map(|(denial_id, _)| *denial_id)
+    }
+
+    /// The admitted denial with effect `denial_operation_id` names, if any.
+    #[must_use]
+    pub fn denial(&self, denial_operation_id: RoomOperationId) -> Option<&ScopedSpaceDenial> {
+        self.denials.get(&denial_operation_id)
+    }
+
+    /// `channel_id`'s intersected cutoff for the denial
+    /// `denial_operation_id`, once at least one of its records there is
+    /// admitted with effect.
+    #[must_use]
+    pub fn denial_record(
+        &self,
+        denial_operation_id: RoomOperationId,
+        channel_id: RoomChannelId,
+    ) -> Option<&ScopedDenialRecord> {
+        self.denial_records.get(&(denial_operation_id, channel_id))
     }
 
     /// The account's current permission mask: every assignable bit for the
     /// owner, [`ScopedSpaceGenesis::default_member_permissions`] for any
-    /// other current member, `None` for a non-member or before genesis.
+    /// other current member, `None` for a non-member, a removed or banned
+    /// account, or before genesis.
     #[must_use]
     pub fn permission_of(&self, account_id: AccountId) -> Option<RoomPermissions> {
         let genesis = self.genesis.as_ref()?;
-        if !self.memberships.contains_key(&account_id) {
+        if !self.is_member(account_id) {
             return None;
         }
         if account_id == genesis.owner_account_id {
@@ -439,15 +661,95 @@ impl ScopedSpaceState {
         self.channels.get(&channel_id)
     }
 
+    /// The account's current access grant in the channel: the one granted
+    /// under a membership incarnation no denial ended, while the account is
+    /// a member. A removed or banned account's grants stay admitted -- its
+    /// lanes' cut prefixes still stand -- but none of them is current.
     #[must_use]
     pub fn channel_access_grant(
         &self,
         channel_id: RoomChannelId,
         account_id: AccountId,
     ) -> Option<RoomOperationId> {
+        if !self.is_member(account_id) {
+            return None;
+        }
+        self.live_access_grant(channel_id, account_id)
+    }
+
+    /// The account's access grant in the channel whose incarnation no
+    /// denial ended, while no effective ban holds the account.
+    fn live_access_grant(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        if self.is_banned(account_id) {
+            return None;
+        }
         self.channel_access_grants
-            .get(&(channel_id, account_id))
+            .get(&(channel_id, account_id))?
+            .iter()
             .copied()
+            .find(|grant_id| {
+                self.access_grants
+                    .get(grant_id)
+                    .is_some_and(|grant| !self.incarnation_ended(grant.membership_operation_id))
+            })
+    }
+
+    /// Whether an admitted denial with effect ended the incarnation
+    /// `founding` founded.
+    fn incarnation_ended(&self, founding: RoomOperationId) -> bool {
+        self.denials
+            .values()
+            .any(|denial| denial.ended.contains(&founding))
+    }
+
+    /// Every denial of `account_id` a governance authorization enforces: the
+    /// ones admitted so far and, ahead of their own admission, the ones the
+    /// previous pass admitted (see [`admit_enforcing`]).
+    fn denials_of(&self, account_id: AccountId) -> Vec<(RoomOperationId, &ScopedSpaceDenial)> {
+        let mut denials: BTreeMap<RoomOperationId, &ScopedSpaceDenial> = BTreeMap::new();
+        for (denial_id, denial) in self.enforced.denials.iter().chain(&self.denials) {
+            if denial.subject_account_id == account_id {
+                denials.insert(*denial_id, denial);
+            }
+        }
+        denials.into_iter().collect()
+    }
+
+    /// `channel_id`'s cutoff for `denial_id` as a governance authorization
+    /// enforces it: the records admitted so far intersected with the ones
+    /// the previous pass admitted (see [`admit_enforcing`]).
+    fn known_record(
+        &self,
+        denial_id: RoomOperationId,
+        channel_id: RoomChannelId,
+    ) -> Option<ScopedDenialRecord> {
+        let key = (denial_id, channel_id);
+        match (
+            self.denial_records.get(&key),
+            self.enforced.records.get(&key),
+        ) {
+            (None, None) => None,
+            (Some(record), None) | (None, Some(record)) => Some(record.clone()),
+            (Some(admitted), Some(enforced)) => Some(ScopedDenialRecord {
+                record_operation_ids: admitted
+                    .record_operation_ids
+                    .union(&enforced.record_operation_ids)
+                    .copied()
+                    .collect(),
+                cutoffs: admitted.cutoffs.intersect(&enforced.cutoffs),
+            }),
+        }
+    }
+
+    /// Whether `account_id` ever held an effective membership incarnation.
+    fn ever_member(&self, account_id: AccountId) -> bool {
+        self.incarnations
+            .values()
+            .any(|account| *account == account_id)
     }
 
     #[must_use]
@@ -605,9 +907,27 @@ impl ScopedSpaceState {
         self.attachment_origins.get(&operation_id).copied()
     }
 
+    /// Whether `operation_id` is admitted, with effect or without (see
+    /// [`ScopedSpaceState::is_effective`]): admitted operations are stored
+    /// and relayed as causal evidence either way.
     #[must_use]
     pub fn is_admitted(&self, operation_id: RoomOperationId) -> bool {
         self.admitted.contains_key(&operation_id)
+    }
+
+    /// Whether `operation_id` is admitted with effect (ADR 0055 owner
+    /// decision 28): an operation a denial took the permission from, or one
+    /// resting on such an operation, is admitted without effect and never
+    /// shown.
+    #[must_use]
+    pub fn is_effective(&self, operation_id: RoomOperationId) -> bool {
+        self.admitted.contains_key(&operation_id) && !self.ineffective.contains_key(&operation_id)
+    }
+
+    /// Why an admitted operation has no effect, if it has none.
+    #[must_use]
+    pub fn ineffective_reason(&self, operation_id: RoomOperationId) -> Option<&ScopedRejectReason> {
+        self.ineffective.get(&operation_id)
     }
 
     #[must_use]
@@ -620,6 +940,12 @@ impl ScopedSpaceState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopedAuthorization {
     Admit,
+    /// Admitted as causal evidence without any effect (ADR 0055 owner
+    /// decision 28): signed and well-formed, but a denial took away the
+    /// permission it needed, or it rests on an admitted operation that has
+    /// no effect itself. It stays admitted so every operation naming it
+    /// still resolves, and nothing reads it as having happened.
+    NoEffect(ScopedRejectReason),
     /// Evidence this operation needs is absent from the state evaluated so
     /// far but may simply not have arrived yet: each pair names the scope the
     /// missing operation belongs to and its exact operation ID.
@@ -630,8 +956,10 @@ pub enum ScopedAuthorization {
 }
 
 /// A permanent, typed reason a scoped operation cannot be admitted to a
-/// [`ScopedSpaceState`]. Distinct from [`ScopedAuthorization::Pending`],
-/// which names evidence that could still arrive.
+/// [`ScopedSpaceState`], or, carried by [`ScopedAuthorization::NoEffect`],
+/// why an admitted operation has no effect. Distinct from
+/// [`ScopedAuthorization::Pending`], which names evidence that could still
+/// arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedRejectReason {
     #[error("scoped operation belongs to a different room")]
@@ -723,6 +1051,36 @@ pub enum ScopedRejectReason {
     InvalidMessageTombstoneContext,
     #[error("issuer is neither the message's author nor a delete_others_messages holder")]
     MessageDeletePermissionDenied,
+    #[error("the Space owner can be neither kicked nor banned, and cannot leave")]
+    OwnerCannotBeDenied,
+    #[error("denial author and subject do not bind as a kick, ban or leave")]
+    InvalidDenialContext,
+    #[error("kick or leave names no membership incarnation of its subject")]
+    DenialMembershipMismatch,
+    #[error("cutoff drops an operation of its subject from its own causal past")]
+    DenialCutoffBelowCausalPast,
+    #[error("issuer lacks kick permission")]
+    KickPermissionDenied,
+    #[error("issuer lacks ban permission")]
+    BanPermissionDenied,
+    #[error("issuer lacks unban permission")]
+    UnbanPermissionDenied,
+    #[error("unban names an operation that is not a ban of its subject")]
+    InvalidUnbanContext,
+    #[error("unban does not causally cover a ban it names")]
+    UnbanDoesNotCoverBan,
+    #[error("channel cutoff record does not bind a Space denial of its subject")]
+    InvalidDenialCutoffContext,
+    #[error("issuer lacks manage_channels permission for channel cutoff records")]
+    DenialCutoffPermissionDenied,
+    #[error("a denial of the operation's author took away the permission it needed")]
+    AfterDenialCutoff,
+    #[error("a join after a denial of the joining account uses an invite that predates it")]
+    StaleInviteAfterDenial,
+    #[error("the joining account is banned and its invite follows no unban of that ban")]
+    BannedAccountJoin,
+    #[error("the operation rests on an admitted operation that has no effect")]
+    IneffectiveReference,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -890,11 +1248,11 @@ fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
 /// The two-phase fold [`reduce_scoped_space_extensible`] and
 /// [`extend_scoped_space`] share (see "Two phases" in the module
 /// documentation): the governance operations in `unadmitted` are admitted
-/// into `state` first, then the message-kind ones against the governance
-/// that leaves, each phase by [`admit_to_fixed_point`]; whatever is still
-/// unadmitted is then evaluated once more against the final state to record
-/// every permanent rejection. An extension hands this no governance
-/// operation, so for it only the second phase does anything.
+/// into `state` first, by [`admit_enforcing`], then the message-kind ones
+/// against the governance that leaves, by [`admit_to_fixed_point`];
+/// whatever is still unadmitted is then evaluated once more against the
+/// final state to record every permanent rejection. An extension hands this
+/// no governance operation, so for it only the second phase does anything.
 fn fold_to_fixed_point(
     mut state: ScopedSpaceState,
     unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
@@ -902,7 +1260,7 @@ fn fold_to_fixed_point(
     let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
         .into_iter()
         .partition(|(_, operation)| is_message_kind(operation));
-    admit_to_fixed_point(&mut state, &mut governance);
+    admit_enforcing(&mut state, &mut governance);
     admit_to_fixed_point(&mut state, &mut content);
     let mut unadmitted = governance;
     unadmitted.append(&mut content);
@@ -919,9 +1277,56 @@ fn fold_to_fixed_point(
     }
 }
 
-/// One phase of [`fold_to_fixed_point`]: `unadmitted` is evaluated against
-/// `state` in canonical order ([`canonical_operation_order`]), round after
-/// round, until a full round admits nothing new; every operation admitted
+/// Bound on the passes [`admit_enforcing`] takes. A Space with no denial
+/// takes one pass and one whose denials' authors are never denied
+/// themselves two or three; more are needed only when denials' authors are
+/// denied in turn, and a set of such denials that never settles stops here,
+/// deterministically.
+const MAX_ENFORCEMENT_PASSES: usize = 8;
+
+/// The governance phase of [`fold_to_fixed_point`] (see "Denials" in the
+/// module documentation): [`admit_to_fixed_point`] from `state`, pass after
+/// pass, each pass enforcing from its start every denial and channel cutoff
+/// record the previous pass admitted with effect, so an operation canonical
+/// order folds before a concurrent denial of its author is still judged
+/// against it. The phase ends with the first pass that admits exactly what
+/// it enforced, or would repeat an earlier pass's enforcement, or reaches
+/// [`MAX_ENFORCEMENT_PASSES`]; that pass is the phase's result. Every pass
+/// folds the same operations from the same state in the same canonical
+/// order, so the result depends only on the operation set.
+fn admit_enforcing(
+    state: &mut ScopedSpaceState,
+    unadmitted: &mut BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    if unadmitted.is_empty() {
+        return;
+    }
+    let base = state.clone();
+    let mut enforcement = (*base.enforced).clone();
+    let mut passes: Vec<ScopedEnforcement> = Vec::new();
+    loop {
+        let mut attempt = base.clone();
+        attempt.enforced = Arc::new(enforcement.clone());
+        let mut remaining = unadmitted.clone();
+        admit_to_fixed_point(&mut attempt, &mut remaining);
+        let admitted = ScopedEnforcement {
+            denials: attempt.denials.clone(),
+            records: attempt.denial_records.clone(),
+        };
+        passes.push(enforcement);
+        if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
+            *state = attempt;
+            *unadmitted = remaining;
+            return;
+        }
+        enforcement = admitted;
+    }
+}
+
+/// One phase of [`fold_to_fixed_point`], or one pass of [`admit_enforcing`]:
+/// `unadmitted` is evaluated against `state` in canonical order
+/// ([`canonical_operation_order`]), round after round, until a full round
+/// admits nothing new; every operation admitted, with effect or without,
 /// leaves `unadmitted` and is applied to `state`. An operation that is not
 /// yet admittable (Pending or even a currently-Reject-worthy ordering
 /// artifact, such as a channel creation evaluated before its Space genesis)
@@ -935,17 +1340,19 @@ fn admit_to_fixed_point(
     loop {
         let mut progressed = false;
         for operation_id in &order {
-            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
-                matches!(
-                    authorize_scoped_operation(state, operation),
-                    ScopedAuthorization::Admit
-                )
-            });
-            if !admissible {
+            let Some(operation) = unadmitted.get(operation_id) else {
                 continue;
-            }
+            };
+            let ineffective = match authorize_scoped_operation(state, operation) {
+                ScopedAuthorization::Admit => None,
+                ScopedAuthorization::NoEffect(reason) => Some(reason),
+                ScopedAuthorization::Pending { .. } | ScopedAuthorization::Reject(_) => continue,
+            };
             if let Some(operation) = unadmitted.remove(operation_id) {
-                apply_admitted_operation(state, operation);
+                match ineffective {
+                    None => apply_admitted_operation(state, operation),
+                    Some(reason) => apply_ineffective_operation(state, operation, reason),
+                }
                 progressed = true;
             }
         }
@@ -1104,11 +1511,14 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action) => {
             authorize_channel_key_epoch_sealed(state, operation, &action)
         }
-        DecodedRoomScopedControlAction::Denial(_)
-        | DecodedRoomScopedControlAction::ObservedUnban(_)
-        | DecodedRoomScopedControlAction::PublicDenialCutoff(_) => {
-            // Grant revocation, bans and observed-unban are M05 (RBAC/ban) work.
-            ScopedAuthorization::Reject(ScopedRejectReason::Unsupported)
+        DecodedRoomScopedControlAction::Denial(action) => {
+            authorize_denial(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ObservedUnban(action) => {
+            authorize_observed_unban(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::PublicDenialCutoff(action) => {
+            authorize_public_denial_cutoff(state, operation, &action)
         }
     }
 }
@@ -1199,25 +1609,27 @@ fn authorize_channel_created(
     if state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAlreadyExists);
     }
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelCreatePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelCreatePermissionDenied,
+    )
 }
 
+/// An invite its issuer authored after a denial's cutoff took the invite
+/// permission away has no effect, and neither has a join through it (ADR
+/// 0055 owner decision 28).
 fn authorize_target_invite_created(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::INVITE) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::InvitePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::INVITE,
+        ScopedRejectReason::InvitePermissionDenied,
+    )
 }
 
 fn authorize_target_invite_accepted(
@@ -1239,7 +1651,16 @@ fn authorize_target_invite_accepted(
         };
     };
     let Some(invite) = state.invites.get(&action.invite_operation_id) else {
-        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
+        // An invite without effect is admitted but never recorded as one, and
+        // a join through it has no effect either.
+        let joined_through_ineffective =
+            state.ineffective.contains_key(&action.invite_operation_id)
+                && validate_target_invite_acceptance_context(invitation, operation).is_ok();
+        return if joined_through_ineffective {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
+        } else {
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext)
+        };
     };
     if invite.cancelled {
         return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyCancelled);
@@ -1250,7 +1671,51 @@ fn authorize_target_invite_accepted(
     if validate_target_invite_acceptance_context(invitation, operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
     }
+    if let Err(verdict) = join_standing(state, operation, invitation) {
+        return verdict;
+    }
     ScopedAuthorization::Admit
+}
+
+/// Whether a join may found a membership despite earlier denials of the
+/// joining account (ADR 0055 owner decision 28). A join its denials' own
+/// authors had already admitted -- at or below every denial's cutoff for
+/// its chain -- stands, and those denials end it. A later join stands only
+/// through an invite issued after each such denial, so no invite from
+/// before a kick, ban or leave ever revives; and after a ban only through
+/// an invite that also follows an admitted unban of that ban, so a join
+/// concurrent with a ban, or made while it holds, has no effect even once
+/// the ban is lifted.
+fn join_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    invitation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let device = body.author_device_id;
+    let generation = body.author_device_generation;
+    let mut invite_past = None;
+    for (denial_id, denial) in state.denials_of(body.author_account_id) {
+        if body.author_seq <= denial.cutoffs.cutoff(None, device, generation) {
+            continue;
+        }
+        let past = invite_past.get_or_insert_with(|| causal_past(state, invitation));
+        if !past.contains(&denial_id) {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::StaleInviteAfterDenial,
+            ));
+        }
+        let unbanned = state
+            .unbans
+            .get(&denial_id)
+            .is_some_and(|unbans| unbans.iter().any(|unban_id| past.contains(unban_id)));
+        if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED && !unbanned {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::BannedAccountJoin,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn authorize_target_invite_cancelled(
@@ -1265,7 +1730,14 @@ fn authorize_target_invite_cancelled(
         };
     };
     let Some(invite) = state.invites.get(&action.invite_operation_id) else {
-        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
+        // Cancelling an invite without effect changes nothing.
+        let cancels_ineffective = state.ineffective.contains_key(&action.invite_operation_id)
+            && validate_target_invite_cancellation_context(invitation, operation).is_ok();
+        return if cancels_ineffective {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
+        } else {
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext)
+        };
     };
     if invite.cancelled {
         return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyCancelled);
@@ -1279,14 +1751,25 @@ fn authorize_target_invite_cancelled(
     // Conventional MVP choice: cancellation follows the same permission bit
     // as issuance (INVITE), not issuer identity, so an owner or another
     // invite-capable member may withdraw an invite too.
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::INVITE) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::InvitePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::INVITE,
+        ScopedRejectReason::InvitePermissionDenied,
+    )
 }
 
+/// Grants a member access to a channel under one membership incarnation.
+///
+/// The membership must be the subject's latest incarnation, or one a denial
+/// ended (ADR 0055 owner decision 28): a grant concurrent with a kick, ban
+/// or leave of that incarnation is still admitted -- its issuer may already
+/// have built on it -- but it is never the subject's current grant, and its
+/// lanes keep only what that denial's channel record lists, which for a
+/// grant its author had not seen is nothing. Revoke thereby beats a
+/// concurrent grant, and only a grant under a later incarnation, which
+/// causally follows the denial, gives access again. A membership that
+/// itself has no effect leaves the grant without effect too.
 fn authorize_channel_access_granted(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1296,21 +1779,25 @@ fn authorize_channel_access_granted(
     let Some(channel_id) = body.scope.channel_id else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
-    if !state
-        .admitted
-        .contains_key(&action.subject_membership_operation_id)
-    {
+    let membership = action.subject_membership_operation_id;
+    let Some(founding) = state.admitted.get(&membership) else {
         return ScopedAuthorization::Pending {
-            missing: vec![(
-                body.authority.space_proof.scope,
-                action.subject_membership_operation_id,
-            )],
+            missing: vec![(body.authority.space_proof.scope, membership)],
         };
-    }
-    if state.memberships.get(&action.subject_account_id)
-        != Some(&action.subject_membership_operation_id)
-    {
-        return ScopedAuthorization::Reject(ScopedRejectReason::MembershipMismatch);
+    };
+    let latest = state.memberships.get(&action.subject_account_id) == Some(&membership);
+    let ended = state.incarnations.get(&membership) == Some(&action.subject_account_id)
+        && state.incarnation_ended(membership);
+    if !latest && !ended {
+        // A membership without effect is admitted but never recorded as one,
+        // and a grant under it has no effect either.
+        let granted_ineffective = state.ineffective.contains_key(&membership)
+            && is_acceptance_of(founding, action.subject_account_id);
+        return if granted_ineffective {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
+        } else {
+            ScopedAuthorization::Reject(ScopedRejectReason::MembershipMismatch)
+        };
     }
     // The channel itself carries no operation-ID reference a `Pending` could
     // name; within one closed `reduce_scoped_space` call there is nothing
@@ -1320,8 +1807,8 @@ fn authorize_channel_access_granted(
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
     if state
-        .channel_access_grants
-        .contains_key(&(channel_id, action.subject_account_id))
+        .live_access_grant(channel_id, action.subject_account_id)
+        .is_some()
     {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessAlreadyGranted);
     }
@@ -1329,12 +1816,12 @@ fn authorize_channel_access_granted(
     // closest existing permission bit to "manage a channel's membership";
     // the owner's self-grant (G4) is simply a consequence of the owner
     // holding every assignable bit, not a separate identity special-case.
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessGrantPermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+    )
 }
 
 /// Announces the channel's current epoch key (ADR 0055 owner decision 20).
@@ -1404,12 +1891,12 @@ fn authorize_channel_key_epoch(
     if validate_channel_key_epoch_context(operation, context_previous).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
     }
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochPermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelKeyEpochPermissionDenied,
+    )
 }
 
 /// Admits sealed channel epoch key grants for one epoch (ADR 0055 plan slice
@@ -1473,9 +1960,16 @@ fn authorize_channel_key_epoch_sealed(
             missing.push((body.scope, access_grant_operation_id));
             continue;
         }
-        if state.channel_access_grant(channel_id, aad.target_account_id)
-            != Some(access_grant_operation_id)
-        {
+        // Any admitted grant of the target in this channel, current or not:
+        // whether a sealed key actually counts is decided when it is applied
+        // (see `apply_admitted_governance`), never by rejecting the whole
+        // operation for a grant a concurrent denial ended.
+        if !is_access_grant_for(
+            state,
+            access_grant_operation_id,
+            channel_id,
+            aad.target_account_id,
+        ) {
             return ScopedAuthorization::Reject(
                 ScopedRejectReason::ChannelKeyEpochSealedAccessMismatch,
             );
@@ -1484,12 +1978,12 @@ fn authorize_channel_key_epoch_sealed(
     if !missing.is_empty() {
         return ScopedAuthorization::Pending { missing };
     }
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochSealedPermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelKeyEpochSealedPermissionDenied,
+    )
 }
 
 /// Founds a category (ADR 0055 plan slice S20). `validate_category_created_context`
@@ -1515,13 +2009,12 @@ fn authorize_category_created(
     if state.categories.contains_key(&category_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyExists);
     }
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryCreatePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryCreatePermissionDenied,
+    )
 }
 
 /// Renames and/or moves a category (ADR 0055 plan slice S20). The category
@@ -1547,13 +2040,12 @@ fn authorize_category_updated(
     if !state.categories.contains_key(&action.category_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory);
     }
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryUpdatePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryUpdatePermissionDenied,
+    )
 }
 
 /// Archives a category (ADR 0055 plan slice S20), terminal like target
@@ -1578,13 +2070,12 @@ fn authorize_category_archived(
     if category.archived {
         return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyArchived);
     }
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::CategoryArchivePermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryArchivePermissionDenied,
+    )
 }
 
 /// Places a channel in a category and/or an order (ADR 0055 plan slice
@@ -1627,12 +2118,12 @@ fn authorize_channel_placement_set(
     if !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelPlacementPermissionDenied,
+    )
 }
 
 /// Sets or clears the Space's members-only avatar (ADR 0055 plan slice S24a,
@@ -1654,13 +2145,12 @@ fn authorize_space_avatar_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::SpaceAvatarPermissionDenied),
-    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceAvatarPermissionDenied,
+    )
 }
 
 /// Sets the Space's join policy (ADR 0055 plan slice S25a, owner decision
@@ -1680,20 +2170,426 @@ fn authorize_space_join_policy_set(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let body = &operation.unsigned.id_body;
-    match state.permission_of(body.author_account_id) {
-        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {
-            ScopedAuthorization::Admit
-        }
-        _ => ScopedAuthorization::Reject(ScopedRejectReason::SpaceJoinPolicyPermissionDenied),
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceJoinPolicyPermissionDenied,
+    )
+}
+
+/// Admits `operation` if its author held `permission` at the operation's own
+/// position (see [`governance_permission`]), else rejects it with `denied`.
+/// One whose author a denial took the permission away from -- a permission
+/// the Space's members hold, so one the author had -- is admitted without
+/// effect instead.
+fn require_permission(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    permission: RoomPermissions,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let members_hold = state
+        .default_member_permissions()
+        .is_some_and(|held| held.contains(permission));
+    match governance_permission(state, operation) {
+        Ok(Some(held)) if held.contains(permission) => ScopedAuthorization::Admit,
+        Err(verdict) if members_hold => verdict,
+        _ => ScopedAuthorization::Reject(denied),
     }
 }
 
-/// Common writer-lane context for `OPENED` and `MESSAGE_CREATED`: resolves
-/// the exact (channel, account, access-grant) triple the operation's
+/// The permission a governance operation's author held at the operation's
+/// own position (ADR 0055 owner decision 28): `Err` carries `NoEffect` when
+/// a denial of the author took it away.
+///
+/// The owner, who can never be denied, holds every assignable bit, and an
+/// account no denial names holds exactly its current permission, as before
+/// any denial existed. For a denied account that ever held an effective
+/// membership:
+///
+/// - In the Space scope, an operation at or below every denial's cutoff for
+///   its chain was admitted by every denier and is judged with the
+///   permission it had. One above some denial's cutoff counts only if it
+///   causally follows the founding of a later incarnation of its author --
+///   a rejoin -- that itself causally follows each such denial; otherwise
+///   it was concurrent with the denial of the incarnation it was authored
+///   under, or followed it without a rejoin, and has no effect.
+/// - In a channel scope, each denial cuts the author's channel-authority
+///   chain there only through its channel cutoff records, which its author
+///   writes for the channels where the subject has lanes. An operation above
+///   a record's cutoff counts only if its author is a current member again
+///   and it causally follows that record. A denial with no record in the
+///   channel does not cut the chain there (see the accompanying report).
+///
+/// Without an effective membership ever, an account's permission is simply
+/// its current one -- none -- whatever denial names it; one whose only join
+/// has no effect loses it the same way the join did.
+fn governance_permission(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<Option<RoomPermissions>, ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let author = body.author_account_id;
+    let Some(genesis) = state.genesis.as_ref() else {
+        return Ok(None);
+    };
+    if author == genesis.owner_account_id {
+        return Ok(Some(RoomPermissions::ALL_ASSIGNABLE));
+    }
+    let mut denials = state.denials_of(author);
+    // A leave is its own subject's operation, never judged against itself.
+    denials.retain(|(denial_id, _)| *denial_id != operation.unsigned.operation_id);
+    if denials.is_empty() || !state.ever_member(author) {
+        let current = state.permission_of(author);
+        if current.is_none() && joined_without_effect(state, author) {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::IneffectiveReference,
+            ));
+        }
+        return Ok(current);
+    }
+    let had = Ok(Some(genesis.default_member_permissions));
+    let lost = Err(ScopedAuthorization::NoEffect(
+        ScopedRejectReason::AfterDenialCutoff,
+    ));
+    let device = body.author_device_id;
+    let generation = body.author_device_generation;
+    let Some(channel_id) = body.scope.channel_id else {
+        // The Space scope: every denial states its own cutoff here.
+        let after: Vec<RoomOperationId> = denials
+            .iter()
+            .filter(|(_, denial)| body.author_seq > denial.cutoffs.cutoff(None, device, generation))
+            .map(|(denial_id, _)| *denial_id)
+            .collect();
+        if after.is_empty() {
+            return had;
+        }
+        let past = causal_past(state, operation);
+        let rejoined = state.incarnations.iter().any(|(founding, account)| {
+            *account == author
+                && past.contains(founding)
+                && state
+                    .admitted
+                    .get(founding)
+                    .is_some_and(|founding_operation| {
+                        let founding_past = causal_past(state, founding_operation);
+                        after
+                            .iter()
+                            .all(|denial_id| founding_past.contains(denial_id))
+                    })
+        });
+        return if rejoined { had } else { lost };
+    };
+    let current = state.permission_of(author);
+    let mut past = None;
+    for (denial_id, _) in &denials {
+        let Some(record) = state.known_record(*denial_id, channel_id) else {
+            continue;
+        };
+        if body.author_seq <= record.cutoffs.cutoff(None, device, generation) {
+            continue;
+        }
+        let past = past.get_or_insert_with(|| causal_past(state, operation));
+        let followed = record
+            .record_operation_ids
+            .iter()
+            .any(|record_id| past.contains(record_id));
+        if current.is_none() || !followed {
+            return lost;
+        }
+    }
+    had
+}
+
+/// Whether `account_id` joined only through a membership that has no effect
+/// (ADR 0055 owner decision 28): an admitted acceptance of its own that a
+/// denial or a join refusal left without effect.
+fn joined_without_effect(state: &ScopedSpaceState, account_id: AccountId) -> bool {
+    state.ineffective.keys().any(|operation_id| {
+        state
+            .admitted
+            .get(operation_id)
+            .is_some_and(|operation| is_acceptance_of(operation, account_id))
+    })
+}
+
+/// Whether `operation` is a `TARGET_INVITE_ACCEPTED` by which `account_id`
+/// joined, with effect or without: one of its membership incarnations.
+fn is_acceptance_of(operation: &SignedRoomScopedOperation, account_id: AccountId) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance))
+            if acceptance.target_account_id == account_id
+    )
+}
+
+/// Every admitted operation in `operation`'s causal past, through direct
+/// dependencies only (its previous operation and causal parents, then
+/// theirs): a dependency is admitted before anything naming it, so the walk
+/// never needs an operation that is not.
+fn causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> BTreeSet<RoomOperationId> {
+    let mut past = BTreeSet::new();
+    let mut frontier = direct_dependencies(operation);
+    while let Some(operation_id) = frontier.pop() {
+        if !past.insert(operation_id) {
+            continue;
+        }
+        if let Some(ancestor) = state.admitted.get(&operation_id) {
+            frontier.extend(direct_dependencies(ancestor));
+        }
+    }
+    past
+}
+
+fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut dependencies = body.causal_parents.as_slice().to_vec();
+    dependencies.extend(body.previous_operation_id);
+    dependencies
+}
+
+/// Whether `cutoffs` keep every operation of `subject` in `operation`'s own
+/// scope and causal past (ADR 0055 owner decision 28): a denial or channel
+/// cutoff record states at least what its author had admitted, so it can
+/// never take effect away from an operation it itself follows.
+fn cutoffs_cover_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    cutoffs: &ScopedChainCutoffs,
+) -> bool {
+    let scope = operation.unsigned.id_body.scope;
+    causal_past(state, operation)
+        .iter()
+        .filter_map(|operation_id| state.admitted.get(operation_id))
+        .all(|ancestor| {
+            let ancestor = &ancestor.unsigned.id_body;
+            ancestor.author_account_id != subject
+                || ancestor.scope != scope
+                || ancestor.author_seq
+                    <= cutoffs.cutoff(
+                        None,
+                        ancestor.author_device_id,
+                        ancestor.author_device_generation,
+                    )
+        })
+}
+
+/// Whether `grant_id` is an admitted `CHANNEL_ACCESS_GRANTED` for
+/// `account_id` in `channel_id`, with effect or without.
+fn is_access_grant_for(
+    state: &ScopedSpaceState,
+    grant_id: RoomOperationId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> bool {
+    if let Some(grant) = state.access_grants.get(&grant_id) {
+        return grant.channel_id == channel_id && grant.account_id == account_id;
+    }
+    state.ineffective.contains_key(&grant_id)
+        && state.admitted.get(&grant_id).is_some_and(|operation| {
+            operation.unsigned.id_body.scope.channel_id == Some(channel_id)
+                && matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action))
+                        if action.subject_account_id == account_id
+                )
+        })
+}
+
+/// A kick (`GRANT_REVOKED`), ban (`ACCOUNT_BANNED`) or leave (`MEMBER_LEFT`)
+/// in the Space scope (ADR 0055 owner decision 28).
+///
+/// A kick or ban is authored by someone other than its subject, a leave by
+/// its subject ([`validate_scoped_denial_context`]); the owner is never
+/// denied. A kick or leave names one of its subject's membership
+/// incarnations -- `Pending` until that acceptance is admitted -- and ends
+/// exactly that one; a ban names none (see [`ScopedSpaceDenial::ended`]).
+/// The cutoffs must keep every Space-scope operation of the subject in the
+/// denial's own causal past. A kick needs `kick`, a ban `ban`, and a leave
+/// only its author's membership at that position; a denial whose author lost
+/// that permission to a denial of its own has no effect. A channel's own
+/// grant revoke (the same kind in a channel scope) is plan slice S34.
+fn authorize_denial(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomScopedDenialAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    if body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+        return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
+    }
+    if validate_scoped_denial_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialContext);
+    }
+    if state.owner_account_id() == Some(action.subject_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::OwnerCannotBeDenied);
+    }
+    if let Some(membership) = action.grant_operation_id {
+        let Some(founding) = state.admitted.get(&membership) else {
+            return ScopedAuthorization::Pending {
+                missing: vec![(body.scope, membership)],
+            };
+        };
+        if !is_acceptance_of(founding, action.subject_account_id) {
+            return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
+        }
+    }
+    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
+    }
+    let (needed, denied) = match action.kind {
+        RoomScopedDenialKind::GRANT_REVOKED => (
+            RoomPermissions::KICK,
+            ScopedRejectReason::KickPermissionDenied,
+        ),
+        RoomScopedDenialKind::ACCOUNT_BANNED => (
+            RoomPermissions::BAN,
+            ScopedRejectReason::BanPermissionDenied,
+        ),
+        // A leave needs no permission bit, only a membership to leave.
+        _ => (
+            RoomPermissions::NONE,
+            ScopedRejectReason::DenialMembershipMismatch,
+        ),
+    };
+    require_permission(state, operation, needed, denied)
+}
+
+/// An unban (ADR 0055 owner decision 28): names 1-128 bans it saw, every
+/// one of them an admitted ban of its subject in its own causal past, and
+/// needs `unban`. It lifts exactly those bans, so a concurrent ban it never
+/// saw stays in force, and it restores no membership: the account joins
+/// again only through a new invite (see [`join_standing`]).
+fn authorize_observed_unban(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomObservedUnbanAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let mut missing = Vec::new();
+    for ban_id in action.observed_ban_ids.as_slice() {
+        let Some(ban) = state.admitted.get(ban_id) else {
+            missing.push((body.scope, *ban_id));
+            continue;
+        };
+        let bans_subject = matches!(
+            decode_room_scoped_control_action(ban),
+            Ok(DecodedRoomScopedControlAction::Denial(denial))
+                if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                    && denial.subject_account_id == action.subject_account_id
+        );
+        if !bans_subject {
+            return ScopedAuthorization::Reject(ScopedRejectReason::InvalidUnbanContext);
+        }
+    }
+    if !missing.is_empty() {
+        return ScopedAuthorization::Pending { missing };
+    }
+    let past = causal_past(state, operation);
+    if action
+        .observed_ban_ids
+        .as_slice()
+        .iter()
+        .any(|ban_id| !past.contains(ban_id))
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnbanDoesNotCoverBan);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::UNBAN,
+        ScopedRejectReason::UnbanPermissionDenied,
+    )
+}
+
+/// One channel's cutoff record for a Space denial (ADR 0055 owner decision
+/// 28): in that channel's own scope, naming an admitted denial of the same
+/// subject (`Pending` until it is admitted), whose cutoffs keep every
+/// channel-scope operation of the subject in its own causal past. A
+/// `manage_channels` holder authors it, or, for a leave, the leaving member
+/// itself; a record for a denial without effect has none either.
+fn authorize_public_denial_cutoff(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomPublicDenialCutoffAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let Some(denial) = state.admitted.get(&action.public_denial_id) else {
+        return ScopedAuthorization::Pending {
+            missing: vec![(body.authority.space_proof.scope, action.public_denial_id)],
+        };
+    };
+    if validate_public_denial_cutoff_context(denial, operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialCutoffContext);
+    }
+    let Some(effective) = state.denials.get(&action.public_denial_id) else {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    };
+    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
+    }
+    if effective.kind == RoomScopedDenialKind::MEMBER_LEFT
+        && body.author_account_id == action.subject_account_id
+    {
+        return ScopedAuthorization::Admit;
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::DenialCutoffPermissionDenied,
+    )
+}
+
+/// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
+/// every effective incarnation of `subject` founded in the ban's causal past
+/// that no denial in that past already ended. A concurrent kick of one of
+/// them therefore intersects with the ban, while a kick the ban's author
+/// had seen stays that incarnation's only cut.
+fn ban_ended_incarnations(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+) -> BTreeSet<RoomOperationId> {
+    let past = causal_past(state, operation);
+    let already_ended: BTreeSet<RoomOperationId> = state
+        .denials
+        .iter()
+        .filter(|(denial_id, denial)| {
+            denial.subject_account_id == subject && past.contains(*denial_id)
+        })
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    state
+        .incarnations
+        .iter()
+        .filter(|(founding, account)| {
+            **account == subject && past.contains(*founding) && !already_ended.contains(*founding)
+        })
+        .map(|(founding, _)| *founding)
+        .collect()
+}
+
+/// Common writer-lane context for every content operation: resolves the
+/// exact (channel, account, access-grant) triple the operation's
 /// `WRITER_LANE` scope claims, distinguishing genuinely missing evidence
 /// (never seen anywhere in this reduction) from evidence that is present but
-/// contradicts the claim (a real but mismatched grant).
+/// contradicts the claim (a real but mismatched grant). An access grant
+/// without effect still resolves here; [`lane_standing`] then leaves the
+/// lane's content without effect too.
 fn writer_lane_context(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1709,26 +2605,95 @@ fn writer_lane_context(
             ScopedRejectReason::InvalidWriterLaneScope,
         ));
     };
-    let recorded = state
-        .channel_access_grants
-        .get(&(channel_id, account_id))
-        .copied();
-    if recorded != Some(grant_id) {
+    if !state.admitted.contains_key(&grant_id) {
         let reference_scope = body
             .authority
             .channel_proof
             .map_or(scope, |proof| proof.scope);
-        return if state.admitted.contains_key(&grant_id) {
-            Err(ScopedAuthorization::Reject(
-                ScopedRejectReason::WriterGrantMismatch,
-            ))
-        } else {
-            Err(ScopedAuthorization::Pending {
-                missing: vec![(reference_scope, grant_id)],
-            })
-        };
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(reference_scope, grant_id)],
+        });
+    }
+    if !is_access_grant_for(state, grant_id, channel_id, account_id) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::WriterGrantMismatch,
+        ));
     }
     Ok((channel_id, account_id, grant_id))
+}
+
+/// How a content operation stands against the denials of its own lane's
+/// membership incarnation (ADR 0055 owner decision 28), returning the
+/// permission its author held at that position.
+///
+/// A lane whose access grant has no effect has none either. The lane is cut
+/// by every denial that ended its membership incarnation or, if none did,
+/// by every effective ban of its author. A lane nothing cuts is judged with
+/// its author's current permission, as before any denial existed. Otherwise
+/// every cutting denial needs its channel cutoff record here, and the
+/// operation waits (`Pending`, never shown or relayed) until each one is
+/// admitted; then an operation at or below the smallest of their cutoffs for
+/// its lane is judged with the permission it had, and one above it has no
+/// effect. This reads only final governance and the operation itself, so a
+/// full fold and an extension judge it alike.
+fn lane_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+    grant_id: RoomOperationId,
+) -> Result<Option<RoomPermissions>, ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let Some(grant) = state.access_grants.get(&grant_id) else {
+        return Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ));
+    };
+    let founding = grant.membership_operation_id;
+    let ended = state.incarnation_ended(founding);
+    let mut cutoff = None;
+    for (denial_id, denial) in &state.denials {
+        let cuts = if ended {
+            denial.ended.contains(&founding)
+        } else {
+            denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                && denial.subject_account_id == body.author_account_id
+                && !state.unbans.contains_key(denial_id)
+        };
+        if !cuts {
+            continue;
+        }
+        let Some(record) = state.denial_records.get(&(*denial_id, channel_id)) else {
+            return Err(ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            });
+        };
+        let lane_cutoff = record.cutoffs.cutoff(
+            Some(grant_id),
+            body.author_device_id,
+            body.author_device_generation,
+        );
+        cutoff = Some(cutoff.map_or(lane_cutoff, |kept: u64| kept.min(lane_cutoff)));
+    }
+    match cutoff {
+        None => Ok(state.permission_of(body.author_account_id)),
+        // The owner is never denied, so a member's permission is what it had.
+        Some(cutoff) if body.author_seq <= cutoff => Ok(state.default_member_permissions()),
+        Some(_) => Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::AfterDenialCutoff,
+        )),
+    }
+}
+
+/// The checks every content operation starts with: its writer lane context,
+/// its direct dependencies, then how its lane stands against denials (see
+/// [`lane_standing`]), whose permission it returns.
+fn content_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<Option<RoomPermissions>, ScopedAuthorization> {
+    let (channel_id, _, grant_id) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    lane_standing(state, operation, channel_id, grant_id)
 }
 
 /// Direct-dependency resolution for one writer-lane operation, generalising
@@ -1789,13 +2754,13 @@ fn validate_direct_dependencies(
 }
 
 /// Admits a `WRITER_LANE_CONTROL` `OPENED`: the device's own writer lane
-/// context and direct dependencies, exactly as [`authorize_message_created`]
-/// checks them for a create, and nothing more. An `OPENED` for a device lane
-/// that is already open is admitted as an idempotent no-op (ADR 0055 plan
-/// slice S28b) -- its apply is a set insert -- never rejected: rejecting it
-/// would make whichever of two concurrent opens folds first the admitted
-/// one, so what is admitted, and everything chained after the other open,
-/// would depend on fold order.
+/// context, direct dependencies and lane standing, exactly as
+/// [`authorize_message_created`] checks them for a create, and nothing more.
+/// An `OPENED` for a device lane that is already open is admitted as an
+/// idempotent no-op (ADR 0055 plan slice S28b) -- its apply is a set insert
+/// -- never rejected: rejecting it would make whichever of two concurrent
+/// opens folds first the admitted one, so what is admitted, and everything
+/// chained after the other open, would depend on fold order.
 fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1806,13 +2771,10 @@ fn authorize_writer_lane_control(
     if decode_room_scoped_writer_opened(operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
     }
-    if let Err(verdict) = writer_lane_context(state, operation) {
-        return verdict;
+    match content_standing(state, operation) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
     }
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
-        return verdict;
-    }
-    ScopedAuthorization::Admit
 }
 
 fn authorize_message(
@@ -1843,25 +2805,24 @@ fn authorize_message(
     }
 }
 
+/// Admits a `MESSAGE_CREATED`: its writer lane context, direct dependencies
+/// and lane standing (see [`content_standing`]). A message its author wrote
+/// after a denial's cutoff for its lane is admitted without effect.
 fn authorize_message_created(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if let Err(verdict) = writer_lane_context(state, operation) {
-        return verdict;
+    match content_standing(state, operation) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
     }
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
-        return verdict;
-    }
-    ScopedAuthorization::Admit
 }
 
 /// Admits an `ATTACHMENT` publication (ADR 0055 plan slice S23, owner
 /// decision 21): an attachment's own immutable channel-object publication in
 /// its creator's writer scope. Exactly [`authorize_message_created`]'s own
-/// checks -- the same [`writer_lane_context`] and
-/// [`validate_direct_dependencies`] a `MESSAGE_CREATED` passes -- and nothing
-/// more, because `decode_scoped_channel_publication` (already run by the
+/// checks -- the same [`content_standing`] a `MESSAGE_CREATED` passes -- and
+/// nothing more, because `decode_scoped_channel_publication` (already run by the
 /// caller, `authorize_message`) and `ChannelObjectPublication::validate_shape`
 /// (via `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT` branch) have
 /// already forced this operation into the author's own `WRITER_LANE` scope
@@ -1896,13 +2857,10 @@ fn authorize_attachment(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if let Err(verdict) = writer_lane_context(state, operation) {
-        return verdict;
+    match content_standing(state, operation) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
     }
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
-        return verdict;
-    }
-    ScopedAuthorization::Admit
 }
 
 /// Admits a `MESSAGE_EDITED` publication (ADR 0055 plan slice S21): a
@@ -1913,11 +2871,13 @@ fn authorize_attachment(
 ///
 /// Checks run in this order, each for its own reason:
 ///
-/// 1. **The editor's own writer lane and direct dependencies**, exactly as
-///    [`authorize_message_created`] checks them for a create: structurally
-///    an edit is just another operation in its author's own `WRITER_LANE`
-///    chain, and needs the same evidence a create does before anything
-///    about *which* message it edits is even considered.
+/// 1. **The editor's own writer lane, direct dependencies and lane
+///    standing**, exactly as [`authorize_message_created`] checks them for a
+///    create: structurally an edit is just another operation in its author's
+///    own `WRITER_LANE` chain, and needs the same evidence a create does
+///    before anything about *which* message it edits is even considered. An
+///    edit after a denial's cutoff for its lane has no effect, whatever it
+///    edits.
 /// 2. **The referenced create is admitted.** `original_create_operation_id`
 ///    is a [`RoomOperationId`] reference, the same shape of evidence
 ///    `authorize_target_invite_accepted`'s `invite_operation_id` and
@@ -1981,10 +2941,7 @@ fn authorize_message_edited(
     operation: &SignedRoomScopedOperation,
     publication: &ChannelObjectPublication,
 ) -> ScopedAuthorization {
-    if let Err(verdict) = writer_lane_context(state, operation) {
-        return verdict;
-    }
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+    if let Err(verdict) = content_standing(state, operation) {
         return verdict;
     }
     let body = &operation.unsigned.id_body;
@@ -2019,7 +2976,9 @@ fn authorize_message_edited(
 /// Checks mirror [`authorize_message_edited`], with the differences that
 /// function's own doc comment predicts:
 ///
-/// 1. **The actor's own writer lane and direct dependencies.**
+/// 1. **The actor's own writer lane, direct dependencies and lane
+///    standing** (see [`content_standing`]): a tombstone its actor wrote
+///    after a denial's cutoff for the actor's lane has no effect.
 ///    `decode_scoped_channel_tombstone` already requires this operation's
 ///    own scope to be a `WRITER_LANE` (and, via
 ///    `RoomScopedOperationIdBody::validate_shape`, that lane's subject is
@@ -2062,10 +3021,15 @@ fn authorize_message_edited(
 ///    so `Reject`, never `Pending`.
 /// 4. **The actor holds deletion authority**: either they are the message's
 ///    own author (deleting your own message needs no extra bit, the same
-///    way every self-service action in this reducer works), or they hold
-///    [`RoomPermissions::DELETE_OTHERS_MESSAGES`] under the state folded so
-///    far -- checked the same way every other permission bit in this module
-///    is, through [`ScopedSpaceState::permission_of`].
+///    way every self-service action in this reducer works), or they held
+///    [`RoomPermissions::DELETE_OTHERS_MESSAGES`] at the tombstone's own
+///    position -- their current permission, or, for a tombstone at or below
+///    a denial's cutoff for their lane, the permission they had then (see
+///    [`lane_standing`]).
+///
+/// A tombstone of a message that itself has no effect is still admitted:
+/// the message was admitted as causal evidence, and a moderator may have
+/// deleted it before learning that its author's permission was gone.
 ///
 /// Deliberately **not** checked: whether the message is already deleted
 /// (ADR 0055 plan slice S28b). A second tombstone for the same create is
@@ -2083,12 +3047,10 @@ fn authorize_moderation(
         Ok(tombstone) => tombstone,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
-    if let Err(verdict) = writer_lane_context(state, operation) {
-        return verdict;
-    }
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
-        return verdict;
-    }
+    let permission = match content_standing(state, operation) {
+        Ok(permission) => permission,
+        Err(verdict) => return verdict,
+    };
     let body = &operation.unsigned.id_body;
     let create_operation_id = tombstone.original_create_operation_id;
     let Some(original) = state.admitted.get(&create_operation_id) else {
@@ -2106,7 +3068,7 @@ fn authorize_moderation(
     let original_author = original.unsigned.id_body.author_account_id;
     let actor = body.author_account_id;
     let may_delete = actor == original_author
-        || state.permission_of(actor).is_some_and(|permissions| {
+        || permission.is_some_and(|permissions| {
             permissions.contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
         });
     if !may_delete {
@@ -2147,6 +3109,19 @@ fn apply_admitted_operation(
         RoomOperationKind::MODERATION => apply_admitted_moderation(state, &operation),
         _ => {}
     }
+    state.admitted.insert(operation_id, operation);
+}
+
+/// Admits an operation `authorize_scoped_operation` found to have no effect
+/// (ADR 0055 owner decision 28): it joins the admitted set, so every
+/// operation naming it still resolves, and nothing else changes.
+fn apply_ineffective_operation(
+    state: &mut ScopedSpaceState,
+    operation: Arc<SignedRoomScopedOperation>,
+    reason: ScopedRejectReason,
+) {
+    let operation_id = operation.unsigned.operation_id;
+    state.ineffective.insert(operation_id, reason);
     state.admitted.insert(operation_id, operation);
 }
 
@@ -2231,6 +3206,9 @@ fn apply_admitted_governance(
             state
                 .memberships
                 .insert(action.genesis.creator_account_id, operation_id);
+            state
+                .incarnations
+                .insert(operation_id, action.genesis.creator_account_id);
             state.genesis = Some(ScopedSpaceGenesis {
                 owner_account_id: action.genesis.creator_account_id,
                 name: action.name,
@@ -2269,6 +3247,9 @@ fn apply_admitted_governance(
             state
                 .memberships
                 .insert(action.target_account_id, operation_id);
+            state
+                .incarnations
+                .insert(operation_id, action.target_account_id);
         }
         DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
             if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
@@ -2277,9 +3258,19 @@ fn apply_admitted_governance(
         }
         DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
             if let Some(channel_id) = body.scope.channel_id {
+                state.access_grants.insert(
+                    operation_id,
+                    ScopedAccessGrant {
+                        channel_id,
+                        account_id: action.subject_account_id,
+                        membership_operation_id: action.subject_membership_operation_id,
+                    },
+                );
                 state
                     .channel_access_grants
-                    .insert((channel_id, action.subject_account_id), operation_id);
+                    .entry((channel_id, action.subject_account_id))
+                    .or_default()
+                    .insert(operation_id);
             }
         }
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
@@ -2369,10 +3360,17 @@ fn apply_admitted_governance(
         // `reduce_scoped_space` applies last wins" is not this field's rule:
         // see `ScopedSpaceState`'s own `channel_epoch_key_grants` doc
         // comment for why the smaller operation id is kept regardless of
-        // fold order.
+        // fold order. A key sealed under an access grant without effect
+        // counts for nothing (ADR 0055 owner decision 28).
         DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action) => {
             let epoch_id = action.epoch_id;
             for grant in action.grants.into_inner() {
+                if !state
+                    .access_grants
+                    .contains_key(&grant.unsigned.aad.recipient_access_grant_operation_id)
+                {
+                    continue;
+                }
                 let key = (epoch_id, grant.unsigned.aad.target_device_id);
                 let keep_new = match state.channel_epoch_key_grants.get(&key) {
                     Some((existing_operation_id, _)) => operation_id < *existing_operation_id,
@@ -2385,9 +3383,46 @@ fn apply_admitted_governance(
                 }
             }
         }
-        DecodedRoomScopedControlAction::Denial(_)
-        | DecodedRoomScopedControlAction::ObservedUnban(_)
-        | DecodedRoomScopedControlAction::PublicDenialCutoff(_) => {}
+        DecodedRoomScopedControlAction::Denial(action) => {
+            let ended = match action.grant_operation_id {
+                Some(membership) => BTreeSet::from([membership]),
+                None => ban_ended_incarnations(state, operation, action.subject_account_id),
+            };
+            state.denials.insert(
+                operation_id,
+                ScopedSpaceDenial {
+                    kind: action.kind,
+                    subject_account_id: action.subject_account_id,
+                    cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
+                    ended,
+                },
+            );
+        }
+        DecodedRoomScopedControlAction::ObservedUnban(action) => {
+            for ban_id in action.observed_ban_ids.into_inner() {
+                state.unbans.entry(ban_id).or_default().insert(operation_id);
+            }
+        }
+        // Concurrent records for one denial in one channel intersect, in
+        // whatever order they fold.
+        DecodedRoomScopedControlAction::PublicDenialCutoff(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                let key = (action.public_denial_id, channel_id);
+                let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+                let record = match state.denial_records.remove(&key) {
+                    Some(mut record) => {
+                        record.cutoffs = record.cutoffs.intersect(&cutoffs);
+                        record.record_operation_ids.insert(operation_id);
+                        record
+                    }
+                    None => ScopedDenialRecord {
+                        record_operation_ids: BTreeSet::from([operation_id]),
+                        cutoffs,
+                    },
+                };
+                state.denial_records.insert(key, record);
+            }
+        }
     }
 }
 

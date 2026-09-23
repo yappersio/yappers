@@ -648,22 +648,6 @@ fn identifier_domain_registry_is_exact() {
         ),
         (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (
-            IdentifierDomain::RoomScopedLaneMapKey,
-            "hub.room-scoped-lane-map-key.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedLaneMapValue,
-            "hub.room-scoped-lane-map-value.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedCutoffPage,
-            "hub.room-scoped-cutoff-page.v1",
-        ),
-        (
-            IdentifierDomain::RoomScopedCutoffWitness,
-            "hub.room-scoped-cutoff-witness.v1",
-        ),
-        (
             IdentifierDomain::FriendRequestAttempt,
             "hub.friend-request-attempt-id.v1",
         ),
@@ -737,6 +721,11 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 171);
     assert_eq!(limits::CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, 206);
+    assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFFS, 64);
+    assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 80);
+    assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 5_188);
+    assert_eq!(limits::ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES, 5_186);
+    assert_eq!(limits::ROOM_OBSERVED_UNBAN_ACTION_BYTES, 4_131);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
         64 * 1024 * 1024

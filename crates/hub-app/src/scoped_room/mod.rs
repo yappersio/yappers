@@ -3328,6 +3328,10 @@ fn require_admit(
         ScopedAuthorization::Pending { missing } => Err(ScopedRoomError::Pending {
             missing: missing.len(),
         }),
-        ScopedAuthorization::Reject(reason) => Err(ScopedRoomError::Rejected(reason)),
+        // An operation that would be admitted without effect is not worth
+        // authoring: refused like a rejection, with the reason it would lose.
+        ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+            Err(ScopedRoomError::Rejected(reason))
+        }
     }
 }

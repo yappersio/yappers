@@ -3,8 +3,10 @@
 //! reaches; this module holds what needs the reducer's private state:
 //! [`single_phase_reduction`], a copy of the single fixed point the two
 //! phases replaced, and a property test proving both reach the same result
-//! over random histories that mix governance and content. Fixtures follow
-//! the integration tests' own.
+//! over random histories that mix governance and content -- and, for kicks,
+//! bans, unbans, leaves and channel cutoff records (plan slice S31a), a
+//! property test over random histories that mix those in too. Fixtures
+//! follow the integration tests' own.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,7 +32,7 @@ use hub_core::{
     },
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, EncryptionKeyId, ManifestId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, EncryptionKeyId, ManifestId,
         RoomCategoryId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     room::RoomName,
@@ -51,12 +53,14 @@ use hub_core::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
+        RoomPublicDenialCutoffAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
+        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -88,6 +92,9 @@ const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
 /// histories takes after the Space's genesis.
 const MIXED_SEEDS: u64 = 40;
 const MIXED_STEPS: usize = 60;
+/// Seeds the denial property test below runs, over histories of
+/// [`MIXED_STEPS`] steps too.
+const DENIAL_SEEDS: u64 = 40;
 
 /// The single fixed point [`super::fold_to_fixed_point`] ran before ADR 0055
 /// plan slice S30 split it into two phases, kept only as the reference the
@@ -188,7 +195,8 @@ struct Author {
 /// The random histories' devices, in this order: OWNER's two, MEMBER's two
 /// and THIRD's one. Only OWNER holds more than the default view and send
 /// permissions, so every governance operation the other three author is
-/// refused.
+/// refused -- except, in histories with denials, the invites and kicks
+/// members may also issue (see [`random_mixed_history`]).
 fn cast() -> Vec<Author> {
     [
         (1, OWNER, OWNER_MANIFEST),
@@ -489,6 +497,14 @@ struct ModelMessage {
     identity: RoomScopedMessageIdBody,
 }
 
+/// One kick, ban or leave a history authored to be admitted.
+#[derive(Clone, Copy)]
+struct ModelDenial {
+    operation_id: RoomOperationId,
+    kind: RoomScopedDenialKind,
+    subject: AccountId,
+}
+
 /// Authors one random history, keeping what it issued and which of it the
 /// reducer should admit. That guess only steers what later steps build on:
 /// a wrong one, such as a race canonical order settles the other way,
@@ -500,6 +516,9 @@ struct HistoryBuilder<'a> {
     seed: u64,
     step: usize,
     room: RoomId,
+    /// Whether steps also kick, ban, unban, leave and write channel cutoff
+    /// records (ADR 0055 plan slice S31a).
+    denials: bool,
     /// Each device's chain head in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     /// Each scope's heads among the operations authored to be admitted.
@@ -510,6 +529,13 @@ struct HistoryBuilder<'a> {
     channels: Vec<ModelChannel>,
     categories: Vec<ModelCategory>,
     messages: Vec<ModelMessage>,
+    /// Every denial authored to be admitted, and the bans among them no
+    /// unban lifted yet.
+    denied: Vec<ModelDenial>,
+    bans: Vec<ModelDenial>,
+    /// The access grants of incarnations a denial ended, whose lanes keep
+    /// writing -- into their cut.
+    retired: Vec<(RoomChannelId, AccountId, RoomOperationId)>,
 }
 
 impl HistoryBuilder<'_> {
@@ -534,7 +560,7 @@ impl HistoryBuilder<'_> {
 
     /// The device authoring a governance step and whether it may: one of
     /// OWNER's two four times in five, else one of MEMBER's or THIRD's,
-    /// whose governance is refused (see [`cast`]).
+    /// whose governance the history takes as refused (see [`cast`]).
     fn governor(&mut self) -> (usize, bool) {
         if self.rng.below(5) == 0 {
             (2 + self.rng.below(3), false)
@@ -631,8 +657,11 @@ impl HistoryBuilder<'_> {
         operation_id
     }
 
+    /// One random step. A history with denials also kicks, bans, unbans and
+    /// leaves, and writes channel cutoff records twice as often as each.
     fn random_step(&mut self) {
-        match self.rng.below(24) {
+        let kinds = if self.denials { 30 } else { 24 };
+        match self.rng.below(kinds) {
             0 => self.invite(),
             1 | 2 => self.accept(),
             3 => self.cancel_invite(),
@@ -646,6 +675,11 @@ impl HistoryBuilder<'_> {
             12 => self.place_channel(),
             13 => self.set_avatar(),
             14 => self.set_join_policy(),
+            24 => self.kick(),
+            25 => self.ban(),
+            26 => self.unban(),
+            27 => self.leave(),
+            28 | 29 => self.record_cutoffs(),
             _ => self.write_content(),
         }
     }
@@ -1018,7 +1052,9 @@ impl HistoryBuilder<'_> {
     /// open, a message, an attachment, an edit of one of the account's own
     /// messages, a tombstone for any message in the channel (refused unless
     /// the account wrote it or is OWNER), or an edit claiming the editing
-    /// account as the message's author (refused unless it is).
+    /// account as the message's author (refused unless it is). Once a
+    /// denial retired an access grant, a third of these steps write under
+    /// one of those instead, however the denial's records cut its lanes.
     fn write_content(&mut self) {
         let lanes: Vec<(RoomChannelId, AccountId, RoomOperationId)> = self
             .channels
@@ -1030,11 +1066,16 @@ impl HistoryBuilder<'_> {
                     .map(move |(account, grant)| (channel.channel_id, *account, *grant))
             })
             .collect();
-        if lanes.is_empty() {
+        let retired = !self.retired.is_empty() && self.rng.below(3) == 0;
+        if lanes.is_empty() && !retired {
             self.grant_access();
             return;
         }
-        let (channel_id, account, grant) = lanes[self.rng.below(lanes.len())];
+        let (channel_id, account, grant) = if retired {
+            self.retired[self.rng.below(self.retired.len())]
+        } else {
+            lanes[self.rng.below(lanes.len())]
+        };
         let devices = self.devices_of(account);
         let author = devices[self.rng.below(devices.len())];
         let in_channel: Vec<ModelMessage> = self
@@ -1151,6 +1192,326 @@ impl HistoryBuilder<'_> {
             });
         }
     }
+
+    /// Kicks MEMBER or THIRD out of the incarnation the history last gave
+    /// it, or one time in six tries to kick OWNER, which is refused.
+    fn kick(&mut self) {
+        let subject = if self.rng.below(6) == 0 {
+            OWNER
+        } else {
+            [MEMBER, THIRD][self.rng.below(2)]
+        };
+        let Some(membership) = self.memberships.get(&subject).copied() else {
+            self.accept();
+            return;
+        };
+        let (author, privileged) = self.governor();
+        self.deny(
+            author,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            subject,
+            Some(membership),
+            privileged && subject != OWNER,
+        );
+    }
+
+    /// Bans MEMBER or THIRD, whether it is a member or not.
+    fn ban(&mut self) {
+        let subject = [MEMBER, THIRD][self.rng.below(2)];
+        let (author, admissible) = self.governor();
+        self.deny(
+            author,
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            subject,
+            None,
+            admissible,
+        );
+    }
+
+    /// One of MEMBER's or THIRD's devices leaves the incarnation the
+    /// history last gave its account.
+    fn leave(&mut self) {
+        let subject = [MEMBER, THIRD][self.rng.below(2)];
+        let Some(membership) = self.memberships.get(&subject).copied() else {
+            self.accept();
+            return;
+        };
+        let devices = self.devices_of(subject);
+        let author = devices[self.rng.below(devices.len())];
+        self.deny(
+            author,
+            RoomScopedDenialKind::MEMBER_LEFT,
+            subject,
+            Some(membership),
+            true,
+        );
+    }
+
+    /// Signs `author`'s Space-scope denial of `subject`, naming the
+    /// incarnation it ends, if any, and half the time the scope's heads,
+    /// with the subject's Space chains cut as [`HistoryBuilder::cut_chains`]
+    /// cuts them. One the history authored to be admitted ends the
+    /// subject's membership and retires its access grants.
+    fn deny(
+        &mut self,
+        author: usize,
+        kind: RoomScopedDenialKind,
+        subject: AccountId,
+        membership: Option<RoomOperationId>,
+        admissible: bool,
+    ) {
+        let scope = space_scope(self.room);
+        let mut parents: Vec<RoomOperationId> = membership.into_iter().collect();
+        if self.rng.below(2) == 0 {
+            parents.extend(self.heads_in(scope));
+        }
+        let (cutoffs, below) = self.cut_chains(author, scope, &parents, subject);
+        let action = RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind,
+            subject_account_id: subject,
+            grant_operation_id: membership,
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::denial(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents = parents;
+        draft.name_heads = false;
+        let admissible = admissible && !below;
+        let operation_id = self.sign(author, draft, admissible);
+        if !admissible {
+            return;
+        }
+        let denial = ModelDenial {
+            operation_id,
+            kind,
+            subject,
+        };
+        self.denied.push(denial);
+        if kind == RoomScopedDenialKind::ACCOUNT_BANNED {
+            self.bans.push(denial);
+        }
+        self.memberships.remove(&subject);
+        for channel in &mut self.channels {
+            if let Some(grant) = channel.grants.remove(&subject) {
+                self.retired.push((channel.channel_id, subject, grant));
+            }
+        }
+    }
+
+    /// Lifts a random nonempty subset of one account's bans no unban lifted
+    /// yet, naming them as causal parents -- or, one time in six, not
+    /// naming them, which is refused unless its causal past holds them
+    /// anyway.
+    fn unban(&mut self) {
+        if self.bans.is_empty() {
+            self.ban();
+            return;
+        }
+        let index = self.rng.below(self.bans.len());
+        let subject = self.bans[index].subject;
+        let mut observed = Vec::new();
+        for ban in &self.bans {
+            if ban.subject == subject && (observed.is_empty() || self.rng.below(2) == 0) {
+                observed.push(ban.operation_id);
+            }
+        }
+        observed.sort_unstable();
+        let (author, privileged) = self.governor();
+        let covered = self.rng.below(6) != 0;
+        let action = RoomObservedUnbanAction {
+            version: WireVersion::new(),
+            subject_account_id: subject,
+            observed_ban_ids: BoundedVec::new(observed.clone()).unwrap(),
+        };
+        let control = RoomScopedControlAction::observed_unban(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        if covered {
+            draft.parents.clone_from(&observed);
+        }
+        let admissible = privileged && covered;
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.bans
+                .retain(|ban| !observed.contains(&ban.operation_id));
+        }
+    }
+
+    /// A channel's cutoff record for a denial the history authored, in a
+    /// channel where the subject has lanes if there is one, by one of
+    /// OWNER's devices -- or, for a leave, half the time by the leaver
+    /// itself: the subject's channel-authority chains there, cut as
+    /// [`HistoryBuilder::cut_chains`] cuts them, and each of its writer
+    /// lanes there, cut anywhere up to the last position the history
+    /// authored in it.
+    fn record_cutoffs(&mut self) {
+        if self.denied.is_empty() || self.channels.is_empty() {
+            self.kick();
+            return;
+        }
+        let denial = self.denied[self.rng.below(self.denied.len())];
+        let with_lanes: Vec<RoomChannelId> = self
+            .channels
+            .iter()
+            .map(|channel| channel.channel_id)
+            .filter(|channel_id| !self.grants_of(*channel_id, denial.subject).is_empty())
+            .collect();
+        let channel_id = if with_lanes.is_empty() {
+            let index = self.rng.below(self.channels.len());
+            self.channels[index].channel_id
+        } else {
+            with_lanes[self.rng.below(with_lanes.len())]
+        };
+        let leave = denial.kind == RoomScopedDenialKind::MEMBER_LEFT;
+        let (author, privileged) = if leave && self.rng.below(2) == 0 {
+            let devices = self.devices_of(denial.subject);
+            (devices[self.rng.below(devices.len())], true)
+        } else {
+            self.governor()
+        };
+        let scope = channel_scope(self.room, channel_id);
+        let mut parents = vec![denial.operation_id];
+        if self.rng.below(2) == 0 {
+            parents.extend(self.heads_in(scope));
+        }
+        let (mut cutoffs, below) = self.cut_chains(author, scope, &parents, denial.subject);
+        let cast = self.cast;
+        for grant in self.grants_of(channel_id, denial.subject) {
+            let writer = writer_scope(self.room, channel_id, denial.subject, grant);
+            let writer_id = derive_room_scope_id(&writer).unwrap();
+            for device in self.devices_of(denial.subject) {
+                let authored = self
+                    .chains
+                    .get(&(writer_id, device))
+                    .map_or(0, |(author_seq, _)| *author_seq);
+                let author_seq = self.rng.below(authored as usize + 1) as u64;
+                if author_seq > 0 {
+                    cutoffs.push(RoomScopedChainCutoff {
+                        writer_grant_operation_id: Some(grant),
+                        device_id: cast[device].key.device_id(),
+                        device_generation: cast[device].key.generation(),
+                        author_seq,
+                    });
+                }
+            }
+        }
+        cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
+        let action = RoomPublicDenialCutoffAction {
+            version: WireVersion::new(),
+            public_denial_id: denial.operation_id,
+            subject_account_id: denial.subject,
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::public_denial_cutoff(&action).unwrap();
+        let mut draft = self.channel_draft(channel_id, &control);
+        draft.parents = parents;
+        draft.name_heads = false;
+        self.sign(author, draft, privileged && !below);
+    }
+
+    /// `subject`'s chain cutoffs in `scope` for the operation `author` is
+    /// about to sign there naming `parents`, and whether one of them is cut
+    /// below that operation's own causal past. Each of the subject's device
+    /// chains is cut anywhere from the last position that causal past holds
+    /// to the last one the history authored -- or, one time in eight where
+    /// the causal past holds any of it, just below that, which is refused.
+    fn cut_chains(
+        &mut self,
+        author: usize,
+        scope: RoomScopeIdBody,
+        parents: &[RoomOperationId],
+        subject: AccountId,
+    ) -> (Vec<RoomScopedChainCutoff>, bool) {
+        let scope_id = derive_room_scope_id(&scope).unwrap();
+        let mut roots = parents.to_vec();
+        roots.extend(self.chains.get(&(scope_id, author)).map(|(_, head)| *head));
+        let held = self.past_positions(&roots, subject, scope);
+        let cast = self.cast;
+        let mut cutoffs = Vec::new();
+        let mut below = false;
+        for device in self.devices_of(subject) {
+            let chain = (cast[device].key.device_id(), cast[device].key.generation());
+            let past = held.get(&chain).copied().unwrap_or(0);
+            let authored = self
+                .chains
+                .get(&(scope_id, device))
+                .map_or(past, |(author_seq, _)| (*author_seq).max(past));
+            let mut author_seq = past + self.rng.below((authored - past + 1) as usize) as u64;
+            if past > 0 && self.rng.below(8) == 0 {
+                author_seq = past - 1;
+                below = true;
+            }
+            if author_seq > 0 {
+                cutoffs.push(RoomScopedChainCutoff {
+                    writer_grant_operation_id: None,
+                    device_id: chain.0,
+                    device_generation: chain.1,
+                    author_seq,
+                });
+            }
+        }
+        cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
+        (cutoffs, below)
+    }
+
+    /// The last `author_seq` of each of `account`'s device chains in `scope`
+    /// among `roots` and every operation they causally depend on.
+    fn past_positions(
+        &self,
+        roots: &[RoomOperationId],
+        account: AccountId,
+        scope: RoomScopeIdBody,
+    ) -> BTreeMap<(DeviceId, u32), u64> {
+        let by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = self
+            .operations
+            .iter()
+            .map(|operation| (operation.unsigned.operation_id, operation))
+            .collect();
+        let mut positions = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut frontier = roots.to_vec();
+        while let Some(operation_id) = frontier.pop() {
+            if !seen.insert(operation_id) {
+                continue;
+            }
+            let Some(operation) = by_id.get(&operation_id) else {
+                continue;
+            };
+            let body = &operation.unsigned.id_body;
+            if body.author_account_id == account && body.scope == scope {
+                let chain = (body.author_device_id, body.author_device_generation);
+                let position = positions.entry(chain).or_insert(0);
+                *position = body.author_seq.max(*position);
+            }
+            frontier.extend(body.causal_parents.as_slice());
+            frontier.extend(body.previous_operation_id);
+        }
+        positions
+    }
+
+    /// The heads of `scope` among the operations authored to be admitted.
+    fn heads_in(&self, scope: RoomScopeIdBody) -> Vec<RoomOperationId> {
+        let scope_id = derive_room_scope_id(&scope).unwrap();
+        let heads = self.heads.get(&scope_id).into_iter().flatten();
+        heads.copied().collect()
+    }
+
+    /// Every access grant the history issued `account` in `channel_id`,
+    /// retired or current.
+    fn grants_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
+        let mut grants = Vec::new();
+        for (channel, holder, grant) in &self.retired {
+            if *channel == channel_id && *holder == account {
+                grants.push(*grant);
+            }
+        }
+        for channel in &self.channels {
+            if channel.channel_id == channel_id {
+                grants.extend(channel.grants.get(&account).copied());
+            }
+        }
+        grants
+    }
 }
 
 /// The Space's genesis by OWNER's first device, then [`MIXED_STEPS`] random
@@ -1162,7 +1523,15 @@ impl HistoryBuilder<'_> {
 /// governance operation names content as a dependency, and nothing is
 /// older than what it depends on. Content ids are random, so content
 /// routinely sorts before the governance it depends on.
-fn random_mixed_history(cast: &[Author], seed: u64) -> (RoomId, Vec<SignedRoomScopedOperation>) {
+///
+/// With `denials`, steps also kick, ban, unban, leave and write channel
+/// cutoff records, and members also hold invite and kick, so a denied
+/// member's own governance and denials of a denial's author occur.
+fn random_mixed_history(
+    cast: &[Author],
+    seed: u64,
+    denials: bool,
+) -> (RoomId, Vec<SignedRoomScopedOperation>) {
     let owner = &cast[0];
     let genesis = RoomScopedGenesisIdBody {
         version: WireVersion::new(),
@@ -1178,6 +1547,7 @@ fn random_mixed_history(cast: &[Author], seed: u64) -> (RoomId, Vec<SignedRoomSc
         seed,
         step: 0,
         room,
+        denials,
         chains: BTreeMap::new(),
         heads: BTreeMap::new(),
         operations: Vec::new(),
@@ -1186,11 +1556,16 @@ fn random_mixed_history(cast: &[Author], seed: u64) -> (RoomId, Vec<SignedRoomSc
         channels: Vec::new(),
         categories: Vec::new(),
         messages: Vec::new(),
+        denied: Vec::new(),
+        bans: Vec::new(),
+        retired: Vec::new(),
     };
-    let default_member_permissions = RoomPermissions::from_bits(
-        RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
-    )
-    .unwrap();
+    let mut member_bits = RoomPermissions::VIEW_CHANNEL.bits();
+    member_bits |= RoomPermissions::SEND_MESSAGE.bits();
+    if denials {
+        member_bits |= RoomPermissions::INVITE.bits() | RoomPermissions::KICK.bits();
+    }
+    let default_member_permissions = RoomPermissions::from_bits(member_bits).unwrap();
     let action = RoomSpaceCreatedAction {
         version: WireVersion::new(),
         kind: RoomSpaceCreatedKind::GENESIS,
@@ -1215,12 +1590,13 @@ fn random_mixed_history(cast: &[Author], seed: u64) -> (RoomId, Vec<SignedRoomSc
 /// content reaches exactly what one fixed point over both did -- the whole
 /// state, every unadmitted operation and every rejection alike -- over
 /// random histories mixing every governance and content kind this reducer
-/// admits, in which content often sorts before the access grant it writes
-/// under. Every seed also checks that a reversed input folds the same, that
-/// no leftover operation is admissible against the final state and each
-/// one's recorded rejection is its final verdict, and that without the
-/// governance the fold left unadmitted, a message-kind delta extends a
-/// reduction exactly and every content verdict stays the same.
+/// admits but denials, which take permissions away, in which content often
+/// sorts before the access grant it writes under. Every seed also checks
+/// that a reversed input folds the same, that no leftover operation is
+/// admissible against the final state and each one's recorded rejection is
+/// its final verdict, and that without the governance the fold left
+/// unadmitted, a message-kind delta extends a reduction exactly and every
+/// content verdict stays the same.
 #[test]
 fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let cast = cast();
@@ -1229,7 +1605,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed);
+        let (room, history) = random_mixed_history(&cast, seed, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -1248,7 +1624,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
                 continue;
             }
             let rejection = match authorize_scoped_operation(state, operation) {
-                ScopedAuthorization::Admit => {
+                ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_) => {
                     panic!("seed {seed}: a leftover operation is admissible")
                 }
                 ScopedAuthorization::Pending { .. } => None,
@@ -1327,4 +1703,111 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     assert!(saw_rejected_governance, "no seed rejected governance");
     assert!(saw_rejected_content, "no seed rejected content");
     assert!(saw_pending, "no seed left an operation pending");
+}
+
+/// The property kicks, bans, unbans, leaves and channel cutoff records rest
+/// on (ADR 0055 plan slice S31a, owner decision 28): over random histories
+/// that mix them into every other governance and content kind, a full fold
+/// is the same whatever order its input arrives in; no leftover operation
+/// is admissible against the final state, and each one's recorded rejection
+/// is its final verdict; and without the governance a fold of it alone
+/// would not admit, a message-kind delta extends a reduction exactly as a
+/// full fold of the larger set folds it -- content admitted with effect or
+/// without, pending or rejected alike.
+#[test]
+fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
+    let cast = cast();
+    let mut saw_denial = false;
+    let mut saw_ineffective_governance = false;
+    let mut saw_ineffective_content = false;
+    let mut saw_pending_content = false;
+    for seed in 1..=DENIAL_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true);
+        let full = reduce_scoped_space_extensible(room, &history).unwrap();
+
+        let mut reversed = history.clone();
+        reversed.reverse();
+        assert_eq!(
+            reduce_scoped_space_extensible(room, &reversed).unwrap(),
+            full,
+            "seed {seed}: reversed input"
+        );
+        let mut rng = SplitMix64(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let mut shuffled = history.clone();
+        for index in (1..shuffled.len()).rev() {
+            shuffled.swap(index, rng.below(index + 1));
+        }
+        assert_eq!(
+            reduce_scoped_space_extensible(room, &shuffled).unwrap(),
+            full,
+            "seed {seed}: shuffled input"
+        );
+
+        let state = full.state();
+        for operation in &history {
+            let operation_id = operation.unsigned.operation_id;
+            let is_content = is_message_kind(operation);
+            if state.is_admitted(operation_id) {
+                if !state.is_effective(operation_id) {
+                    saw_ineffective_content |= is_content;
+                    saw_ineffective_governance |= !is_content;
+                }
+                continue;
+            }
+            let rejection = match authorize_scoped_operation(state, operation) {
+                ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_) => {
+                    panic!("seed {seed}: a leftover operation is admissible")
+                }
+                ScopedAuthorization::Pending { .. } => None,
+                ScopedAuthorization::Reject(reason) => Some(reason),
+            };
+            assert_eq!(
+                state.rejection_reason(operation_id),
+                rejection.as_ref(),
+                "seed {seed}"
+            );
+            saw_pending_content |= is_content && rejection.is_none();
+        }
+        saw_denial |= history
+            .iter()
+            .any(|operation| state.denial(operation.unsigned.operation_id).is_some());
+
+        // Governance a fold of it alone admits in full, so a reduction of it
+        // and any content has no governance waiting and extends.
+        let (content, mut settled): (Vec<_>, Vec<_>) =
+            history.iter().cloned().partition(is_message_kind);
+        loop {
+            let reduction = reduce_scoped_space_extensible(room, &settled).unwrap();
+            let folded = reduction.state();
+            let before = settled.len();
+            settled.retain(|operation| folded.is_admitted(operation.unsigned.operation_id));
+            if settled.len() == before {
+                break;
+            }
+        }
+        let (prefix, delta): (Vec<_>, Vec<_>) =
+            content.iter().cloned().partition(|_| rng.below(2) == 0);
+        let mut base = settled.clone();
+        base.extend(prefix);
+        let previous = reduce_scoped_space_extensible(room, &base).unwrap();
+        let extended = extend_scoped_space(&previous, &delta)
+            .unwrap()
+            .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
+        settled.extend(content);
+        assert_eq!(
+            extended,
+            reduce_scoped_space_extensible(room, &settled).unwrap(),
+            "seed {seed}: extension"
+        );
+    }
+    assert!(saw_denial, "no seed admitted a denial with effect");
+    assert!(
+        saw_ineffective_governance,
+        "no seed admitted governance without effect"
+    );
+    assert!(
+        saw_ineffective_content,
+        "no seed admitted content without effect"
+    );
+    assert!(saw_pending_content, "no seed left content pending");
 }

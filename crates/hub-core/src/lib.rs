@@ -95,7 +95,6 @@ pub mod room_scope;
 pub mod room_scope_frontier;
 pub mod room_scoped_checkpoint;
 pub mod room_scoped_control;
-pub mod room_scoped_cutoff_witness;
 pub mod room_scoped_document;
 pub mod room_scoped_document_change;
 pub mod room_scoped_operation;

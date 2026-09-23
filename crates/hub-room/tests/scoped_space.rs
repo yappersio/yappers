@@ -43,7 +43,9 @@ use hub_core::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
+        RoomPublicDenialCutoffAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
         RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
@@ -64,8 +66,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
     ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceReduction, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    ScopedSpaceReduction, ScopedSpaceState, authorize_scoped_operation, extend_scoped_space,
+    reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -347,6 +349,36 @@ fn invite_created_operation_for(
     nonce: [u8; 32],
     issued_at_ms: u64,
 ) -> SignedRoomScopedOperation {
+    invite_operation_by(
+        owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        target,
+        author_seq,
+        previous,
+        vec![],
+        nonce,
+        issued_at_ms,
+    )
+}
+
+/// [`invite_created_operation_for`] issued by any account and naming
+/// `causal_parents`: ADR 0055 owner decision 28's tests invite from a
+/// member's own chain, and after a denial the invite must follow.
+#[allow(clippy::too_many_arguments)]
+fn invite_operation_by(
+    issuer_key: &DeviceKeyBundle,
+    issuer: AccountId,
+    issuer_manifest: ManifestId,
+    room: RoomId,
+    target: AccountId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    causal_parents: Vec<RoomOperationId>,
+    nonce: [u8; 32],
+    issued_at_ms: u64,
+) -> SignedRoomScopedOperation {
     let action = RoomTargetInviteAction {
         version: WireVersion::new(),
         target_account_id: target,
@@ -356,12 +388,12 @@ fn invite_created_operation_for(
     let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
     build_operation(
         space_scope(room),
-        owner_key,
-        OWNER,
-        OWNER_MANIFEST,
+        issuer_key,
+        issuer,
+        issuer_manifest,
         author_seq,
         previous,
-        vec![],
+        causal_parents,
         space_authority(room),
         issued_at_ms,
         RoomOperationKind::GOVERNANCE,
@@ -473,6 +505,34 @@ fn acceptance_operation_for(
     request: SignedRoomTargetJoinRequest,
     accepted_at_ms: u64,
 ) -> SignedRoomScopedOperation {
+    acceptance_operation_at(
+        target_key,
+        room,
+        invite_operation_id,
+        target,
+        target_manifest,
+        request,
+        1,
+        None,
+        accepted_at_ms,
+    )
+}
+
+/// [`acceptance_operation_for`] at any position of the target's own
+/// Space-scope chain: ADR 0055 owner decision 28's rejoins continue the
+/// chain a denied account's device already has.
+#[allow(clippy::too_many_arguments)]
+fn acceptance_operation_at(
+    target_key: &DeviceKeyBundle,
+    room: RoomId,
+    invite_operation_id: RoomOperationId,
+    target: AccountId,
+    target_manifest: ManifestId,
+    request: SignedRoomTargetJoinRequest,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    accepted_at_ms: u64,
+) -> SignedRoomScopedOperation {
     let action = RoomTargetInviteAcceptanceAction {
         version: WireVersion::new(),
         invite_operation_id,
@@ -485,8 +545,8 @@ fn acceptance_operation_for(
         target_key,
         target,
         target_manifest,
-        1,
-        None,
+        author_seq,
+        previous,
         vec![invite_operation_id],
         space_authority(room),
         accepted_at_ms,
@@ -1192,6 +1252,147 @@ fn tombstone_operation(
         created_at_ms,
         RoomOperationKind::MODERATION,
         encode_canonical_body(&tombstone).unwrap(),
+    )
+}
+
+/// One chain cutoff of a denial's subject (ADR 0055 owner decision 28): its
+/// writer lane under access grant `grant`, or with `None` its chain in the
+/// enclosing scope, for the device `key` signs with.
+fn chain_cutoff(
+    grant: Option<RoomOperationId>,
+    key: &DeviceKeyBundle,
+    author_seq: u64,
+) -> RoomScopedChainCutoff {
+    RoomScopedChainCutoff {
+        writer_grant_operation_id: grant,
+        device_id: key.device_id(),
+        device_generation: key.generation(),
+        author_seq,
+    }
+}
+
+/// `cutoffs` in the ascending chain order the carriers require.
+fn sorted_cutoffs(mut cutoffs: Vec<RoomScopedChainCutoff>) -> RoomScopedChainCutoffs {
+    cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
+    BoundedVec::new(cutoffs).unwrap()
+}
+
+/// A Space-scope denial of `subject` (ADR 0055 owner decision 28): a kick
+/// (`GRANT_REVOKED`) or leave (`MEMBER_LEFT`, authored by its own subject)
+/// ending the incarnation `membership` founded, or a ban (`ACCOUNT_BANNED`,
+/// no membership), cutting the subject's Space-scope chains at `cutoffs`.
+#[allow(clippy::too_many_arguments)]
+fn denial_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    kind: RoomScopedDenialKind,
+    subject: AccountId,
+    membership: Option<RoomOperationId>,
+    cutoffs: Vec<RoomScopedChainCutoff>,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind,
+        subject_account_id: subject,
+        grant_operation_id: membership,
+        cutoffs: sorted_cutoffs(cutoffs),
+    };
+    let control = RoomScopedControlAction::denial(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        causal_parents,
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+/// An unban of `subject` naming `observed_bans` (ADR 0055 owner decision
+/// 28), which must be bans of the subject in its own causal past.
+#[allow(clippy::too_many_arguments)]
+fn unban_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    subject: AccountId,
+    mut observed_bans: Vec<RoomOperationId>,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    observed_bans.sort_unstable();
+    let action = RoomObservedUnbanAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        observed_ban_ids: BoundedVec::new(observed_bans).unwrap(),
+    };
+    let control = RoomScopedControlAction::observed_unban(&action).unwrap();
+    build_operation(
+        space_scope(room),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        causal_parents,
+        space_authority(room),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+/// One channel's cutoff record for the Space denial `denial` of `subject`
+/// (ADR 0055 owner decision 28), in that channel's own scope: the subject's
+/// channel-authority chains and writer lanes there, cut at `cutoffs`.
+#[allow(clippy::too_many_arguments)]
+fn denial_record_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    denial: RoomOperationId,
+    subject: AccountId,
+    cutoffs: Vec<RoomScopedChainCutoff>,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomPublicDenialCutoffAction {
+        version: WireVersion::new(),
+        public_denial_id: denial,
+        subject_account_id: subject,
+        cutoffs: sorted_cutoffs(cutoffs),
+    };
+    let control = RoomScopedControlAction::public_denial_cutoff(&action).unwrap();
+    build_operation(
+        channel_scope(room, channel),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous,
+        causal_parents,
+        channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
     )
 }
 
@@ -5344,4 +5545,1584 @@ fn extension_equals_a_full_reduction_for_random_message_histories() {
         "no seed produced a deleted message with an admitted edit"
     );
     assert!(saw_rejection, "no seed produced a rejected operation");
+}
+
+// ADR 0055 plan slice S31a, owner decision 28: kick, ban, unban and leave,
+// and each channel's cutoff record for them.
+
+impl World {
+    /// The world's operations followed by `extra`.
+    fn with(&self, extra: &[&SignedRoomScopedOperation]) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.operations();
+        operations.extend(extra.iter().copied().cloned());
+        operations
+    }
+
+    /// OWNER's denial of MEMBER after `previous` in OWNER's Space chain,
+    /// naming MEMBER's acceptance -- the scope's other head -- so MEMBER's
+    /// Space chain is cut right there.
+    fn deny_member(
+        &self,
+        kind: RoomScopedDenialKind,
+        membership: Option<RoomOperationId>,
+        previous: &SignedRoomScopedOperation,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        denial_operation(
+            &self.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.room,
+            kind,
+            MEMBER,
+            membership,
+            vec![chain_cutoff(None, &self.member_key, 1)],
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            vec![self.accept_op.unsigned.operation_id],
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's kick of MEMBER's incarnation (see [`World::deny_member`]).
+    fn kick_member(
+        &self,
+        previous: &SignedRoomScopedOperation,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        let membership = Some(self.accept_op.unsigned.operation_id);
+        self.deny_member(
+            RoomScopedDenialKind::GRANT_REVOKED,
+            membership,
+            previous,
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's ban of MEMBER (see [`World::deny_member`]): it names no
+    /// incarnation, and ends the one the acceptance it names founded.
+    fn ban_member(
+        &self,
+        previous: &SignedRoomScopedOperation,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        self.deny_member(
+            RoomScopedDenialKind::ACCOUNT_BANNED,
+            None,
+            previous,
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's cutoff record for `denial` in the world's channel, after
+    /// `placement_op` in OWNER's channel chain and naming the denial,
+    /// keeping MEMBER's writer lane there up to `lane_cutoff`.
+    fn member_lane_record(
+        &self,
+        denial: &SignedRoomScopedOperation,
+        lane_cutoff: u64,
+    ) -> SignedRoomScopedOperation {
+        let member_grant_id = self.member_grant_op.unsigned.operation_id;
+        let lane = chain_cutoff(Some(member_grant_id), &self.member_key, lane_cutoff);
+        let denial_id = denial.unsigned.operation_id;
+        denial_record_operation(
+            &self.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.room,
+            self.channel,
+            denial_id,
+            MEMBER,
+            vec![lane],
+            6,
+            Some(self.placement_op.unsigned.operation_id),
+            vec![denial_id],
+            denial.unsigned.id_body.created_at_ms + 5,
+        )
+    }
+
+    /// MEMBER's writer-lane cutoff in the world's channel for `denial_id`:
+    /// what that channel's intersected cutoff records keep of the lane.
+    fn member_lane_cutoff(&self, state: &ScopedSpaceState, denial_id: RoomOperationId) -> u64 {
+        let record = state.denial_record(denial_id, self.channel).unwrap();
+        record.cutoffs.cutoff(
+            Some(self.member_grant_op.unsigned.operation_id),
+            self.member_key.device_id(),
+            self.member_key.generation(),
+        )
+    }
+
+    /// MEMBER's next message in its writer lane of the world, after
+    /// `previous` there.
+    fn member_message_after(
+        &self,
+        previous: &SignedRoomScopedOperation,
+        nonce: u8,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        message_operation(
+            &self.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            self.room,
+            self.channel,
+            self.member_grant_op.unsigned.operation_id,
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            [nonce; 32],
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's invite of MEMBER after `previous` in OWNER's Space chain,
+    /// naming `causal_parents`.
+    fn invite_member_after(
+        &self,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        nonce: u8,
+        issued_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        invite_operation_by(
+            &self.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.room,
+            MEMBER,
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            causal_parents,
+            [nonce; 32],
+            issued_at_ms,
+        )
+    }
+
+    /// MEMBER's acceptance of `invite` after `previous` in MEMBER's Space
+    /// chain: a rejoin, or an attempt at one.
+    fn member_rejoin(
+        &self,
+        invite: &SignedRoomScopedOperation,
+        previous: &SignedRoomScopedOperation,
+        nonce: u8,
+        accepted_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        let invite_id = invite.unsigned.operation_id;
+        let request = join_request(
+            &self.member_key,
+            self.room,
+            invite_id,
+            [nonce; 32],
+            accepted_at_ms,
+        );
+        acceptance_operation_at(
+            &self.member_key,
+            self.room,
+            invite_id,
+            MEMBER,
+            MEMBER_MANIFEST,
+            request,
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            accepted_at_ms,
+        )
+    }
+}
+
+/// The membership incarnations the admitted denial `denial_id` ended.
+fn ended_by(state: &ScopedSpaceState, denial_id: RoomOperationId) -> Vec<RoomOperationId> {
+    state
+        .denial(denial_id)
+        .unwrap()
+        .ended
+        .iter()
+        .copied()
+        .collect()
+}
+
+/// A Space whose members hold permissions beyond the world's defaults:
+/// OWNER's genesis, then MEMBER and THIRD each invited by OWNER and joined
+/// -- for what a denied member's own governance does (ADR 0055 owner
+/// decision 28).
+struct SmallSpace {
+    room: RoomId,
+    owner_key: DeviceKeyBundle,
+    member_key: DeviceKeyBundle,
+    third_key: DeviceKeyBundle,
+    genesis_op: SignedRoomScopedOperation,
+    member_invite_op: SignedRoomScopedOperation,
+    member_accept_op: SignedRoomScopedOperation,
+    third_invite_op: SignedRoomScopedOperation,
+    third_accept_op: SignedRoomScopedOperation,
+}
+
+impl SmallSpace {
+    fn operations(&self) -> Vec<SignedRoomScopedOperation> {
+        vec![
+            self.genesis_op.clone(),
+            self.member_invite_op.clone(),
+            self.member_accept_op.clone(),
+            self.third_invite_op.clone(),
+            self.third_accept_op.clone(),
+        ]
+    }
+}
+
+/// The default member permissions, view and send, plus `extra_bits`.
+fn member_permissions(extra_bits: u16) -> RoomPermissions {
+    RoomPermissions::from_bits(
+        RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits() | extra_bits,
+    )
+    .unwrap()
+}
+
+fn build_small_space(permissions: RoomPermissions) -> SmallSpace {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let third_key = device(4);
+    let (genesis_op, room) =
+        genesis_operation_with_member_permissions(&owner_key, [9; 32], permissions);
+    let member_invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let member_request = join_request(
+        &member_key,
+        room,
+        member_invite_op.unsigned.operation_id,
+        [31; 32],
+        1_035,
+    );
+    let member_accept_op = acceptance_operation(
+        &member_key,
+        room,
+        member_invite_op.unsigned.operation_id,
+        member_request,
+        1_040,
+    );
+    let third_invite_op = invite_created_operation_for(
+        &owner_key,
+        room,
+        THIRD,
+        3,
+        Some(member_invite_op.unsigned.operation_id),
+        [22; 32],
+        1_045,
+    );
+    let third_request = join_request_for(
+        &third_key,
+        room,
+        third_invite_op.unsigned.operation_id,
+        THIRD,
+        THIRD_MANIFEST,
+        [32; 32],
+        1_047,
+    );
+    let third_accept_op = acceptance_operation_for(
+        &third_key,
+        room,
+        third_invite_op.unsigned.operation_id,
+        THIRD,
+        THIRD_MANIFEST,
+        third_request,
+        1_050,
+    );
+    SmallSpace {
+        room,
+        owner_key,
+        member_key,
+        third_key,
+        genesis_op,
+        member_invite_op,
+        member_accept_op,
+        third_invite_op,
+        third_accept_op,
+    }
+}
+
+/// A kick ends MEMBER's incarnation, and the channel's cutoff record cuts
+/// MEMBER's writer lane (ADR 0055 owner decision 28): a message the kicker
+/// had not admitted, concurrent with the kick, stays admitted as causal
+/// evidence without effect, while the very same message, listed by the
+/// record, keeps its effect. Its clock precedes the kick's either way:
+/// wall clocks never decide.
+#[test]
+fn concurrent_kick_and_message_are_decided_by_the_channel_cutoff_never_by_clock() {
+    let world = build_world();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let kick = world.kick_member(&world.category_op, 1_100);
+    let kick_id = kick.unsigned.operation_id;
+    let late = world.member_message_after(&world.member_message, 63, 1_090);
+    let late_id = late.unsigned.operation_id;
+
+    let record = world.member_lane_record(&kick, 2);
+    let ops = world.with(&[&kick, &record, &late]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert_eq!(state.permission_of(MEMBER), None);
+    assert_eq!(state.channel_access_grant(world.channel, MEMBER), None);
+    assert_eq!(
+        state.members().collect::<Vec<_>>(),
+        vec![(OWNER, world.genesis_op.unsigned.operation_id)]
+    );
+    assert!(!state.is_banned(MEMBER));
+    let denial = state.denial(kick_id).unwrap();
+    assert_eq!(denial.kind, RoomScopedDenialKind::GRANT_REVOKED);
+    assert_eq!(denial.subject_account_id, MEMBER);
+    let device_id = world.member_key.device_id();
+    let generation = world.member_key.generation();
+    assert_eq!(denial.cutoffs.cutoff(None, device_id, generation), 1);
+    assert_eq!(ended_by(&state, kick_id), vec![accept_id]);
+    assert_eq!(world.member_lane_cutoff(&state, kick_id), 2);
+    assert!(state.is_effective(world.member_open.unsigned.operation_id));
+    assert!(state.is_effective(world.member_message.unsigned.operation_id));
+    assert!(state.is_admitted(late_id));
+    assert!(!state.is_effective(late_id));
+    assert_eq!(
+        state.ineffective_reason(late_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert!(state.is_effective(world.owner_message.unsigned.operation_id));
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+
+    // Had the kicker admitted the message, its record would list it.
+    let listing_record = world.member_lane_record(&kick, 3);
+    let listed = world.with(&[&kick, &listing_record, &late]);
+    let state = reduce_scoped_space(world.room, &listed).unwrap();
+    assert!(state.is_effective(late_id));
+    assert!(!state.is_member(MEMBER));
+}
+
+/// A ban whose channel cutoff record has not arrived leaves its subject's
+/// content in that channel pending -- neither shown nor rejected -- never
+/// silently accepted (ADR 0055 owner decision 28); once the record
+/// arrives, that content is judged against it. Content extends such a
+/// reduction exactly, while the record, being governance, takes the full
+/// fold.
+#[test]
+fn ban_without_its_channel_record_keeps_the_subjects_content_pending() {
+    let world = build_world();
+    let ban = world.ban_member(&world.category_op, 1_100);
+    let ban_id = ban.unsigned.operation_id;
+    let late = world.member_message_after(&world.member_message, 63, 1_110);
+
+    let without_record = world.with(&[&ban, &late]);
+    let state = reduce_scoped_space(world.room, &without_record).unwrap();
+    assert!(state.is_banned(MEMBER));
+    assert_eq!(
+        state.effective_bans(MEMBER).collect::<Vec<_>>(),
+        vec![ban_id]
+    );
+    assert!(!state.is_member(MEMBER));
+    assert_eq!(
+        ended_by(&state, ban_id),
+        vec![world.accept_op.unsigned.operation_id]
+    );
+    for operation in [&world.member_open, &world.member_message, &late] {
+        let operation_id = operation.unsigned.operation_id;
+        assert!(!state.is_admitted(operation_id));
+        assert_eq!(state.rejection_reason(operation_id), None);
+    }
+    assert_eq!(
+        authorize_scoped_operation(&state, &world.member_open),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+    assert!(state.is_effective(world.owner_message.unsigned.operation_id));
+
+    let pending = reduce_scoped_space_extensible(world.room, &world.with(&[&ban])).unwrap();
+    let extended = extend_scoped_space(&pending, std::slice::from_ref(&late))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        extended,
+        reduce_scoped_space_extensible(world.room, &without_record).unwrap()
+    );
+    let record = world.member_lane_record(&ban, 2);
+    assert_eq!(
+        extend_scoped_space(&pending, std::slice::from_ref(&record)).unwrap(),
+        None
+    );
+
+    let with_record = world.with(&[&ban, &record, &late]);
+    let state = reduce_scoped_space(world.room, &with_record).unwrap();
+    assert!(state.is_effective(world.member_open.unsigned.operation_id));
+    assert!(state.is_effective(world.member_message.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(late.unsigned.operation_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert!(state.is_banned(MEMBER));
+}
+
+/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28):
+/// a ban concurrent with it, which it never saw, stays in force until a
+/// later unban names that one too -- and lifting every ban restores no
+/// membership.
+#[test]
+fn concurrent_ban_and_unban_leave_the_unseen_ban_in_force() {
+    let world = build_world();
+    let owner_second_device = device(9);
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let first_ban = world.ban_member(&world.category_op, 1_100);
+    let first_ban_id = first_ban.unsigned.operation_id;
+    let unban = unban_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        MEMBER,
+        vec![first_ban_id],
+        5,
+        Some(first_ban_id),
+        vec![],
+        1_110,
+    );
+    // OWNER's second device bans MEMBER again after the first ban,
+    // concurrently with the unban.
+    let second_ban = denial_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        MEMBER,
+        None,
+        vec![chain_cutoff(None, &world.member_key, 1)],
+        1,
+        None,
+        vec![first_ban_id],
+        1_110,
+    );
+    let second_ban_id = second_ban.unsigned.operation_id;
+
+    let ops = world.with(&[&first_ban, &unban, &second_ban]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_effective(unban.unsigned.operation_id));
+    assert_eq!(
+        state.effective_bans(MEMBER).collect::<Vec<_>>(),
+        vec![second_ban_id]
+    );
+    assert_eq!(ended_by(&state, first_ban_id), vec![accept_id]);
+    // The first ban, which the second follows, already ended MEMBER's only
+    // incarnation.
+    assert!(ended_by(&state, second_ban_id).is_empty());
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+
+    let second_unban = unban_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        MEMBER,
+        vec![first_ban_id, second_ban_id],
+        6,
+        Some(unban.unsigned.operation_id),
+        vec![second_ban_id],
+        1_120,
+    );
+    let lifted = world.with(&[&first_ban, &unban, &second_ban, &second_unban]);
+    let state = reduce_scoped_space(world.room, &lifted).unwrap();
+    assert!(!state.is_banned(MEMBER));
+    assert_eq!(state.effective_bans(MEMBER).count(), 0);
+    assert!(!state.is_member(MEMBER));
+    assert_eq!(state.membership(MEMBER), None);
+}
+
+/// Neither an unban nor an earlier invite brings a banned account back (ADR
+/// 0055 owner decision 28): a join through an invite issued before the ban
+/// has no effect, and neither has one through an invite issued while the
+/// ban held, even once it is lifted. Only an invite that follows the unban
+/// founds a new incarnation.
+#[test]
+fn unban_restores_no_membership_and_revives_no_earlier_invite() {
+    let world = build_world();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let invite_before = world.invite_member_after(&world.category_op, vec![], 22, 1_090);
+    let ban = world.ban_member(&invite_before, 1_100);
+    let ban_id = ban.unsigned.operation_id;
+    let invite_during = world.invite_member_after(&ban, vec![], 23, 1_110);
+    let unban = unban_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        MEMBER,
+        vec![ban_id],
+        invite_during.unsigned.id_body.author_seq + 1,
+        Some(invite_during.unsigned.operation_id),
+        vec![],
+        1_120,
+    );
+    let invite_after = world.invite_member_after(&unban, vec![], 24, 1_130);
+    let join_before = world.member_rejoin(&invite_before, &world.accept_op, 32, 1_140);
+    let join_during = world.member_rejoin(&invite_during, &join_before, 33, 1_150);
+    let join_after = world.member_rejoin(&invite_after, &join_during, 34, 1_160);
+    let join_after_id = join_after.unsigned.operation_id;
+
+    let mut lifted = world.with(&[&invite_before, &ban, &invite_during, &unban]);
+    lifted.push(join_before.clone());
+    lifted.push(join_during.clone());
+    let state = reduce_scoped_space(world.room, &lifted).unwrap();
+    assert!(!state.is_banned(MEMBER));
+    assert!(!state.is_member(MEMBER));
+    assert_eq!(ended_by(&state, ban_id), vec![accept_id]);
+    assert_eq!(
+        state.ineffective_reason(join_before.unsigned.operation_id),
+        Some(&ScopedRejectReason::StaleInviteAfterDenial)
+    );
+    assert_eq!(
+        state.ineffective_reason(join_during.unsigned.operation_id),
+        Some(&ScopedRejectReason::BannedAccountJoin)
+    );
+
+    lifted.push(invite_after);
+    lifted.push(join_after);
+    let state = reduce_scoped_space(world.room, &lifted).unwrap();
+    assert!(state.is_effective(join_after_id));
+    assert_eq!(state.membership(MEMBER), Some(join_after_id));
+    assert_eq!(
+        state.permission_of(MEMBER),
+        state.default_member_permissions()
+    );
+}
+
+/// After a kick, MEMBER comes back only through an invite that follows it
+/// (ADR 0055 owner decision 28): a join through an invite issued before the
+/// kick has no effect, a join through a later one founds a new
+/// incarnation, and the access grant under that incarnation is MEMBER's
+/// current one again, its lane judged like any member's while the old lane
+/// stays cut.
+#[test]
+fn rejoin_founds_a_new_incarnation_whose_new_lanes_are_unaffected() {
+    let world = build_world();
+    let invite_before = world.invite_member_after(&world.category_op, vec![], 22, 1_090);
+    let kick = world.kick_member(&invite_before, 1_100);
+    let record = world.member_lane_record(&kick, 2);
+    let invite_after = world.invite_member_after(&kick, vec![], 23, 1_110);
+    let stale_join = world.member_rejoin(&invite_before, &world.accept_op, 32, 1_115);
+    let rejoin = world.member_rejoin(&invite_after, &stale_join, 33, 1_120);
+    let rejoin_id = rejoin.unsigned.operation_id;
+    let new_grant = grant_operation(
+        &world.owner_key,
+        world.room,
+        world.channel,
+        MEMBER,
+        rejoin_id,
+        7,
+        Some(record.unsigned.operation_id),
+        1_125,
+    );
+    let new_grant_id = new_grant.unsigned.operation_id;
+    let new_open = opened_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        new_grant_id,
+        1,
+        None,
+        [54; 32],
+        1_130,
+    );
+    let new_message = message_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        new_grant_id,
+        2,
+        Some(new_open.unsigned.operation_id),
+        [64; 32],
+        1_135,
+    );
+    let old_lane_late = world.member_message_after(&world.member_message, 63, 1_140);
+
+    let extra = [
+        &invite_before,
+        &kick,
+        &record,
+        &invite_after,
+        &stale_join,
+        &rejoin,
+        &new_grant,
+        &new_open,
+        &new_message,
+        &old_lane_late,
+    ];
+    let ops = world.with(&extra);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert_eq!(
+        state.ineffective_reason(stale_join.unsigned.operation_id),
+        Some(&ScopedRejectReason::StaleInviteAfterDenial)
+    );
+    assert_eq!(state.membership(MEMBER), Some(rejoin_id));
+    assert_eq!(
+        state.channel_access_grant(world.channel, MEMBER),
+        Some(new_grant_id)
+    );
+    assert!(state.is_effective(new_open.unsigned.operation_id));
+    assert!(state.is_effective(new_message.unsigned.operation_id));
+    let member_lane = (world.member_key.device_id(), world.member_key.generation());
+    assert!(
+        state
+            .writer_lane_devices(world.channel, MEMBER, new_grant_id)
+            .is_some_and(|devices| devices.contains(&member_lane))
+    );
+    assert!(state.is_effective(world.member_message.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(old_lane_late.unsigned.operation_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+}
+
+/// The Space owner can be neither kicked nor banned, and cannot leave (ADR
+/// 0055 owner decision 28), even by a member holding kick and ban.
+#[test]
+fn owner_can_be_neither_kicked_nor_banned_nor_leave() {
+    let bits = RoomPermissions::KICK.bits() | RoomPermissions::BAN.bits();
+    let space = build_small_space(member_permissions(bits));
+    let genesis_id = space.genesis_op.unsigned.operation_id;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    // OWNER's Space chain: genesis, then the two invites.
+    let owner_chain = vec![chain_cutoff(None, &space.owner_key, 3)];
+    let kick = denial_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        OWNER,
+        Some(genesis_id),
+        owner_chain.clone(),
+        2,
+        Some(member_accept_id),
+        vec![third_accept_id],
+        1_060,
+    );
+    let ban = denial_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        OWNER,
+        None,
+        owner_chain.clone(),
+        2,
+        Some(member_accept_id),
+        vec![third_accept_id],
+        1_060,
+    );
+    let leave = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        OWNER,
+        Some(genesis_id),
+        owner_chain,
+        4,
+        Some(space.third_invite_op.unsigned.operation_id),
+        vec![member_accept_id, third_accept_id],
+        1_060,
+    );
+    let state = reduce_scoped_space(space.room, &space.operations()).unwrap();
+    for denial in [&kick, &ban, &leave] {
+        assert_eq!(
+            authorize_scoped_operation(&state, denial),
+            ScopedAuthorization::Reject(ScopedRejectReason::OwnerCannotBeDenied)
+        );
+    }
+
+    let denial_ids = [&kick, &ban, &leave].map(|denial| denial.unsigned.operation_id);
+    let mut ops = space.operations();
+    ops.extend([kick, ban, leave]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_member(OWNER));
+    assert_eq!(
+        state.permission_of(OWNER),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    for denial_id in denial_ids {
+        assert_eq!(
+            state.rejection_reason(denial_id),
+            Some(&ScopedRejectReason::OwnerCannotBeDenied)
+        );
+    }
+}
+
+/// A leave ends the leaver's own incarnation with a cutoff of its own
+/// chains, needs no permission bit and is no ban (ADR 0055 owner decision
+/// 28): the leaver may write its own channel cutoff records, its content
+/// after them has no effect, and an invite that follows the leave brings
+/// it back.
+#[test]
+fn leave_ends_the_leavers_own_incarnation_and_is_no_ban() {
+    let world = build_world();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let member_grant_id = world.member_grant_op.unsigned.operation_id;
+    let leave = denial_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(accept_id),
+        vec![chain_cutoff(None, &world.member_key, 1)],
+        2,
+        Some(accept_id),
+        vec![world.category_op.unsigned.operation_id],
+        1_100,
+    );
+    let leave_id = leave.unsigned.operation_id;
+    // The leaver's own record is its first operation in the channel's scope.
+    let own_record = denial_record_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        leave_id,
+        MEMBER,
+        vec![chain_cutoff(Some(member_grant_id), &world.member_key, 2)],
+        1,
+        None,
+        vec![leave_id, world.placement_op.unsigned.operation_id],
+        1_105,
+    );
+    let late = world.member_message_after(&world.member_message, 63, 1_110);
+
+    let ops = world.with(&[&leave, &own_record, &late]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(!state.is_banned(MEMBER));
+    assert_eq!(
+        state.denial(leave_id).map(|denial| denial.kind),
+        Some(RoomScopedDenialKind::MEMBER_LEFT)
+    );
+    assert_eq!(ended_by(&state, leave_id), vec![accept_id]);
+    assert!(state.is_effective(own_record.unsigned.operation_id));
+    assert_eq!(world.member_lane_cutoff(&state, leave_id), 2);
+    assert!(state.is_effective(world.member_message.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(late.unsigned.operation_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+
+    let invite_after = world.invite_member_after(&world.category_op, vec![leave_id], 22, 1_110);
+    let rejoin = world.member_rejoin(&invite_after, &leave, 32, 1_115);
+    let rejoin_id = rejoin.unsigned.operation_id;
+    let rejoined = world.with(&[&leave, &invite_after, &rejoin]);
+    let state = reduce_scoped_space(world.room, &rejoined).unwrap();
+    assert_eq!(state.membership(MEMBER), Some(rejoin_id));
+}
+
+/// Concurrent cutoffs intersect (ADR 0055 owner decision 28): two records
+/// for one denial in one channel keep the smaller cutoff of each lane, a
+/// lane either record leaves out keeps nothing, and a lane two concurrent
+/// kicks both cut keeps the smallest cutoff any of their records gives it.
+#[test]
+fn concurrent_cutoffs_intersect() {
+    let world = build_world();
+    let owner_second_device = device(9);
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let member_grant_id = world.member_grant_op.unsigned.operation_id;
+    let placement_id = world.placement_op.unsigned.operation_id;
+    let lane = |author_seq| chain_cutoff(Some(member_grant_id), &world.member_key, author_seq);
+    let first_kick = world.kick_member(&world.category_op, 1_100);
+    let first_kick_id = first_kick.unsigned.operation_id;
+    let first_record = world.member_lane_record(&first_kick, 4);
+    // OWNER's second device, concurrently: another record for the first
+    // kick, then a kick of its own, with its own record.
+    let second_record = denial_record_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        first_kick_id,
+        MEMBER,
+        vec![lane(3)],
+        1,
+        None,
+        vec![first_kick_id, placement_id],
+        1_105,
+    );
+    let second_kick = denial_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(accept_id),
+        vec![chain_cutoff(None, &world.member_key, 1)],
+        1,
+        None,
+        vec![accept_id, world.category_op.unsigned.operation_id],
+        1_100,
+    );
+    let second_kick_id = second_kick.unsigned.operation_id;
+    let second_kick_record = denial_record_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        second_kick_id,
+        MEMBER,
+        vec![lane(5)],
+        2,
+        Some(second_record.unsigned.operation_id),
+        vec![second_kick_id],
+        1_110,
+    );
+    let third = world.member_message_after(&world.member_message, 63, 1_120);
+    let fourth = world.member_message_after(&third, 64, 1_125);
+
+    let extra = [
+        &first_kick,
+        &first_record,
+        &second_record,
+        &second_kick,
+        &second_kick_record,
+        &third,
+        &fourth,
+    ];
+    let state = reduce_scoped_space(world.room, &world.with(&extra)).unwrap();
+    let first = state.denial_record(first_kick_id, world.channel).unwrap();
+    assert_eq!(first.record_operation_ids.len(), 2);
+    assert_eq!(world.member_lane_cutoff(&state, first_kick_id), 3);
+    assert_eq!(world.member_lane_cutoff(&state, second_kick_id), 5);
+    assert!(state.is_effective(third.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(fourth.unsigned.operation_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+
+    // A later record for the first kick that lists no lane at all.
+    let blank_record = denial_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        first_kick_id,
+        MEMBER,
+        vec![],
+        7,
+        Some(first_record.unsigned.operation_id),
+        vec![],
+        1_115,
+    );
+    let mut with_blank = world.with(&extra);
+    with_blank.push(blank_record);
+    let state = reduce_scoped_space(world.room, &with_blank).unwrap();
+    assert_eq!(world.member_lane_cutoff(&state, first_kick_id), 0);
+    for message in [&world.member_open, &world.member_message, &third] {
+        assert_eq!(
+            state.ineffective_reason(message.unsigned.operation_id),
+            Some(&ScopedRejectReason::AfterDenialCutoff)
+        );
+    }
+}
+
+/// A denied member's governance after its cutoff has no effect (ADR 0055
+/// owner decision 28): MEMBER's invite, concurrent with MEMBER's kick, is
+/// admitted without effect, and so is the join through it and whatever the
+/// joiner builds on that join, however canonical order folds them. Had the
+/// kicker admitted the invite, all three would keep their effect.
+#[test]
+fn a_kicked_members_invite_after_its_cutoff_has_no_effect_nor_a_join_through_it() {
+    let space = build_small_space(member_permissions(RoomPermissions::INVITE.bits()));
+    let outsider_key = device(3);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let invite = invite_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        OUTSIDER,
+        2,
+        Some(member_accept_id),
+        vec![third_accept_id],
+        [25; 32],
+        1_060,
+    );
+    let invite_id = invite.unsigned.operation_id;
+    let request = join_request_for(
+        &outsider_key,
+        space.room,
+        invite_id,
+        OUTSIDER,
+        OUTSIDER_MANIFEST,
+        [35; 32],
+        1_070,
+    );
+    let join = acceptance_operation_for(
+        &outsider_key,
+        space.room,
+        invite_id,
+        OUTSIDER,
+        OUTSIDER_MANIFEST,
+        request,
+        1_070,
+    );
+    let join_id = join.unsigned.operation_id;
+    let outsider_invite = invite_operation_by(
+        &outsider_key,
+        OUTSIDER,
+        OUTSIDER_MANIFEST,
+        space.room,
+        THIRD,
+        2,
+        Some(join_id),
+        vec![],
+        [26; 32],
+        1_080,
+    );
+    let outsider_invite_id = outsider_invite.unsigned.operation_id;
+    let kick = |member_cutoff, causal_parents| {
+        denial_operation(
+            &space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            space.room,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member_accept_id),
+            vec![chain_cutoff(None, &space.member_key, member_cutoff)],
+            4,
+            Some(space.third_invite_op.unsigned.operation_id),
+            causal_parents,
+            1_065,
+        )
+    };
+    // OWNER kicks MEMBER concurrently, cutting MEMBER's Space chain at its
+    // acceptance, before the invite.
+    let concurrent_kick = kick(1, vec![member_accept_id, third_accept_id]);
+    let mut ops = space.operations();
+    ops.extend([invite.clone(), join.clone(), outsider_invite.clone()]);
+    ops.push(concurrent_kick);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert_eq!(state.invite(invite_id), None);
+    assert_eq!(
+        state.ineffective_reason(invite_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert!(!state.is_member(OUTSIDER));
+    assert_eq!(
+        state.ineffective_reason(join_id),
+        Some(&ScopedRejectReason::IneffectiveReference)
+    );
+    assert_eq!(
+        state.ineffective_reason(outsider_invite_id),
+        Some(&ScopedRejectReason::IneffectiveReference)
+    );
+    assert!(state.is_member(THIRD));
+
+    // Had the kicker admitted MEMBER's invite, the kick would cut MEMBER's
+    // Space chain after it.
+    let seeing_kick = kick(2, vec![invite_id, third_accept_id]);
+    let mut ops = space.operations();
+    ops.extend([invite, join, outsider_invite]);
+    ops.push(seeing_kick);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(state.is_effective(invite_id));
+    assert_eq!(state.membership(OUTSIDER), Some(join_id));
+    assert!(state.is_effective(outsider_invite_id));
+}
+
+/// In a channel's scope, a denied member's governance is cut by that
+/// channel's cutoff record (ADR 0055 owner decision 28): MEMBER's first
+/// placement, which the record keeps, stands, while the next one,
+/// concurrent with the kick, has no effect, however canonical order folds
+/// it.
+#[test]
+fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
+    let bits = RoomPermissions::MANAGE_CHANNELS.bits();
+    let space = build_small_space(member_permissions(bits));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let (channel_op, channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [4; 32],
+        1_010,
+    );
+    let first_placement = channel_placement_set_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        channel,
+        None,
+        OrderKey::first(),
+        1,
+        None,
+        1_055,
+    );
+    let first_placement_id = first_placement.unsigned.operation_id;
+    let second_placement = channel_placement_set_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        channel,
+        Some(RoomCategoryId::from_bytes([99; 32])),
+        OrderKey::first(),
+        2,
+        Some(first_placement_id),
+        1_075,
+    );
+    let second_placement_id = second_placement.unsigned.operation_id;
+    let kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member_accept_id),
+        vec![chain_cutoff(None, &space.member_key, 1)],
+        4,
+        Some(space.third_invite_op.unsigned.operation_id),
+        vec![member_accept_id, third_accept_id],
+        1_060,
+    );
+    let kick_id = kick.unsigned.operation_id;
+    // Cuts MEMBER's channel-authority chain after its first placement.
+    let record = denial_record_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        channel,
+        kick_id,
+        MEMBER,
+        vec![chain_cutoff(None, &space.member_key, 1)],
+        2,
+        Some(channel_op.unsigned.operation_id),
+        vec![kick_id, first_placement_id],
+        1_065,
+    );
+    let mut ops = space.operations();
+    ops.extend([channel_op, first_placement, second_placement]);
+    ops.extend([kick, record]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(first_placement_id));
+    assert_eq!(
+        state.ineffective_reason(second_placement_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    let placement = state.channel_placement(channel).unwrap();
+    assert_eq!(placement.category_id, None);
+}
+
+/// A kick by a member whom a concurrent kick removed has no effect (ADR
+/// 0055 owner decision 28), however canonical order folds the two: THIRD,
+/// whom MEMBER kicked, stays a member. Had OWNER admitted MEMBER's kick
+/// before kicking MEMBER, it would stand.
+#[test]
+fn a_kick_by_a_member_kicked_concurrently_has_no_effect() {
+    let space = build_small_space(member_permissions(RoomPermissions::KICK.bits()));
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let member_kick = denial_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third_accept_id),
+        vec![chain_cutoff(None, &space.third_key, 1)],
+        2,
+        Some(member_accept_id),
+        vec![third_accept_id],
+        1_060,
+    );
+    let member_kick_id = member_kick.unsigned.operation_id;
+    let owner_kick = |member_cutoff, causal_parents| {
+        denial_operation(
+            &space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            space.room,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member_accept_id),
+            vec![chain_cutoff(None, &space.member_key, member_cutoff)],
+            4,
+            Some(space.third_invite_op.unsigned.operation_id),
+            causal_parents,
+            1_070,
+        )
+    };
+    let concurrent_kick = owner_kick(1, vec![member_accept_id, third_accept_id]);
+    let mut ops = space.operations();
+    ops.extend([member_kick.clone(), concurrent_kick]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(state.is_member(THIRD));
+    assert_eq!(state.denial(member_kick_id), None);
+    assert_eq!(
+        state.ineffective_reason(member_kick_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+
+    let seeing_kick = owner_kick(2, vec![member_kick_id]);
+    let mut ops = space.operations();
+    ops.extend([member_kick, seeing_kick]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(!state.is_member(THIRD));
+    assert!(state.is_effective(member_kick_id));
+}
+
+/// Revoke beats a concurrent grant (ADR 0055 owner decision 28): an access
+/// grant under MEMBER's incarnation that OWNER issued concurrently with
+/// MEMBER's kick is admitted but is never MEMBER's current grant, and the
+/// lane under it waits for that channel's cutoff record -- which, its
+/// author having admitted nothing of that lane, cuts all of it.
+#[test]
+fn a_grant_concurrent_with_a_kick_gives_no_access() {
+    let world = build_world();
+    let kick = world.kick_member(&world.category_op, 1_100);
+    let kick_id = kick.unsigned.operation_id;
+    let (second_channel_op, second_channel) = channel_created_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        [5; 32],
+        1_090,
+    );
+    let concurrent_grant = grant_operation(
+        &world.owner_key,
+        world.room,
+        second_channel,
+        MEMBER,
+        world.accept_op.unsigned.operation_id,
+        2,
+        Some(second_channel_op.unsigned.operation_id),
+        1_095,
+    );
+    let concurrent_grant_id = concurrent_grant.unsigned.operation_id;
+    let open = opened_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        second_channel,
+        concurrent_grant_id,
+        1,
+        None,
+        [55; 32],
+        1_120,
+    );
+    let mut ops = world.with(&[&kick, &second_channel_op, &concurrent_grant, &open]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_effective(concurrent_grant_id));
+    assert_eq!(state.channel_access_grant(second_channel, MEMBER), None);
+    assert_eq!(
+        authorize_scoped_operation(&state, &open),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+
+    let record = denial_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        second_channel,
+        kick_id,
+        MEMBER,
+        vec![],
+        3,
+        Some(concurrent_grant_id),
+        vec![kick_id],
+        1_105,
+    );
+    ops.push(record);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert_eq!(
+        state.ineffective_reason(open.unsigned.operation_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(
+        state.writer_lane_devices(second_channel, MEMBER, concurrent_grant_id),
+        None
+    );
+}
+
+/// A denial binds its subject, the incarnation it ends and its own causal
+/// past, and a channel cutoff record binds its Space denial's subject (ADR
+/// 0055 owner decision 28): a kick names an incarnation of its subject and
+/// waits until it arrives, a kick is never self-authored and a leave always
+/// is, cutoffs keep everything of the subject the denial follows, and a
+/// record waits for its denial.
+#[test]
+fn denials_and_records_bind_their_subject_membership_and_causal_past() {
+    let world = build_world();
+    let third_key = device(4);
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let unarrived = RoomOperationId::from_bytes([200; 32]);
+    let third_invite = invite_created_operation_for(
+        &world.owner_key,
+        world.room,
+        THIRD,
+        4,
+        Some(world.category_op.unsigned.operation_id),
+        [22; 32],
+        1_090,
+    );
+    let third_invite_id = third_invite.unsigned.operation_id;
+    let third_request = join_request_for(
+        &third_key,
+        world.room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        [32; 32],
+        1_095,
+    );
+    let third_join = acceptance_operation_for(
+        &third_key,
+        world.room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        third_request,
+        1_095,
+    );
+    let third_join_id = third_join.unsigned.operation_id;
+    let kick = world.kick_member(&third_invite, 1_100);
+    let kick_id = kick.unsigned.operation_id;
+    let ops = world.with(&[&third_invite, &third_join, &kick]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_member(THIRD));
+
+    // OWNER's next Space operation: a denial of THIRD.
+    let deny_third = |kind, membership, cutoffs, causal_parents| {
+        denial_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            kind,
+            THIRD,
+            membership,
+            cutoffs,
+            6,
+            Some(kick_id),
+            causal_parents,
+            1_110,
+        )
+    };
+    let third_chain = vec![chain_cutoff(None, &third_key, 1)];
+    let wrong_membership = deny_third(
+        RoomScopedDenialKind::GRANT_REVOKED,
+        Some(accept_id),
+        third_chain.clone(),
+        vec![third_join_id],
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &wrong_membership),
+        ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch)
+    );
+    let waiting = deny_third(
+        RoomScopedDenialKind::GRANT_REVOKED,
+        Some(unarrived),
+        third_chain.clone(),
+        vec![third_join_id],
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &waiting),
+        ScopedAuthorization::Pending {
+            missing: vec![(space_scope(world.room), unarrived)],
+        }
+    );
+    let below_past = deny_third(
+        RoomScopedDenialKind::GRANT_REVOKED,
+        Some(third_join_id),
+        vec![],
+        vec![third_join_id],
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &below_past),
+        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast)
+    );
+    let foreign_leave = deny_third(
+        RoomScopedDenialKind::MEMBER_LEFT,
+        Some(third_join_id),
+        third_chain.clone(),
+        vec![third_join_id],
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &foreign_leave),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialContext)
+    );
+    let self_kick = denial_operation(
+        &third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third_join_id),
+        third_chain,
+        2,
+        Some(third_join_id),
+        vec![],
+        1_110,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &self_kick),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialContext)
+    );
+
+    // Records in the world's channel: OWNER's next operation there.
+    let wrong_subject = denial_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        kick_id,
+        THIRD,
+        vec![],
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        vec![kick_id],
+        1_110,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &wrong_subject),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialCutoffContext)
+    );
+    let waiting_record = denial_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        unarrived,
+        MEMBER,
+        vec![],
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        vec![],
+        1_110,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &waiting_record),
+        ScopedAuthorization::Pending {
+            missing: vec![(space_scope(world.room), unarrived)],
+        }
+    );
+}
+
+/// An unban names only bans of its own subject, each in its own causal
+/// past, and waits for any that has not arrived (ADR 0055 owner decision
+/// 28).
+#[test]
+fn unban_names_only_bans_of_its_subject_that_it_follows() {
+    let world = build_world();
+    let unarrived = RoomOperationId::from_bytes([200; 32]);
+    let kick = world.kick_member(&world.category_op, 1_100);
+    let kick_id = kick.unsigned.operation_id;
+    let ban = world.ban_member(&kick, 1_110);
+    let ban_id = ban.unsigned.operation_id;
+    let state = reduce_scoped_space(world.room, &world.with(&[&kick, &ban])).unwrap();
+    // OWNER's next Space operation: an unban of `subject`.
+    let unban = |subject, observed| {
+        unban_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            subject,
+            observed,
+            6,
+            Some(ban_id),
+            vec![],
+            1_120,
+        )
+    };
+    assert_eq!(
+        authorize_scoped_operation(&state, &unban(MEMBER, vec![kick_id])),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidUnbanContext)
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &unban(THIRD, vec![ban_id])),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidUnbanContext)
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &unban(MEMBER, vec![unarrived])),
+        ScopedAuthorization::Pending {
+            missing: vec![(space_scope(world.room), unarrived)],
+        }
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &unban(MEMBER, vec![ban_id])),
+        ScopedAuthorization::Admit
+    );
+    // From a device whose own chain does not follow the ban.
+    let blind_unban = unban_operation(
+        &device(9),
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        MEMBER,
+        vec![ban_id],
+        1,
+        None,
+        vec![],
+        1_120,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &blind_unban),
+        ScopedAuthorization::Reject(ScopedRejectReason::UnbanDoesNotCoverBan)
+    );
+}
+
+/// Kick, ban and unban each need their own permission bit, and a channel
+/// cutoff record needs manage_channels (ADR 0055 owner decision 28): a
+/// member holding only the default view and send is refused each.
+#[test]
+fn kick_ban_unban_and_cutoff_records_need_their_permission_bits() {
+    let world = build_world();
+    let third_key = device(4);
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let third_invite = invite_created_operation_for(
+        &world.owner_key,
+        world.room,
+        THIRD,
+        4,
+        Some(world.category_op.unsigned.operation_id),
+        [22; 32],
+        1_090,
+    );
+    let third_invite_id = third_invite.unsigned.operation_id;
+    let third_request = join_request_for(
+        &third_key,
+        world.room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        [32; 32],
+        1_095,
+    );
+    let third_join = acceptance_operation_for(
+        &third_key,
+        world.room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        third_request,
+        1_095,
+    );
+    let third_join_id = third_join.unsigned.operation_id;
+    let third_chain = vec![chain_cutoff(None, &third_key, 1)];
+    let third_ban = denial_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::ACCOUNT_BANNED,
+        THIRD,
+        None,
+        third_chain.clone(),
+        5,
+        Some(third_invite_id),
+        vec![third_join_id],
+        1_100,
+    );
+    let third_ban_id = third_ban.unsigned.operation_id;
+    let ops = world.with(&[&third_invite, &third_join, &third_ban]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_banned(THIRD));
+
+    // MEMBER's next Space operation: a denial of THIRD.
+    let member_denial = |kind, membership| {
+        denial_operation(
+            &world.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            world.room,
+            kind,
+            THIRD,
+            membership,
+            third_chain.clone(),
+            2,
+            Some(accept_id),
+            vec![third_join_id],
+            1_110,
+        )
+    };
+    let kick = member_denial(RoomScopedDenialKind::GRANT_REVOKED, Some(third_join_id));
+    assert_eq!(
+        authorize_scoped_operation(&state, &kick),
+        ScopedAuthorization::Reject(ScopedRejectReason::KickPermissionDenied)
+    );
+    let ban = member_denial(RoomScopedDenialKind::ACCOUNT_BANNED, None);
+    assert_eq!(
+        authorize_scoped_operation(&state, &ban),
+        ScopedAuthorization::Reject(ScopedRejectReason::BanPermissionDenied)
+    );
+    let unban = unban_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        THIRD,
+        vec![third_ban_id],
+        2,
+        Some(accept_id),
+        vec![third_ban_id],
+        1_110,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &unban),
+        ScopedAuthorization::Reject(ScopedRejectReason::UnbanPermissionDenied)
+    );
+    let record = denial_record_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        third_ban_id,
+        THIRD,
+        vec![],
+        1,
+        None,
+        vec![third_ban_id, world.placement_op.unsigned.operation_id],
+        1_110,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &record),
+        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffPermissionDenied)
+    );
 }

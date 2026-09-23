@@ -128,6 +128,50 @@ pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
 pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
+/// Exact maximum canonical `OBSERVED_UNBAN` body: V1 byte + 32-byte subject +
+/// two-byte Postcard varint length prefix (`ROOM_SCOPED_OBSERVED_BANS`, 128,
+/// is the first count that needs a second varint byte) + that many 32-byte
+/// ban ids = 1 + 32 + 2 + 128 * 32 = 4,131.
+pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBSERVED_BANS * 32;
+/// ADR 0055 owner decision 28: bound on the chain cutoffs one denial or one
+/// channel cutoff record lists -- two chains for every active device of the
+/// subject: its chain in the enclosing scope and, in a channel, its writer
+/// lane under one access grant.
+pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
+/// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
+/// 28): Option tag byte + 32-byte access grant id + 32-byte device id +
+/// maximum u32 varint (5) + maximum u64 varint (10) = 80.
+pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10;
+/// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
+/// byte + closed denial kind byte + 32-byte subject + Option tag byte and
+/// 32-byte membership incarnation + one-byte Postcard varint length prefix
+/// (`ROOM_SCOPED_CHAIN_CUTOFFS`, 64, stays inside the one-byte varint range),
+/// then that many maximal chain cutoffs = 1 + 1 + 32 + 33 + 1 + 64 * 80 =
+/// 5,188.
+pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
+    1 + 1 + 32 + 33 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
+/// Exact maximum canonical `PUBLIC_DENIAL_CUTOFF` body, a channel's cutoff
+/// record for one Space denial (ADR 0055 owner decision 28): V1 byte +
+/// 32-byte denial id + 32-byte subject + one-byte length prefix + that many
+/// maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 * 80 = 5,186.
+pub const ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES: usize =
+    1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_CHAIN_CUTOFFS < 128,
+    "a chain cutoff list's length prefix must stay one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_SCOPED_DENIAL_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "denial action must fit the scoped control body budget"
+);
+const _: () = assert!(
+    ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "channel cutoff record must fit the scoped control body budget"
+);
+const _: () = assert!(
+    ROOM_OBSERVED_UNBAN_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "observed unban action must fit the scoped control body budget"
+);
 /// V1 byte + two fixed 32-byte selectors + maximum u32 varint + 32-byte nonce.
 pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
 /// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
@@ -192,11 +236,6 @@ const _: () = assert!(
     ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "channel key epoch sealed action must fit the scoped control body budget"
 );
-pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
-pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
-    ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);
-pub const ROOM_SCOPED_CUTOFF_PAGE_BYTES: usize = 36 * 1024;
-pub const ROOM_SCOPED_CUTOFF_MANIFEST_BYTES: usize = 4 * 1024;
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.
