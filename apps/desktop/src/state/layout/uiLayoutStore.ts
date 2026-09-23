@@ -33,11 +33,7 @@ import type {
 import type { MessagesDestination } from "./messagesSchema";
 import type { CanvasRecord } from "./messagesSchema";
 import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
-import {
-  reconcileLayoutEligibility,
-  reconcileSpaceChannelEligibility,
-} from "./reconcileLayout";
-import { rememberSpaceChannel } from "./spacesMutations";
+import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
   type UiLayoutDocument,
@@ -75,10 +71,6 @@ export interface UiLayoutState {
   reconcile(
     eligibleRefs: readonly PersistedEntityRef[],
     authoritativeSpaceIds?: readonly string[],
-  ): Promise<UiLayoutCommitResult>;
-  reconcileSpaceChannels(
-    spaceId: string,
-    eligibleChannelIds: readonly string[],
   ): Promise<UiLayoutCommitResult>;
   pin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
   unpin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
@@ -128,10 +120,6 @@ export interface UiLayoutState {
   ): Promise<UiLayoutCommitResult>;
   rememberClassicAccount(
     accountId: string | null,
-  ): Promise<UiLayoutCommitResult>;
-  rememberSpaceChannel(
-    spaceId: string,
-    channelId: string,
   ): Promise<UiLayoutCommitResult>;
   commitAppearance(
     target: MessagesAppearanceTarget,
@@ -313,14 +301,6 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           ),
         );
       },
-      reconcileSpaceChannels: (spaceId, eligibleChannelIds) =>
-        commit((document) =>
-          reconcileSpaceChannelEligibility(
-            document,
-            spaceId,
-            new Set(eligibleChannelIds),
-          ),
-        ),
       pin: (ref) => commit((document) => pinDockEntity(document, ref)),
       unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),
       move: (ref, direction) =>
@@ -353,10 +333,6 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ),
       rememberClassicAccount: (accountId) =>
         commit((document) => rememberClassicAccount(document, accountId)),
-      rememberSpaceChannel: (spaceId, channelId) =>
-        commit((document) =>
-          rememberSpaceChannel(document, spaceId, channelId),
-        ),
       commitAppearance: (target, appearance) =>
         commit((document) =>
           commitMessagesAppearance(document, target, appearance),

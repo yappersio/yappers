@@ -27,155 +27,11 @@ const panelAppearance: InspectorDescriptor = {
   origin: "messages-appearance-trigger",
 };
 
-const spaceSettings: InspectorDescriptor = {
-  kind: "space-settings",
-  target: { accountId: "account-a", spaceId: "space-a" },
-  origin: "space-settings-trigger",
-};
-
-const spaceJoinRequests: InspectorDescriptor = {
-  kind: "space-join-requests",
-  target: { accountId: "account-a", spaceId: "space-a" },
-  origin: "space-join-requests",
-};
-
 const profileModal: ModalDescriptor = {
   kind: "profile-edit",
   target: { accountId: "account-a" },
   origin: "profile-trigger",
 };
-
-const spaceModals = [
-  {
-    descriptor: {
-      kind: "space-channel-create",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-      },
-      origin: "space-channel-create-trigger",
-    },
-    focusTarget: "space-channel-create:space-a",
-  },
-  {
-    descriptor: {
-      kind: "space-channel-edit",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        channelId: "channel-a",
-      },
-      origin: "space-channel-actions-trigger",
-    },
-    focusTarget: "space-channel:channel-a",
-  },
-  {
-    descriptor: {
-      kind: "space-channel-archive",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        channelId: "channel-a",
-      },
-      origin: "space-channel-actions-trigger",
-    },
-    focusTarget: "space-channel-create:space-a",
-  },
-  {
-    descriptor: {
-      kind: "space-channel-assign-category",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        channelId: "channel-a",
-      },
-      origin: "space-channel-actions-trigger",
-    },
-    focusTarget: "space-channel:channel-a",
-  },
-  {
-    descriptor: {
-      kind: "space-category-create",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-      },
-      origin: "space-category-create-trigger",
-    },
-    focusTarget: "space-category-create:space-a",
-  },
-  {
-    descriptor: {
-      kind: "space-category-edit",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        categoryId: "category-a",
-      },
-      origin: "space-category-actions-trigger",
-    },
-    focusTarget: "space-category:category-a",
-  },
-  {
-    descriptor: {
-      kind: "space-category-archive",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        categoryId: "category-a",
-      },
-      origin: "space-category-actions-trigger",
-    },
-    focusTarget: "space-category-create:space-a",
-  },
-  {
-    descriptor: {
-      kind: "space-share-link",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-      },
-      origin: "space-share-link-trigger",
-    },
-    focusTarget: "space-share-link:space-a",
-  },
-  {
-    descriptor: {
-      kind: "space-join-link",
-      target: { accountId: "account-a" },
-      origin: "space-join-link-trigger",
-    },
-    focusTarget: "space-join-link:account-a",
-  },
-  ...([
-    "space-member-transfer-ownership",
-    "space-member-remove",
-    "space-member-ban",
-  ] as const).map((kind) => ({
-    descriptor: {
-      kind,
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        targetAccountId: "account-b",
-      },
-      origin: "space-member-actions-trigger" as const,
-    },
-    focusTarget: "space-member:account-b",
-  })),
-] as const satisfies ReadonlyArray<{
-  descriptor: ModalDescriptor;
-  focusTarget: string | null;
-}>;
 
 const canvasModals = [
   {
@@ -291,34 +147,17 @@ describe("utility slot ownership", () => {
       "pair-device",
       "profile-edit",
       "revoke-device",
-      "space-category-archive",
-      "space-category-create",
-      "space-category-edit",
-      "space-channel-archive",
-      "space-channel-assign-category",
-      "space-channel-create",
-      "space-channel-edit",
-      "space-join-link",
-      "space-member-ban",
-      "space-member-remove",
-      "space-member-transfer-ownership",
-      "space-share-link",
     ]);
   });
 
-  it.each([
-    ...spaceModals,
-    ...canvasModals,
-    ...dockFolderModals,
-    ...peopleModals,
-  ])(
+  it.each([...canvasModals, ...dockFolderModals, ...peopleModals])(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
       const store = createUtilityStore();
 
       expect(store.getState().openModal(descriptor)).toBe(true);
       const open = store.getState().modal;
-      if (open.status !== "open") throw new Error("Space modal missing");
+      if (open.status !== "open") throw new Error("modal missing");
       expect(JSON.parse(JSON.stringify(open))).toEqual(open);
       expect(store.getState().openModal(profileModal)).toBe(false);
       expect(store.getState().modal).toEqual(open);
@@ -343,27 +182,6 @@ describe("utility slot ownership", () => {
   );
 
   it("rejects unknown, malformed, or mis-originated modal descriptors", () => {
-    const malformed = {
-      kind: "space-channel-assign-category",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        channelId: "channel-a",
-        categoryId: "category-a",
-      },
-      origin: "space-channel-actions-trigger",
-    } as unknown as ModalDescriptor;
-    const wrongOrigin = {
-      kind: "space-channel-assign-category",
-      target: {
-        accountId: "account-a",
-        spaceId: "space-a",
-        baseRoomRevision: "7",
-        channelId: "channel-a",
-      },
-      origin: "space-category-actions-trigger",
-    } as unknown as ModalDescriptor;
     const invalidDescriptors: unknown[] = [
       null,
       undefined,
@@ -371,38 +189,6 @@ describe("utility slot ownership", () => {
       [],
       {},
       { kind: "profile-edit", target: null, origin: "profile-trigger" },
-      malformed,
-      wrongOrigin,
-      {
-        kind: "space-member-remove",
-        target: {
-          accountId: "account-a",
-          spaceId: "space-a",
-          baseRoomRevision: "7",
-        },
-        origin: "space-member-actions-trigger",
-      },
-      {
-        kind: "space-member-remove",
-        target: {
-          accountId: "account-a",
-          spaceId: "space-a",
-          baseRoomRevision: "7",
-          targetAccountId: "account-b",
-          operationId: "not-session-state",
-        },
-        origin: "space-member-actions-trigger",
-      },
-      {
-        kind: "space-member-remove",
-        target: {
-          accountId: "account-a",
-          spaceId: "space-a",
-          baseRoomRevision: "7",
-          targetAccountId: "account-b",
-        },
-        origin: "space-channel-actions-trigger",
-      },
       {
         kind: "canvas-create",
         target: { accountId: "account-a", canvasId: "canvas-a" },
@@ -422,24 +208,6 @@ describe("utility slot ownership", () => {
         kind: "dock-folder-rename",
         target: { accountId: "account-a", folderId: "folder-a", extra: true },
         origin: "dock-folder-actions-trigger",
-      },
-      {
-        kind: "space-share-link",
-        target: {
-          accountId: "account-a",
-          spaceId: "space-a",
-          baseRoomRevision: "7",
-          linkText: "hubspace1:secret",
-        },
-        origin: "space-share-link-trigger",
-      },
-      {
-        kind: "space-join-link",
-        target: {
-          accountId: "account-a",
-          linkText: "hubspace1:secret",
-        },
-        origin: "space-join-link-trigger",
       },
       {
         kind: "unknown-modal",
@@ -467,21 +235,6 @@ describe("utility slot ownership", () => {
       );
       expect(store.getState().modal).toEqual({ status: "closed" });
     }
-  });
-
-  it("rejects a stale Space modal session after another target opens", () => {
-    const store = createUtilityStore();
-    store.getState().openModal(spaceModals[0].descriptor);
-    const first = store.getState().modal;
-    if (first.status !== "open") throw new Error("first Space modal missing");
-    store.getState().closeModal(first.sessionId, "completed");
-    store.getState().openModal(spaceModals[1].descriptor);
-    const replacement = store.getState().modal;
-
-    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
-      status: "stale-or-absent",
-    });
-    expect(store.getState().modal).toEqual(replacement);
   });
 
   it("rejects a stale Canvas modal session after a replacement opens", () => {
@@ -516,7 +269,7 @@ describe("utility slot ownership", () => {
 
   it("rejects a stale assignment session without replacing its successor", () => {
     const store = createUtilityStore();
-    const assignment = spaceModals[3].descriptor;
+    const assignment = dockFolderModals[0].descriptor;
     expect(store.getState().openModal(assignment)).toBe(true);
     const first = store.getState().modal;
     if (first.status !== "open") throw new Error("assignment modal missing");
@@ -586,26 +339,6 @@ describe("utility slot ownership", () => {
     expect(store.getState().inspector).toEqual(first);
   });
 
-  it("validates and restores the exact Space settings target", () => {
-    const store = createUtilityStore();
-    expect(isValidInspectorDescriptor(spaceSettings)).toBe(true);
-    expect(store.getState().openInspector(spaceSettings)).toBe(true);
-    expect(store.getState().closeInspector()).toBe(true);
-    expect(store.getState().focusReturn).toBe(spaceSettings.origin);
-    expect(store.getState().focusReturnTarget).toBe("space-settings:space-a");
-  });
-
-  it("validates and restores the exact Space join-request target", () => {
-    const store = createUtilityStore();
-    expect(isValidInspectorDescriptor(spaceJoinRequests)).toBe(true);
-    expect(store.getState().openInspector(spaceJoinRequests)).toBe(true);
-    expect(store.getState().closeInspector()).toBe(true);
-    expect(store.getState().focusReturn).toBe(spaceJoinRequests.origin);
-    expect(store.getState().focusReturnTarget).toBe(
-      "space-join-requests:space-a",
-    );
-  });
-
   it("accepts every live inspector kind and origin pair", () => {
     const descriptors = [
       activity,
@@ -635,8 +368,6 @@ describe("utility slot ownership", () => {
         origin: "route-fallback",
       },
       panelAppearance,
-      spaceSettings,
-      spaceJoinRequests,
     ] as const satisfies readonly InspectorDescriptor[];
 
     expect(Object.keys(inspectorDescriptorRegistry).sort()).toEqual([
@@ -644,8 +375,6 @@ describe("utility slot ownership", () => {
       "device-detail",
       "messages-appearance",
       "network-activity",
-      "space-join-requests",
-      "space-settings",
     ]);
     for (const descriptor of descriptors) {
       expect(isValidInspectorDescriptor(descriptor)).toBe(true);
@@ -655,24 +384,24 @@ describe("utility slot ownership", () => {
   it("rejects malformed and prototype-backed inspector descriptors", () => {
     const store = createUtilityStore();
     const inheritedTarget = Object.create({
-      accountId: "account-a",
-      spaceId: "space-a",
+      deviceId: "device-a",
+      deviceGeneration: 1,
     });
     const invalid = [
       {
-        kind: "space-settings",
+        kind: "device-detail",
         target: inheritedTarget,
-        origin: "space-settings-trigger",
+        origin: "device-trigger",
       },
       {
-        kind: "space-settings",
-        target: { accountId: "account-a", spaceId: "space-a", extra: true },
-        origin: "space-settings-trigger",
+        kind: "device-detail",
+        target: { deviceId: "device-a", deviceGeneration: 1, extra: true },
+        origin: "device-trigger",
       },
       {
-        kind: "space-settings",
-        target: { accountId: "account-a", spaceId: "space-a" },
-        origin: "space-share-link-trigger",
+        kind: "device-detail",
+        target: { deviceId: "device-a", deviceGeneration: 1 },
+        origin: "activity-trigger",
       },
     ];
     for (const descriptor of invalid) {
@@ -686,13 +415,13 @@ describe("utility slot ownership", () => {
 
   it("rejects a malformed toggle before comparing its target", () => {
     const store = createUtilityStore();
-    expect(store.getState().openInspector(spaceSettings)).toBe(true);
+    expect(store.getState().openInspector(panelAppearance)).toBe(true);
     const open = store.getState().inspector;
 
     expect(
       store.getState().toggleInspector({
-        ...spaceSettings,
-        origin: "space-share-link-trigger",
+        ...panelAppearance,
+        origin: "activity-trigger",
       } as unknown as InspectorDescriptor),
     ).toBe(false);
     expect(store.getState().inspector).toEqual(open);

@@ -84,12 +84,10 @@ export function reconcileLayoutEligibility(
       ref.kind === "contact" ? [ref.accountId] : [],
     ),
   );
-  const eligibleSpaceIds =
-    authoritativeSpaceIds === undefined ? null : new Set(spaceIds);
   let messagesChanged = false;
   const canvases = Object.fromEntries(
     Object.entries(document.messages.canvases).map(([canvasId, canvas]) => {
-      const next = reconcileCanvas(canvas, acceptedAccountIds, eligibleSpaceIds);
+      const next = reconcileCanvas(canvas, acceptedAccountIds);
       messagesChanged ||= next !== canvas;
       return [canvasId, next];
     }),
@@ -97,22 +95,10 @@ export function reconcileLayoutEligibility(
   const nextMessages = messagesChanged
     ? { ...document.messages, canvases }
     : document.messages;
-  const recentChannels =
-    eligibleSpaceIds === null
-      ? document.spaces.recentChannels
-      : document.spaces.recentChannels.filter((entry) =>
-          eligibleSpaceIds.has(entry.spaceId),
-        );
-  const spacesChanged =
-    recentChannels.length !== document.spaces.recentChannels.length;
-  const nextSpaces = spacesChanged
-    ? { recentChannels }
-    : document.spaces;
 
   if (
     JSON.stringify(nextDock) === JSON.stringify(document.dock) &&
-    !messagesChanged &&
-    !spacesChanged
+    !messagesChanged
   ) {
     return document;
   }
@@ -124,61 +110,6 @@ export function reconcileLayoutEligibility(
     layoutRevision: document.layoutRevision + 1,
     dock: nextDock,
     messages: nextMessages,
-    spaces: nextSpaces,
-  };
-}
-
-export function reconcileSpaceChannelEligibility(
-  document: UiLayoutDocument,
-  spaceId: string,
-  eligibleChannelIds: ReadonlySet<string>,
-): UiLayoutDocument {
-  if (
-    !isBoundedStableId(spaceId) ||
-    [...eligibleChannelIds].some((channelId) => !isBoundedStableId(channelId))
-  ) {
-    return document;
-  }
-  let canvasesChanged = false;
-  const canvases = Object.fromEntries(
-    Object.entries(document.messages.canvases).map(([canvasId, canvas]) => {
-      const panels = Object.fromEntries(
-        Object.entries(canvas.panels).filter(([, panel]) => {
-          const keep =
-            panel.kind !== "space-channel" ||
-            panel.source.spaceId !== spaceId ||
-            eligibleChannelIds.has(panel.source.channelId);
-          canvasesChanged ||= !keep;
-          return keep;
-        }),
-      );
-      return [
-        canvasId,
-        Object.keys(panels).length === Object.keys(canvas.panels).length
-          ? canvas
-          : reconcileCanvasPanels(canvas, panels),
-      ];
-    }),
-  );
-  const recentChannels = document.spaces.recentChannels.filter(
-    (entry) =>
-      entry.spaceId !== spaceId || eligibleChannelIds.has(entry.channelId),
-  );
-  const spacesChanged =
-    recentChannels.length !== document.spaces.recentChannels.length;
-  if (
-    (!canvasesChanged && !spacesChanged) ||
-    document.layoutRevision >= Number.MAX_SAFE_INTEGER
-  ) {
-    return document;
-  }
-  return {
-    ...document,
-    layoutRevision: document.layoutRevision + 1,
-    messages: canvasesChanged
-      ? { ...document.messages, canvases }
-      : document.messages,
-    spaces: spacesChanged ? { recentChannels } : document.spaces,
   };
 }
 
@@ -204,17 +135,13 @@ function persistedDockSpaceIds(
 function reconcileCanvas(
   canvas: CanvasRecord,
   acceptedAccountIds: ReadonlySet<string>,
-  eligibleSpaceIds: ReadonlySet<string> | null,
 ): CanvasRecord {
   const panels = Object.fromEntries(
-    Object.entries(canvas.panels).filter(([, panel]) => {
-      switch (panel.kind) {
-        case "private-conversation":
-          return acceptedAccountIds.has(panel.source.accountId);
-        case "space-channel":
-          return eligibleSpaceIds === null || eligibleSpaceIds.has(panel.source.spaceId);
-      }
-    }),
+    Object.entries(canvas.panels).filter(
+      ([, panel]) =>
+        panel.kind === "private-conversation" &&
+        acceptedAccountIds.has(panel.source.accountId),
+    ),
   );
   if (Object.keys(panels).length === Object.keys(canvas.panels).length) {
     return canvas;

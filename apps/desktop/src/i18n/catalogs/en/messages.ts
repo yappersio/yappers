@@ -34,7 +34,6 @@ export const messagesMessages = {
   canvasWorkspace: (name: string) => `${name} Canvas workspace`,
   compactPanelSwitcher: "Canvas panel",
   conversationPanel: "Conversation",
-  spaceChannelPanel: "Space channel",
   addPanel: "Add panel",
   allConversationsOpen: "Every accepted conversation is already open here.",
   replaceFocusedPanel: "Replace focused panel",

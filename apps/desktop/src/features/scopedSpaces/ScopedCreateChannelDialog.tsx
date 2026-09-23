@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router";
 
 import {
-  buildScopedSpaceChannelRoute,
+  buildSpaceChannelRoute,
   productLocationState,
 } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -40,7 +40,7 @@ export function ScopedCreateChannelDialog({
           name,
         );
         if (result.ok) {
-          void navigate(buildScopedSpaceChannelRoute(spaceId, result.channelId), {
+          void navigate(buildSpaceChannelRoute(spaceId, result.channelId), {
             state: productLocationState(accountId),
           });
         }

@@ -13,7 +13,6 @@ import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
 import { scopedSpacesMessages } from "./scopedSpaces";
 import { settingsMessages } from "./settings";
-import { spacesMessages } from "./spaces";
 
 export const enCatalog = {
   common: commonMessages,
@@ -26,7 +25,6 @@ export const enCatalog = {
   feedback: feedbackMessages,
   home: homeMessages,
   messages: messagesMessages,
-  spaces: spacesMessages,
   scopedSpaces: scopedSpacesMessages,
   activity: activityMessages,
   settings: settingsMessages,

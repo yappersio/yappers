@@ -17,11 +17,6 @@ import {
   parseMessagesLayoutV3,
   type MessagesLayout,
 } from "./messagesSchema";
-import {
-  createDefaultSpacesLayout,
-  parseSpacesLayout,
-  type SpacesLayout,
-} from "./spacesSchema";
 
 export {
   UI_LAYOUT_MAX_BYTES,
@@ -36,14 +31,9 @@ export type {
   CanvasLayoutNode,
   CanvasPanelInstance,
   CanvasRecord,
-  SpaceChannelPanel,
   MessagesDestination,
   MessagesLayout,
 } from "./messagesSchema";
-export type {
-  SpaceChannelPreference,
-  SpacesLayout,
-} from "./spacesSchema";
 
 export interface DockFolderRef {
   kind: "folder";
@@ -88,7 +78,6 @@ export interface UiLayoutDocumentV3 {
   layoutRevision: number;
   dock: DockLayout;
   messages: MessagesLayout;
-  spaces: SpacesLayout;
 }
 
 export interface UiLayoutDocument {
@@ -97,7 +86,6 @@ export interface UiLayoutDocument {
   layoutRevision: number;
   dock: DockLayout;
   messages: MessagesLayout;
-  spaces: SpacesLayout;
 }
 
 export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
@@ -107,7 +95,6 @@ export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
     layoutRevision: 0,
     dock: createDefaultDockLayout(),
     messages: createDefaultMessagesLayout(),
-    spaces: createDefaultSpacesLayout(),
   };
 }
 
@@ -122,7 +109,6 @@ export function parseUiLayoutDocument(
       "layoutRevision",
       "dock",
       "messages",
-      "spaces",
     ]) ||
     input.schemaVersion !== UI_LAYOUT_SCHEMA_VERSION ||
     encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
@@ -134,15 +120,13 @@ export function parseUiLayoutDocument(
   }
   const dock = parseDockLayout(input.dock);
   const messages = parseMessagesLayout(input.messages, isBoundedStableId);
-  const spaces = parseSpacesLayout(input.spaces, isBoundedStableId);
-  if (dock === null || messages === null || spaces === null) return null;
+  if (dock === null || messages === null) return null;
   return {
     schemaVersion: UI_LAYOUT_SCHEMA_VERSION,
     accountId: input.accountId,
     layoutRevision: input.layoutRevision,
     dock,
     messages,
-    spaces,
   };
 }
 
@@ -189,7 +173,6 @@ export function parseUiLayoutDocumentV3(
       "layoutRevision",
       "dock",
       "messages",
-      "spaces",
     ]) ||
     input.schemaVersion !== 3 ||
     encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
@@ -201,15 +184,13 @@ export function parseUiLayoutDocumentV3(
   }
   const dock = parseDockLayout(input.dock);
   const messages = parseMessagesLayoutV3(input.messages, isBoundedStableId);
-  const spaces = parseSpacesLayout(input.spaces, isBoundedStableId);
-  if (dock === null || messages === null || spaces === null) return null;
+  if (dock === null || messages === null) return null;
   return {
     schemaVersion: 3,
     accountId: input.accountId,
     layoutRevision: input.layoutRevision,
     dock,
     messages,
-    spaces,
   };
 }
 

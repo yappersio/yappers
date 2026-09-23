@@ -1,4 +1,4 @@
-// Validates the scoped Space route params (`/scoped-spaces/:spaceId?
+// Validates the scoped Space route params (`/spaces/:spaceId?
 // /channels/:channelId?`) into a typed selection (ADR 0055 plan slice
 // S7b2b). Route params are hostile input (the frontend rule "Deep links are hostile
 // input: parse into typed intents, validate, then route or open one Utility

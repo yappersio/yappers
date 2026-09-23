@@ -2,9 +2,8 @@
 // S7b2b-d): the Space rail, channel sidebar, channel view, timeline,
 // composer and their create dialogs, plus members/invites, join policy and
 // requests, the Space avatar, categories/channel ordering, per-channel
-// search and message attachments. Kept separate from `spaces.ts`, which is
-// the legacy room-protocol Space UI's own catalog and stays untouched until
-// its cutover removal.
+// search and message attachments. It replaced the legacy room-protocol
+// `spaces.ts` catalog at the S7b2e cutover.
 //
 // `errorMessage` covers every `ScopedErrorCode` (`bridge/scopedValidation.ts`)
 // plus a closed set of purely local client-side validation codes no backend
@@ -24,7 +23,11 @@
 // `scoped_send_attachments`/`scoped_fetch_attachment`/
 // `scoped_export_attachment` commands (see `scopedAttachmentsBridge.ts`'s
 // own doc for why the latter three also surface the broader legacy codes,
-// not only the closed `ScopedErrorCode` set).
+// not only the closed `ScopedErrorCode` set). The device-unlock guard every
+// scoped command runs can also return the `platform_vault_*` codes, which
+// keep the shared actionable copy from `feedback.ts`.
+
+import { platformVaultErrorMessage } from "./feedback";
 
 export const scopedSpacesMessages = {
   railTitle: "Spaces",
@@ -218,6 +221,8 @@ export const scopedSpacesMessages = {
   moveChannelToCategory: "Move to category",
 
   errorMessage: (code: string | null): string => {
+    const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "scoped_invalid_input":
         return "That input isn't valid.";

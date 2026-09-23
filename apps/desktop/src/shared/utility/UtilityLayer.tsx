@@ -93,10 +93,6 @@ function focusTarget(
     );
     if (peopleLandmark?.isConnected) return peopleLandmark;
   }
-  if (origin === "space-member-actions-trigger") {
-    const memberRail = document.getElementById("space-member-rail");
-    if (memberRail?.isConnected) return memberRail;
-  }
   if (origin !== "route-fallback") {
     const opener = document.querySelector<HTMLElement>(
       `[data-focus-origin="${origin}"]`,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 
-import { buildScopedSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -84,7 +84,7 @@ export function ScopedJoinWithLinkDialog({
       return;
     }
     dialogRef.current?.close();
-    void navigate(buildScopedSpaceRoute(result.spaceId), {
+    void navigate(buildSpaceRoute(result.spaceId), {
       state: productLocationState(accountId),
     });
   }

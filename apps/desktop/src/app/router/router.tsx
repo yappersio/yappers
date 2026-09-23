@@ -5,7 +5,6 @@ import { RouteError } from "./RouteError";
 import {
   productLocationState,
   productRoutePaths,
-  scopedSpacesRoutePaths,
 } from "./routeDescriptors";
 import {
   ActivityProductRoute,
@@ -16,7 +15,6 @@ import {
   ProductNotFoundRoute,
   ScopedSpacesProductRoute,
   SettingsProductRoute,
-  SpacesProductRoute,
 } from "./routes";
 
 export const productRouter = createMemoryRouter(
@@ -52,26 +50,14 @@ export const productRouter = createMemoryRouter(
         },
         {
           path: productRoutePaths.spaces.slice(1),
-          element: <SpacesProductRoute />,
+          element: <ScopedSpacesProductRoute />,
         },
         {
           path: `${productRoutePaths.spaces.slice(1)}/:spaceId`,
-          element: <SpacesProductRoute />,
+          element: <ScopedSpacesProductRoute />,
         },
         {
           path: `${productRoutePaths.spaces.slice(1)}/:spaceId/channels/:channelId`,
-          element: <SpacesProductRoute />,
-        },
-        {
-          path: scopedSpacesRoutePaths.root.slice(1),
-          element: <ScopedSpacesProductRoute />,
-        },
-        {
-          path: `${scopedSpacesRoutePaths.root.slice(1)}/:spaceId`,
-          element: <ScopedSpacesProductRoute />,
-        },
-        {
-          path: `${scopedSpacesRoutePaths.root.slice(1)}/:spaceId/channels/:channelId`,
           element: <ScopedSpacesProductRoute />,
         },
         {

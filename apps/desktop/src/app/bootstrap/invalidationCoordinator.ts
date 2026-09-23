@@ -10,7 +10,6 @@ import {
   invalidateDeliveryProjection,
   invalidateVisibleDeliveryProjections,
 } from "../../features/messages/deliveryProjector";
-import { spaceQueryAdapter } from "../../features/spaces/SpaceQueryAdapter";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import type { SnapshotCoordinator } from "./snapshotCoordinator";
 
@@ -31,17 +30,6 @@ export interface ScopedInvalidationTargets {
     revision: number,
   ): void;
   visibleDeliveries(accountId: string, revision: number): void;
-  spaceList(accountId: string, revision: number): void;
-  space(accountId: string, spaceId: string, revision: number): void;
-  spaceChannel(
-    accountId: string,
-    spaceId: string,
-    channelId: string,
-    revision: number,
-  ): void;
-  spaceLifecycle(accountId: string, spaceId: string, revision: number): void;
-  spaceJoinRequests(accountId: string, spaceId: string, revision: number): void;
-  spaceRuntime(accountId: string, spaceId: string, revision: number): void;
   full(accountId: string | null, revision: number): void;
 }
 
@@ -256,48 +244,21 @@ function routeScope(
         );
       }
       break;
+    // The legacy room protocol's own space/spaceList/spaceChannel/
+    // spaceLifecycle/spaceJoinRequests/spaceRuntime scopes are intentionally
+    // unhandled here: the frontend Space cutover (plan slice S7b2e) removed
+    // the legacy query cache (`features/spaces/SpaceQueryAdapter.ts`) those
+    // scopes only ever routed into. The backend commands and events that
+    // produce these scopes stay (legacy backend commands are unaffected by
+    // this frontend cutover), so `InvalidationScope` itself keeps every
+    // variant; an event carrying one of them here now simply has no
+    // frontend cache left to invalidate.
     case "spaceList":
-      if (accountId !== null) {
-        dependencies.targets.spaceList(accountId, revision);
-      }
-      break;
     case "space":
-      if (accountId !== null) {
-        dependencies.targets.space(accountId, scope.spaceId, revision);
-      }
-      break;
     case "spaceChannel":
-      if (accountId !== null) {
-        dependencies.targets.spaceChannel(
-          accountId,
-          scope.spaceId,
-          scope.channelId,
-          revision,
-        );
-      }
-      break;
     case "spaceLifecycle":
-      if (accountId !== null) {
-        dependencies.targets.spaceLifecycle(
-          accountId,
-          scope.spaceId,
-          revision,
-        );
-      }
-      break;
     case "spaceJoinRequests":
-      if (accountId !== null) {
-        dependencies.targets.spaceJoinRequests(
-          accountId,
-          scope.spaceId,
-          revision,
-        );
-      }
-      break;
     case "spaceRuntime":
-      if (accountId !== null) {
-        dependencies.targets.spaceRuntime(accountId, scope.spaceId, revision);
-      }
       break;
   }
 }
@@ -361,87 +322,12 @@ export function createDesktopInvalidationCoordinator(
       visibleDeliveries(accountId, revision) {
         invalidateVisibleDeliveryProjections(accountId, revision);
       },
-      spaceList(accountId, revision) {
-        void spaceQueryAdapter.invalidateList(accountId, revision);
-      },
-      space(accountId, spaceId, revision) {
-        void spaceQueryAdapter.invalidateSpace(accountId, spaceId, revision);
-      },
-      spaceChannel(accountId, spaceId, channelId, revision) {
-        void spaceQueryAdapter.invalidateChannel(
-          accountId,
-          spaceId,
-          channelId,
-          revision,
-        );
-      },
-      spaceLifecycle(accountId, spaceId, revision) {
-        void spaceQueryAdapter.invalidateLifecycle(
-          accountId,
-          spaceId,
-          revision,
-        );
-      },
-      spaceJoinRequests(accountId, spaceId, revision) {
-        void spaceQueryAdapter.invalidateJoinRequests(
-          accountId,
-          spaceId,
-          revision,
-        );
-      },
-      spaceRuntime(accountId, spaceId, revision) {
-        void spaceQueryAdapter.invalidateRuntime(
-          accountId,
-          spaceId,
-          revision,
-        );
-      },
-      full(accountId, revision) {
+      full(_accountId, revision) {
         void activityQueryAdapter.invalidateRecent(revision);
         const cursor = activityStore.getState().page.cursor;
         void activityQueryAdapter.invalidatePage(cursor, revision);
-        if (accountId === null) {
-          spaceQueryAdapter.reset();
-        } else {
-          void spaceQueryAdapter.invalidateVisible(accountId, revision);
-        }
       },
     },
   });
-  let unsubscribeAccount: (() => void) | null = null;
-  let observedAccountId: string | null | undefined;
-
-  function reconcileSpaceAccount() {
-    const accountId = activeAccountId();
-    if (accountId === observedAccountId) return;
-    observedAccountId = accountId;
-    if (accountId === null) {
-      spaceQueryAdapter.reset();
-    } else {
-      spaceQueryAdapter.activateAccount(accountId);
-    }
-  }
-
-  function start() {
-    if (unsubscribeAccount === null) {
-      reconcileSpaceAccount();
-      unsubscribeAccount = canonicalStore.subscribe(reconcileSpaceAccount);
-    }
-    return coordinator.start();
-  }
-
-  return {
-    start,
-    retryStartup: start,
-    refresh: () => coordinator.refresh(),
-    invalidate: (revision) => coordinator.invalidate(revision),
-    failStartup: (error) => coordinator.failStartup(error),
-    stop() {
-      unsubscribeAccount?.();
-      unsubscribeAccount = null;
-      observedAccountId = undefined;
-      spaceQueryAdapter.reset();
-      coordinator.stop();
-    },
-  };
+  return coordinator;
 }

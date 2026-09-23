@@ -1,8 +1,9 @@
-import { Search, X } from "lucide-react";
+import { Search } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -70,7 +71,7 @@ export function ScopedChannelSearchPanel({
           {messages.scopedSpaces.searchPanelTitle}
         </h2>
         <HubIconButton label={messages.scopedSpaces.searchClose} size="compact" onClick={onClose}>
-          <X aria-hidden="true" size={15} />
+          <CloseIcon aria-hidden="true" size={15} />
         </HubIconButton>
       </header>
 

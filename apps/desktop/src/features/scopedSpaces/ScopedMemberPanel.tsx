@@ -1,6 +1,7 @@
-import { Crown, Laptop, UsersRound, X } from "lucide-react";
+import { Crown, Laptop, UsersRound } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { SolidSurface } from "../../shared/ui/material/Surfaces";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -47,7 +48,7 @@ export function ScopedMemberPanel({
           {messages.scopedSpaces.memberPanelTitle}
         </h2>
         <HubIconButton label={messages.scopedSpaces.closePanel} size="compact" onClick={onClose}>
-          <X aria-hidden="true" size={15} />
+          <CloseIcon aria-hidden="true" size={15} />
         </HubIconButton>
       </header>
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
-import { scopedSpacesRoutePaths } from "../../app/router/routeDescriptors";
+import { productRoutePaths } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
@@ -26,13 +26,13 @@ import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationO
 type ScopedSidePanel = "members" | "settings" | null;
 
 /**
- * The scoped Space shell (ADR 0055 plan slice S7b2b): the Space rail,
- * the selected Space's channel sidebar, and the selected channel's
- * messages, laid out for `/scoped-spaces`, `/scoped-spaces/:spaceId` and
- * `/scoped-spaces/:spaceId/channels/:channelId` alike -- which of the three
- * panes render is decided entirely by `resolveScopedRouteSelection`, the
- * same way the legacy `SpacesRoute` reads its own params directly rather
- * than through three separate route components.
+ * The scoped Space shell (ADR 0055 plan slice S7b2b, cut over to the
+ * `/spaces` product route in S7b2e): the Space rail, the selected Space's
+ * channel sidebar, and the selected channel's messages, laid out for
+ * `/spaces`, `/spaces/:spaceId` and `/spaces/:spaceId/channels/:channelId`
+ * alike -- which of the three panes render is decided entirely by
+ * `resolveScopedRouteSelection`, rather than through three separate route
+ * components.
  *
  * This is also the one owner component the invalidation and route-query
  * wiring mount on: `useScopedSpacesInvalidationOwner` owns this feature's
@@ -106,7 +106,7 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
         <HubButton
           type="button"
           onClick={() =>
-            void navigate(scopedSpacesRoutePaths.root, { replace: true })
+            void navigate(productRoutePaths.spaces, { replace: true })
           }
         >
           {messages.scopedSpaces.backToSpaces}

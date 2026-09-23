@@ -67,24 +67,6 @@ function harness() {
     visibleDeliveries(account, revision) {
       calls.push(`visible-deliveries:${account}:${revision}`);
     },
-    spaceList(account, revision) {
-      calls.push(`space-list:${account}:${revision}`);
-    },
-    space(account, spaceId, revision) {
-      calls.push(`space:${account}:${spaceId}:${revision}`);
-    },
-    spaceChannel(account, spaceId, channelId, revision) {
-      calls.push(`channel:${account}:${spaceId}:${channelId}:${revision}`);
-    },
-    spaceLifecycle(account, spaceId, revision) {
-      calls.push(`lifecycle:${account}:${spaceId}:${revision}`);
-    },
-    spaceJoinRequests(account, spaceId, revision) {
-      calls.push(`join-requests:${account}:${spaceId}:${revision}`);
-    },
-    spaceRuntime(account, spaceId, revision) {
-      calls.push(`runtime:${account}:${spaceId}:${revision}`);
-    },
     full(account, revision) {
       calls.push(`full:${account ?? "none"}:${revision}`);
     },
@@ -146,7 +128,7 @@ describe("invalidation coordinator", () => {
     ]);
   });
 
-  it("routes account and every space selector without entity payloads", async () => {
+  it("routes the account selector and silently ignores legacy Space scopes", async () => {
     const test = harness();
     await test.coordinator.start();
     test.emit(
@@ -162,15 +144,11 @@ describe("invalidation coordinator", () => {
     );
     test.flush();
 
+    // The legacy room protocol's own space scopes have no frontend cache
+    // left to route into since the S7b2e cutover (`invalidationCoordinator.ts`'s
+    // own `routeScope` doc); only the account scope still does anything.
     expect(test.snapshotInvalidations).toEqual([8]);
-    expect(test.calls).toEqual([
-      "space-list:account-a:8",
-      "space:account-a:space:8",
-      "channel:account-a:space:channel:8",
-      "lifecycle:account-a:space:8",
-      "join-requests:account-a:space:8",
-      "runtime:account-a:space:8",
-    ]);
+    expect(test.calls).toEqual([]);
   });
 
   it("routes delivery to visible activity and the exact mounted peer", async () => {

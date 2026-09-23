@@ -5,7 +5,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { HubDock } from "../../features/dock/HubDock";
-import { useSpaceListOwner } from "../../features/spaces/useSpaceListOwner";
+import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -80,7 +80,7 @@ function ReadyDesktopShell({
   const reducedMotion = useReducedMotion() ?? false;
   const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
   const locationAccountId = readProductLocationAccount(location.state);
-  const spaceList = useSpaceListOwner(account.accountId, revision);
+  const spaceList = useScopedSpaceListOwner(account.accountId);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);

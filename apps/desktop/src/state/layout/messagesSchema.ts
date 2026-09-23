@@ -47,18 +47,7 @@ export interface PrivateConversationPanel {
   appearanceOverrides: AppearanceOverrides;
 }
 
-export interface SpaceChannelPanel {
-  kind: "space-channel";
-  source: {
-    spaceId: string;
-    channelId: string;
-  };
-  appearanceOverrides: AppearanceOverrides;
-}
-
-export type CanvasPanelInstance =
-  | PrivateConversationPanel
-  | SpaceChannelPanel;
+export type CanvasPanelInstance = PrivateConversationPanel;
 
 export interface CanvasRecord {
   name: string;
@@ -99,20 +88,20 @@ export function parseMessagesLayout(
   input: unknown,
   isStableId: (input: unknown) => input is string,
 ): MessagesLayout | null {
-  return parseMessagesLayoutVersion(input, isStableId, true);
+  return parseMessagesLayoutVersion(input, isStableId);
 }
 
+/** Alias kept for the older document schema versions' own migration parse (`schema.ts`'s `parseUiLayoutDocumentV2`/`V3`): the Messages sub-schema shape has been identical since those versions, so this is the same parser as `parseMessagesLayout` under its own historical name. */
 export function parseMessagesLayoutV3(
   input: unknown,
   isStableId: (input: unknown) => input is string,
 ): MessagesLayout | null {
-  return parseMessagesLayoutVersion(input, isStableId, false);
+  return parseMessagesLayoutVersion(input, isStableId);
 }
 
 function parseMessagesLayoutVersion(
   input: unknown,
   isStableId: (input: unknown) => input is string,
-  allowSpaceChannels: boolean,
 ): MessagesLayout | null {
   if (!hasOnlyKeys(input, ["defaults", "lastDestination", "classic", "canvasOrder", "canvases"])) {
     return null;
@@ -174,7 +163,6 @@ function parseMessagesLayoutVersion(
       input.canvases[canvasId],
       isStableId,
       managedAssets,
-      allowSpaceChannels,
     );
     if (parsed === null) return null;
     canvases[canvasId] = parsed;
@@ -201,7 +189,6 @@ function parseCanvas(
   input: unknown,
   isStableId: (input: unknown) => input is string,
   managedAssets: Set<string>,
-  allowSpaceChannels: boolean,
 ): CanvasRecord | null {
   if (!hasOnlyKeys(input, ["name", "focusedPanelId", "appearance", "root", "panels"])) {
     return null;
@@ -220,12 +207,7 @@ function parseCanvas(
   const sources = new Set<string>();
   for (const [instanceId, value] of Object.entries(input.panels)) {
     if (!isLocalLayoutId(instanceId)) return null;
-    const panel = parsePanel(
-      value,
-      isStableId,
-      managedAssets,
-      allowSpaceChannels,
-    );
+    const panel = parsePanel(value, isStableId, managedAssets);
     const sourceKey = panel === null ? null : panelSourceKey(panel);
     if (panel === null || sourceKey === null || sources.has(sourceKey)) return null;
     sources.add(sourceKey);
@@ -266,7 +248,6 @@ function parsePanel(
   input: unknown,
   isStableId: (input: unknown) => input is string,
   managedAssets: Set<string>,
-  allowSpaceChannels: boolean,
 ): CanvasPanelInstance | null {
   if (!hasOnlyKeys(input, ["kind", "source", "appearanceOverrides"])) {
     return null;
@@ -289,22 +270,6 @@ function parsePanel(
         appearanceOverrides,
       };
   }
-  if (
-    allowSpaceChannels &&
-    input.kind === "space-channel" &&
-    hasOnlyKeys(input.source, ["spaceId", "channelId"]) &&
-    isStableId(input.source.spaceId) &&
-    isStableId(input.source.channelId)
-  ) {
-    return {
-      kind: "space-channel",
-      source: {
-        spaceId: input.source.spaceId,
-        channelId: input.source.channelId,
-      },
-      appearanceOverrides,
-    };
-  }
   return null;
 }
 
@@ -312,19 +277,7 @@ export function panelSourceKey(panel: CanvasPanelInstance): string {
   switch (panel.kind) {
     case "private-conversation":
       return JSON.stringify(["private-conversation", panel.source.accountId]);
-    case "space-channel":
-      return spaceChannelSourceKey(
-        panel.source.spaceId,
-        panel.source.channelId,
-      );
   }
-}
-
-export function spaceChannelSourceKey(
-  spaceId: string,
-  channelId: string,
-): string {
-  return JSON.stringify(["space-channel", spaceId, channelId]);
 }
 
 function parseLayoutNode(

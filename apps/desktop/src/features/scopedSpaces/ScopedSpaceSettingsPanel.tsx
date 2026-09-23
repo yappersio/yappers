@@ -1,4 +1,4 @@
-import { Settings, X } from "lucide-react";
+import { Settings } from "lucide-react";
 import { useState } from "react";
 
 import type {
@@ -7,6 +7,7 @@ import type {
   ScopedSpaceAvatarSummary,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { SolidSurface } from "../../shared/ui/material/Surfaces";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 
@@ -57,7 +58,7 @@ export function ScopedSpaceSettingsPanel({
           {messages.scopedSpaces.settingsPanelTitle}
         </h2>
         <HubIconButton label={messages.scopedSpaces.closePanel} size="compact" onClick={onClose}>
-          <X aria-hidden="true" size={15} />
+          <CloseIcon aria-hidden="true" size={15} />
         </HubIconButton>
       </header>
 

@@ -23,15 +23,6 @@ export const focusOrigins = [
   "canvas-delete-trigger",
   "people-row-actions-trigger",
   "dock-folder-actions-trigger",
-  "space-channel-create-trigger",
-  "space-channel-actions-trigger",
-  "space-category-create-trigger",
-  "space-category-actions-trigger",
-  "space-share-link-trigger",
-  "space-join-link-trigger",
-  "space-settings-trigger",
-  "space-join-requests",
-  "space-member-actions-trigger",
   "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
@@ -61,22 +52,7 @@ export type InspectorDescriptor =
       kind: "messages-appearance";
       target: MessagesAppearanceTarget;
       origin: "messages-appearance-trigger";
-    }
-  | {
-      kind: "space-settings";
-      target: SpaceInspectorTarget;
-      origin: "space-settings-trigger";
-    }
-  | {
-      kind: "space-join-requests";
-      target: SpaceInspectorTarget;
-      origin: "space-join-requests";
     };
-
-export interface SpaceInspectorTarget {
-  accountId: string;
-  spaceId: string;
-}
 
 type InspectorDescriptorKind = InspectorDescriptor["kind"];
 type InspectorDescriptorForKind<Kind extends InspectorDescriptorKind> = Extract<
@@ -113,14 +89,6 @@ export const inspectorDescriptorRegistry: InspectorDescriptorRegistry = {
   "messages-appearance": {
     origins: ["messages-appearance-trigger"],
     targetIsValid: isMessagesAppearanceTarget,
-  },
-  "space-settings": {
-    origins: ["space-settings-trigger"],
-    targetIsValid: isSpaceInspectorTarget,
-  },
-  "space-join-requests": {
-    origins: ["space-join-requests"],
-    targetIsValid: isSpaceInspectorTarget,
   },
 };
 
@@ -184,74 +152,7 @@ export type ModalDescriptor =
       kind: "delete-canvas";
       target: { accountId: string; canvasId: string };
       origin: FocusOrigin;
-    }
-  | {
-      kind: "space-channel-create";
-      target: SpaceModalTarget;
-      origin: "space-channel-create-trigger";
-    }
-  | {
-      kind: "space-channel-edit";
-      target: SpaceModalTarget & { channelId: string };
-      origin: "space-channel-actions-trigger";
-    }
-  | {
-      kind: "space-channel-archive";
-      target: SpaceModalTarget & { channelId: string };
-      origin: "space-channel-actions-trigger";
-    }
-  | SpaceChannelAssignCategoryModalDescriptor
-  | {
-      kind: "space-category-create";
-      target: SpaceModalTarget;
-      origin: "space-category-create-trigger";
-    }
-  | {
-      kind: "space-category-edit";
-      target: SpaceModalTarget & { categoryId: string };
-      origin: "space-category-actions-trigger";
-    }
-  | {
-      kind: "space-category-archive";
-      target: SpaceModalTarget & { categoryId: string };
-      origin: "space-category-actions-trigger";
-    }
-  | {
-      kind: "space-share-link";
-      target: SpaceModalTarget;
-      origin: "space-share-link-trigger";
-    }
-  | {
-      kind: "space-join-link";
-      target: { accountId: string };
-      origin: "space-join-link-trigger";
-    }
-  | SpaceMemberGovernanceModalDescriptor;
-
-export interface SpaceModalTarget {
-  accountId: string;
-  spaceId: string;
-  baseRoomRevision: string;
-}
-
-export interface SpaceChannelAssignCategoryModalDescriptor {
-  kind: "space-channel-assign-category";
-  target: SpaceModalTarget & { channelId: string };
-  origin: "space-channel-actions-trigger";
-}
-
-export type SpaceMemberGovernanceModalKind =
-  | "space-member-transfer-ownership"
-  | "space-member-remove"
-  | "space-member-ban";
-
-export type SpaceMemberGovernanceModalDescriptor = {
-  [Kind in SpaceMemberGovernanceModalKind]: {
-    kind: Kind;
-    target: SpaceModalTarget & { targetAccountId: string };
-    origin: "space-member-actions-trigger";
-  };
-}[SpaceMemberGovernanceModalKind];
+    };
 
 type ModalDescriptorKind = ModalDescriptor["kind"];
 type ModalDescriptorForKind<Kind extends ModalDescriptorKind> = Extract<
@@ -330,66 +231,6 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["canvas-delete-trigger"],
     targetIsValid: isCanvasTarget,
     focusTarget: (target) => `canvas:${target.canvasId}`,
-  },
-  "space-channel-create": {
-    origins: ["space-channel-create-trigger"],
-    targetIsValid: isSpaceModalTarget,
-    focusTarget: (target) => `space-channel-create:${target.spaceId}`,
-  },
-  "space-channel-edit": {
-    origins: ["space-channel-actions-trigger"],
-    targetIsValid: isSpaceChannelTarget,
-    focusTarget: (target) => `space-channel:${target.channelId}`,
-  },
-  "space-channel-archive": {
-    origins: ["space-channel-actions-trigger"],
-    targetIsValid: isSpaceChannelTarget,
-    focusTarget: (target) => `space-channel-create:${target.spaceId}`,
-  },
-  "space-channel-assign-category": {
-    origins: ["space-channel-actions-trigger"],
-    targetIsValid: isSpaceChannelTarget,
-    focusTarget: (target) => `space-channel:${target.channelId}`,
-  },
-  "space-category-create": {
-    origins: ["space-category-create-trigger"],
-    targetIsValid: isSpaceModalTarget,
-    focusTarget: (target) => `space-category-create:${target.spaceId}`,
-  },
-  "space-category-edit": {
-    origins: ["space-category-actions-trigger"],
-    targetIsValid: isSpaceCategoryTarget,
-    focusTarget: (target) => `space-category:${target.categoryId}`,
-  },
-  "space-category-archive": {
-    origins: ["space-category-actions-trigger"],
-    targetIsValid: isSpaceCategoryTarget,
-    focusTarget: (target) => `space-category-create:${target.spaceId}`,
-  },
-  "space-share-link": {
-    origins: ["space-share-link-trigger"],
-    targetIsValid: isSpaceModalTarget,
-    focusTarget: (target) => `space-share-link:${target.spaceId}`,
-  },
-  "space-join-link": {
-    origins: ["space-join-link-trigger"],
-    targetIsValid: isAccountTarget,
-    focusTarget: (target) => `space-join-link:${target.accountId}`,
-  },
-  "space-member-transfer-ownership": {
-    origins: ["space-member-actions-trigger"],
-    targetIsValid: isSpaceMemberTarget,
-    focusTarget: (target) => `space-member:${target.targetAccountId}`,
-  },
-  "space-member-remove": {
-    origins: ["space-member-actions-trigger"],
-    targetIsValid: isSpaceMemberTarget,
-    focusTarget: (target) => `space-member:${target.targetAccountId}`,
-  },
-  "space-member-ban": {
-    origins: ["space-member-actions-trigger"],
-    targetIsValid: isSpaceMemberTarget,
-    focusTarget: (target) => `space-member:${target.targetAccountId}`,
   },
 };
 
@@ -565,15 +406,6 @@ function isDockFolderTarget(
   );
 }
 
-function isSpaceInspectorTarget(value: unknown): value is SpaceInspectorTarget {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ["accountId", "spaceId"]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "spaceId")
-  );
-}
-
 function isRecentActivityTarget(
   value: unknown,
 ): value is Extract<
@@ -627,70 +459,6 @@ export function isValidInspectorDescriptor(
     origin: descriptor.origin,
     target: descriptor.target,
   });
-}
-
-function isSpaceModalTarget(value: unknown): value is SpaceModalTarget {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ["accountId", "baseRoomRevision", "spaceId"]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "spaceId") &&
-    hasNonEmptyString(value, "baseRoomRevision")
-  );
-}
-
-function isSpaceChannelTarget(
-  value: unknown,
-): value is SpaceModalTarget & { channelId: string } {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      "accountId",
-      "baseRoomRevision",
-      "channelId",
-      "spaceId",
-    ]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "spaceId") &&
-    hasNonEmptyString(value, "baseRoomRevision") &&
-    hasNonEmptyString(value, "channelId")
-  );
-}
-
-function isSpaceCategoryTarget(
-  value: unknown,
-): value is SpaceModalTarget & { categoryId: string } {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      "accountId",
-      "baseRoomRevision",
-      "categoryId",
-      "spaceId",
-    ]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "spaceId") &&
-    hasNonEmptyString(value, "baseRoomRevision") &&
-    hasNonEmptyString(value, "categoryId")
-  );
-}
-
-function isSpaceMemberTarget(
-  value: unknown,
-): value is SpaceModalTarget & { targetAccountId: string } {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      "accountId",
-      "baseRoomRevision",
-      "spaceId",
-      "targetAccountId",
-    ]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "spaceId") &&
-    hasNonEmptyString(value, "baseRoomRevision") &&
-    hasNonEmptyString(value, "targetAccountId")
-  );
 }
 
 function isModalDescriptorKind(value: unknown): value is ModalDescriptorKind {
@@ -786,13 +554,6 @@ function sameInspector(
       return (
         next.kind === current.kind &&
         sameMessagesAppearanceTarget(current.target, next.target)
-      );
-    case "space-settings":
-    case "space-join-requests":
-      return (
-        next.kind === current.kind &&
-        current.target.accountId === next.target.accountId &&
-        current.target.spaceId === next.target.spaceId
       );
   }
 }
@@ -1106,10 +867,6 @@ function inspectorFocusTarget(descriptor: InspectorDescriptor): string | null {
     case "network-activity":
     case "messages-appearance":
       return null;
-    case "space-settings":
-      return `space-settings:${descriptor.target.spaceId}`;
-    case "space-join-requests":
-      return `space-join-requests:${descriptor.target.spaceId}`;
   }
 }
 
@@ -1160,48 +917,6 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "dock-folder-rename":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-channel-create":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-channel-edit":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-channel-archive":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-channel-assign-category":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-category-create":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-category-edit":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-category-archive":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-share-link":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-join-link":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "space-member-transfer-ownership":
-    case "space-member-remove":
-    case "space-member-ban":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

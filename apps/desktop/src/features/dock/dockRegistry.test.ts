@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type {
-  ContactSnapshot,
-  DeviceSnapshot,
-  SpaceSummary,
-} from "../../bridge/backend";
+import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { deriveDockEntityTargets, dockSystemTargets } from "./dockRegistry";
 
 describe("Dock target registry", () => {
@@ -51,22 +48,15 @@ describe("Dock target registry", () => {
         irohEndpointId: "endpoint-is-not-a-target",
       },
     ];
-    const spaces: SpaceSummary[] = [
+    const spaces: ScopedSpaceSummary[] = [
       {
         spaceId: "space",
-        revision: "8",
         name: "Project room",
-        avatarAsset: null,
-        visibility: "unlisted",
-        joinPolicy: "approval_required",
-        role: "member",
-        usability: {
-          access: "locally_usable",
-          freshness: "current",
-          diagnostic: null,
-        },
-        unread: { kind: "marker_only", reason: "retention_boundary" },
-        mentionUnread: { kind: "exact", count: 2 },
+        ownerAccountId: "accepted",
+        isOwner: false,
+        isMember: true,
+        channelCount: 2,
+        avatar: null,
       },
     ];
     const targets = deriveDockEntityTargets({ contacts, devices, spaces });
@@ -80,15 +70,8 @@ describe("Dock target registry", () => {
       ref: { kind: "space", spaceId: "space" },
       space: {
         name: "Project room",
-        avatarAsset: null,
-        role: "member",
-        usability: {
-          access: "locally_usable",
-          freshness: "current",
-          diagnostic: null,
-        },
-        unread: { kind: "marker_only", reason: "retention_boundary" },
-        mentionUnread: { kind: "exact", count: 2 },
+        avatar: null,
+        isOwner: false,
       },
       target: { kind: "route", route: "spaces" },
     });

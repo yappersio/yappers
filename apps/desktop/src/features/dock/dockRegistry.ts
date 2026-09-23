@@ -1,8 +1,8 @@
 import type {
   ContactSnapshot,
   DeviceSnapshot,
-  SpaceSummary,
 } from "../../bridge/backend";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import {
   entityRefKey,
   type PersistedEntityRef,
@@ -41,16 +41,7 @@ export interface ContactDockTarget {
 export interface SpaceDockTarget {
   kind: "space";
   ref: Extract<PersistedEntityRef, { kind: "space" }>;
-  space: Pick<
-    SpaceSummary,
-    | "spaceId"
-    | "name"
-    | "avatarAsset"
-    | "role"
-    | "usability"
-    | "unread"
-    | "mentionUnread"
-  >;
+  space: Pick<ScopedSpaceSummary, "spaceId" | "name" | "avatar" | "isOwner">;
   target: { kind: "route"; route: "spaces" };
 }
 
@@ -66,7 +57,7 @@ export function deriveDockEntityTargets({
 }: {
   contacts: readonly ContactSnapshot[];
   devices: readonly DeviceSnapshot[];
-  spaces: readonly SpaceSummary[];
+  spaces: readonly ScopedSpaceSummary[];
 }): Map<string, DockEntityTarget> {
   const targets = new Map<string, DockEntityTarget>();
   for (const contact of contacts) {
@@ -114,11 +105,8 @@ export function deriveDockEntityTargets({
       space: {
         spaceId: space.spaceId,
         name: space.name,
-        avatarAsset: space.avatarAsset,
-        role: space.role,
-        usability: space.usability,
-        unread: space.unread,
-        mentionUnread: space.mentionUnread,
+        avatar: space.avatar,
+        isOwner: space.isOwner,
       },
       target: { kind: "route", route: "spaces" },
     });

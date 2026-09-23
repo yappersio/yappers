@@ -31,13 +31,13 @@ function renderRouteAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <I18nProvider locale="en">
         <Routes>
-          <Route path="/scoped-spaces" element={<ScopedSpacesRoute accountId="acc-1" />} />
+          <Route path="/spaces" element={<ScopedSpacesRoute accountId="acc-1" />} />
           <Route
-            path="/scoped-spaces/:spaceId"
+            path="/spaces/:spaceId"
             element={<ScopedSpacesRoute accountId="acc-1" />}
           />
           <Route
-            path="/scoped-spaces/:spaceId/channels/:channelId"
+            path="/spaces/:spaceId/channels/:channelId"
             element={<ScopedSpacesRoute accountId="acc-1" />}
           />
         </Routes>
@@ -48,7 +48,7 @@ function renderRouteAt(path: string) {
 
 describe("ScopedSpacesRoute", () => {
   it("selecting a Space by route mounts the channel sidebar alongside the rail", () => {
-    const html = renderRouteAt(`/scoped-spaces/${SPACE_ID}`);
+    const html = renderRouteAt(`/spaces/${SPACE_ID}`);
     expect(html).toContain("scoped-space-rail");
     expect(html).toContain("scoped-channel-sidebar");
     // Nothing has been fetched yet (no effect runs during this render), so
@@ -57,15 +57,15 @@ describe("ScopedSpacesRoute", () => {
     expect(html).toContain("Loading channels");
   });
 
-  it("bare /scoped-spaces mounts only the rail", () => {
-    const html = renderRouteAt("/scoped-spaces");
+  it("bare /spaces mounts only the rail", () => {
+    const html = renderRouteAt("/spaces");
     expect(html).toContain("scoped-space-rail");
     expect(html).not.toContain("scoped-channel-sidebar");
     expect(html).toContain("Select a Space");
   });
 
   it("a hostile spaceId resolves to the invalid-link state instead of reaching the bridge", () => {
-    const html = renderRouteAt("/scoped-spaces/%3Cscript%3E");
+    const html = renderRouteAt("/spaces/%3Cscript%3E");
     expect(html).toContain("That link isn&#x27;t valid");
     expect(html).not.toContain("scoped-space-rail");
   });
@@ -115,7 +115,7 @@ describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => 
     expect(html).toContain("My Space");
     expect(html).toContain("Friend&#x27;s Space");
     expect(html).toContain(">Owner<");
-    expect(html).toContain('href="/scoped-spaces/space-owned"');
+    expect(html).toContain('href="/spaces/space-owned"');
     expect(html).toContain('data-active="true"');
     expect(html).not.toContain("Loading Spaces");
   });
@@ -180,8 +180,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(html).toContain('aria-label="5 unread"');
     expect(html).toContain('aria-label="100+ unread"');
     expect(html).toContain("No access");
-    expect(html).not.toContain('href="/scoped-spaces/space-owned/channels/ch-locked"');
-    expect(html).toContain('href="/scoped-spaces/space-owned/channels/ch-in-cat"');
+    expect(html).not.toContain('href="/spaces/space-owned/channels/ch-locked"');
+    expect(html).toContain('href="/spaces/space-owned/channels/ch-in-cat"');
     expect(html).toContain('data-active="true"');
     // Not the Space owner: no create-channel trigger, no Space settings
     // trigger, and no per-channel reorder controls.

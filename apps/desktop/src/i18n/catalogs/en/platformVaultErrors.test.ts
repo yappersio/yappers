@@ -5,7 +5,7 @@ import { messagesMessages } from "./messages";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
-import { spacesMessages } from "./spaces";
+import { scopedSpacesMessages } from "./scopedSpaces";
 
 const cases = [
   [
@@ -31,16 +31,11 @@ describe("platform vault error copy", () => {
       peopleMessages.error(code),
       peopleMessages.relationshipError(code),
       profileMessages.saveFailed(code),
-      spacesMessages.categoryMutationFailed(code),
-      spacesMessages.avatarFailed(code),
-      spacesMessages.messageActionFailed(code),
-      spacesMessages.sendFailed(code),
-      spacesMessages.memberActionFailed(code),
-      spacesMessages.lifecycleFailed(code),
+      scopedSpacesMessages.errorMessage(code),
     ];
 
     expect(platformVaultErrorMessage(code)).toContain(copy);
-    expect(messages).toHaveLength(16);
+    expect(messages).toHaveLength(11);
     for (const message of messages) expect(message).toContain(copy);
   });
 

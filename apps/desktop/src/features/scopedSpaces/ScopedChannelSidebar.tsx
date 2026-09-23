@@ -3,7 +3,7 @@ import { useState } from "react";
 import { NavLink } from "react-router";
 
 import {
-  buildScopedSpaceChannelRoute,
+  buildSpaceChannelRoute,
   productLocationState,
 } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -148,7 +148,7 @@ export function ScopedChannelSidebar({
                     <li key={channel.channelId}>
                       {channel.hasAccess ? (
                         <NavLink
-                          to={buildScopedSpaceChannelRoute(spaceId, channel.channelId)}
+                          to={buildSpaceChannelRoute(spaceId, channel.channelId)}
                           state={productLocationState(accountId)}
                           data-active={
                             activeChannelId === channel.channelId ? "true" : "false"

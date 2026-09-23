@@ -130,28 +130,6 @@ describe("Messages layout schema v4", () => {
     expect(parseUiLayoutDocument(document, "account-a")).toBeNull();
   });
 
-  it("accepts one exact Space channel source and rejects duplicates", () => {
-    const document = createDefaultUiLayout("account-a");
-    const channel: CanvasPanelInstance = {
-      kind: "space-channel",
-      source: { spaceId: "space-a", channelId: "general" },
-      appearanceOverrides: {},
-    };
-    document.messages = messagesWithCanvas(
-      canvasWithPanels([
-        panel("panel-a", "peer-a"),
-        { instanceId: "panel-space", instance: channel },
-      ]),
-    );
-    expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
-    document.messages.canvases["canvas-a"].panels["panel-space-copy"] = channel;
-    const root = document.messages.canvases["canvas-a"].root;
-    if (root?.type !== "axis") throw new Error("fixture axis missing");
-    root.children.push({ type: "panel", instanceId: "panel-space-copy" });
-    root.weights = root.children.map(() => 1 / root.children.length);
-    expect(parseUiLayoutDocument(document, "account-a")).toBeNull();
-  });
-
   it("rejects Canvas and panel counts above their central bounds", () => {
     const canvasOverflow = createDefaultUiLayout("account-a");
     for (let index = 0; index <= UI_LAYOUT_MAX_CANVASES; index += 1) {
