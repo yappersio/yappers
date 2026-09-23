@@ -12,6 +12,7 @@ use hub_core::{
     limits::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
+        ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
         ROOM_CHANNEL_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
@@ -892,25 +893,13 @@ fn revocation_cutoff_context_binds_a_record_to_its_space_denial() {
 
     let mut foreign_room = record.clone();
     move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
-    let channel_revoke = envelope(&RoomScopedControlAction::denial(&revoke()).unwrap(), true);
-    for (denial, record) in [
-        (
-            &denial,
-            record_for(RoomOperationId::from_bytes([13; 32]), subject),
-        ),
-        (
-            &denial,
-            record_for(denial.unsigned.operation_id, AccountId::from_bytes([9; 32])),
-        ),
-        (&denial, foreign_room),
-        // A channel's own grant revoke is not a Space denial.
-        (
-            &channel_revoke,
-            record_for(channel_revoke.unsigned.operation_id, subject),
-        ),
+    for record in [
+        record_for(RoomOperationId::from_bytes([13; 32]), subject),
+        record_for(denial.unsigned.operation_id, AccountId::from_bytes([9; 32])),
+        foreign_room,
     ] {
         assert!(matches!(
-            validate_revocation_cutoff_context(denial, &record),
+            validate_revocation_cutoff_context(&denial, &record),
             Err(RoomScopedDenialContextError::BindingMismatch)
         ));
     }
@@ -1016,9 +1005,12 @@ fn scoped_control_unban_requires_a_bounded_canonical_observed_set() {
 fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
     let ban_action = RoomScopedControlAction::denial(&ban()).unwrap();
     let leave_action = RoomScopedControlAction::denial(&leave()).unwrap();
+    // A kick is Space-wide too: a channel's own access ends through
+    // CHANNEL_ACCESS_REVOKED (ADR 0055 plan slice S34c).
+    let revoke_action = RoomScopedControlAction::denial(&revoke()).unwrap();
     let unban = RoomScopedControlAction::observed_unban(&unban()).unwrap();
     let inherited = RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap();
-    for action in [&ban_action, &leave_action, &unban] {
+    for action in [&ban_action, &leave_action, &revoke_action, &unban] {
         assert!(decode_room_scoped_control_action(&envelope(action, false)).is_ok());
         assert!(matches!(
             decode_room_scoped_control_action(&envelope(action, true)),
@@ -1039,18 +1031,6 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
     .unwrap();
     assert!(matches!(
         decode_room_scoped_control_action(&envelope(&lane_ban, false)),
-        Err(RoomScopedControlDecodeError::WrongScope)
-    ));
-    let revoke = RoomScopedControlAction::denial(&revoke()).unwrap();
-    for channel in [false, true] {
-        assert!(decode_room_scoped_control_action(&envelope(&revoke, channel)).is_ok());
-    }
-    let mut missing = envelope(&revoke, true);
-    missing.unsigned.id_body.authority.channel_proof = None;
-    missing.unsigned.operation_id =
-        derive_room_scoped_operation_id(&missing.unsigned.id_body).unwrap();
-    assert!(matches!(
-        decode_room_scoped_control_action(&missing),
         Err(RoomScopedControlDecodeError::WrongScope)
     ));
     for kind in [RoomScopeKind::ADMIN_CONTROL, RoomScopeKind::ACCOUNT_CATALOG] {
@@ -1076,8 +1056,9 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // since plan slice S24a; 16 is SPACE_JOIN_POLICY_SET since plan slice
     // S25a; 17 is CHANNEL_KEY_EPOCH_SEALED since plan slice S27b1, owner
     // decision 26; 18-24 are the role and Admin controls since plan slice
-    // S33a, owner decision 30; 25 is the first unassigned code.
-    for code in [0, 25, u16::MAX] {
+    // S33a, owner decision 30; 25 is CHANNEL_ACCESS_REVOKED since plan slice
+    // S34c, owner decision 32; 26 is the first unassigned code.
+    for code in [0, 26, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -1121,47 +1102,137 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     ));
 }
 
+// ADR 0055 plan slice S34c, owner decision 32: channel access grants to a
+// member incarnation, a role or everyone, and their revocations.
+
+/// Member `[8; 32]`'s membership incarnation `[11; 32]`.
+fn member_grantee() -> RoomChannelAccessGrantee {
+    RoomChannelAccessGrantee::Member {
+        account_id: AccountId::from_bytes([8; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+    }
+}
+
+fn access_granted(
+    grantee: RoomChannelAccessGrantee,
+    history: RoomHistoryEntitlement,
+    mode: RoomChannelAccessMode,
+) -> RoomChannelAccessGrantedAction {
+    RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        grantee,
+        history,
+        mode,
+    }
+}
+
+/// The largest grant: a member's, read and write.
+fn member_granted() -> RoomChannelAccessGrantedAction {
+    access_granted(
+        member_grantee(),
+        RoomHistoryEntitlement::ALL_RETAINED,
+        RoomChannelAccessMode::READ_WRITE,
+    )
+}
+
+/// Role `[13; 32]`'s holders, reading from the grant on.
+fn role_granted() -> RoomChannelAccessGrantedAction {
+    access_granted(
+        RoomChannelAccessGrantee::Role {
+            role_id: RoomOperationId::from_bytes([13; 32]),
+        },
+        RoomHistoryEntitlement::FROM_GRANT,
+        RoomChannelAccessMode::READ_ONLY,
+    )
+}
+
+/// Every member, reading only: an announcement channel's grant.
+fn everyone_granted() -> RoomChannelAccessGrantedAction {
+    access_granted(
+        RoomChannelAccessGrantee::Everyone,
+        RoomHistoryEntitlement::ALL_RETAINED,
+        RoomChannelAccessMode::READ_ONLY,
+    )
+}
+
+/// A revocation of grant `[14; 32]`.
+fn access_revoked() -> RoomChannelAccessRevokedAction {
+    RoomChannelAccessRevokedAction {
+        version: WireVersion::new(),
+        grant_operation_id: RoomOperationId::from_bytes([14; 32]),
+    }
+}
+
+/// One channel access fixture: its vector name, its wrapper and the action
+/// the wrapper decodes to.
+struct AccessControl {
+    name: &'static str,
+    action: RoomScopedControlAction,
+    decoded: DecodedRoomScopedControlAction,
+}
+
+fn channel_access_controls() -> Vec<AccessControl> {
+    let mut controls: Vec<AccessControl> = [
+        ("access_member", member_granted()),
+        ("access_role", role_granted()),
+        ("access_everyone", everyone_granted()),
+    ]
+    .into_iter()
+    .map(|(name, grant)| AccessControl {
+        name,
+        action: RoomScopedControlAction::channel_access_granted(&grant).unwrap(),
+        decoded: DecodedRoomScopedControlAction::ChannelAccessGranted(grant),
+    })
+    .collect();
+    controls.push(AccessControl {
+        name: "access_revoke",
+        action: RoomScopedControlAction::channel_access_revoked(&access_revoked()).unwrap(),
+        decoded: DecodedRoomScopedControlAction::ChannelAccessRevoked(access_revoked()),
+    });
+    controls
+}
+
 #[test]
-fn channel_access_grants_match_independent_canonical_vectors() {
-    for (name, history) in [
-        ("access_all", RoomHistoryEntitlement::ALL_RETAINED),
-        ("access_from", RoomHistoryEntitlement::FROM_GRANT),
-    ] {
-        let grant = RoomChannelAccessGrantedAction {
-            version: WireVersion::new(),
-            subject_account_id: AccountId::from_bytes([8; 32]),
-            subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
-            history,
-        };
-        let bytes = encode_canonical_body(&grant).unwrap();
-        assert_eq!(bytes.len(), 66);
-        assert_eq!(bytes, vector(&format!("{name}.payload")));
+fn channel_access_controls_match_independently_assembled_canonical_vectors() {
+    for AccessControl {
+        name,
+        action,
+        decoded,
+    } in channel_access_controls()
+    {
         assert_eq!(
-            decode_canonical_body::<RoomChannelAccessGrantedAction>(&bytes).unwrap(),
-            grant
+            action.body.as_slice(),
+            vector(&format!("{name}.payload")),
+            "{name}"
         );
-        let action = RoomScopedControlAction::channel_access_granted(&grant).unwrap();
         let operation = envelope(&action, true);
         assert_eq!(
             encode_canonical_body(&action).unwrap(),
-            vector(&format!("{name}.wrapper"))
+            vector(&format!("{name}.wrapper")),
+            "{name}"
         );
         assert_eq!(
             encode_canonical_body(&operation.unsigned.id_body).unwrap(),
-            vector(&format!("{name}.body"))
+            vector(&format!("{name}.body")),
+            "{name}"
         );
         assert_eq!(
             operation.unsigned.operation_id.as_bytes().as_slice(),
-            vector(&format!("{name}.operation_id"))
+            vector(&format!("{name}.operation_id")),
+            "{name}"
         );
         assert_eq!(
             encode_canonical_body(&operation.unsigned).unwrap(),
-            vector(&format!("{name}.unsigned"))
+            vector(&format!("{name}.unsigned")),
+            "{name}"
         );
         assert_eq!(
             decode_room_scoped_control_action(&operation).unwrap(),
-            DecodedRoomScopedControlAction::ChannelAccessGranted(grant)
+            decoded,
+            "{name}"
         );
+        // Channel-authority only, with the channel's own proof: the Space
+        // scope never names a channel.
         assert!(matches!(
             decode_room_scoped_control_action(&envelope(&action, false)),
             Err(RoomScopedControlDecodeError::WrongScope)
@@ -1178,34 +1249,218 @@ fn channel_access_grants_match_independent_canonical_vectors() {
 }
 
 #[test]
-fn channel_access_grants_reject_zero_selectors_and_noncanonical_payloads() {
-    let bytes = vector("access_all.payload");
-    for range in [1..33, 33..65] {
-        let mut invalid = bytes.clone();
+fn channel_access_controls_hit_their_exact_bounds() {
+    // Every closed code is one byte, so every member grant is the maximum.
+    for history in [
+        RoomHistoryEntitlement::ALL_RETAINED,
+        RoomHistoryEntitlement::FROM_GRANT,
+    ] {
+        for mode in [
+            RoomChannelAccessMode::READ_WRITE,
+            RoomChannelAccessMode::READ_ONLY,
+        ] {
+            let grant = access_granted(member_grantee(), history, mode);
+            let bytes = encode_canonical_body(&grant).unwrap();
+            assert_eq!(bytes.len(), ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES);
+            assert_eq!(
+                decode_canonical_body::<RoomChannelAccessGrantedAction>(&bytes).unwrap(),
+                grant
+            );
+        }
+    }
+    // A role's grant carries one id, everyone's none.
+    assert_eq!(
+        encode_canonical_body(&role_granted()).unwrap().len(),
+        ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES - 32
+    );
+    assert_eq!(
+        encode_canonical_body(&everyone_granted()).unwrap().len(),
+        ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES - 64
+    );
+    assert_eq!(
+        encode_canonical_body(&access_revoked()).unwrap().len(),
+        ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES
+    );
+    let oversized = vec![1; ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&oversized).is_err());
+    let oversized = vec![1; ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomChannelAccessRevokedAction>(&oversized).is_err());
+}
+
+#[test]
+fn channel_access_controls_reject_zero_selectors_and_noncanonical_payloads() {
+    let rejects =
+        |input: &[u8]| decode_canonical_body::<RoomChannelAccessGrantedAction>(input).is_err();
+    // A member's zero account or incarnation, a zero role, a zero grant.
+    let member = vector("access_member.payload");
+    for range in [2..34, 34..66] {
+        let mut invalid = member.clone();
         invalid[range].fill(0);
-        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&invalid).is_err());
+        assert!(rejects(&invalid));
     }
-    for (index, value) in [(0, 0), (0, 2), (65, 0), (65, 3), (65, 127)] {
-        let mut invalid = bytes.clone();
+    let mut zero_role = vector("access_role.payload");
+    zero_role[2..34].fill(0);
+    assert!(rejects(&zero_role));
+    let mut zero_grant = vector("access_revoke.payload");
+    zero_grant[1..33].fill(0);
+    assert!(decode_canonical_body::<RoomChannelAccessRevokedAction>(&zero_grant).is_err());
+    for grantee in [
+        RoomChannelAccessGrantee::Member {
+            account_id: AccountId::from_bytes([0; 32]),
+            membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+        },
+        RoomChannelAccessGrantee::Role {
+            role_id: RoomOperationId::from_bytes([0; 32]),
+        },
+    ] {
+        assert_eq!(
+            grantee.validate_shape(),
+            Err(RoomScopedControlShapeError::ZeroIdentifier)
+        );
+    }
+    // The version, the grantee's tag, the history entitlement and the mode
+    // are all closed: 0 and the next unassigned code fail to decode.
+    for (index, value) in [
+        (0, 0),
+        (0, 2),
+        (1, 0),
+        (1, 4),
+        (66, 0),
+        (66, 3),
+        (67, 0),
+        (67, 3),
+        (67, 127),
+    ] {
+        let mut invalid = member.clone();
         invalid[index] = value;
-        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&invalid).is_err());
+        assert!(rejects(&invalid));
     }
-    for index in [0, 65] {
-        let mut overlong = bytes.clone();
+    for index in [0, 1, 66, 67] {
+        let mut overlong = member.clone();
         overlong[index] |= 0x80;
         overlong.insert(index + 1, 0);
-        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&overlong).is_err());
+        assert!(rejects(&overlong));
     }
-    let mut trailing = bytes.clone();
+    let mut trailing = member.clone();
     trailing.push(0);
-    assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&trailing).is_err());
-    assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&bytes[..65]).is_err());
+    assert!(rejects(&trailing));
+    assert!(rejects(&member[..member.len() - 1]));
+    // Everyone's grant carries nothing after its tag: an id there is no
+    // history entitlement.
+    let mut everyone = vector("access_everyone.payload");
+    let tail = everyone.split_off(2);
+    everyone.extend([8; 32]);
+    everyone.extend(tail);
+    assert!(rejects(&everyone));
     let wrapper = RoomScopedControlAction {
         version: WireVersion::new(),
         kind: RoomScopedControlKind::CHANNEL_ACCESS_GRANTED,
         body: BoundedBytes::new(trailing).unwrap(),
     };
     assert!(encode_canonical_body(&wrapper).is_err());
+}
+
+/// Moves `operation`, a channel-scope operation, into `channel`: its scope,
+/// its channel proof and its id.
+fn move_to_channel(operation: &mut SignedRoomScopedOperation, channel: RoomChannelId) {
+    let body = &mut operation.unsigned.id_body;
+    body.scope.channel_id = Some(channel);
+    let proof = body.authority.channel_proof.as_mut().unwrap();
+    proof.scope = body.scope;
+    proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+    operation.unsigned.operation_id =
+        derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
+}
+
+#[test]
+fn channel_access_revocation_context_binds_a_grant_of_its_own_channel() {
+    let grant = envelope(
+        &RoomScopedControlAction::channel_access_granted(&member_granted()).unwrap(),
+        true,
+    );
+    let revocation_of = |grant_operation_id| {
+        envelope(
+            &RoomScopedControlAction::channel_access_revoked(&RoomChannelAccessRevokedAction {
+                grant_operation_id,
+                ..access_revoked()
+            })
+            .unwrap(),
+            true,
+        )
+    };
+    let revocation = revocation_of(grant.unsigned.operation_id);
+    validate_channel_access_revocation_context(&grant, &revocation).unwrap();
+
+    let stray = revocation_of(RoomOperationId::from_bytes([14; 32]));
+    let mut other_channel = revocation.clone();
+    move_to_channel(&mut other_channel, RoomChannelId::from_bytes([7; 32]));
+    let mut foreign_room = revocation.clone();
+    move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
+    for revocation in [&stray, &other_channel, &foreign_room] {
+        assert!(matches!(
+            validate_channel_access_revocation_context(&grant, revocation),
+            Err(RoomChannelAccessContextError::BindingMismatch)
+        ));
+    }
+    // Neither stands in for the other.
+    assert!(matches!(
+        validate_channel_access_revocation_context(&revocation, &revocation),
+        Err(RoomChannelAccessContextError::WrongAction)
+    ));
+    assert!(matches!(
+        validate_channel_access_revocation_context(&grant, &grant),
+        Err(RoomChannelAccessContextError::WrongAction)
+    ));
+}
+
+/// A channel records its own access revocation (ADR 0055 plan slice S34c):
+/// the record binds a revocation in its own channel's scope, never another
+/// channel's, and a grant takes nothing, so no record binds it.
+#[test]
+fn revocation_cutoff_context_binds_a_record_to_its_channels_access_revocation() {
+    let subject = AccountId::from_bytes([9; 32]);
+    let revocation = envelope(
+        &RoomScopedControlAction::channel_access_revoked(&access_revoked()).unwrap(),
+        true,
+    );
+    let record = record_for(revocation.unsigned.operation_id, subject);
+    validate_revocation_cutoff_context(&revocation, &record).unwrap();
+
+    let mut other_channel = record.clone();
+    move_to_channel(&mut other_channel, RoomChannelId::from_bytes([7; 32]));
+    let mut foreign_room = record.clone();
+    move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
+    let stray = record_for(RoomOperationId::from_bytes([13; 32]), subject);
+    for record in [&other_channel, &foreign_room, &stray] {
+        assert!(matches!(
+            validate_revocation_cutoff_context(&revocation, record),
+            Err(RoomScopedDenialContextError::BindingMismatch)
+        ));
+    }
+    let grant = envelope(
+        &RoomScopedControlAction::channel_access_granted(&everyone_granted()).unwrap(),
+        true,
+    );
+    let grant_record = record_for(grant.unsigned.operation_id, subject);
+    assert!(matches!(
+        validate_revocation_cutoff_context(&grant, &grant_record),
+        Err(RoomScopedDenialContextError::WrongAction)
+    ));
+}
+
+#[test]
+fn channel_access_revoked_kind_code_is_twenty_five() {
+    assert_eq!(RoomScopedControlKind::CHANNEL_ACCESS_REVOKED.code(), 25);
+    assert_eq!(
+        RoomScopedControlKind::from_code(25).unwrap(),
+        RoomScopedControlKind::CHANNEL_ACCESS_REVOKED
+    );
+    assert!(RoomScopedControlKind::from_code(26).is_err());
+    assert_eq!(RoomChannelAccessMode::READ_WRITE.code(), 1);
+    assert_eq!(RoomChannelAccessMode::READ_ONLY.code(), 2);
+    for code in [0, 3, u16::MAX] {
+        assert!(RoomChannelAccessMode::from_code(code).is_err());
+    }
 }
 
 // ADR 0055 plan slice S24a: the members-only Space avatar.
@@ -1981,6 +2236,32 @@ fn role_and_admin_contexts_bind_the_operation_they_name() {
         validate_role_reference_context(&definition, &other),
         Err(RoomScopedRoleContextError::BindingMismatch)
     ));
+    // A channel's access grant to the role names it too (ADR 0055 plan slice
+    // S34c), and one to another role or to a member does not.
+    let role_grant = |grantee| {
+        envelope(
+            &RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+                grantee,
+                ..role_granted()
+            })
+            .unwrap(),
+            true,
+        )
+    };
+    validate_role_reference_context(
+        &definition,
+        &role_grant(RoomChannelAccessGrantee::Role { role_id }),
+    )
+    .unwrap();
+    let other_role = role_grant(role_granted().grantee);
+    assert!(matches!(
+        validate_role_reference_context(&definition, &other_role),
+        Err(RoomScopedRoleContextError::BindingMismatch)
+    ));
+    assert!(matches!(
+        validate_role_reference_context(&definition, &role_grant(member_grantee())),
+        Err(RoomScopedRoleContextError::WrongAction)
+    ));
 
     let assignment = envelope(
         &RoomScopedControlAction::role_assigned(&role_assigned()).unwrap(),
@@ -2062,5 +2343,7 @@ fn role_and_admin_kind_codes_are_eighteen_to_twenty_four() {
         assert_eq!(kind.code(), code);
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
-    assert!(RoomScopedControlKind::from_code(25).is_err());
+    // Code 25 was still unassigned when this probe was written for S33a; it
+    // is CHANNEL_ACCESS_REVOKED as of plan slice S34c -- see
+    // `channel_access_revoked_kind_code_is_twenty_five` for that probe now.
 }

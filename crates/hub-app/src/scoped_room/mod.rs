@@ -235,12 +235,12 @@ use hub_core::{
     room_scope::RoomScopedWriterLaneIdBody,
     room_scoped_control::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
-        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
-        RoomScopedGenesisIdBody, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
-        derive_room_scoped_room_id,
+        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
+        RoomChannelAccessMode, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelPlacementSetAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -1022,7 +1022,8 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    /// Issues one `CHANNEL_ACCESS_GRANTED` for `subject_account_id`, naming
+    /// Issues one read-write `CHANNEL_ACCESS_GRANTED` to a member grantee
+    /// (ADR 0055 plan slice S34c): `subject_account_id`, naming
     /// `subject_membership_operation_id` as their exact Space membership
     /// incarnation (the Space genesis operation for the owner's own
     /// self-grant, or the subject's `TARGET_INVITE_ACCEPTED` operation for
@@ -1089,9 +1090,12 @@ impl ScopedRoomUseCases {
 
         let action = RoomChannelAccessGrantedAction {
             version: WireVersion::new(),
-            subject_account_id,
-            subject_membership_operation_id,
+            grantee: RoomChannelAccessGrantee::Member {
+                account_id: subject_account_id,
+                membership_operation_id: subject_membership_operation_id,
+            },
             history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode: RoomChannelAccessMode::READ_WRITE,
         };
         let control = RoomScopedControlAction::channel_access_granted(&action)?;
         let authority = authoring::channel_grant_authority(room_id, channel_id)?;

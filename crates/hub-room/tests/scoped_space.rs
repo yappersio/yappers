@@ -45,7 +45,8 @@ use hub_core::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
-        RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
+        RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        RoomChannelAccessRevokedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
         RoomChannelPlacementSetAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
         RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
@@ -567,6 +568,8 @@ fn acceptance_operation_at(
     )
 }
 
+/// OWNER's read-write access grant in `channel` to `subject`'s membership
+/// incarnation `subject_membership_operation_id` (ADR 0055 plan slice S34c).
 fn grant_operation(
     owner_key: &DeviceKeyBundle,
     room: RoomId,
@@ -579,9 +582,9 @@ fn grant_operation(
 ) -> SignedRoomScopedOperation {
     let action = RoomChannelAccessGrantedAction {
         version: WireVersion::new(),
-        subject_account_id: subject,
-        subject_membership_operation_id,
+        grantee: member_grantee(subject, subject_membership_operation_id),
         history: RoomHistoryEntitlement::ALL_RETAINED,
+        mode: RoomChannelAccessMode::READ_WRITE,
     };
     let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
     build_operation(
@@ -1380,8 +1383,9 @@ fn unban_operation(
     )
 }
 
-/// One channel's cutoff record of the Space revocation `revocation` for
-/// `subject` (ADR 0055 owner decisions 28 and 33), in that channel's own
+/// One channel's cutoff record of the revocation `revocation` for `subject`
+/// (ADR 0055 owner decisions 28 and 33) -- a Space one, or since plan slice
+/// S34c one of the channel's own access grants -- in that channel's own
 /// scope: the subject's channel-authority chains and writer lanes there, cut
 /// at `cutoffs`. Its causal parents are the channel scope's own: a channel's
 /// operation names no Space-scope one.
@@ -5135,8 +5139,12 @@ fn sealed_keys_bind_the_recipient_incarnation() {
     );
 }
 
+/// Sealing an epoch key needs access to the channel and no permission bit
+/// (ADR 0055 plan slice S34c, owner decision 32): MEMBER, without
+/// manage_channels, seals its own device's key once OWNER granted it the
+/// channel, and is refused without that grant; OWNER seals in every channel.
 #[test]
-fn channel_key_epoch_sealed_requires_manage_channels() {
+fn channel_key_epoch_sealed_needs_access_and_no_permission_bit() {
     let owner_key = device(1);
     let member_key = device(2);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
@@ -5192,18 +5200,10 @@ fn channel_key_epoch_sealed_requires_manage_channels() {
     );
     let member_grant_op_id = member_grant_op.unsigned.operation_id;
     let member_incarnation = accept_op.unsigned.operation_id;
-    let state = reduce_scoped_space(
-        room,
-        &[
-            genesis_op,
-            channel_op,
-            epoch_op,
-            invite_op,
-            accept_op,
-            member_grant_op,
-        ],
-    )
-    .unwrap();
+    let ungranted = vec![genesis_op, channel_op, epoch_op, invite_op, accept_op];
+    let mut granted = ungranted.clone();
+    granted.push(member_grant_op);
+    let state = reduce_scoped_space(room, &granted).unwrap();
     assert!(
         !state
             .permission_of(MEMBER)
@@ -5213,7 +5213,7 @@ fn channel_key_epoch_sealed_requires_manage_channels() {
 
     // MEMBER seals its own device's key to itself: the grantor/author
     // binding is satisfied (both MEMBER) and the referenced incarnation is
-    // its own, so only the missing manage_channels permission refuses this.
+    // its own, so only its access to the channel decides.
     let member_self_grant = sealed_grant(
         epoch_id,
         &member_key,
@@ -5239,10 +5239,15 @@ fn channel_key_epoch_sealed_requires_manage_channels() {
     );
     assert_eq!(
         authorize_scoped_operation(&state, &member_attempt),
-        ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochSealedPermissionDenied)
+        ScopedAuthorization::Admit
+    );
+    let without_grant = reduce_scoped_space(room, &ungranted).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&without_grant, &member_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessDenied)
     );
 
-    // OWNER holds every assignable bit, including manage_channels: admitted.
+    // OWNER reads every channel: admitted.
     let owner_grant = sealed_grant(
         epoch_id,
         &owner_key,
@@ -7272,10 +7277,10 @@ fn a_kicked_members_invite_after_its_cutoff_has_no_effect_nor_a_join_through_it(
 }
 
 /// In a channel's scope, a denied member's governance is cut by that
-/// channel's cutoff record (ADR 0055 owner decision 28): MEMBER's first
-/// placement, which the record keeps, stands, while the next one,
-/// concurrent with the kick, has no effect, however canonical order folds
-/// it.
+/// channel's cutoff record (ADR 0055 owner decision 28): MEMBER, who reads
+/// the channel through OWNER's grant, places it; its first placement, which
+/// the record keeps, stands, while the next one, concurrent with the kick,
+/// has no effect, however canonical order folds it.
 #[test]
 fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
     let bits = RoomPermissions::MANAGE_CHANNELS.bits();
@@ -7290,16 +7295,25 @@ fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
         [4; 32],
         1_010,
     );
-    let first_placement = channel_placement_set_operation(
+    let member_grant = grant_operation(
+        &space.owner_key,
+        space.room,
+        channel,
+        MEMBER,
+        member_accept_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_050,
+    );
+    let member_grant_id = member_grant.unsigned.operation_id;
+    let first_placement = placement_operation_by(
         &space.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         space.room,
         channel,
         None,
-        OrderKey::first(),
-        1,
-        None,
+        vec![member_grant_id],
         1_055,
     );
     let first_placement_id = first_placement.unsigned.operation_id;
@@ -7341,13 +7355,19 @@ fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
         kick_id,
         MEMBER,
         vec![chain_cutoff(None, &space.member_key, 1)],
-        2,
-        Some(channel_op.unsigned.operation_id),
+        3,
+        Some(member_grant_id),
         vec![first_placement_id],
         1_065,
     );
     let mut ops = space.operations();
-    ops.extend([channel_op, first_placement, second_placement, kick]);
+    ops.extend([
+        channel_op,
+        member_grant,
+        first_placement,
+        second_placement,
+        kick,
+    ]);
     // Until the record arrives, nothing tells the channel which of MEMBER's
     // placements the kick had seen: both wait for it (ADR 0055 plan slice
     // S34a), never skipped as if the kick had not reached the channel.
@@ -8854,10 +8874,11 @@ fn role_operations_bind_the_role_assignment_or_appointment_they_name() {
 // ADR 0055 plan slice S34a, owner decision 33: every loss reaches a channel
 // through a record there, and content checks the bits it needs.
 
-/// An access grant in `channel` of `subject`'s incarnation `membership`, by
-/// `key`'s device of `account`, right after `previous` in that device's
-/// channel chain -- its first operation there for `None` -- naming
-/// `causal_parents`: [`grant_operation`] by any member.
+/// A read-write access grant in `channel` of `subject`'s incarnation
+/// `membership`, by `key`'s device of `account`, right after `previous` in
+/// that device's channel chain -- its first operation there for `None` --
+/// naming `causal_parents`: [`grant_operation`] by any member (see
+/// [`access_grant_operation_by`]).
 #[allow(clippy::too_many_arguments)]
 fn grant_operation_by(
     key: &DeviceKeyBundle,
@@ -8871,25 +8892,17 @@ fn grant_operation_by(
     causal_parents: Vec<RoomOperationId>,
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let action = RoomChannelAccessGrantedAction {
-        version: WireVersion::new(),
-        subject_account_id: subject,
-        subject_membership_operation_id: membership,
-        history: RoomHistoryEntitlement::ALL_RETAINED,
-    };
-    let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
-    build_operation(
-        channel_scope(room, channel),
+    access_grant_operation_by(
         key,
         account,
         manifest,
-        previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
-        previous.map(|previous| previous.unsigned.operation_id),
+        room,
+        channel,
+        member_grantee(subject, membership),
+        RoomChannelAccessMode::READ_WRITE,
+        previous,
         causal_parents,
-        channel_grant_authority(room, channel),
         created_at_ms,
-        RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
     )
 }
 
@@ -8927,13 +8940,15 @@ fn placement_operation_by(
     )
 }
 
-/// The small Space with a channel of OWNER's, and a `Channel crew` role --
+/// The small Space with a channel of OWNER's, which OWNER granted MEMBER
+/// (ADR 0055 plan slice S34c), and a `Channel crew` role --
 /// `manage_channels` -- OWNER assigned to MEMBER: MEMBER, a moderator of
 /// channels only through that role.
 struct CrewSpace {
     space: SmallSpace,
     channel: RoomChannelId,
     channel_op: SignedRoomScopedOperation,
+    member_grant: SignedRoomScopedOperation,
     define: SignedRoomScopedOperation,
     assign: SignedRoomScopedOperation,
 }
@@ -8943,6 +8958,7 @@ impl CrewSpace {
         let mut operations = self.space.operations();
         operations.extend([
             self.channel_op.clone(),
+            self.member_grant.clone(),
             self.define.clone(),
             self.assign.clone(),
         ]);
@@ -8999,6 +9015,16 @@ fn build_crew_space() -> CrewSpace {
         [4; 32],
         1_010,
     );
+    let member_grant = grant_operation(
+        &space.owner_key,
+        space.room,
+        channel,
+        MEMBER,
+        space.member_accept_op.unsigned.operation_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_055,
+    );
     let define = space.define_role("Channel crew", RoomPermissions::MANAGE_CHANNELS);
     let assign = space.owner_control(
         &role_assigned_control(
@@ -9014,6 +9040,7 @@ fn build_crew_space() -> CrewSpace {
         space,
         channel,
         channel_op,
+        member_grant,
         define,
         assign,
     }
@@ -9021,12 +9048,12 @@ fn build_crew_space() -> CrewSpace {
 
 /// A role taken from a moderator reaches a channel through the
 /// unassignment's record there (ADR 0055 plan slice S34a, owner decision
-/// 33): MEMBER grants THIRD the channel through its role, then acts in the
-/// channel again concurrently with the unassignment. With no record the
-/// channel cannot tell which of the two the unassignment had seen, so both
-/// wait; a record keeping the first gives it back its effect and leaves the
-/// second without one; one keeping neither takes both; and concurrent
-/// records intersect.
+/// 33): MEMBER, who reads the channel through OWNER's grant, grants THIRD
+/// the channel through its role, then acts in the channel again
+/// concurrently with the unassignment. With no record the channel cannot
+/// tell which of the two the unassignment had seen, so both wait; a record
+/// keeping the first gives it back its effect and leaves the second without
+/// one; one keeping neither takes both; and concurrent records intersect.
 #[test]
 fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says() {
     let crew = build_crew_space();
@@ -9034,7 +9061,8 @@ fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says()
     let channel_op_id = crew.channel_op.unsigned.operation_id;
     let owner_second_device = device(9);
     let third_incarnation = space.third_accept_op.unsigned.operation_id;
-    // MEMBER's first two operations in the channel's scope.
+    // MEMBER's first two operations in the channel's scope, after OWNER's
+    // grant of it, the scope's head.
     let grant = grant_operation_by(
         &space.member_key,
         MEMBER,
@@ -9044,7 +9072,7 @@ fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says()
         THIRD,
         third_incarnation,
         None,
-        vec![channel_op_id],
+        vec![crew.member_grant.unsigned.operation_id],
         1_070,
     );
     let grant_id = grant.unsigned.operation_id;
@@ -9092,7 +9120,7 @@ fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says()
         &space.owner_key,
         unassign_id,
         1,
-        Some(&crew.channel_op),
+        Some(&crew.member_grant),
         vec![grant_id],
     );
     let mut recorded = demoted.clone();
@@ -9117,7 +9145,7 @@ fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says()
         &space.owner_key,
         unassign_id,
         0,
-        Some(&crew.channel_op),
+        Some(&crew.member_grant),
         vec![],
     );
     let mut cut = demoted.clone();
@@ -9167,7 +9195,6 @@ fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says()
 fn a_kicked_role_holder_cannot_act_in_a_channel_without_the_kicks_record() {
     let crew = build_crew_space();
     let space = &crew.space;
-    let channel_op_id = crew.channel_op.unsigned.operation_id;
     let kick = denial_operation(
         &space.owner_key,
         OWNER,
@@ -9190,7 +9217,7 @@ fn a_kicked_role_holder_cannot_act_in_a_channel_without_the_kicks_record() {
         space.room,
         crew.channel,
         None,
-        vec![channel_op_id],
+        vec![crew.member_grant.unsigned.operation_id],
         1_080,
     );
     let placement_id = placement.unsigned.operation_id;
@@ -9211,7 +9238,13 @@ fn a_kicked_role_holder_cannot_act_in_a_channel_without_the_kicks_record() {
         BTreeSet::from([(kick_id, MEMBER)])
     );
 
-    let record = crew.member_record(&space.owner_key, kick_id, 0, Some(&crew.channel_op), vec![]);
+    let record = crew.member_record(
+        &space.owner_key,
+        kick_id,
+        0,
+        Some(&crew.member_grant),
+        vec![],
+    );
     let mut recorded = kicked;
     recorded.push(record);
     let state = reduce_scoped_space(space.room, &recorded).unwrap();
@@ -9469,12 +9502,13 @@ fn governance_with_a_cross_scope_causal_parent_is_rejected() {
 /// A denial's own author records it in a channel's scope without
 /// manage_channels (ADR 0055 plan slices S33b and S34a): MEMBER, whose role
 /// gives it kick alone, kicks THIRD, and its record of the kick in a channel
-/// where THIRD holds access stands, so the channel no longer waits on the
-/// kick. The record is MEMBER's own chain in that channel, though it holds no
-/// lane there, so once OWNER kicks MEMBER that chain waits on a record of
-/// MEMBER's kick there, and the record with it. Its record of OWNER's kick of
-/// THIRD is refused as before: anyone but the denial's own author still
-/// needs manage_channels.
+/// where THIRD holds a grant of its own stands, so the channel no longer
+/// waits on the kick; MEMBER reads that channel through a grant to everyone,
+/// as a record needs access to its channel (plan slice S34c). The record is
+/// MEMBER's own chain in that channel, though it holds no lane there, so once
+/// OWNER kicks MEMBER that chain waits on a record of MEMBER's kick there,
+/// and the record with it. Its record of OWNER's kick of THIRD is refused as
+/// before: anyone but the denial's own author still needs manage_channels.
 #[test]
 fn a_denials_own_author_records_it_without_manage_channels() {
     let space = build_small_space(member_permissions(0));
@@ -9499,7 +9533,19 @@ fn a_denials_own_author_records_it_without_manage_channels() {
         Some(channel_op.unsigned.operation_id),
         1_055,
     );
-    let third_grant_id = third_grant.unsigned.operation_id;
+    let everyone = access_grant_operation_by(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+        Some(&third_grant),
+        vec![],
+        1_056,
+    );
+    let everyone_id = everyone.unsigned.operation_id;
     let define = space.define_role("Moderators", RoomPermissions::KICK);
     let assign = space.owner_control(
         &role_assigned_control(define.unsigned.operation_id, MEMBER, member_accept_id),
@@ -9523,7 +9569,7 @@ fn a_denials_own_author_records_it_without_manage_channels() {
         1_070,
     );
     let member_kick_id = member_kick.unsigned.operation_id;
-    let base = [&channel_op, &third_grant, &define, &assign];
+    let base = [&channel_op, &third_grant, &everyone, &define, &assign];
     let mut kicked = base.to_vec();
     kicked.push(&member_kick);
     let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
@@ -9549,7 +9595,7 @@ fn a_denials_own_author_records_it_without_manage_channels() {
             vec![],
             1,
             None,
-            vec![third_grant_id],
+            vec![everyone_id],
             1_075,
         )
     };
@@ -9673,4 +9719,1043 @@ fn role_assignments_and_admin_appointments_name_what_still_stands() {
     let state = reduce_scoped_space(space.room, &space.with(&removed)).unwrap();
     assert!(state.role_assignments(MEMBER, role_id).is_empty());
     assert!(state.admin_appointments(THIRD).is_empty());
+}
+
+// ADR 0055 plan slice S34c, owner decision 32: a channel's access list, its
+// sources of access and private channels.
+
+/// A channel access grantee: `account`'s membership incarnation
+/// `membership`.
+fn member_grantee(account: AccountId, membership: RoomOperationId) -> RoomChannelAccessGrantee {
+    RoomChannelAccessGrantee::Member {
+        account_id: account,
+        membership_operation_id: membership,
+    }
+}
+
+/// A control operation in `channel`'s scope by `key`'s device of
+/// `account`, right after `previous` in that device's channel chain -- its
+/// first operation there for `None` -- naming `causal_parents`.
+#[allow(clippy::too_many_arguments)]
+fn channel_control_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    control: &RoomScopedControlAction,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    build_operation(
+        channel_scope(room, channel),
+        key,
+        account,
+        manifest,
+        previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+        previous.map(|previous| previous.unsigned.operation_id),
+        causal_parents,
+        channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(control).unwrap(),
+    )
+}
+
+/// An access grant in `channel` to `grantee`, read-write or read-only as
+/// `mode` says, by `key`'s device of `account` (see
+/// [`channel_control_operation`]).
+#[allow(clippy::too_many_arguments)]
+fn access_grant_operation_by(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    grantee: RoomChannelAccessGrantee,
+    mode: RoomChannelAccessMode,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        grantee,
+        history: RoomHistoryEntitlement::ALL_RETAINED,
+        mode,
+    };
+    let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
+    channel_control_operation(
+        key,
+        account,
+        manifest,
+        room,
+        channel,
+        &control,
+        previous,
+        causal_parents,
+        created_at_ms,
+    )
+}
+
+/// A revocation in `channel` of the access grant `grant`, by `key`'s device
+/// of `account` (see [`channel_control_operation`]).
+#[allow(clippy::too_many_arguments)]
+fn access_revocation_operation_by(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    grant: RoomOperationId,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomChannelAccessRevokedAction {
+        version: WireVersion::new(),
+        grant_operation_id: grant,
+    };
+    let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
+    channel_control_operation(
+        key,
+        account,
+        manifest,
+        room,
+        channel,
+        &control,
+        previous,
+        causal_parents,
+        created_at_ms,
+    )
+}
+
+/// The small Space with a channel of OWNER's and its first key epoch, which
+/// no grant opens to anyone yet: private, read by OWNER alone.
+struct ChannelSpace {
+    space: SmallSpace,
+    channel: RoomChannelId,
+    channel_op: SignedRoomScopedOperation,
+    epoch_op: SignedRoomScopedOperation,
+    epoch_id: ChannelKeyEpochId,
+}
+
+impl ChannelSpace {
+    fn operations(&self) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.space.operations();
+        operations.extend([self.channel_op.clone(), self.epoch_op.clone()]);
+        operations
+    }
+
+    /// The fixture's operations followed by `extra`.
+    fn with(&self, extra: &[&SignedRoomScopedOperation]) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.operations();
+        operations.extend(extra.iter().copied().cloned());
+        operations
+    }
+
+    /// OWNER's first device's grant of the channel to `grantee`, right after
+    /// `previous` in its channel chain, naming `causal_parents`.
+    fn owner_grant(
+        &self,
+        grantee: RoomChannelAccessGrantee,
+        mode: RoomChannelAccessMode,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        access_grant_operation_by(
+            &self.space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.space.room,
+            self.channel,
+            grantee,
+            mode,
+            Some(previous),
+            causal_parents,
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's first device's revocation of `grant`, right after `previous`
+    /// in its channel chain, naming `causal_parents`.
+    fn owner_revocation(
+        &self,
+        grant: &SignedRoomScopedOperation,
+        previous: &SignedRoomScopedOperation,
+        causal_parents: Vec<RoomOperationId>,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        access_revocation_operation_by(
+            &self.space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.space.room,
+            self.channel,
+            grant.unsigned.operation_id,
+            Some(previous),
+            causal_parents,
+            created_at_ms,
+        )
+    }
+
+    /// OWNER's first device's record in the channel of the loss `revocation`
+    /// for `subject`, cutting its chains there at `cutoffs`, right after
+    /// `previous` in its channel chain -- the scope's head.
+    fn owner_record(
+        &self,
+        revocation: &SignedRoomScopedOperation,
+        subject: AccountId,
+        cutoffs: Vec<RoomScopedChainCutoff>,
+        previous: &SignedRoomScopedOperation,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        revocation_record_operation(
+            &self.space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.space.room,
+            self.channel,
+            revocation.unsigned.operation_id,
+            subject,
+            cutoffs,
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            vec![],
+            created_at_ms,
+        )
+    }
+
+    /// `account`'s message in the channel, in the lane of its incarnation
+    /// `membership` of `key`'s device, right after `previous` there -- its
+    /// first there for `None` -- bound to the channel's epoch.
+    #[allow(clippy::too_many_arguments)]
+    fn message(
+        &self,
+        key: &DeviceKeyBundle,
+        account: AccountId,
+        manifest: ManifestId,
+        membership: RoomOperationId,
+        previous: Option<&SignedRoomScopedOperation>,
+        nonce: u8,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        message_operation(
+            key,
+            account,
+            manifest,
+            self.space.room,
+            self.channel,
+            membership,
+            previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+            previous.map(|previous| previous.unsigned.operation_id),
+            [nonce; 32],
+            created_at_ms,
+            self.epoch_id,
+        )
+    }
+}
+
+fn build_channel_space(permissions: RoomPermissions) -> ChannelSpace {
+    let space = build_small_space(permissions);
+    let (channel_op, channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [4; 32],
+        1_010,
+    );
+    let epoch_body =
+        channel_key_epoch_body(&space.owner_key, OWNER, space.room, channel, 1, [91; 32]);
+    let epoch_op = channel_key_epoch_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_015,
+    );
+    ChannelSpace {
+        space,
+        channel,
+        channel_op,
+        epoch_op,
+        epoch_id: derive_channel_key_epoch_id(&epoch_body).unwrap(),
+    }
+}
+
+/// A member reads a channel only through a source of access (ADR 0055 plan
+/// slice S34c, owner decision 32): OWNER reads every channel and MEMBER the
+/// one OWNER granted it, while THIRD, whom nothing grants it, reads none --
+/// though it holds manage_channels, its placement of the channel and its
+/// grant of it to itself are refused, and its content waits for a grant. A
+/// channel no grant opens to everyone is private. MEMBER founds a channel
+/// of its own and grants itself access in its next operation there, holding
+/// none before.
+#[test]
+fn a_member_without_any_source_of_access_has_none() {
+    let bits = RoomPermissions::MANAGE_CHANNELS.bits();
+    let fixture = build_channel_space(member_permissions(bits));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let read_write = Some(RoomChannelAccessMode::READ_WRITE);
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let member_grant_id = member_grant.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant])).unwrap();
+    assert_eq!(state.channel_access(OWNER, fixture.channel), read_write);
+    assert_eq!(state.channel_access(MEMBER, fixture.channel), read_write);
+    assert_eq!(state.channel_access(THIRD, fixture.channel), None);
+    assert_eq!(state.channel_access(OUTSIDER, fixture.channel), None);
+    assert_eq!(
+        state.channel_readers(fixture.channel),
+        BTreeSet::from([OWNER, MEMBER])
+    );
+    assert!(state.is_private(fixture.channel));
+    let unknown = RoomChannelId::from_bytes([77; 32]);
+    assert_eq!(state.channel_access(OWNER, unknown), None);
+    assert!(!state.is_private(unknown));
+
+    // THIRD's first operations in the channel's scope, naming its head.
+    let placement = placement_operation_by(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        space.room,
+        fixture.channel,
+        None,
+        vec![member_grant_id],
+        1_060,
+    );
+    let self_grant = access_grant_operation_by(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_grantee(THIRD, third_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        None,
+        vec![member_grant_id],
+        1_060,
+    );
+    for operation in [&placement, &self_grant] {
+        assert_eq!(
+            authorize_scoped_operation(&state, operation),
+            ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessDenied)
+        );
+    }
+    let message = fixture.message(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        None,
+        63,
+        1_060,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &message),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+
+    let (own_channel_op, own_channel) = channel_created_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        [5; 32],
+        1_060,
+    );
+    let founder_grant = access_grant_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        own_channel,
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        Some(&own_channel_op),
+        vec![],
+        1_065,
+    );
+    let mut ops = fixture.with(&[&member_grant, &own_channel_op]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(state.channel_access(MEMBER, own_channel), None);
+    assert_eq!(state.channel_access(OWNER, own_channel), read_write);
+    assert_eq!(
+        authorize_scoped_operation(&state, &founder_grant),
+        ScopedAuthorization::Admit
+    );
+    ops.push(founder_grant);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(state.channel_access(MEMBER, own_channel), read_write);
+    assert!(state.is_private(own_channel));
+    assert_eq!(
+        state.channel_readers(own_channel),
+        BTreeSet::from([OWNER, MEMBER])
+    );
+}
+
+/// A role grant gives a channel to every holder of the role, and a role
+/// loss takes that access through its records there (ADR 0055 plan slice
+/// S34c, owner decisions 32 and 33): MEMBER reads and writes OWNER's
+/// channel as a holder of `Readers`, which OWNER grants it. Once OWNER
+/// unassigns the role, MEMBER's access is gone and its messages wait for
+/// the unassignment's record there, which keeps the first and takes the
+/// second.
+#[test]
+fn role_access_ends_at_the_unassignments_record() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let define = space.define_role("Readers", RoomPermissions::VIEW_CHANNEL);
+    let role_id = define.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(role_id, MEMBER, member_accept_id),
+        &define,
+        vec![],
+        1_065,
+    );
+    let role_grant = fixture.owner_grant(
+        RoomChannelAccessGrantee::Role { role_id },
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_070,
+    );
+    let first = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        None,
+        61,
+        1_075,
+    );
+    let first_id = first.unsigned.operation_id;
+    let second = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&first),
+        62,
+        1_085,
+    );
+    let second_id = second.unsigned.operation_id;
+    let granted = [&define, &assign, &role_grant, &first];
+    let state = reduce_scoped_space(space.room, &fixture.with(&granted)).unwrap();
+    assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role_id]));
+    assert_eq!(
+        state.channel_access(MEMBER, fixture.channel),
+        Some(RoomChannelAccessMode::READ_WRITE)
+    );
+    assert_eq!(state.channel_access(THIRD, fixture.channel), None);
+    assert!(state.is_private(fixture.channel));
+    assert_eq!(state.channel_lane_basis(fixture.channel, MEMBER), None);
+    assert!(state.is_effective(first_id));
+
+    let unassign = space.owner_control(
+        &role_unassigned_control(assign.unsigned.operation_id),
+        &assign,
+        vec![],
+        1_080,
+    );
+    let unassign_id = unassign.unsigned.operation_id;
+    let mut unassigned = granted.to_vec();
+    unassigned.extend([&unassign, &second]);
+    let state = reduce_scoped_space(space.room, &fixture.with(&unassigned)).unwrap();
+    assert_eq!(state.channel_access(MEMBER, fixture.channel), None);
+    assert_eq!(
+        state.channel_readers(fixture.channel),
+        BTreeSet::from([OWNER])
+    );
+    for message_id in [first_id, second_id] {
+        assert!(!state.is_admitted(message_id));
+        assert_eq!(state.rejection_reason(message_id), None);
+    }
+    assert_eq!(
+        state.unrecorded_losses(fixture.channel),
+        BTreeSet::from([(unassign_id, MEMBER)])
+    );
+    assert_eq!(
+        state.loss_incarnations(unassign_id, MEMBER),
+        BTreeSet::from([member_accept_id])
+    );
+
+    // OWNER had admitted MEMBER's first message, not its second.
+    let record = fixture.owner_record(
+        &unassign,
+        MEMBER,
+        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 1)],
+        &role_grant,
+        1_090,
+    );
+    unassigned.push(&record);
+    let ops = fixture.with(&unassigned);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(first_id));
+    assert_eq!(
+        state.ineffective_reason(second_id),
+        Some(&ScopedRejectReason::ChannelAccessRevoked)
+    );
+    assert!(state.unrecorded_losses(fixture.channel).is_empty());
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+}
+
+/// The Admin class reads every channel (ADR 0055 plan slice S34c, owner
+/// decision 32): THIRD, an Admin, reads and writes OWNER's private channel
+/// and another one open to everyone read-only. Once OWNER removes it, THIRD
+/// reads only the open one, and read-only; its messages in the private one
+/// wait for the removal's record there, which keeps the first and takes the
+/// second, while the open one, where THIRD holds no chain, waits for none.
+#[test]
+fn an_admin_reads_every_channel_and_loses_a_private_one_at_the_removals_record() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let read_write = Some(RoomChannelAccessMode::READ_WRITE);
+    let read_only = Some(RoomChannelAccessMode::READ_ONLY);
+    let (open_op, open) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [5; 32],
+        1_012,
+    );
+    let everyone = access_grant_operation_by(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        open,
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_ONLY,
+        Some(&open_op),
+        vec![],
+        1_020,
+    );
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &space.third_invite_op,
+        space.heads(),
+        1_060,
+    );
+    let first = fixture.message(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        None,
+        71,
+        1_065,
+    );
+    let first_id = first.unsigned.operation_id;
+    let second = fixture.message(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        Some(&first),
+        72,
+        1_075,
+    );
+    let second_id = second.unsigned.operation_id;
+    let appointed = [&open_op, &everyone, &appoint, &first];
+    let state = reduce_scoped_space(space.room, &fixture.with(&appointed)).unwrap();
+    assert!(state.is_admin(THIRD));
+    assert_eq!(state.channel_access(THIRD, fixture.channel), read_write);
+    assert_eq!(state.channel_access(THIRD, open), read_write);
+    assert_eq!(state.channel_access(MEMBER, fixture.channel), None);
+    assert_eq!(state.channel_access(MEMBER, open), read_only);
+    assert!(state.is_private(fixture.channel));
+    assert!(!state.is_private(open));
+    assert_eq!(
+        state.channel_readers(fixture.channel),
+        BTreeSet::from([OWNER, THIRD])
+    );
+    assert_eq!(
+        state.channel_readers(open),
+        BTreeSet::from([OWNER, MEMBER, THIRD])
+    );
+    assert!(state.is_effective(first_id));
+
+    let remove = space.owner_control(
+        &admin_removed_control(appoint.unsigned.operation_id),
+        &appoint,
+        vec![],
+        1_070,
+    );
+    let remove_id = remove.unsigned.operation_id;
+    let mut removed = appointed.to_vec();
+    removed.extend([&remove, &second]);
+    let state = reduce_scoped_space(space.room, &fixture.with(&removed)).unwrap();
+    assert!(!state.is_admin(THIRD));
+    assert_eq!(state.channel_access(THIRD, fixture.channel), None);
+    assert_eq!(state.channel_access(THIRD, open), read_only);
+    for message_id in [first_id, second_id] {
+        assert!(!state.is_admitted(message_id));
+        assert_eq!(state.rejection_reason(message_id), None);
+    }
+    assert_eq!(
+        state.unrecorded_losses(fixture.channel),
+        BTreeSet::from([(remove_id, THIRD)])
+    );
+    assert!(state.unrecorded_losses(open).is_empty());
+
+    // OWNER had admitted THIRD's first message, not its second.
+    let record = fixture.owner_record(
+        &remove,
+        THIRD,
+        vec![chain_cutoff(Some(third_accept_id), &space.third_key, 1)],
+        &fixture.epoch_op,
+        1_080,
+    );
+    removed.push(&record);
+    let state = reduce_scoped_space(space.room, &fixture.with(&removed)).unwrap();
+    assert!(state.is_effective(first_id));
+    assert_eq!(
+        state.ineffective_reason(second_id),
+        Some(&ScopedRejectReason::ChannelAccessRevoked)
+    );
+    assert!(state.unrecorded_losses(fixture.channel).is_empty());
+}
+
+/// Read-only access reads a channel and publishes nothing there (ADR 0055
+/// plan slice S34c, owner decision 32): MEMBER, granted the channel
+/// read-only, opens its lane there, but its message and its attachment are
+/// refused; once a read-write grant to everyone joins that grant, the
+/// stronger one counts and the same message is admitted.
+#[test]
+fn read_only_access_rejects_publications() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let read_only_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_ONLY,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let open = opened_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        1,
+        None,
+        [52; 32],
+        1_060,
+    );
+    let open_id = open.unsigned.operation_id;
+    let message = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&open),
+        62,
+        1_065,
+    );
+    let message_id = message.unsigned.operation_id;
+    let attachment = attachment_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        2,
+        Some(open_id),
+        [72; 32],
+        1_065,
+        fixture.epoch_id,
+    );
+    let mut ops = fixture.with(&[&read_only_grant, &open, &message]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.channel_access(MEMBER, fixture.channel),
+        Some(RoomChannelAccessMode::READ_ONLY)
+    );
+    assert!(state.is_effective(open_id));
+    assert_eq!(
+        state.rejection_reason(message_id),
+        Some(&ScopedRejectReason::ChannelReadOnly)
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &attachment),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelReadOnly)
+    );
+
+    let everyone = fixture.owner_grant(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+        &read_only_grant,
+        vec![],
+        1_070,
+    );
+    ops.push(everyone);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.channel_access(MEMBER, fixture.channel),
+        Some(RoomChannelAccessMode::READ_WRITE)
+    );
+    assert!(!state.is_private(fixture.channel));
+    assert!(state.is_effective(message_id));
+}
+
+/// Revoke beats a concurrent grant to the same grantee (ADR 0055 plan slice
+/// S34c, owner decision 32): OWNER grants MEMBER the channel and revokes
+/// that grant, while OWNER's second device, which had seen neither, grants
+/// it MEMBER again. Neither of the two follows the other, so that grant has
+/// no effect, however canonical order folds them, and MEMBER reads nothing;
+/// a grant to THIRD concurrent with the revocation stands, and a grant to
+/// MEMBER that follows the revocation gives access again.
+#[test]
+fn a_grant_concurrent_with_a_revocation_of_its_grantee_has_no_effect() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let read_write = RoomChannelAccessMode::READ_WRITE;
+    let grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        read_write,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let revocation = fixture.owner_revocation(&grant, &grant, vec![], 1_060);
+    let revocation_id = revocation.unsigned.operation_id;
+    // The second device's first operations in the channel's scope, after
+    // the head it had seen: the epoch.
+    let concurrent = access_grant_operation_by(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_grantee(MEMBER, member_accept_id),
+        read_write,
+        None,
+        vec![fixture.epoch_op.unsigned.operation_id],
+        1_058,
+    );
+    let concurrent_id = concurrent.unsigned.operation_id;
+    let third_grant = access_grant_operation_by(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_grantee(THIRD, third_accept_id),
+        read_write,
+        Some(&concurrent),
+        vec![],
+        1_062,
+    );
+    let third_grant_id = third_grant.unsigned.operation_id;
+    let ops = fixture.with(&[&grant, &revocation, &concurrent, &third_grant]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(revocation_id));
+    assert_eq!(
+        state.ineffective_reason(concurrent_id),
+        Some(&ScopedRejectReason::ConcurrentRemoval)
+    );
+    assert_eq!(state.channel_access(MEMBER, fixture.channel), None);
+    assert_eq!(state.channel_lane_basis(fixture.channel, MEMBER), None);
+    assert!(state.is_effective(third_grant_id));
+    assert_eq!(
+        state.channel_access(THIRD, fixture.channel),
+        Some(read_write)
+    );
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let regrant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        read_write,
+        &revocation,
+        vec![third_grant_id],
+        1_070,
+    );
+    let regrant_id = regrant.unsigned.operation_id;
+    let mut regranted = ops;
+    regranted.push(regrant);
+    let state = reduce_scoped_space(space.room, &regranted).unwrap();
+    assert!(state.is_effective(regrant_id));
+    assert_eq!(
+        state.channel_access(MEMBER, fixture.channel),
+        Some(read_write)
+    );
+}
+
+/// A grant to everyone gives every member the channel, and its revocation
+/// takes it from every member no other source reaches, through the
+/// revocation's records there (ADR 0055 plan slice S34c, owner decisions 32
+/// and 33): MEMBER writes through that grant alone, THIRD through a grant of
+/// its own as well. Once OWNER revokes it, the channel is private again and
+/// MEMBER's messages wait for the revocation's record there, which keeps
+/// the first and takes the second, while THIRD's stand whatever its record
+/// says. The owner, whose access no grant gives, loses nothing.
+#[test]
+fn an_everyone_grant_reaches_every_member_until_its_revocations_records() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let read_write = Some(RoomChannelAccessMode::READ_WRITE);
+    let everyone = fixture.owner_grant(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let third_grant = fixture.owner_grant(
+        member_grantee(THIRD, third_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &everyone,
+        vec![],
+        1_056,
+    );
+    let member_first = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        None,
+        61,
+        1_060,
+    );
+    let member_second = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&member_first),
+        62,
+        1_075,
+    );
+    let third_first = fixture.message(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        None,
+        71,
+        1_062,
+    );
+    let third_second = fixture.message(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        Some(&third_first),
+        72,
+        1_076,
+    );
+    let member_first_id = member_first.unsigned.operation_id;
+    let member_second_id = member_second.unsigned.operation_id;
+    let third_ids = [
+        third_first.unsigned.operation_id,
+        third_second.unsigned.operation_id,
+    ];
+    let open = [&everyone, &third_grant, &member_first, &third_first];
+    let state = reduce_scoped_space(space.room, &fixture.with(&open)).unwrap();
+    assert!(!state.is_private(fixture.channel));
+    for account in [OWNER, MEMBER, THIRD] {
+        assert_eq!(state.channel_access(account, fixture.channel), read_write);
+    }
+    assert_eq!(
+        state.channel_readers(fixture.channel),
+        BTreeSet::from([OWNER, MEMBER, THIRD])
+    );
+    assert!(state.is_effective(member_first_id));
+
+    let revocation = fixture.owner_revocation(&everyone, &third_grant, vec![], 1_070);
+    let revocation_id = revocation.unsigned.operation_id;
+    let mut revoked = open.to_vec();
+    revoked.extend([&revocation, &member_second, &third_second]);
+    let state = reduce_scoped_space(space.room, &fixture.with(&revoked)).unwrap();
+    assert!(state.is_private(fixture.channel));
+    assert_eq!(state.channel_access(MEMBER, fixture.channel), None);
+    assert_eq!(state.channel_access(THIRD, fixture.channel), read_write);
+    assert_eq!(
+        state.channel_readers(fixture.channel),
+        BTreeSet::from([OWNER, THIRD])
+    );
+    for message_id in [member_first_id, member_second_id] {
+        assert!(!state.is_admitted(message_id));
+        assert_eq!(state.rejection_reason(message_id), None);
+    }
+    for message_id in third_ids {
+        assert!(state.is_effective(message_id));
+    }
+    assert_eq!(
+        state.loss_subjects(revocation_id),
+        BTreeSet::from([MEMBER, THIRD])
+    );
+    assert_eq!(
+        state.unrecorded_losses(fixture.channel),
+        BTreeSet::from([(revocation_id, MEMBER), (revocation_id, THIRD)])
+    );
+    let owner_record = fixture.owner_record(&revocation, OWNER, vec![], &revocation, 1_080);
+    assert_eq!(
+        authorize_scoped_operation(&state, &owner_record),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext)
+    );
+
+    // OWNER had admitted MEMBER's first message, not its second, and none
+    // of THIRD's.
+    let member_record = fixture.owner_record(
+        &revocation,
+        MEMBER,
+        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 1)],
+        &revocation,
+        1_080,
+    );
+    let third_record = fixture.owner_record(&revocation, THIRD, vec![], &member_record, 1_081);
+    revoked.extend([&member_record, &third_record]);
+    let state = reduce_scoped_space(space.room, &fixture.with(&revoked)).unwrap();
+    assert!(state.is_effective(member_first_id));
+    assert_eq!(
+        state.ineffective_reason(member_second_id),
+        Some(&ScopedRejectReason::ChannelAccessRevoked)
+    );
+    for message_id in third_ids {
+        assert!(state.is_effective(message_id));
+    }
+    assert!(state.unrecorded_losses(fixture.channel).is_empty());
+}
+
+/// A revocation names an access grant of its own channel that it follows
+/// (ADR 0055 plan slice S34c, owner decision 32): it waits in the channel's
+/// scope for a grant that has not arrived, is rejected when it names an
+/// operation that is no grant, another channel's grant, or a grant outside
+/// its own causal past, and needs manage_channels beside access to the
+/// channel.
+#[test]
+fn a_channel_access_revocation_binds_a_grant_of_its_own_channel_it_follows() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let owner_second_device = device(9);
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let epoch_op_id = fixture.epoch_op.unsigned.operation_id;
+    let (other_op, other) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [5; 32],
+        1_012,
+    );
+    let other_grant = access_grant_operation_by(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        other,
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+        Some(&other_op),
+        vec![],
+        1_020,
+    );
+    let grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let grant_id = grant.unsigned.operation_id;
+    let ops = fixture.with(&[&other_op, &other_grant, &grant]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    // OWNER's next operation in the channel's scope.
+    let revoke = |named| fixture.owner_revocation(named, &grant, vec![], 1_060);
+    let unarrived = RoomOperationId::from_bytes([200; 32]);
+    let revoke_unarrived = access_revocation_operation_by(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        unarrived,
+        Some(&grant),
+        vec![],
+        1_060,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &revoke_unarrived),
+        ScopedAuthorization::Pending {
+            missing: vec![(channel_scope(space.room, fixture.channel), unarrived)],
+        }
+    );
+    for named in [&fixture.epoch_op, &other_grant] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &revoke(named)),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelAccessRevocationContext)
+        );
+    }
+    assert_eq!(
+        authorize_scoped_operation(&state, &revoke(&grant)),
+        ScopedAuthorization::Admit
+    );
+    // OWNER's second device had not seen the grant.
+    let blind = access_revocation_operation_by(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        grant_id,
+        None,
+        vec![epoch_op_id],
+        1_060,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &blind),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessGrantNotCovered)
+    );
+    // MEMBER reads the channel through that very grant, but lacks
+    // manage_channels.
+    let member_revoke = access_revocation_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        grant_id,
+        None,
+        vec![grant_id],
+        1_060,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_revoke),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessRevokePermissionDenied)
+    );
 }

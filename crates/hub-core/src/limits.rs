@@ -277,6 +277,26 @@ const _: () = assert!(
     ROOM_ROLE_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest role action must fit the scoped control body budget"
 );
+/// Exact maximum canonical `CHANNEL_ACCESS_GRANTED` body (ADR 0055 plan slice
+/// S34c, owner decision 32): V1 byte + the grantee's closed tag byte and its
+/// largest payload, a member's 32-byte account and 32-byte membership
+/// incarnation (a role's 32-byte id and everyone's empty payload are
+/// smaller), then the closed history entitlement byte and the closed access
+/// mode byte = 1 + 1 + 32 + 32 + 1 + 1 = 68.
+pub const ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES: usize = 1 + 1 + 32 + 32 + 1 + 1;
+/// Exact canonical `CHANNEL_ACCESS_REVOKED` body (ADR 0055 plan slice S34c):
+/// V1 byte + the 32-byte grant it revokes = 33.
+pub const ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES: usize = 1 + 32;
+const _: () = assert!(
+    crate::room_scoped_control::RoomChannelAccessMode::READ_ONLY.code() < 1 << 7
+        && crate::room_permissions::RoomHistoryEntitlement::FROM_GRANT.code() < 1 << 7,
+    "a grant's closed history entitlement and access mode must stay one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES
+        && ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "channel access actions must fit the scoped control body budget"
+);
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.

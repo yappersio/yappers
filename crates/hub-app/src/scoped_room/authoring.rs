@@ -30,8 +30,8 @@ use hub_core::{
     },
     room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
     room_scoped_control::{
-        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomScopedControlAction,
-        decode_room_scoped_control_action,
+        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
+        RoomScopedControlAction, decode_room_scoped_control_action,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -559,14 +559,15 @@ pub(super) fn causal_parents_excluding(
     Ok(hub_core::bounded::BoundedVec::new(heads)?)
 }
 
-/// Every `CHANNEL_ACCESS_GRANTED` among `channel_operations` -- one channel
-/// scope's admitted operations, as [`fetch_scope_operations`] reads them --
-/// as (grant operation id, subject account, subject membership incarnation)
-/// triples, current or not: a kick, ban or leave ends a grant's membership
-/// incarnation without removing the grant, and the lanes of that
+/// Every `CHANNEL_ACCESS_GRANTED` to a member among `channel_operations` --
+/// one channel scope's admitted operations, as [`fetch_scope_operations`]
+/// reads them -- as (grant operation id, subject account, subject membership
+/// incarnation) triples, current or not: a kick, ban or leave ends a grant's
+/// membership incarnation without removing the grant, and the lanes of that
 /// incarnation keep everything at or below their cutoff (ADR 0055 owner
-/// decisions 28 and 31). `ScopedSpaceState` answers only one exact
-/// (channel, account) pair's *current* lane
+/// decisions 28 and 31). A grant to a role or to everyone (plan slice S34c)
+/// names no incarnation and is left out. `ScopedSpaceState` answers only one
+/// exact (channel, account) pair's *current* lane
 /// (`ScopedSpaceState::channel_lane_basis`) and enumerates no grant, so the
 /// grants are decoded from the scope's own operations and each caller
 /// filters them against its own fold -- `is_effective` for every grant whose
@@ -578,11 +579,15 @@ pub(super) fn channel_access_grants(
     for operation in channel_operations {
         if let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) =
             decode_room_scoped_control_action(operation)
+            && let RoomChannelAccessGrantee::Member {
+                account_id,
+                membership_operation_id,
+            } = action.grantee
         {
             grants.push((
                 operation.unsigned.operation_id,
-                action.subject_account_id,
-                action.subject_membership_operation_id,
+                account_id,
+                membership_operation_id,
             ));
         }
     }

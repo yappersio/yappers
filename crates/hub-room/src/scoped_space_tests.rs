@@ -7,9 +7,12 @@
 //! bans, unbans, leaves and their channel records (plan slice S31a), a
 //! property test over random histories that mix those in too, and one more
 //! that also mixes in roles, Admins, their losses and those losses' channel
-//! records (plan slices S33a and S34a). The histories build on what the
-//! reducer admits of them so far, never on a guess. Fixtures follow the
-//! integration tests' own.
+//! records (plan slices S33a and S34a). Every history grants channel access
+//! to members and to everyone, read-write or read-only, and one with
+//! revocations also revokes access grants and records those losses, while one
+//! with roles also grants roles access (plan slice S34c). The histories build
+//! on what the reducer admits of them so far, never on a guess. Fixtures
+//! follow the integration tests' own.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -58,7 +61,8 @@ use hub_core::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
-        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
+        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
         RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
         RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
@@ -700,16 +704,17 @@ impl HistoryBuilder<'_> {
     }
 
     /// One random step on the history folded so far. A history with denials
-    /// also kicks, bans, unbans and leaves, and records losses in channels
-    /// twice as often as each; one with roles also defines, updates and
+    /// also kicks, bans, unbans and leaves, records losses in channels twice
+    /// as often as each, grants channel access once more and revokes a grant
+    /// as often as it kicks; one with roles also defines, updates and
     /// deletes roles, assigns them twice as often, unassigns them, and
     /// appoints and removes Admins.
     fn random_step(&mut self) {
         self.settle();
         let kinds = if self.roles {
-            38
+            40
         } else if self.denials {
-            30
+            32
         } else {
             24
         };
@@ -732,13 +737,15 @@ impl HistoryBuilder<'_> {
             26 => self.unban(),
             27 => self.leave(),
             28 | 29 => self.record_cutoffs(),
-            30 => self.define_role(),
-            31 => self.update_role(),
-            32 => self.delete_role(),
-            33 | 34 => self.assign_role(),
-            35 => self.unassign_role(),
-            36 => self.appoint_admin(),
-            37 => self.remove_admin(),
+            30 => self.grant_access(),
+            31 => self.revoke_access(),
+            32 => self.define_role(),
+            33 => self.update_role(),
+            34 => self.delete_role(),
+            35 | 36 => self.assign_role(),
+            37 => self.unassign_role(),
+            38 => self.appoint_admin(),
+            39 => self.remove_admin(),
             _ => self.write_content(),
         }
     }
@@ -880,30 +887,100 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// Grants an account access to a channel under its current membership;
-    /// a second grant for an account holding one there is refused.
+    /// Grants access to a channel (ADR 0055 plan slice S34c): one time in
+    /// eight to everyone, in a history with roles three times in eight to a
+    /// role the fold admitted -- one MEMBER or THIRD holds, if either holds
+    /// any -- else to an account under its current membership; read-only one
+    /// time in four. A grant naming a grantee it follows a live grant to
+    /// there is refused, and one concurrent with a revocation of such a grant
+    /// has no effect.
     fn grant_access(&mut self) {
         let channels = self.channel_ids();
         if channels.is_empty() {
             self.create_channel();
             return;
         }
-        let subject = [OWNER, MEMBER, THIRD][self.rng.below(3)];
-        let Some(membership) = self.state.membership(subject) else {
-            self.accept();
-            return;
-        };
         let channel_id = channels[self.rng.below(channels.len())];
+        let held: Vec<RoomOperationId> = [MEMBER, THIRD]
+            .into_iter()
+            .flat_map(|account| self.state.member_roles(account))
+            .collect();
+        let roles = if held.is_empty() {
+            self.role_ids()
+        } else {
+            held
+        };
+        let grantee = match self.rng.below(8) {
+            0 => RoomChannelAccessGrantee::Everyone,
+            1..=3 if self.roles && !roles.is_empty() => RoomChannelAccessGrantee::Role {
+                role_id: roles[self.rng.below(roles.len())],
+            },
+            _ => {
+                let subject = [OWNER, MEMBER, THIRD][self.rng.below(3)];
+                let Some(membership) = self.state.membership(subject) else {
+                    self.accept();
+                    return;
+                };
+                RoomChannelAccessGrantee::Member {
+                    account_id: subject,
+                    membership_operation_id: membership,
+                }
+            }
+        };
+        let mode = if self.rng.below(4) == 0 {
+            RoomChannelAccessMode::READ_ONLY
+        } else {
+            RoomChannelAccessMode::READ_WRITE
+        };
         let author = self.governor();
         let action = RoomChannelAccessGrantedAction {
             version: WireVersion::new(),
-            subject_account_id: subject,
-            subject_membership_operation_id: membership,
+            grantee,
             history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode,
         };
         let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
         self.sign(author, draft);
+    }
+
+    /// Revokes a channel access grant the fold admitted with effect, naming
+    /// it, then half the time records at once what that takes (ADR 0055
+    /// plan slice S34c): five times in six one still live, if any is, else
+    /// any -- a second revocation of a grant is a loss of its own, as a
+    /// second unassignment of a role is.
+    fn revoke_access(&mut self) {
+        let every: Vec<(RoomOperationId, RoomChannelId)> = self
+            .state
+            .access_grants
+            .iter()
+            .map(|(grant_id, grant)| (*grant_id, grant.channel_id))
+            .collect();
+        let live: Vec<(RoomOperationId, RoomChannelId)> = every
+            .iter()
+            .copied()
+            .filter(|(grant_id, _)| self.state.grant_live(*grant_id))
+            .collect();
+        let candidates = if !live.is_empty() && self.rng.below(6) != 0 {
+            live
+        } else {
+            every
+        };
+        if candidates.is_empty() {
+            self.grant_access();
+            return;
+        }
+        let (grant_id, channel_id) = candidates[self.rng.below(candidates.len())];
+        let author = self.governor();
+        let action = RoomChannelAccessRevokedAction {
+            version: WireVersion::new(),
+            grant_operation_id: grant_id,
+        };
+        let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
+        let mut draft = self.channel_draft(channel_id, &control);
+        draft.parents.push(grant_id);
+        let (revocation_id, _) = self.sign(author, draft);
+        self.record_at_once(author, revocation_id);
     }
 
     /// Rotates a channel's epoch, naming its current one; a quarter of the
@@ -975,16 +1052,14 @@ impl HistoryBuilder<'_> {
     /// Seals one of a channel's epoch keys -- its current one or, since ADR
     /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
     /// subset of the devices of the accounts holding access there, each
-    /// under the membership incarnation it writes under (plan slice S34b).
+    /// under its current membership incarnation (plan slices S34b and S34c).
     fn seal_epoch_keys(&mut self) {
         let mut sealable: Vec<(RoomChannelId, BTreeMap<AccountId, RoomOperationId>)> = Vec::new();
         for channel_id in self.channel_ids() {
             let holders: BTreeMap<AccountId, RoomOperationId> = [OWNER, MEMBER, THIRD]
                 .into_iter()
-                .filter_map(|account| {
-                    let membership = self.state.channel_lane_basis(channel_id, account)?;
-                    Some((account, membership))
-                })
+                .filter(|account| self.state.channel_access(*account, channel_id).is_some())
+                .filter_map(|account| Some((account, self.state.membership(account)?)))
                 .collect();
             if !holders.is_empty() && !self.epochs_of(channel_id).is_empty() {
                 sealable.push((channel_id, holders));
@@ -1170,28 +1245,40 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// One content operation by a device of an account holding an access
-    /// grant with effect in a channel, in its writer lane there -- the lane
-    /// of the membership incarnation the grant names (ADR 0055 plan slice
-    /// S34b): a lane open, a message, an attachment, an edit of one of the
-    /// account's own messages, a tombstone for any message in the channel
-    /// (refused unless the account wrote it or holds delete_others_messages),
-    /// or an edit claiming the editing account as the message's author
-    /// (refused unless it is). Once a denial ended an incarnation, a third of
-    /// these steps write in one of its lanes instead, however the denial's
-    /// records cut them. A publication binds the epoch
-    /// [`HistoryBuilder::bound_epoch`] picks.
+    /// One content operation by a device of an account with access to a
+    /// channel (ADR 0055 plan slice S34c), in its writer lane there -- the
+    /// lane of its current membership incarnation (plan slice S34b): a lane
+    /// open, a message, an attachment, an edit of one of the account's own
+    /// messages, a tombstone for any message in the channel (refused unless
+    /// the account wrote it or holds delete_others_messages), or an edit
+    /// claiming the editing account as the message's author (refused unless
+    /// it is); a publication with read-only access only is refused too. Once
+    /// a member grant's lane is no current one -- a denial ended its
+    /// incarnation, or its access is gone -- a third of these steps write in
+    /// one such lane instead, however the losses' records cut them. A
+    /// publication binds the epoch [`HistoryBuilder::bound_epoch`] picks.
     fn write_content(&mut self) {
         let mut current = BTreeSet::new();
+        for channel_id in self.channel_ids() {
+            for account_id in [OWNER, MEMBER, THIRD] {
+                if self.state.channel_access(account_id, channel_id).is_some()
+                    && let Some(membership) = self.state.membership(account_id)
+                {
+                    current.insert((channel_id, account_id, membership));
+                }
+            }
+        }
         let mut retired = BTreeSet::new();
         for grant in self.state.access_grants.values() {
-            let (channel_id, account_id) = (grant.channel_id, grant.account_id);
-            let membership = grant.membership_operation_id;
-            let lane = (channel_id, account_id, membership);
-            if self.state.channel_lane_basis(channel_id, account_id) == Some(membership) {
-                current.insert(lane);
-            } else {
-                retired.insert(lane);
+            if let RoomChannelAccessGrantee::Member {
+                account_id,
+                membership_operation_id,
+            } = grant.grantee
+            {
+                let lane = (grant.channel_id, account_id, membership_operation_id);
+                if !current.contains(&lane) {
+                    retired.insert(lane);
+                }
             }
         }
         let current: Vec<(RoomChannelId, AccountId, RoomOperationId)> =
@@ -1490,9 +1577,10 @@ impl HistoryBuilder<'_> {
 
     /// The device recording the loss `revocation_id` of `subject`: for a
     /// leave, half the time one of the leaver's own, which needs no
-    /// permission for it; else one time in four one of the loss's author's,
-    /// which needs none either; else a governing one, which needs
-    /// manage_channels.
+    /// permission or access for it; else one time in four one of the loss's
+    /// author's, which needs no permission either; else a governing one,
+    /// which needs manage_channels. Either of these needs access to the
+    /// channel too (ADR 0055 plan slice S34c).
     fn record_author(&mut self, revocation_id: RoomOperationId, subject: AccountId) -> usize {
         let leave = self
             .state
@@ -1870,19 +1958,36 @@ impl HistoryBuilder<'_> {
         heads.into_iter().collect()
     }
 
-    /// The membership incarnation of every writer lane an access grant with
-    /// effect gives `account` in `channel_id`, current or not, each once
-    /// (ADR 0055 plan slice S34b).
+    /// The membership incarnation of every writer lane of `account` in
+    /// `channel_id`, current or not, each once: one a member grant with
+    /// effect names there, or one the history wrote in there whatever gave
+    /// it access (ADR 0055 plan slices S34b and S34c).
     fn lanes_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
-        let lanes: BTreeSet<RoomOperationId> = self
+        let granted = self
             .state
             .channel_access_grants
             .get(&(channel_id, account))
             .into_iter()
             .flatten()
             .filter_map(|grant_id| self.state.access_grants.get(grant_id))
-            .map(|grant| grant.membership_operation_id)
-            .collect();
+            .filter_map(|grant| match grant.grantee {
+                RoomChannelAccessGrantee::Member {
+                    membership_operation_id,
+                    ..
+                } => Some(membership_operation_id),
+                _ => None,
+            });
+        let written = self
+            .operations
+            .iter()
+            .map(|operation| operation.unsigned.id_body.scope)
+            .filter(|scope| {
+                scope.kind == RoomScopeKind::WRITER_LANE
+                    && scope.channel_id == Some(channel_id)
+                    && scope.subject_account_id == Some(account)
+            })
+            .filter_map(|scope| scope.authority_grant_id);
+        let lanes: BTreeSet<RoomOperationId> = granted.chain(written).collect();
         lanes.into_iter().collect()
     }
 }
@@ -2029,8 +2134,8 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
             .map(|(position, operation_id)| (operation_id, position))
             .collect();
         // Since ADR 0055 plan slice S34b a lane names its author's
-        // incarnation, and the access grant it writes under is one naming
-        // that incarnation in its channel.
+        // incarnation, and the member grant it writes under is one naming
+        // that incarnation in its channel (plan slice S34c).
         saw_content_before_its_grant |= history.iter().any(|operation| {
             let operation_id = operation.unsigned.operation_id;
             let scope = operation.unsigned.id_body.scope;
@@ -2042,10 +2147,17 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
             is_message_kind(operation)
                 && state.is_admitted(operation_id)
                 && state.access_grants.iter().any(|(grant_id, grant)| {
+                    let RoomChannelAccessGrantee::Member {
+                        account_id,
+                        membership_operation_id,
+                    } = grant.grantee
+                    else {
+                        return false;
+                    };
                     lane == (
                         Some(grant.channel_id),
-                        Some(grant.account_id),
-                        Some(grant.membership_operation_id),
+                        Some(account_id),
+                        Some(membership_operation_id),
                     ) && position.get(grant_id) > position.get(&operation_id)
                 })
         });
@@ -2247,6 +2359,15 @@ fn is_role_revocation(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
+/// Whether `operation` revokes a channel access grant (ADR 0055 plan slice
+/// S34c).
+fn is_access_revocation(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::ChannelAccessRevoked(_))
+    )
+}
+
 /// The property roles and the Admin class rest on (ADR 0055 plan slices
 /// S33a and S34a, owner decisions 30 and 33), over random histories that
 /// also define, update, delete, assign and unassign roles and appoint and
@@ -2256,7 +2377,11 @@ fn is_role_revocation(operation: &SignedRoomScopedOperation) -> bool {
 /// which reach channels through records, and a role change never re-judges
 /// content. Some seed must end with a member holding a role, and some seed
 /// must record in a channel a role or Admin revocation that took something
-/// from its subject.
+/// from its subject. The same histories grant channels to members, roles and
+/// everyone and revoke those grants (plan slice S34c): some seed must end
+/// with a member reading a channel through a role, some with a channel open
+/// to everyone, and some seed must record in a channel an access revocation
+/// that took something from its subject.
 #[test]
 fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let cast = cast();
@@ -2265,6 +2390,9 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_member_role = false;
     let mut saw_admin = false;
     let mut saw_recorded_role_loss = false;
+    let mut saw_role_access = false;
+    let mut saw_open_channel = false;
+    let mut saw_recorded_access_loss = false;
     for seed in 1..=ROLE_SEEDS {
         let (room, history) = random_mixed_history(&cast, seed, true, true);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
@@ -2277,22 +2405,36 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
             ) && state.is_effective(operation.unsigned.operation_id)
         });
         for account in [MEMBER, THIRD] {
-            saw_member_role |= !state.member_roles(account).is_empty();
+            let roles = state.member_roles(account);
+            saw_member_role |= !roles.is_empty();
             saw_admin |= state.is_admin(account);
+            saw_role_access |= state.access_grants.iter().any(|(grant_id, grant)| {
+                let RoomChannelAccessGrantee::Role { role_id } = grant.grantee else {
+                    return false;
+                };
+                roles.contains(&role_id) && state.grant_live(*grant_id)
+            });
         }
-        saw_recorded_role_loss |= history.iter().any(|operation| {
+        saw_open_channel |= state
+            .channels
+            .keys()
+            .any(|channel_id| !state.is_private(*channel_id));
+        for operation in &history {
             let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
                 decode_room_scoped_control_action(operation)
             else {
-                return false;
+                continue;
             };
-            let revocation = state.admitted.get(&record.revocation_id);
-            state.is_effective(operation.unsigned.operation_id)
-                && revocation.is_some_and(|revocation| is_role_revocation(revocation))
+            let recorded = state.is_effective(operation.unsigned.operation_id)
                 && !state
                     .loss_incarnations(record.revocation_id, record.subject_account_id)
-                    .is_empty()
-        });
+                    .is_empty();
+            let revocation = state.admitted.get(&record.revocation_id);
+            saw_recorded_role_loss |=
+                recorded && revocation.is_some_and(|revocation| is_role_revocation(revocation));
+            saw_recorded_access_loss |=
+                recorded && revocation.is_some_and(|revocation| is_access_revocation(revocation));
+        }
     }
     assert!(saw_role, "no seed left a role standing");
     assert!(
@@ -2304,5 +2446,14 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     assert!(
         saw_recorded_role_loss,
         "no seed recorded a role loss in a channel"
+    );
+    assert!(
+        saw_role_access,
+        "no seed left a member reading a channel through a role"
+    );
+    assert!(saw_open_channel, "no seed left a channel open to everyone");
+    assert!(
+        saw_recorded_access_loss,
+        "no seed recorded an access revocation in a channel"
     );
 }

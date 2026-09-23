@@ -3,7 +3,11 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeTuple,
+};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
@@ -24,6 +28,7 @@ use crate::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_ADMIN_APPOINTED_ACTION_BYTES,
         ROOM_ADMIN_REMOVED_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
+        ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
@@ -75,10 +80,11 @@ closed_kind!(
     RoomScopedControlKind,
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
-    // ADR 0055 owner decisions 28 and 33: one channel's record of one Space
+    // ADR 0055 owner decisions 28 and 33: one channel's record of one
     // revocation -- a denial, a role or Admin removal, a role deletion or a
-    // mask reduction -- for one of its subjects, in that channel's own
-    // CHANNEL_AUTHORITY scope.
+    // mask reduction in the Space scope, or since plan slice S34c an access
+    // revocation of that channel's own -- for one of its subjects, in that
+    // channel's own CHANNEL_AUTHORITY scope.
     REVOCATION_CUTOFF = 3,
     CHANNEL_ACCESS_GRANTED = 4,
     TARGET_INVITE_CREATED = 5,
@@ -121,8 +127,18 @@ closed_kind!(
     ROLE_ASSIGNED = 21,
     ROLE_UNASSIGNED = 22,
     ADMIN_APPOINTED = 23,
-    ADMIN_REMOVED = 24
+    ADMIN_REMOVED = 24,
+    // ADR 0055 plan slice S34c, owner decision 32: a channel's access list
+    // lives in that channel's own CHANNEL_AUTHORITY scope beside
+    // CHANNEL_ACCESS_GRANTED, which this revokes one grant of, so nobody the
+    // channel does not admit learns who may read it.
+    CHANNEL_ACCESS_REVOKED = 25
 );
+// ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
+// access grant lets its grantee do there. A grantee reads and writes when any
+// of its grants is `READ_WRITE`; an announcement channel is a grant to
+// everyone `READ_ONLY` beside a role's `READ_WRITE`.
+closed_kind!(RoomChannelAccessMode, READ_WRITE = 1, READ_ONLY = 2);
 // ADR 0055 plan slice S25a, owner decision 23: the Space join policy. Closed
 // today at the three values the owner decided on; a future policy (such as a
 // password-gated join) gets its own code without a wire-breaking change to
@@ -258,13 +274,14 @@ pub struct RoomObservedUnbanAction {
     pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
 }
 
-/// One channel's cutoff record of a Space revocation for one of its subjects
-/// (ADR 0055 owner decisions 28 and 33), in that channel's own scope so only
-/// its members ever see it: the subject's channel-authority chains and writer
+/// One channel's cutoff record of a revocation for one of its subjects (ADR
+/// 0055 owner decisions 28 and 33), in that channel's own scope so only its
+/// members ever see it: the subject's channel-authority chains and writer
 /// lanes in this channel, as the record's author had admitted them. The
-/// revocation is a denial of the subject, or a loss of permission the subject
-/// held: an unassignment or Admin removal of one of its grants, or a deletion
-/// or mask reduction of a role it holds.
+/// revocation is a Space-scope denial of the subject, or a loss of something
+/// the subject held: an unassignment or Admin removal of one of its grants, a
+/// deletion or mask reduction of a role it holds, or (plan slice S34c) a
+/// revocation of an access grant of this channel that gave it access.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRevocationCutoffAction {
     pub version: WireVersion,
@@ -273,15 +290,138 @@ pub struct RoomRevocationCutoffAction {
     pub cutoffs: RoomScopedChainCutoffs,
 }
 
-/// Immutable access/history incarnation, conditional on full authority replay.
-/// This payload does not assign role permissions or exempt its subject from bans.
+/// Whom one channel access grant names (ADR 0055 plan slice S34c, owner
+/// decision 32): one membership incarnation of a member -- its
+/// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the
+/// grant ends, every holder of a role, or every member. Manually tagged with
+/// the closed codes 1, 2 and 3 followed by the variant's own fields, the shape
+/// `RoomScopedAttachmentPermitResult` already uses, so an unknown grantee
+/// fails closed like an unknown control kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomChannelAccessGrantee {
+    Member {
+        account_id: AccountId,
+        membership_operation_id: RoomOperationId,
+    },
+    /// The role's `ROLE_DEFINED` operation.
+    Role {
+        role_id: RoomOperationId,
+    },
+    Everyone,
+}
+
+impl RoomChannelAccessGrantee {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let zero = match self {
+            Self::Member {
+                account_id,
+                membership_operation_id,
+            } => {
+                account_id.as_bytes() == &[0; 32] || membership_operation_id.as_bytes() == &[0; 32]
+            }
+            Self::Role { role_id } => role_id.as_bytes() == &[0; 32],
+            Self::Everyone => false,
+        };
+        if zero {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for RoomChannelAccessGrantee {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::Member {
+                account_id,
+                membership_operation_id,
+            } => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(&(account_id, membership_operation_id))?;
+            }
+            Self::Role { role_id } => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(role_id)?;
+            }
+            Self::Everyone => {
+                tuple.serialize_element(&3_u16)?;
+                tuple.serialize_element(&())?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomChannelAccessGrantee {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GranteeVisitor;
+        impl<'de> Visitor<'de> for GranteeVisitor {
+            type Value = RoomChannelAccessGrantee;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged channel access grantee")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                match tag {
+                    1 => {
+                        let (account_id, membership_operation_id) = sequence
+                            .next_element::<(AccountId, RoomOperationId)>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Member {
+                            account_id,
+                            membership_operation_id,
+                        })
+                    }
+                    2 => {
+                        let role_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Role { role_id })
+                    }
+                    3 => {
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        Ok(RoomChannelAccessGrantee::Everyone)
+                    }
+                    _ => Err(de::Error::custom("unknown channel access grantee tag")),
+                }
+            }
+        }
+        deserializer.deserialize_tuple(2, GranteeVisitor)
+    }
+}
+
+/// Grants channel access (ADR 0055 plan slice S34c, owner decisions 32 and
+/// 34) in the channel's own `CHANNEL_AUTHORITY` scope: to `grantee`, with the
+/// history entitlement it reads under (plan slice S35) and whether it may
+/// also write there. The enclosing operation's id names this grant, which a
+/// [`RoomChannelAccessRevokedAction`] names to end it. It assigns no
+/// permission bit and exempts nobody from a denial; the owner and the Admin
+/// class read and write every channel without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelAccessGrantedAction {
     pub version: WireVersion,
-    pub subject_account_id: AccountId,
-    /// Exact public membership incarnation for this subject in this Space.
-    pub subject_membership_operation_id: RoomOperationId,
+    pub grantee: RoomChannelAccessGrantee,
     pub history: RoomHistoryEntitlement,
+    pub mode: RoomChannelAccessMode,
+}
+
+/// Revokes one channel access grant of its own channel (ADR 0055 plan slice
+/// S34c, owner decision 32), naming the `CHANNEL_ACCESS_GRANTED` it saw. A
+/// grant of the same grantee concurrent with it has no effect; what the
+/// grant's subjects did in the channel is decided by this revocation's cutoff
+/// records there, as for every other loss (owner decision 33).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelAccessRevokedAction {
+    pub version: WireVersion,
+    pub grant_operation_id: RoomOperationId,
 }
 
 /// The enclosing scoped operation supplies room, issuer and permission proof.
@@ -984,13 +1124,20 @@ pub enum DecodedRoomScopedControlAction {
     RoleUnassigned(RoomRoleUnassignedAction),
     AdminAppointed(RoomAdminAppointedAction),
     AdminRemoved(RoomAdminRemovedAction),
+    ChannelAccessRevoked(RoomChannelAccessRevokedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
+    /// The grantee's identifiers are nonzero; the history entitlement and the
+    /// mode are closed codes, so an unknown one already fails to decode.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.subject_account_id.as_bytes() == &[0; 32]
-            || self.subject_membership_operation_id.as_bytes() == &[0; 32]
-        {
+        self.grantee.validate_shape()
+    }
+}
+
+impl RoomChannelAccessRevokedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.grant_operation_id.as_bytes() == &[0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
         Ok(())
@@ -1143,6 +1290,11 @@ impl RoomScopedControlAction {
     pub fn admin_removed(body: &RoomAdminRemovedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::ADMIN_REMOVED, body)
     }
+    pub fn channel_access_revoked(
+        body: &RoomChannelAccessRevokedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_REVOKED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1225,6 +1377,10 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::AdminAppointed),
             RoomScopedControlKind::ADMIN_REMOVED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::AdminRemoved),
+            RoomScopedControlKind::CHANNEL_ACCESS_REVOKED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelAccessRevoked)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1251,21 +1407,26 @@ pub fn decode_room_scoped_control_action(
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_proof.is_some();
     let allowed = match &decoded {
-        // A Space-scope denial names no writer lane: its cutoffs cover only
-        // the subject's own Space-scope chains (ADR 0055 owner decision 28),
-        // and every channel's lanes travel in that channel's own record.
+        // A denial ends a Space membership and lives in the Space scope only,
+        // naming no writer lane: its cutoffs cover only the subject's own
+        // Space-scope chains (ADR 0055 owner decision 28), and every channel's
+        // lanes travel in that channel's own record. A channel's own access
+        // ends through CHANNEL_ACCESS_REVOKED (plan slice S34c).
         DecodedRoomScopedControlAction::Denial(body) => {
             let space_chains_only = body
                 .cutoffs
                 .as_slice()
                 .iter()
                 .all(|cutoff| cutoff.writer_membership_operation_id.is_none());
-            (public && space_chains_only)
-                || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
+            public && space_chains_only
         }
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
         DecodedRoomScopedControlAction::RevocationCutoff(_) => channel,
-        DecodedRoomScopedControlAction::ChannelAccessGranted(_) => channel,
+        // ADR 0055 plan slice S34c, owner decision 32: a channel's access
+        // list, its grants and their revocations, lives in the channel's own
+        // scope; the Space scope never names a channel.
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_)
+        | DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => channel,
         DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
         DecodedRoomScopedControlAction::TargetInviteAccepted(_)
         | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => public,
@@ -1562,14 +1723,15 @@ pub fn validate_scoped_denial_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 owner decisions 28 and 33): `record` is a channel's
-/// cutoff record of exactly `revocation`, a Space-scope revocation in the same
-/// room -- a denial, whose own subject the record must name, or a role
-/// unassignment, a role update, a role deletion or an Admin removal, whose
-/// subjects (the grant's subject, the role's holders) only a reducer knows.
-/// Does not verify either signature, the record author's permission, that an
-/// update reduces its role's mask, that the subject lost anything, or the
-/// cutoffs against any history.
+/// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
+/// channel's cutoff record of exactly `revocation`, in the same room -- a
+/// Space-scope denial, whose own subject the record must name; a Space-scope
+/// role unassignment, role update, role deletion or Admin removal; or, in the
+/// record's own channel scope, a channel access revocation (plan slice
+/// S34c) -- whose subjects (the grant's subject, the role's holders, every
+/// member) only a reducer knows. Does not verify either signature, the record
+/// author's permission, that an update reduces its role's mask, that the
+/// subject lost anything, or the cutoffs against any history.
 pub fn validate_revocation_cutoff_context(
     revocation: &SignedRoomScopedOperation,
     record: &SignedRoomScopedOperation,
@@ -1579,19 +1741,25 @@ pub fn validate_revocation_cutoff_context(
     else {
         return Err(RoomScopedDenialContextError::WrongAction);
     };
-    let subject_bound = match decode_room_scoped_control_action(revocation)? {
-        DecodedRoomScopedControlAction::Denial(denied) => {
-            denied.subject_account_id == cutoff.subject_account_id
-        }
+    let revocation_body = &revocation.unsigned.id_body;
+    let record_body = &record.unsigned.id_body;
+    let in_space = revocation_body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
+    // A channel's own access revocation is recorded in that channel only.
+    let in_record_channel = revocation_body.scope == record_body.scope;
+    let (subject_bound, scope_bound) = match decode_room_scoped_control_action(revocation)? {
+        DecodedRoomScopedControlAction::Denial(denied) => (
+            denied.subject_account_id == cutoff.subject_account_id,
+            in_space,
+        ),
         DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::RoleUpdated(_)
         | DecodedRoomScopedControlAction::RoleDeleted(_)
-        | DecodedRoomScopedControlAction::AdminRemoved(_) => true,
+        | DecodedRoomScopedControlAction::AdminRemoved(_) => (true, in_space),
+        DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
         _ => return Err(RoomScopedDenialContextError::WrongAction),
     };
-    let revocation_body = &revocation.unsigned.id_body;
-    if revocation_body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE
-        || revocation_body.scope.room_id != record.unsigned.id_body.scope.room_id
+    if !scope_bound
+        || revocation_body.scope.room_id != record_body.scope.room_id
         || cutoff.revocation_id != revocation.unsigned.operation_id
         || !subject_bound
     {
@@ -1600,11 +1768,39 @@ pub fn validate_revocation_cutoff_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 plan slice S34c, owner decision 32): `revocation`
+/// names `grant`, a `CHANNEL_ACCESS_GRANTED` of its own channel -- both live
+/// in that one channel's `CHANNEL_AUTHORITY` scope. Does not verify either
+/// signature, the revoker's permission or access, that the revocation
+/// causally follows the grant, or that the grant is still in force.
+pub fn validate_channel_access_revocation_context(
+    grant: &SignedRoomScopedOperation,
+    revocation: &SignedRoomScopedOperation,
+) -> Result<(), RoomChannelAccessContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(grant)?,
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_)
+    ) {
+        return Err(RoomChannelAccessContextError::WrongAction);
+    }
+    let DecodedRoomScopedControlAction::ChannelAccessRevoked(action) =
+        decode_room_scoped_control_action(revocation)?
+    else {
+        return Err(RoomChannelAccessContextError::WrongAction);
+    };
+    if grant.unsigned.id_body.scope != revocation.unsigned.id_body.scope
+        || grant.unsigned.operation_id != action.grant_operation_id
+    {
+        return Err(RoomChannelAccessContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 /// Binding only (ADR 0055 plan slice S33a, owner decision 30): `operation`
-/// -- a `ROLE_UPDATED`, `ROLE_DELETED` or `ROLE_ASSIGNED` -- names
-/// `definition`, a `ROLE_DEFINED` of the same room, as its role. Does not
-/// verify either signature, the author's permission, or that the role is
-/// still defined.
+/// -- a `ROLE_UPDATED`, `ROLE_DELETED` or `ROLE_ASSIGNED`, or since plan slice
+/// S34c a channel's `CHANNEL_ACCESS_GRANTED` to a role -- names `definition`,
+/// a `ROLE_DEFINED` of the same room, as its role. Does not verify either
+/// signature, the author's permission, or that the role is still defined.
 pub fn validate_role_reference_context(
     definition: &SignedRoomScopedOperation,
     operation: &SignedRoomScopedOperation,
@@ -1619,6 +1815,10 @@ pub fn validate_role_reference_context(
         DecodedRoomScopedControlAction::RoleUpdated(action) => action.role_id,
         DecodedRoomScopedControlAction::RoleDeleted(action) => action.role_id,
         DecodedRoomScopedControlAction::RoleAssigned(action) => action.role_id,
+        DecodedRoomScopedControlAction::ChannelAccessGranted(RoomChannelAccessGrantedAction {
+            grantee: RoomChannelAccessGrantee::Role { role_id },
+            ..
+        }) => role_id,
         _ => return Err(RoomScopedRoleContextError::WrongAction),
     };
     if definition.unsigned.id_body.scope.room_id != operation.unsigned.id_body.scope.room_id
@@ -1733,15 +1933,16 @@ impl CanonicalBody for RoomTargetInviteCancellationAction {
             .map_err(|_| CanonicalShapeError::new("invalid target invite cancellation"))
     }
 }
-impl private::Sealed for RoomChannelAccessGrantedAction {}
-impl CanonicalBody for RoomChannelAccessGrantedAction {
-    const BODY_NAME: &'static str = "room-channel-access-granted-action-v1";
-    const MAX_BODY_BYTES: usize = 66; // V1 and both closed history tags encode in one byte.
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel access grant"))
-    }
-}
+canonical!(
+    RoomChannelAccessGrantedAction,
+    "room-channel-access-granted-action-v1",
+    ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES
+);
+canonical!(
+    RoomChannelAccessRevokedAction,
+    "room-channel-access-revoked-action-v1",
+    ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES
+);
 canonical!(
     RoomRevocationCutoffAction,
     "room-revocation-cutoff-action-v1",
@@ -2048,6 +2249,16 @@ pub enum RoomScopedRoleContextError {
     #[error("role or Admin context has the wrong control action")]
     WrongAction,
     #[error("role, assignment or appointment reference or room binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomChannelAccessContextError {
+    #[error("channel access context has the wrong control action")]
+    WrongAction,
+    #[error("channel access revocation's grant or channel binding does not match")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),
