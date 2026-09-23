@@ -16,7 +16,14 @@ use hub_core::{
         MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId,
         RoomOperationId, RoomScopeId,
     },
-    limits::{ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
+    limits::{
+        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
+        ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES, ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+    },
     manifest_authority::ManifestAuthorityCommitment,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -465,6 +472,190 @@ fn attachment_permit_response_refused_kind() -> RoomScopedFrameKind {
     }
 }
 
+// ---- ADR 0055 plan slice M11b live fan-out and digest fixtures. ----
+
+fn session_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/room-scoped-session-vectors.txt"),
+        name,
+    )
+}
+
+fn space_scope() -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    }
+}
+
+fn channel_authority_scope() -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: None,
+        authority_grant_id: None,
+    }
+}
+
+/// The topic `anchor()` and `writer_scope()` belong to: channel [2; 32] of
+/// room [1; 32].
+fn channel_topic() -> RoomScopeId {
+    derive_room_scope_id(&channel_authority_scope()).unwrap()
+}
+
+fn space_topic() -> RoomScopeId {
+    derive_room_scope_id(&space_scope()).unwrap()
+}
+
+/// The push vector's operation: the committed Space-scope `role_define`
+/// control operation, which belongs to the Space topic and to no channel.
+fn space_operation() -> SignedRoomScopedOperation {
+    decode_canonical_body(&session_vector("push.operation")).unwrap()
+}
+
+fn push_entries(operation: SignedRoomScopedOperation, round: u16) -> RoomScopedGossipPushEntries {
+    let entry = RoomScopedGossipPushEntry { round, operation };
+    RoomScopedGossipPushEntries::new(vec![entry]).unwrap()
+}
+
+fn announcement(byte: u8, round: u16) -> RoomScopedGossipAnnouncement {
+    RoomScopedGossipAnnouncement {
+        operation_id: RoomOperationId::from_bytes([byte; 32]),
+        round,
+    }
+}
+
+/// `count` announcements of distinct, nonzero, ascending ids, all at `round`.
+fn ascending_announcements(count: usize, round: u16) -> Vec<RoomScopedGossipAnnouncement> {
+    (1..=count)
+        .map(|index| {
+            let index = u64::try_from(index).unwrap();
+            let mut id = [0_u8; 32];
+            id[24..].copy_from_slice(&index.to_be_bytes());
+            RoomScopedGossipAnnouncement {
+                operation_id: RoomOperationId::from_bytes(id),
+                round,
+            }
+        })
+        .collect()
+}
+
+fn gossip_ihave(announcements: Vec<RoomScopedGossipAnnouncement>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::GossipIHave {
+        topic: channel_topic(),
+        announcements: RoomScopedGossipAnnouncements::new(announcements).unwrap(),
+    }
+}
+
+fn gossip_push_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::GossipPush {
+        topic: channel_topic(),
+        entries: push_entries(anchor(), 3),
+        objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+    }
+}
+
+fn gossip_ihave_kind() -> RoomScopedFrameKind {
+    gossip_ihave(vec![announcement(10, 0), announcement(11, 1_024)])
+}
+
+fn gossip_graft_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::GossipGraft {
+        topic: channel_topic(),
+        operation_id: Some(RoomOperationId::from_bytes([12; 32])),
+        round: 1_024,
+    }
+}
+
+fn gossip_prune_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::GossipPrune {
+        topic: channel_topic(),
+    }
+}
+
+fn scope_id(byte: u8) -> RoomScopeId {
+    RoomScopeId::from_bytes([byte; 32])
+}
+
+fn head(byte: u8) -> RoomOperationId {
+    RoomOperationId::from_bytes([byte; 32])
+}
+
+/// Deliberately out of order and with a scope that has no heads; the vector
+/// file assembles the digest of exactly this input.
+fn heads_digest_input() -> Vec<(RoomScopeId, Vec<RoomOperationId>)> {
+    vec![
+        (scope_id(0x31), vec![head(0x42), head(0x41)]),
+        (scope_id(0x30), vec![head(0x43)]),
+        (scope_id(0x32), Vec::new()),
+    ]
+}
+
+fn heads_digest_of(
+    topic: RoomScopeId,
+    scope_heads: &[(RoomScopeId, Vec<RoomOperationId>)],
+) -> RoomScopedHeadsDigest {
+    let scope_heads = scope_heads
+        .iter()
+        .map(|(scope, heads)| (*scope, heads.as_slice()));
+    derive_room_scoped_heads_digest(topic, scope_heads)
+}
+
+fn heads_digest_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::HeadsDigest {
+        topic: channel_topic(),
+        digest: heads_digest_of(channel_topic(), &heads_digest_input()),
+        request: true,
+    }
+}
+
+/// One frame of each new kind, in tag order: 19 to 23.
+fn gossip_kinds() -> [RoomScopedFrameKind; 5] {
+    [
+        gossip_push_kind(),
+        gossip_ihave_kind(),
+        gossip_graft_kind(),
+        gossip_prune_kind(),
+        heads_digest_kind(),
+    ]
+}
+
+/// A push, an announcement and a graft, each carrying `round`.
+fn gossip_kinds_at_round(round: u16) -> [RoomScopedFrameKind; 3] {
+    [
+        RoomScopedFrameKind::GossipPush {
+            topic: channel_topic(),
+            entries: push_entries(anchor(), round),
+            objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+        },
+        gossip_ihave(vec![announcement(10, 0), announcement(11, round)]),
+        RoomScopedFrameKind::GossipGraft {
+            topic: channel_topic(),
+            operation_id: None,
+            round,
+        },
+    ]
+}
+
+/// `kind`, a live fan-out or digest frame, moved to `new_topic`.
+fn with_topic(mut kind: RoomScopedFrameKind, new_topic: RoomScopeId) -> RoomScopedFrameKind {
+    match &mut kind {
+        RoomScopedFrameKind::GossipPush { topic, .. }
+        | RoomScopedFrameKind::GossipIHave { topic, .. }
+        | RoomScopedFrameKind::GossipGraft { topic, .. }
+        | RoomScopedFrameKind::GossipPrune { topic }
+        | RoomScopedFrameKind::HeadsDigest { topic, .. } => *topic = new_topic,
+        _ => unreachable!("only live fan-out and digest frames carry a topic"),
+    }
+    kind
+}
+
 // ---------------------------------------------------------------------------
 // Round trips.
 // ---------------------------------------------------------------------------
@@ -556,6 +747,11 @@ fn frame_round_trips_every_tag() {
         authority_request_kind(),
         authority_response_page_kind(),
         authority_unavailable_kind(),
+        gossip_push_kind(),
+        gossip_ihave_kind(),
+        gossip_graft_kind(),
+        gossip_prune_kind(),
+        heads_digest_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1232,4 +1428,335 @@ fn authority_response_page_rejects_malformed_pages_and_account_mismatch() {
         bad_commitment.validate_shape(),
         Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice M11b: live fan-out and digest frames.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn gossip_frames_match_independent_vectors() {
+    for (name, topic) in [
+        ("space_topic", space_topic()),
+        ("channel_topic", channel_topic()),
+    ] {
+        assert_eq!(topic.as_bytes().to_vec(), session_vector(name), "{name}");
+    }
+    // The pushed vector operation is a Space operation, so it travels on the
+    // Space topic; every other frame uses the channel topic.
+    let push = RoomScopedFrameKind::GossipPush {
+        topic: space_topic(),
+        entries: push_entries(space_operation(), 300),
+        objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+    };
+    let graft_without_operation = RoomScopedFrameKind::GossipGraft {
+        topic: channel_topic(),
+        operation_id: None,
+        round: 5,
+    };
+    for (name, kind) in [
+        ("push.frame", push),
+        ("ihave.frame", gossip_ihave_kind()),
+        ("graft.frame", gossip_graft_kind()),
+        ("graft_without_operation.frame", graft_without_operation),
+        ("prune.frame", gossip_prune_kind()),
+        ("heads_digest.frame", heads_digest_kind()),
+    ] {
+        let value = frame(kind);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, session_vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn gossip_frame_tags_are_nineteen_to_twenty_three() {
+    for (kind, tag) in gossip_kinds().into_iter().zip(19_u8..) {
+        let encoded = encode_canonical_body(&frame(kind)).unwrap();
+        // `version` is the first byte; the frame-kind tag is the next one.
+        assert_eq!(encoded[1], tag);
+        let mut unknown = encoded;
+        unknown[1] = 24;
+        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+    }
+}
+
+#[test]
+fn gossip_frames_meet_their_exact_bounds() {
+    let highest = ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND;
+    let full = ascending_announcements(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, highest);
+    let ihave = gossip_ihave(full.clone());
+    let graft = gossip_graft_kind();
+    let prune = gossip_prune_kind();
+    let digest = heads_digest_kind();
+    for (kind, exact) in [
+        (ihave, ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES),
+        (graft, ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES),
+        (prune, ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES),
+        (digest, ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES),
+    ] {
+        assert_eq!(encode_canonical_body(&frame(kind)).unwrap().len(), exact);
+    }
+
+    // One announcement more fails at construction, and at decode: the length
+    // prefix 256 (0x80 0x02) becomes 257, followed by one more pair.
+    let over = ascending_announcements(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS + 1, highest);
+    assert!(RoomScopedGossipAnnouncements::new(over).is_err());
+    let mut encoded = encode_canonical_body(&frame(gossip_ihave(full))).unwrap();
+    assert_eq!(encoded[34..36], [0x80, 0x02]);
+    encoded[34] = 0x81;
+    encoded.extend_from_slice(&[0xff; 32]);
+    encoded.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+
+    // The largest push, 32 operations at the highest round with 32 of the
+    // largest objects, stays inside its ceiling; one operation more fails.
+    let entry = RoomScopedGossipPushEntry {
+        round: highest,
+        operation: anchor(),
+    };
+    let mut entries = vec![entry; ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS];
+    let largest = object_push(ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES);
+    let objects = vec![largest; ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH];
+    let push = RoomScopedFrameKind::GossipPush {
+        topic: channel_topic(),
+        entries: RoomScopedGossipPushEntries::new(entries.clone()).unwrap(),
+        objects: RoomScopedObjectBatch::new(objects).unwrap(),
+    };
+    let encoded = encode_canonical_body(&frame(push)).unwrap();
+    assert!(encoded.len() <= ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES);
+    entries.push(entries[0].clone());
+    assert!(RoomScopedGossipPushEntries::new(entries).is_err());
+}
+
+#[test]
+fn gossip_push_requires_every_operation_in_its_topic() {
+    // A writer-lane operation travels on its channel's topic, built here
+    // rather than taken from a vector.
+    gossip_push_kind().validate_shape().unwrap();
+
+    // The Space's topic, another channel's, and the writer lane's own scope
+    // id are all the wrong topic for an operation in that lane.
+    let other_channel = RoomScopeIdBody {
+        channel_id: Some(RoomChannelId::from_bytes([7; 32])),
+        ..channel_authority_scope()
+    };
+    for topic in [
+        space_topic(),
+        derive_room_scope_id(&other_channel).unwrap(),
+        derive_room_scope_id(&writer_scope()).unwrap(),
+    ] {
+        assert!(matches!(
+            with_topic(gossip_push_kind(), topic).validate_shape(),
+            Err(RoomScopedSessionShapeError::GossipTopicMismatch)
+        ));
+    }
+
+    // A Space operation travels on the Space topic, never a channel's.
+    let space_push = RoomScopedFrameKind::GossipPush {
+        topic: space_topic(),
+        entries: push_entries(space_operation(), 0),
+        objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+    };
+    space_push.validate_shape().unwrap();
+    assert!(matches!(
+        with_topic(space_push, channel_topic()).validate_shape(),
+        Err(RoomScopedSessionShapeError::GossipTopicMismatch)
+    ));
+
+    // An operation failing integrity, an empty push, and an object whose
+    // ciphertext disagrees with its commitment, exactly as in `OpsPush`.
+    let mut broken = anchor();
+    broken.unsigned.operation_id = RoomOperationId::from_bytes([0; 32]);
+    let invalid = RoomScopedFrameKind::GossipPush {
+        topic: channel_topic(),
+        entries: push_entries(broken, 0),
+        objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+    };
+    assert!(matches!(
+        invalid.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidOperation)
+    ));
+    let empty = RoomScopedFrameKind::GossipPush {
+        topic: channel_topic(),
+        entries: RoomScopedGossipPushEntries::new(Vec::new()).unwrap(),
+        objects: RoomScopedObjectBatch::new(Vec::new()).unwrap(),
+    };
+    assert!(matches!(
+        empty.validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptyGossipPush)
+    ));
+    let mismatched_object = RoomScopedObjectPush {
+        commitment: object_commitment(2000),
+        ciphertext: BoundedBytes::new(vec![9_u8; 2001]).unwrap(),
+    };
+    let bad_object = RoomScopedFrameKind::GossipPush {
+        topic: channel_topic(),
+        entries: push_entries(anchor(), 0),
+        objects: RoomScopedObjectBatch::new(vec![mismatched_object]).unwrap(),
+    };
+    assert!(matches!(
+        bad_object.validate_shape(),
+        Err(RoomScopedSessionShapeError::ObjectCiphertextLengthMismatch)
+    ));
+}
+
+#[test]
+fn gossip_rounds_stop_at_the_highest_delivery_round() {
+    for round in [0, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND] {
+        for kind in gossip_kinds_at_round(round) {
+            kind.validate_shape().unwrap();
+        }
+    }
+    for round in [ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND + 1, u16::MAX] {
+        for kind in gossip_kinds_at_round(round) {
+            assert!(matches!(
+                kind.validate_shape(),
+                Err(RoomScopedSessionShapeError::InvalidGossipRound)
+            ));
+        }
+    }
+
+    // The vector graft's round is 1,024 (0x80 0x08); one more fails to decode.
+    let mut encoded = session_vector("graft.frame");
+    let round_at = encoded.len() - 2;
+    assert_eq!(encoded[round_at..], [0x80, 0x08]);
+    encoded[round_at] = 0x81;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn gossip_ihave_needs_sorted_unique_nonzero_ids() {
+    gossip_ihave_kind().validate_shape().unwrap();
+    assert!(matches!(
+        gossip_ihave(Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptySelector)
+    ));
+    for announcements in [
+        vec![announcement(11, 0), announcement(10, 0)],
+        vec![announcement(10, 0), announcement(10, 1)],
+        vec![announcement(0, 0), announcement(10, 0)],
+    ] {
+        assert!(matches!(
+            gossip_ihave(announcements).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
+    }
+}
+
+#[test]
+fn gossip_frames_reject_zero_topics_ids_and_digests() {
+    let zero_topic = RoomScopeId::from_bytes([0; 32]);
+    for kind in gossip_kinds() {
+        assert!(matches!(
+            with_topic(kind, zero_topic).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+        ));
+    }
+    let zero_graft = RoomScopedFrameKind::GossipGraft {
+        topic: channel_topic(),
+        operation_id: Some(RoomOperationId::from_bytes([0; 32])),
+        round: 0,
+    };
+    assert!(matches!(
+        zero_graft.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidSelector)
+    ));
+    let zero_digest = RoomScopedFrameKind::HeadsDigest {
+        topic: channel_topic(),
+        digest: RoomScopedHeadsDigest::from_bytes([0; 32]),
+        request: false,
+    };
+    assert!(matches!(
+        zero_digest.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidHeadsDigest)
+    ));
+
+    // The request flag is the digest frame's last byte; only 0 and 1 decode.
+    let mut encoded = session_vector("heads_digest.frame");
+    assert_eq!(encoded.last(), Some(&1));
+    *encoded.last_mut().unwrap() = 0;
+    decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap();
+    *encoded.last_mut().unwrap() = 2;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn gossip_topic_is_the_space_or_the_channel_authority_scope() {
+    // The Space governance scope, and every operation in it, is one topic.
+    let space = space_scope();
+    for scope in [space, space_operation().unsigned.id_body.scope] {
+        assert_eq!(
+            derive_room_scoped_gossip_topic(&scope).unwrap(),
+            Some(space_topic())
+        );
+    }
+    // A channel's authority scope and every writer lane in the channel share
+    // the channel authority scope's id.
+    for scope in [
+        channel_authority_scope(),
+        writer_scope(),
+        anchor().unsigned.id_body.scope,
+    ] {
+        assert_eq!(
+            derive_room_scoped_gossip_topic(&scope).unwrap(),
+            Some(channel_topic())
+        );
+    }
+    // Admin control and account catalog scopes belong to no topic.
+    let admin = RoomScopeIdBody {
+        kind: RoomScopeKind::ADMIN_CONTROL,
+        ..space
+    };
+    let catalog = RoomScopeIdBody {
+        kind: RoomScopeKind::ACCOUNT_CATALOG,
+        subject_account_id: Some(AccountId::from_bytes([3; 32])),
+        ..space
+    };
+    for scope in [admin, catalog] {
+        assert_eq!(derive_room_scoped_gossip_topic(&scope).unwrap(), None);
+    }
+}
+
+#[test]
+fn heads_digest_matches_independent_vectors() {
+    let topic = channel_topic();
+    let empty = heads_digest_of(topic, &[]);
+    assert_eq!(
+        empty.as_bytes().to_vec(),
+        session_vector("heads_digest.empty")
+    );
+    let digest = heads_digest_of(topic, &heads_digest_input());
+    assert_eq!(
+        digest.as_bytes().to_vec(),
+        session_vector("heads_digest.digest")
+    );
+}
+
+#[test]
+fn heads_digest_is_canonical_and_binds_topic_scopes_and_heads() {
+    let topic = channel_topic();
+    let input = heads_digest_input();
+    let digest = heads_digest_of(topic, &input);
+
+    // Delivery order, a head repeated in a second entry for its scope, and
+    // scopes without heads change nothing.
+    let mut shuffled: Vec<_> = input.iter().rev().cloned().collect();
+    shuffled[2].1.reverse();
+    shuffled.push((scope_id(0x31), vec![head(0x41)]));
+    shuffled.push((scope_id(0x33), Vec::new()));
+    assert_eq!(heads_digest_of(topic, &shuffled), digest);
+
+    // Another topic, a head under another scope, or a missing head change it.
+    assert_ne!(heads_digest_of(space_topic(), &input), digest);
+    let mut moved = input.clone();
+    moved[1].0 = scope_id(0x32);
+    assert_ne!(heads_digest_of(topic, &moved), digest);
+    let mut missing = input;
+    missing[0].1.truncate(1);
+    assert_ne!(heads_digest_of(topic, &missing), digest);
 }

@@ -8,6 +8,15 @@
 //! membership. This mirrors the non-claims `room_scoped_support_fetch`
 //! already states for its own request/response carriers, which this module
 //! wraps unmodified as two of its frame tags.
+//!
+//! ADR 0055 plan slice M11b (owner decision 36) adds the frames live fan-out
+//! and digest anti-entropy travel in: an eager push, an announcement, a graft
+//! and a prune for one topic's PlumTree (`hub_net::room_gossip`), and one
+//! heads digest per Space or channel. A topic is a Space's governance scope,
+//! or one channel's authority scope with its writer lanes, named by that
+//! scope's id ([`derive_room_scoped_gossip_topic`]). These are carriers too:
+//! a push proves that its operations belong to its topic, never that either
+//! peer may read the topic or that the operations were admitted.
 
 use std::fmt;
 
@@ -28,10 +37,12 @@ use crate::{
     governance::RootGovernanceEnvelope,
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::{
         ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
         ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
         ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
         ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
         ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
@@ -40,7 +51,7 @@ use crate::{
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
-    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_support_fetch::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
@@ -368,6 +379,66 @@ fn validate_operation_id_selector(
     if ids.iter().any(|id| all_zero(id.as_bytes())) || ids.windows(2).any(|pair| pair[0] >= pair[1])
     {
         return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
+fn validate_gossip_topic(topic: &RoomScopeId) -> Result<(), RoomScopedSessionShapeError> {
+    if all_zero(topic.as_bytes()) {
+        return Err(RoomScopedSessionShapeError::InvalidGossipTopic);
+    }
+    Ok(())
+}
+
+fn validate_gossip_round(round: u16) -> Result<(), RoomScopedSessionShapeError> {
+    if round > ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND {
+        return Err(RoomScopedSessionShapeError::InvalidGossipRound);
+    }
+    Ok(())
+}
+
+/// The same selector rules as [`validate_operation_id_selector`], applied to
+/// the announced ids, plus a bounded round for each.
+fn validate_gossip_announcements(
+    announcements: &[RoomScopedGossipAnnouncement],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if announcements.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    if announcements
+        .iter()
+        .any(|announcement| all_zero(announcement.operation_id.as_bytes()))
+        || announcements
+            .windows(2)
+            .any(|pair| pair[0].operation_id >= pair[1].operation_id)
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    for announcement in announcements {
+        validate_gossip_round(announcement.round)?;
+    }
+    Ok(())
+}
+
+/// Every pushed operation must pass integrity and belong to `topic`.
+fn validate_gossip_push_entries(
+    topic: &RoomScopeId,
+    entries: &[RoomScopedGossipPushEntry],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if entries.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptyGossipPush);
+    }
+    for entry in entries {
+        validate_gossip_round(entry.round)?;
+        let operation = &entry.operation;
+        operation
+            .validate_integrity()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+        let operation_topic = derive_room_scoped_gossip_topic(&operation.unsigned.id_body.scope)
+            .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+        if operation_topic != Some(*topic) {
+            return Err(RoomScopedSessionShapeError::GossipTopicMismatch);
+        }
     }
     Ok(())
 }
@@ -762,6 +833,103 @@ pub struct RoomScopedAuthorityResponsePage {
     pub last: bool,
 }
 
+/// ADR 0055 plan slice M11b (owner decision 36): one eagerly pushed operation
+/// and the delivery round its sender pushes it at, one entry of a
+/// [`RoomScopedFrameKind::GossipPush`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedGossipPushEntry {
+    pub round: u16,
+    pub operation: SignedRoomScopedOperation,
+}
+
+/// ADR 0055 plan slice M11b: one operation announced without its body and the
+/// round its announcer would push it at, one entry of a
+/// [`RoomScopedFrameKind::GossipIHave`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RoomScopedGossipAnnouncement {
+    pub operation_id: RoomOperationId,
+    pub round: u16,
+}
+
+pub type RoomScopedGossipPushEntries =
+    BoundedVec<RoomScopedGossipPushEntry, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS>;
+pub type RoomScopedGossipAnnouncements =
+    BoundedVec<RoomScopedGossipAnnouncement, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS>;
+
+/// ADR 0055 plan slice M11b: what a [`RoomScopedFrameKind::HeadsDigest`]
+/// carries; see [`derive_room_scoped_heads_digest`] for what it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomScopedHeadsDigest([u8; 32]);
+
+impl RoomScopedHeadsDigest {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// BLAKE3 derive-key context of [`derive_room_scoped_heads_digest`].
+pub const ROOM_SCOPED_HEADS_DIGEST_CONTEXT: &str = "hub.room-scoped-heads-digest.v1";
+
+/// ADR 0055 plan slice M11b (owner decision 36): the live fan-out topic an
+/// operation in `scope` travels on, which also names the unit a
+/// [`RoomScopedFrameKind::HeadsDigest`] covers. A Space's governance scope is
+/// its own topic; a channel's authority scope and every writer lane in that
+/// channel share the channel authority scope's id; admin control and account
+/// catalog scopes belong to no topic. Expects a shape-valid `scope`.
+pub fn derive_room_scoped_gossip_topic(
+    scope: &RoomScopeIdBody,
+) -> Result<Option<RoomScopeId>, CanonicalWireError> {
+    let topic = match scope.kind {
+        RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY => *scope,
+        RoomScopeKind::WRITER_LANE => RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::CHANNEL_AUTHORITY,
+            room_id: scope.room_id,
+            channel_id: scope.channel_id,
+            subject_account_id: None,
+            authority_grant_id: None,
+        },
+        _ => return Ok(None),
+    };
+    derive_room_scope_id(&topic).map(Some)
+}
+
+/// ADR 0055 plan slice M11b: the digest one topic's
+/// [`RoomScopedFrameKind::HeadsDigest`] carries, which both ends compute with
+/// this function over the heads of the topic's scopes. The input is canonical
+/// whatever order `scope_heads` arrives in: every (scope id, head) pair is
+/// collected, sorted by scope id then head and deduplicated, and BLAKE3 in
+/// derive-key mode under [`ROOM_SCOPED_HEADS_DIGEST_CONTEXT`] hashes the
+/// 32-byte `topic` followed by each pair as its 32-byte scope id and 32-byte
+/// head. A scope without heads adds nothing, so a scope one side has never
+/// seen written and one it holds empty agree. Which scopes belong to `topic`,
+/// and which of them the peer may read, is the caller's to decide.
+pub fn derive_room_scoped_heads_digest<'a>(
+    topic: RoomScopeId,
+    scope_heads: impl IntoIterator<Item = (RoomScopeId, &'a [RoomOperationId])>,
+) -> RoomScopedHeadsDigest {
+    let mut pairs: Vec<(RoomScopeId, RoomOperationId)> = scope_heads
+        .into_iter()
+        .flat_map(|(scope, heads)| heads.iter().map(move |head| (scope, *head)))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut hasher = blake3::Hasher::new_derive_key(ROOM_SCOPED_HEADS_DIGEST_CONTEXT);
+    hasher.update(topic.as_bytes());
+    for (scope, head) in &pairs {
+        hasher.update(scope.as_bytes());
+        hasher.update(head.as_bytes());
+    }
+    RoomScopedHeadsDigest(*hasher.finalize().as_bytes())
+}
+
 /// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
@@ -891,6 +1059,46 @@ pub enum RoomScopedFrameKind {
     AuthorityUnavailable {
         account_id: AccountId,
         nonce: RoomScopedAuthorityRequestNonce,
+    },
+    /// ADR 0055 plan slice M11b (owner decision 36): an eager push along
+    /// `topic`'s PlumTree. Each entry is one operation with the delivery
+    /// round it travels at, and `objects` are their companion channel
+    /// objects, under `OpsPush`'s own bounds and object rules. Every
+    /// operation must belong to `topic` ([`derive_room_scoped_gossip_topic`]);
+    /// nothing here shows that either peer may read it. Operations pulled
+    /// with `WantOps` keep travelling in `OpsPush`, never here.
+    GossipPush {
+        topic: RoomScopeId,
+        entries: RoomScopedGossipPushEntries,
+        objects: RoomScopedObjectBatch,
+    },
+    /// A lazy push: announces operations without their bodies, 1 to 256
+    /// strictly ascending nonzero operation ids, each with the round its
+    /// announcer would push it at.
+    GossipIHave {
+        topic: RoomScopeId,
+        announcements: RoomScopedGossipAnnouncements,
+    },
+    /// Asks the receiver to push `topic` eagerly to the sender from now on
+    /// and, naming an operation, to push that one.
+    GossipGraft {
+        topic: RoomScopeId,
+        operation_id: Option<RoomOperationId>,
+        round: u16,
+    },
+    /// Asks the receiver to only announce `topic` to the sender from now on.
+    GossipPrune {
+        topic: RoomScopeId,
+    },
+    /// Digest anti-entropy for one Space or channel, named by its topic id:
+    /// the sender's [`derive_room_scoped_heads_digest`] over the heads of the
+    /// unit's scopes. A receiver whose own digest differs answers with its
+    /// digest and `request` set, and the sender then sends per-scope `Heads`
+    /// for the unit.
+    HeadsDigest {
+        topic: RoomScopeId,
+        digest: RoomScopedHeadsDigest,
+        request: bool,
     },
 }
 
@@ -1083,6 +1291,48 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::GossipPush {
+                topic,
+                entries,
+                objects,
+            } => {
+                validate_gossip_topic(topic)?;
+                validate_gossip_push_entries(topic, entries.as_slice())?;
+                for object in objects.as_slice() {
+                    object.validate_shape()?;
+                }
+                Ok(())
+            }
+            Self::GossipIHave {
+                topic,
+                announcements,
+            } => {
+                validate_gossip_topic(topic)?;
+                validate_gossip_announcements(announcements.as_slice())
+            }
+            Self::GossipGraft {
+                topic,
+                operation_id,
+                round,
+            } => {
+                validate_gossip_topic(topic)?;
+                if operation_id.is_some_and(|id| all_zero(id.as_bytes())) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                validate_gossip_round(*round)
+            }
+            Self::GossipPrune { topic } => validate_gossip_topic(topic),
+            Self::HeadsDigest {
+                topic,
+                digest,
+                request: _,
+            } => {
+                validate_gossip_topic(topic)?;
+                if all_zero(digest.as_bytes()) {
+                    return Err(RoomScopedSessionShapeError::InvalidHeadsDigest);
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -1243,6 +1493,56 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(account_id)?;
                 tuple.serialize_element(nonce)?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::GossipPush {
+                topic,
+                entries,
+                objects,
+            } => {
+                tuple.serialize_element(&19_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(entries)?;
+                tuple.serialize_element(objects)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::GossipIHave {
+                topic,
+                announcements,
+            } => {
+                tuple.serialize_element(&20_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(announcements)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::GossipGraft {
+                topic,
+                operation_id,
+                round,
+            } => {
+                tuple.serialize_element(&21_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(operation_id)?;
+                tuple.serialize_element(round)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::GossipPrune { topic } => {
+                tuple.serialize_element(&22_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::HeadsDigest {
+                topic,
+                digest,
+                request,
+            } => {
+                tuple.serialize_element(&23_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(digest)?;
+                tuple.serialize_element(request)?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -1562,6 +1862,96 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
                         RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce }
                     }
+                    19 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let entries = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let objects = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::GossipPush {
+                            topic,
+                            entries,
+                            objects,
+                        }
+                    }
+                    20 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let announcements = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::GossipIHave {
+                            topic,
+                            announcements,
+                        }
+                    }
+                    21 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let operation_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let round = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::GossipGraft {
+                            topic,
+                            operation_id,
+                            round,
+                        }
+                    }
+                    22 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::GossipPrune { topic }
+                    }
+                    23 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let digest = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let request = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::HeadsDigest {
+                            topic,
+                            digest,
+                            request,
+                        }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -1746,6 +2136,16 @@ pub enum RoomScopedSessionShapeError {
     InvalidJoinLinkInvite,
     #[error("room scoped authority request/unavailable account id or nonce must not be zero")]
     InvalidAuthorityRequest,
+    #[error("room scoped gossip topic must not be zero")]
+    InvalidGossipTopic,
+    #[error("room scoped gossip round exceeds the highest delivery round")]
+    InvalidGossipRound,
+    #[error("room scoped gossip push must carry at least one operation")]
+    EmptyGossipPush,
+    #[error("room scoped gossip push operation does not belong to the frame's topic")]
+    GossipTopicMismatch,
+    #[error("room scoped heads digest must not be zero")]
+    InvalidHeadsDigest,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

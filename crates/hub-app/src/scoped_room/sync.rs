@@ -1761,6 +1761,18 @@ async fn handle_inbound_frame(
             handle_authority_unavailable(account_id, nonce, authority_relay);
             Ok(LoopControl::Continue)
         }
+        // ADR 0055 plan slice M11b: the live fan-out and digest frames exist
+        // on the wire, but this device sends none of them until the gossip
+        // driver (plan slice M11c) and digest anti-entropy (M11e) land, which
+        // also serve them here. Until then one arriving is a protocol step
+        // this device does not run.
+        RoomScopedFrameKind::GossipPush { .. }
+        | RoomScopedFrameKind::GossipIHave { .. }
+        | RoomScopedFrameKind::GossipGraft { .. }
+        | RoomScopedFrameKind::GossipPrune { .. }
+        | RoomScopedFrameKind::HeadsDigest { .. } => Err(ScopedSyncError::Protocol(
+            "live fan-out frames are not served before plan slice M11c",
+        )),
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }

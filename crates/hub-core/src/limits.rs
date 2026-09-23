@@ -562,6 +562,69 @@ const _: () = assert!(
     "room scoped authority response-page bound must fit inside the dominant frame-kind ceiling"
 );
 
+/// ADR 0055 plan slice M11b (owner decision 36): the highest delivery round a
+/// gossip frame carries. PlumTree counts a push's hops from the device that
+/// broadcast it, and the fan-out core (`hub_net::room_gossip`'s own
+/// `ROOM_GOSSIP_MAX_ROUND`) clamps rounds to this same value, so a larger one
+/// only comes from a peer that does not follow the protocol.
+pub const ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND: u16 = 1_024;
+/// `GossipIHave` announces at most this many operations per frame (ADR 0055
+/// plan slice M11b).
+pub const ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS: usize = 256;
+/// Canonical bytes of the largest valid round, a two-byte Postcard varint.
+const ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES: usize = 2;
+/// One announcement: a 32-byte operation id and a round.
+const ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENT_BYTES: usize =
+    32 + ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES;
+/// One round per pushed operation.
+const ROOM_SCOPED_SESSION_GOSSIP_PUSH_ROUNDS_BYTES: usize =
+    ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS * ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND >= 1 << 7
+        && ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND < 1 << 14,
+    "the largest valid gossip round must be exactly a two-byte Postcard varint"
+);
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS >= 1 << 7
+        && ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS < 1 << 14,
+    "a full announcement list's length prefix must be exactly a two-byte Postcard varint"
+);
+/// `GossipPush` frame-kind ceiling: `OpsPush`'s own (at most 32 operations and
+/// 32 companion objects) plus a 32-byte topic and one round per operation, 96
+/// bytes more than `OpsPush`, inside the frame-kind ceiling's 256 bytes of
+/// framing slack.
+pub const ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
+    .checked_add(32 + ROOM_SCOPED_SESSION_GOSSIP_PUSH_ROUNDS_BYTES)
+    .expect("room scoped gossip-push byte budget overflowed");
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "room scoped gossip push must fit inside the frame-kind ceiling"
+);
+/// Exact maximum canonical `GossipIHave` frame: V1 byte + tag byte + 32-byte
+/// topic + two-byte length prefix + 256 announcements of a 32-byte operation
+/// id and a two-byte round = 1 + 1 + 32 + 2 + 256 * 34 = 8,740.
+pub const ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES: usize = 1
+    + 1
+    + 32
+    + 2
+    + ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS * ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENT_BYTES;
+/// Exact maximum canonical `GossipGraft` frame: V1 byte + tag byte + 32-byte
+/// topic + Option tag byte and 32-byte operation id + two-byte round = 69.
+pub const ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + 32 + ROOM_SCOPED_SESSION_GOSSIP_ROUND_BYTES;
+/// Exact canonical `GossipPrune` frame: V1 byte + tag byte + 32-byte topic = 34.
+pub const ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES: usize = 1 + 1 + 32;
+/// Exact canonical `HeadsDigest` frame: V1 byte + tag byte + 32-byte topic +
+/// 32-byte digest + request flag byte = 67.
+pub const ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES: usize = 1 + 1 + 32 + 32 + 1;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every fixed-shape gossip frame must fit the scoped session frame budget"
+);
+
 pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
     ROOM_SESSION_AUTHORITY_SUBJECT_BYTES
         .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
