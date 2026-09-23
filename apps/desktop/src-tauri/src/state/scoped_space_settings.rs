@@ -31,7 +31,8 @@ use hub_app::{
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarImage,
 };
 use hub_core::{
-    ids::RoomCategoryId, limits::ROOM_AVATAR_ENCODED_BYTES,
+    ids::{RoomCategoryId, RoomOperationId},
+    limits::ROOM_AVATAR_ENCODED_BYTES,
     room_scoped_control::RoomScopedJoinPolicy,
 };
 use serde::Serialize;
@@ -76,6 +77,16 @@ pub struct ScopedCreateCategoryResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedOperationResponse {
     operation_id: String,
+}
+
+impl ScopedOperationResponse {
+    /// For `scoped_moderation.rs`'s kick, ban, unban and leave (ADR 0055 plan
+    /// slice S36a), whose results share this shape.
+    pub(super) fn new(operation_id: RoomOperationId) -> Self {
+        Self {
+            operation_id: encode_id(operation_id.as_bytes()),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

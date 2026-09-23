@@ -132,6 +132,29 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   localAccountBadge: "Bu cihaz",
   closePanel: "Paneli kapat",
 
+  // Kick, ban, unban and leave (S36a).
+  memberActions: (name: string) => `${name} için üye işlemleri`,
+  removeMember: "Space'ten çıkar",
+  removeMemberTitle: (name: string) => `${name} bu Space'ten çıkarılsın mı?`,
+  removeMemberDetail:
+    "Bu Space'in kanallarına erişimini kaybeder. Yeni bir davetle yeniden katılabilir.",
+  removingMember: "Çıkarılıyor…",
+  banMember: "Yasakla",
+  banMemberTitle: (name: string) => `${name} yasaklansın mı?`,
+  banMemberDetail:
+    "Bu Space'in kanallarına erişimini kaybeder ve yasağı kaldırılana kadar yeniden katılamaz.",
+  banningMember: "Yasaklanıyor…",
+  leaveSpace: "Space'ten ayrıl",
+  leaveSpaceTitle: "Bu Space'ten ayrılmak istiyor musun?",
+  leaveSpaceDetail:
+    "Kanallarına erişimini kaybedersin. Yalnızca yeni bir davetle yeniden katılabilirsin.",
+  leavingSpace: "Ayrılınıyor…",
+  bannedHeading: "Yasaklılar",
+  bannedEmpty: "Yasaklı kimse yok.",
+  unbanMember: "Yasağı kaldır",
+  unbanMemberLabel: (name: string) => `${name} için yasağı kaldır`,
+  spaceDepartedNotice: (name: string) => `Artık ${name} adlı Space'in üyesi değilsin.`,
+
   inviteHeading: "Birini davet et",
   // Friend picker (MVP plan section 2.4, brief item 3): the default
   // recipient surface is a picker over the account's own accepted friends;

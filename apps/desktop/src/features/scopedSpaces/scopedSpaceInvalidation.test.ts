@@ -8,6 +8,7 @@ import {
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import {
@@ -15,6 +16,7 @@ import {
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
+  scopedModerationKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -24,6 +26,7 @@ vi.mock("./scopedSpaceQueries", () => ({
   fetchScopedSpaceChannels: vi.fn(),
   fetchScopedSpaceMembers: vi.fn(),
   fetchScopedJoinRequests: vi.fn(),
+  fetchScopedSpaceModeration: vi.fn(),
 }));
 vi.mock("./scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -64,6 +67,14 @@ const readyJoinRequests: ScopedQueryEntry = {
   requestGeneration: 1,
   errorCode: null,
 };
+const readyModeration: ScopedQueryEntry = {
+  kind: "moderation",
+  spaceId: SPACE_ID,
+  status: "ready",
+  moderation: { canKick: false, canBan: false, canUnban: false, canLeave: true, bans: [] },
+  requestGeneration: 1,
+  errorCode: null,
+};
 const readyMessages: ScopedQueryEntry = {
   kind: "messages",
   spaceId: SPACE_ID,
@@ -80,6 +91,7 @@ beforeEach(() => {
   vi.mocked(fetchScopedSpaceChannels).mockReset();
   vi.mocked(fetchScopedSpaceMembers).mockReset();
   vi.mocked(fetchScopedJoinRequests).mockReset();
+  vi.mocked(fetchScopedSpaceModeration).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
 });
 
@@ -109,6 +121,17 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
     applyScopedInvalidation(store, [scope]);
     expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
+  });
+
+  it("space also refetches the local account's moderation standing, only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "space", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedModerationKey(SPACE_ID), readyModeration);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedSpaceModeration).toHaveBeenCalledWith(store, SPACE_ID);
   });
 
   it("spaceChannel refetches that channel's message page only when cached", () => {
@@ -149,6 +172,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
     expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
     expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
   });
 });
@@ -160,6 +184,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
     store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
     store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
+    store.getState().replace(scopedModerationKey(SPACE_ID), readyModeration);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
 
     applyScopedInvalidation(store, [], true);
@@ -168,6 +193,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedSpaceModeration).toHaveBeenCalledWith(store, SPACE_ID);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 

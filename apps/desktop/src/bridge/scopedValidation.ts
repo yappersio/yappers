@@ -214,13 +214,15 @@ export function assertPrefixedLinkText(
 
 /**
  * `ScopedOperationResponse` (`src-tauri/src/state/scoped_space_settings.rs`):
- * shared by every scoped settings mutation whose only interesting result is
- * the operation id it authored -- `scoped_rename_category`,
+ * shared by every scoped mutation whose only interesting result is the
+ * operation id it authored -- `scoped_rename_category`,
  * `scoped_archive_category`, `scoped_move_channel`, `scoped_set_space_avatar`,
- * `scoped_clear_space_avatar`, `scoped_set_join_policy` -- across this
- * bridge's `scopedCategoriesBridge.ts`/`scopedAvatarBridge.ts`/
- * `scopedJoinBridge.ts`. Defined once here rather than in any one of them so
- * none of those sibling modules has to import a type from another.
+ * `scoped_clear_space_avatar`, `scoped_set_join_policy`, and (ADR 0055 plan
+ * slice S36a) `scoped_kick_member`, `scoped_ban_member`,
+ * `scoped_unban_member` and `scoped_leave_space` -- across this bridge's
+ * `scopedCategoriesBridge.ts`/`scopedAvatarBridge.ts`/`scopedJoinBridge.ts`/
+ * `scopedModerationBridge.ts`. Defined once here rather than in any one of
+ * them so none of those sibling modules has to import a type from another.
  */
 export interface ScopedOperationResponse {
   operationId: string;

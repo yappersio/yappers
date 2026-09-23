@@ -1,0 +1,504 @@
+//! Scoped-room desktop commands' state methods for kick, ban, unban and
+//! leave, and the local account's standing to use them (ADR 0055 plan slice
+//! S36a): beside `scoped_spaces.rs`/`scoped_space_settings.rs` rather than
+//! folded into either. Reuses their id parsers, their
+//! `ScopedRoomError`/`ScopedProjectionError` mapping and
+//! [`ScopedOperationResponse`] -- each write answers only the operation id it
+//! authored -- and adds no mapping of its own: `scoped_room_error_kind`
+//! already buckets every refusal these use cases raise. One the Space's rules
+//! decide (no `kick`, `ban` or `unban` bit, the owner as subject, a second
+//! ban) is `scoped_rejected`, an unban with no ban to lift is
+//! `scoped_not_found`, and a subject or local account that is no member is
+//! `scoped_not_member`.
+//!
+//! Every write keeps `scoped_spaces.rs`'s own order -- ids parsed first, the
+//! device unlocked with no lock held, the binding checked under
+//! `self.operations` -- and reads the clock only after that, under the lock
+//! its commit runs under, so a write that waited for the lock never carries a
+//! time from before the writes that ran while it waited.
+
+use hub_app::{ScopedRoomError, ScopedSpaceBan, ScopedSpaceModeration};
+use hub_core::ids::RoomOperationId;
+use hub_crypto::DeviceKeyBundle;
+use serde::Serialize;
+
+use super::scoped_space_settings::ScopedOperationResponse;
+use super::scoped_spaces::{
+    map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
+    parse_scoped_room_id, scoped_stale_binding,
+};
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+
+// -- Response DTOs --
+
+/// Mirrors [`ScopedSpaceModeration`]: `bans` is empty unless `can_unban`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceModerationResponse {
+    can_kick: bool,
+    can_ban: bool,
+    can_unban: bool,
+    can_leave: bool,
+    bans: Vec<ScopedSpaceBanDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSpaceBanDto {
+    account_id: String,
+    ban_operation_ids: Vec<String>,
+}
+
+fn scoped_space_ban_dto(ban: ScopedSpaceBan) -> ScopedSpaceBanDto {
+    ScopedSpaceBanDto {
+        account_id: encode_id(ban.account_id.as_bytes()),
+        ban_operation_ids: ban
+            .ban_operation_ids
+            .iter()
+            .map(|operation_id| encode_id(operation_id.as_bytes()))
+            .collect(),
+    }
+}
+
+fn scoped_space_moderation_response(
+    moderation: ScopedSpaceModeration,
+) -> ScopedSpaceModerationResponse {
+    ScopedSpaceModerationResponse {
+        can_kick: moderation.can_kick,
+        can_ban: moderation.can_ban,
+        can_unban: moderation.can_unban,
+        can_leave: moderation.can_leave,
+        bans: moderation
+            .bans
+            .into_iter()
+            .map(scoped_space_ban_dto)
+            .collect(),
+    }
+}
+
+impl DesktopState {
+    /// Needs `kick`; the owner and an account that is no member cannot be
+    /// kicked (ADR 0055 plan slice S36a).
+    pub async fn scoped_kick_member(
+        &self,
+        space_id: String,
+        account_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.kick_member(device, room_id, account_id, now)
+        })
+        .await
+    }
+
+    /// Needs `ban`; the account need not be a member, but the owner and an
+    /// account already banned are refused (ADR 0055 plan slice S36a).
+    pub async fn scoped_ban_member(
+        &self,
+        space_id: String,
+        account_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.ban_member(device, room_id, account_id, now)
+        })
+        .await
+    }
+
+    /// Needs `unban`; lifts every ban of the account in force here and
+    /// restores no membership (ADR 0055 plan slice S36a).
+    pub async fn scoped_unban_member(
+        &self,
+        space_id: String,
+        account_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| {
+            scoped.unban_member(device, room_id, account_id, now)
+        })
+        .await
+    }
+
+    /// The local account's own leave; the owner cannot leave (ADR 0055 plan
+    /// slice S36a).
+    pub async fn scoped_leave_space(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(|device, now| scoped.leave_space(device, room_id, now))
+            .await
+    }
+
+    /// Signs nothing, so this never unlocks the device (ADR 0055 plan slice
+    /// S36a).
+    pub async fn scoped_space_moderation(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceModerationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let moderation = self
+            .app
+            .scoped_rooms()
+            .space_moderation(room_id)
+            .map_err(map_scoped_projection_error)?;
+        Ok(scoped_space_moderation_response(moderation))
+    }
+
+    /// The four writes' shared order (see this module's own doc): `author`
+    /// runs under `self.operations` with the unlocked device and the time
+    /// read there.
+    async fn scoped_moderation_write(
+        &self,
+        author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<RoomOperationId, ScopedRoomError>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let clock = now_ms();
+        let result = clock.map(|now| author(device.signing_device(), now));
+        device.lock();
+        let operation_id = result?.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_app::ScopedInviteLink;
+    use hub_core::{
+        ids::RoomId,
+        room_scope::{
+            RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind,
+            derive_room_scope_generation_id, derive_room_scope_id,
+        },
+        room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
+        room_scoped_operation::SignedRoomScopedOperation,
+        wire::WireVersion,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::state::{ScopedErrorKind, ScopedSpaceMembersResponse};
+
+    /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
+    /// convention: a fresh account, no network. The returned directory owns
+    /// the vault/store files and must outlive `state`.
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        (directory, state)
+    }
+
+    fn account_id_of(state: &DesktopState) -> String {
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        snapshot["account"]["accountId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// `room_id`'s Space-governance scope as `state`'s own store holds it: the
+    /// read hub-app's private `authoring::fetch_scope_operations` makes, with
+    /// no work bound since a test Space holds a handful of operations.
+    fn space_scope_operations(
+        state: &DesktopState,
+        room_id: RoomId,
+    ) -> Vec<SignedRoomScopedOperation> {
+        let scope_id = derive_room_scope_id(&RoomScopeIdBody {
+            version: WireVersion::new(),
+            kind: RoomScopeKind::SPACE_GOVERNANCE,
+            room_id,
+            channel_id: None,
+            subject_account_id: None,
+            authority_grant_id: None,
+        })
+        .unwrap();
+        let (frontier, _pages) = build_room_scope_frontier(scope_id, &[]).unwrap();
+        let generation_id = derive_room_scope_generation_id(&RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            frontier_commitment: derive_room_scope_frontier_commitment(&frontier).unwrap(),
+        })
+        .unwrap();
+        state
+            .app
+            .store()
+            .room_scoped_admission_operations(scope_id, generation_id, u64::MAX)
+            .unwrap()
+    }
+
+    /// Creates a Space as `owner` and joins `member` to it with no network:
+    /// the owner's invite link, then the join the invite redemption's session
+    /// exchange would run, through hub-app's own use cases -- each side
+    /// registers the other's account authority, the member imports the
+    /// owner's Space scope and accepts, and the owner imports the acceptance.
+    /// Returns the Space id.
+    async fn space_with_member(owner: &DesktopState, member: &DesktopState) -> String {
+        let created = owner
+            .scoped_create_space("Moderation Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let room_id = parse_scoped_room_id(&space_id).unwrap();
+        let owner_rooms = owner.app.scoped_rooms();
+        let member_rooms = member.app.scoped_rooms();
+        let owner_authority = owner_rooms.local_account_authority(room_id).unwrap();
+        let member_authority = member_rooms.local_account_authority(room_id).unwrap();
+        member_rooms.register_account_authority(owner_authority);
+        owner_rooms.register_account_authority(member_authority);
+
+        let invite = owner
+            .scoped_create_invite_link(space_id.clone(), account_id_of(member))
+            .await
+            .unwrap();
+        let invite = serde_json::to_value(invite).unwrap();
+        let ticket = ScopedInviteLink::parse(invite["linkText"].as_str().unwrap())
+            .unwrap()
+            .into_ticket();
+        let report = member_rooms
+            .import_operations(room_id, space_scope_operations(owner, room_id), Vec::new())
+            .unwrap();
+        assert!(report.rejected.is_empty(), "{report:?}");
+
+        let device = member
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap();
+        let now = now_ms().unwrap();
+        let joined = member_rooms
+            .request_join(device.signing_device(), &ticket, now)
+            .and_then(|request| {
+                member_rooms.accept_join(device.signing_device(), &ticket, request, now)
+            });
+        device.lock();
+        let acceptance = joined.unwrap();
+        let report = owner_rooms
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .unwrap();
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        space_id
+    }
+
+    fn member_count(members: ScopedSpaceMembersResponse) -> usize {
+        let members = serde_json::to_value(members).unwrap();
+        members["members"].as_array().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn kick_removes_the_member_from_the_member_list() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let member_account_id = account_id_of(&member);
+        let space_id = space_with_member(&owner, &member).await;
+        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        assert_eq!(member_count(members), 2);
+
+        let kicked = owner
+            .scoped_kick_member(space_id.clone(), member_account_id.clone())
+            .await
+            .unwrap();
+        let kicked = serde_json::to_value(kicked).unwrap();
+        assert_eq!(kicked["operationId"].as_str().unwrap().len(), 64);
+
+        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        let members = serde_json::to_value(members).unwrap();
+        let members = members["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0]["isOwner"], true);
+        let moderation = owner
+            .scoped_space_moderation(space_id.clone())
+            .await
+            .unwrap();
+        let moderation = serde_json::to_value(moderation).unwrap();
+        assert_eq!(moderation["bans"], json!([]), "a kick is no ban");
+
+        assert!(matches!(
+            owner.scoped_kick_member(space_id, member_account_id).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotMember))
+        ));
+    }
+
+    #[tokio::test]
+    async fn ban_then_unban_shows_and_clears_the_ban_in_moderation() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let member_account_id = account_id_of(&member);
+        let space_id = space_with_member(&owner, &member).await;
+        let moderation = owner
+            .scoped_space_moderation(space_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(moderation).unwrap(),
+            json!({
+                "canKick": true,
+                "canBan": true,
+                "canUnban": true,
+                "canLeave": false,
+                "bans": [],
+            })
+        );
+
+        let banned = owner
+            .scoped_ban_member(space_id.clone(), member_account_id.clone())
+            .await
+            .unwrap();
+        let banned = serde_json::to_value(banned).unwrap();
+        let ban_operation_id = banned["operationId"].as_str().unwrap().to_owned();
+        let moderation = owner
+            .scoped_space_moderation(space_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(moderation).unwrap()["bans"],
+            json!([{
+                "accountId": member_account_id,
+                "banOperationIds": [ban_operation_id],
+            }])
+        );
+        let members = owner.scoped_space_members(space_id.clone()).await.unwrap();
+        assert_eq!(member_count(members), 1, "a ban ends the membership");
+        assert!(matches!(
+            owner
+                .scoped_ban_member(space_id.clone(), member_account_id.clone())
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+
+        let unbanned = owner
+            .scoped_unban_member(space_id.clone(), member_account_id.clone())
+            .await
+            .unwrap();
+        let unbanned = serde_json::to_value(unbanned).unwrap();
+        assert_eq!(unbanned["operationId"].as_str().unwrap().len(), 64);
+        let moderation = owner
+            .scoped_space_moderation(space_id.clone())
+            .await
+            .unwrap();
+        let moderation = serde_json::to_value(moderation).unwrap();
+        assert_eq!(moderation["bans"], json!([]));
+        assert!(matches!(
+            owner.scoped_unban_member(space_id, member_account_id).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
+    }
+
+    #[tokio::test]
+    async fn leaving_removes_the_space_from_the_leavers_space_list() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let space_id = space_with_member(&owner, &member).await;
+        let listed = serde_json::to_value(member.scoped_list_spaces().await.unwrap()).unwrap();
+        let spaces = listed["spaces"].as_array().unwrap();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0]["spaceId"].as_str().unwrap(), space_id);
+        assert_eq!(spaces[0]["isOwner"], false);
+
+        let left = member.scoped_leave_space(space_id.clone()).await.unwrap();
+        let left = serde_json::to_value(left).unwrap();
+        assert_eq!(left["operationId"].as_str().unwrap().len(), 64);
+
+        let listed = serde_json::to_value(member.scoped_list_spaces().await.unwrap()).unwrap();
+        assert_eq!(listed["spaces"], json!([]));
+        assert!(matches!(
+            member.scoped_space_moderation(space_id.clone()).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotMember))
+        ));
+        assert!(matches!(
+            owner.scoped_leave_space(space_id).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_member_without_moderation_bits_is_refused_as_rejected() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let owner_account_id = account_id_of(&owner);
+        let space_id = space_with_member(&owner, &member).await;
+        let stranger = "5a".repeat(32);
+        let moderation = member
+            .scoped_space_moderation(space_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(moderation).unwrap(),
+            json!({
+                "canKick": false,
+                "canBan": false,
+                "canUnban": false,
+                "canLeave": true,
+                "bans": [],
+            })
+        );
+
+        let refusals = [
+            member
+                .scoped_kick_member(space_id.clone(), stranger.clone())
+                .await,
+            member
+                .scoped_ban_member(space_id.clone(), stranger.clone())
+                .await,
+            member.scoped_unban_member(space_id.clone(), stranger).await,
+            member
+                .scoped_kick_member(space_id.clone(), owner_account_id)
+                .await,
+        ];
+        for refusal in refusals {
+            assert!(matches!(
+                refusal,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+            ));
+        }
+        let members = owner.scoped_space_members(space_id).await.unwrap();
+        assert_eq!(member_count(members), 2);
+    }
+
+    #[tokio::test]
+    async fn bad_moderation_ids_are_rejected_as_invalid_input() {
+        let (_directory, state) = ready_state().await;
+        let valid = "a".repeat(64);
+
+        let refusals = [
+            state
+                .scoped_kick_member("not-a-space".to_owned(), valid.clone())
+                .await,
+            state
+                .scoped_ban_member(valid.clone(), "short".to_owned())
+                .await,
+            state.scoped_unban_member(valid, "A".repeat(64)).await,
+            state.scoped_leave_space("x".repeat(64)).await,
+        ];
+        for refusal in refusals {
+            assert!(matches!(
+                refusal,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+        }
+        assert!(matches!(
+            state.scoped_space_moderation("G".repeat(64)).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+}

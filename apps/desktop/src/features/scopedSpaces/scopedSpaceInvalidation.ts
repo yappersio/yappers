@@ -23,12 +23,14 @@ import {
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
 } from "./scopedSpaceQueries";
 import {
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
+  scopedModerationKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -49,6 +51,9 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
     case "joinRequests":
       void fetchScopedJoinRequests(store, entry.spaceId);
       return;
+    case "moderation":
+      void fetchScopedSpaceModeration(store, entry.spaceId);
+      return;
     case "messages":
       void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
   }
@@ -59,10 +64,11 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * `full` flag (a dropped/coalesced event, or the very first one), which
  * refetches every currently cached entry regardless of `scopes` -- mirroring
  * how a full snapshot event refreshes every mounted query on the legacy
- * path. `space {spaceId}` refetches both the channels/categories entry and
- * the members entry for that Space: every scoped mutation that changes
- * either (channel/category authoring, membership) publishes the Space's own
- * general scope, and the wire protocol has no separate member-list scope
+ * path. `space {spaceId}` refetches the channels/categories entry, the
+ * members entry and (ADR 0055 plan slice S36a) the moderation entry for that
+ * Space: every scoped mutation that changes any of them (channel/category
+ * authoring, membership, a kick, ban, unban or leave) publishes the Space's
+ * own general scope, and the wire protocol has no separate member-list scope
  * (see `src-tauri/src/invalidation.rs`'s `map_scope` -- every
  * `StateInvalidationScope` variant a membership or channel/category change
  * can produce folds to `InvalidationScope::Space`).
@@ -86,6 +92,7 @@ export function applyScopedInvalidation(
       case "space":
         refetchCachedEntry(store, scopedChannelsKey(scope.spaceId));
         refetchCachedEntry(store, scopedMembersKey(scope.spaceId));
+        refetchCachedEntry(store, scopedModerationKey(scope.spaceId));
         break;
       case "spaceChannel":
         refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));

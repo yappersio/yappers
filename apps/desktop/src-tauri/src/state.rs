@@ -81,6 +81,7 @@ mod device_unlock;
 mod profile;
 mod rooms;
 mod scoped_attachments;
+mod scoped_moderation;
 mod scoped_space_settings;
 mod scoped_spaces;
 mod space_projection_diagnostic;
@@ -93,6 +94,7 @@ pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
 };
+pub use scoped_moderation::ScopedSpaceModerationResponse;
 pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedJoinLinkResponse, ScopedJoinPolicyResponse,

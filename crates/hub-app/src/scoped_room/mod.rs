@@ -70,6 +70,9 @@ mod join_tests;
 // ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
 #[cfg(test)]
 mod metrics;
+// ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
+// and leave, for the desktop's member list.
+mod moderation;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
@@ -135,6 +138,7 @@ pub use join_link::ScopedJoinLinkCreateError;
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
+pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
-import { productRoutePaths } from "../../app/router/routeDescriptors";
+import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -13,13 +13,20 @@ import { ScopedSpaceRail } from "./ScopedSpaceRail";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
-import { fetchScopedJoinRequests, fetchScopedSpaceList, fetchScopedSpaceMembers } from "./scopedSpaceQueries";
+import { checkScopedSpaceDeparture, type ScopedListedSpace } from "./scopedSpaceDeparture";
+import {
+  fetchScopedJoinRequests,
+  fetchScopedSpaceList,
+  fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
+} from "./scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
+  scopedModerationKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
@@ -40,6 +47,11 @@ type ScopedSidePanel = "members" | "settings" | null;
  * `app-state-changed` subscription for as long as this route stays mounted,
  * and `useScopedRouteQuerySync` fetches whatever the current selection
  * needs.
+ *
+ * ADR 0055 plan slice S36a: once the open Space leaves the Space list -- this
+ * account left it, or its kick or ban arrived (`scopedSpaceDeparture.ts`) --
+ * the route returns to `/spaces` with a short notice naming it, rather than
+ * leaving that Space's panes to fail one by one.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -96,16 +108,45 @@ export function ScopedSpacesRoute({
   }, [activeSpaceId]);
 
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(activeSpaceId ?? ""));
+  const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(activeSpaceId ?? ""));
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(activeSpaceId ?? ""));
 
   useEffect(() => {
     if (activeSpaceId === null) return;
     if (sidePanel === "members") {
       void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
+      void fetchScopedSpaceModeration(scopedSpaceQueryStore, activeSpaceId);
     } else if (sidePanel === "settings") {
       void fetchScopedJoinRequests(scopedSpaceQueryStore, activeSpaceId);
     }
   }, [activeSpaceId, sidePanel]);
+
+  // The open Space as the last settled Space list showed it, and the name of
+  // one that has since left the list, for the notice `/spaces` shows until
+  // another Space is opened.
+  const lastListedSpace = useRef<ScopedListedSpace | null>(null);
+  const [departedSpaceName, setDepartedSpaceName] = useState<string | null>(null);
+  useEffect(() => {
+    lastListedSpace.current = null;
+    setDepartedSpaceName(null);
+  }, [accountId]);
+  useEffect(() => {
+    if (activeSpaceId !== null) setDepartedSpaceName(null);
+  }, [activeSpaceId]);
+  useEffect(() => {
+    if (activeSpaceId === null) return;
+    const check = checkScopedSpaceDeparture(listEntry, activeSpaceId, lastListedSpace.current);
+    if (check.kind === "listed") {
+      lastListedSpace.current = check.space;
+    } else if (check.kind === "departed") {
+      lastListedSpace.current = null;
+      setDepartedSpaceName(check.name);
+      void navigate(productRoutePaths.spaces, {
+        replace: true,
+        state: productLocationState(accountId),
+      });
+    }
+  }, [accountId, activeSpaceId, listEntry, navigate]);
 
   if (selection.kind === "invalid") {
     return (
@@ -157,6 +198,10 @@ export function ScopedSpacesRoute({
             channelName={activeChannel?.name ?? ""}
             entry={messagesEntry}
           />
+        ) : activeSpaceId === null && departedSpaceName !== null ? (
+          <p className="scoped-spaces-prompt scoped-spaces-notice" role="status">
+            {messages.scopedSpaces.spaceDepartedNotice(departedSpaceName)}
+          </p>
         ) : (
           <p className="scoped-spaces-prompt">
             {activeSpaceId !== null
@@ -170,6 +215,7 @@ export function ScopedSpacesRoute({
           spaceId={activeSpaceId}
           isOwner={activeSpace?.isOwner ?? false}
           entry={membersEntry}
+          moderationEntry={moderationEntry}
           contacts={contacts}
           onSnapshot={onSnapshot}
           onClose={() => setSidePanel(null)}

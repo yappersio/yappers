@@ -47,6 +47,10 @@ export function scopedJoinRequestsKey(spaceId: string): string {
   return `joinRequests:${spaceId}`;
 }
 
+export function scopedModerationKey(spaceId: string): string {
+  return `moderation:${spaceId}`;
+}
+
 export function scopedChannelMessagesKey(spaceId: string, channelId: string): string {
   return `messages:${spaceId}:${channelId}`;
 }

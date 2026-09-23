@@ -2,8 +2,9 @@
 // S7b2b-d): the Space rail, channel sidebar, channel view, timeline,
 // composer and their create dialogs, plus members/invites, join policy and
 // requests, the Space avatar, categories/channel ordering, per-channel
-// search and message attachments. It replaced the legacy room-protocol
-// `spaces.ts` catalog at the S7b2e cutover.
+// search and message attachments, and (plan slice S36a) kick, ban, unban and
+// leave. It replaced the legacy room-protocol `spaces.ts` catalog at the
+// S7b2e cutover.
 //
 // `errorMessage` covers every `ScopedErrorCode` (`bridge/scopedValidation.ts`)
 // plus a closed set of purely local client-side validation codes no backend
@@ -148,6 +149,28 @@ export const scopedSpacesMessages = {
   memberPanelEmpty: "No members yet.",
   localAccountBadge: "This device",
   closePanel: "Close panel",
+
+  // Kick, ban, unban and leave (S36a).
+  memberActions: (name: string) => `Member actions for ${name}`,
+  removeMember: "Remove from Space",
+  removeMemberTitle: (name: string) => `Remove ${name} from this Space?`,
+  removeMemberDetail:
+    "They lose access to this Space's channels. A new invite lets them join again.",
+  removingMember: "Removing…",
+  banMember: "Ban",
+  banMemberTitle: (name: string) => `Ban ${name}?`,
+  banMemberDetail:
+    "They lose access to this Space's channels and can't join again until they're unbanned.",
+  banningMember: "Banning…",
+  leaveSpace: "Leave Space",
+  leaveSpaceTitle: "Leave this Space?",
+  leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
+  leavingSpace: "Leaving…",
+  bannedHeading: "Banned",
+  bannedEmpty: "No one is banned.",
+  unbanMember: "Unban",
+  unbanMemberLabel: (name: string) => `Unban ${name}`,
+  spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
 
   inviteHeading: "Invite someone",
   // Friend picker (MVP plan section 2.4, brief item 3): the default

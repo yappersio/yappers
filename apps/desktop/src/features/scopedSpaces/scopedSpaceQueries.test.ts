@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
+import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
@@ -12,8 +13,15 @@ import {
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
 } from "./scopedSpaceQueries";
-import { scopedChannelsKey, scopedJoinRequestsKey, scopedMembersKey, SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import {
+  scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
+  scopedModerationKey,
+  SCOPED_SPACE_LIST_KEY,
+} from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
@@ -23,6 +31,9 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
 }));
 vi.mock("../../bridge/scopedJoinBridge", () => ({
   scopedPendingJoinRequests: vi.fn(),
+}));
+vi.mock("../../bridge/scopedModerationBridge", () => ({
+  scopedSpaceModeration: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -48,6 +59,7 @@ beforeEach(() => {
   vi.mocked(scopedSpaceChannels).mockReset();
   vi.mocked(scopedSpaceMembers).mockReset();
   vi.mocked(scopedPendingJoinRequests).mockReset();
+  vi.mocked(scopedSpaceModeration).mockReset();
 });
 
 describe("fetchScopedSpaceList", () => {
@@ -173,6 +185,46 @@ describe("fetchScopedSpaceMembers", () => {
       errorCode: "scoped_not_member",
       // Prior data is retained rather than wiped on a refresh failure.
       members: [member],
+    });
+  });
+});
+
+describe("fetchScopedSpaceModeration", () => {
+  it("writes the local account's standing keyed by spaceId and keeps it through a failed refresh", async () => {
+    const store = createScopedSpaceQueryStore();
+    const standing = {
+      canKick: true,
+      canBan: true,
+      canUnban: true,
+      canLeave: false,
+      bans: [{ accountId: "d".repeat(64), banOperationIds: ["e".repeat(64)] }],
+    };
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(standing);
+    await fetchScopedSpaceModeration(store, SPACE_ID);
+    expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({
+      kind: "moderation",
+      spaceId: SPACE_ID,
+      status: "ready",
+      moderation: standing,
+    });
+
+    vi.mocked(scopedSpaceModeration).mockRejectedValue({ code: "scoped_not_member" });
+    await fetchScopedSpaceModeration(store, SPACE_ID);
+    expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({
+      status: "error",
+      errorCode: "scoped_not_member",
+      moderation: standing,
+    });
+  });
+
+  it("holds no standing while the first fetch is in flight", () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedSpaceModeration).mockReturnValue(new Promise<never>(() => {}));
+    void fetchScopedSpaceModeration(store, SPACE_ID);
+    expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({
+      kind: "moderation",
+      status: "loading",
+      moderation: null,
     });
   });
 });

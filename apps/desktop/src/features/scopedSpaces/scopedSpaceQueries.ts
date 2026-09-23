@@ -1,9 +1,10 @@
-// Fetch actions for the four non-paginated scoped query-store resources
+// Fetch actions for the five non-paginated scoped query-store resources
 // (ADR 0055 plan slice S7b2a): the Space list, one Space's channels and
-// categories, one Space's members, and one Space's pending join requests.
-// Message pages are `scopedChannelMessagesQuery.ts`'s own concern (they
-// paginate; these four never do -- none of their backing commands takes a
-// cursor).
+// categories, one Space's members, one Space's pending join requests, and
+// (ADR 0055 plan slice S36a) the local account's moderation standing in one
+// Space. Message pages are `scopedChannelMessagesQuery.ts`'s own concern
+// (they paginate; these five never do -- none of their backing commands
+// takes a cursor).
 //
 // Each action follows the same shape: capture a request generation, write
 // an in-flight marker synchronously, await the bridge call, then write the
@@ -13,6 +14,7 @@
 
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
+import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
@@ -26,6 +28,7 @@ import {
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
+  scopedModerationKey,
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -181,6 +184,46 @@ export async function fetchScopedJoinRequests(
       spaceId,
       status: "error",
       requests,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedSpaceModeration(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+): Promise<void> {
+  const key = scopedModerationKey(spaceId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const moderation = current?.kind === "moderation" ? current.moderation : null;
+  store.getState().replace(key, {
+    kind: "moderation",
+    spaceId,
+    status: moderation !== null ? "refreshing" : "loading",
+    moderation,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedSpaceModeration(spaceId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "moderation",
+      spaceId,
+      status: "ready",
+      moderation: response,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "moderation",
+      spaceId,
+      status: "error",
+      moderation,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

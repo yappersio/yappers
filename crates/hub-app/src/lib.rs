@@ -586,10 +586,10 @@ pub use scoped_room::{
     ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedMessageSearchPage,
     ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment, ScopedProjectionError,
     ScopedReadMarkerError, ScopedRoomError, ScopedRoomUseCases, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceCreated,
-    ScopedSpaceMember, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, establish_and_join_scoped_session, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, establish_and_join_scoped_session,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{
