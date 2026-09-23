@@ -165,6 +165,7 @@ export const ConversationPanel = memo(function ConversationPanel({
       )}
       <MessageTimeline
         scopeKey={key}
+        accountId={accountId}
         messages={entry.messages}
         nextBeforeSeq={entry.nextBeforeSeq}
         readThroughSeq={entry.readThroughSeq}

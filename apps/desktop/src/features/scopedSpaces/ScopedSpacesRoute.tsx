@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { productRoutePaths } from "../../app/router/routeDescriptors";
+import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
@@ -40,7 +41,15 @@ type ScopedSidePanel = "members" | "settings" | null;
  * and `useScopedRouteQuerySync` fetches whatever the current selection
  * needs.
  */
-export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
+export function ScopedSpacesRoute({
+  accountId,
+  contacts,
+  onSnapshot,
+}: {
+  accountId: string;
+  contacts: readonly ContactSnapshot[];
+  onSnapshot(snapshot: AppSnapshot): void;
+}) {
   const { messages } = useI18n();
   const navigate = useNavigate();
   const params = useParams<{ spaceId?: string; channelId?: string }>();
@@ -161,6 +170,8 @@ export function ScopedSpacesRoute({ accountId }: { accountId: string }) {
           spaceId={activeSpaceId}
           isOwner={activeSpace?.isOwner ?? false}
           entry={membersEntry}
+          contacts={contacts}
+          onSnapshot={onSnapshot}
           onClose={() => setSidePanel(null)}
         />
       )}

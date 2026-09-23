@@ -31,14 +31,23 @@ function renderRouteAt(path: string) {
     <MemoryRouter initialEntries={[path]}>
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <Routes>
-          <Route path="/spaces" element={<ScopedSpacesRoute accountId="acc-1" />} />
+          <Route
+            path="/spaces"
+            element={
+              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
+            }
+          />
           <Route
             path="/spaces/:spaceId"
-            element={<ScopedSpacesRoute accountId="acc-1" />}
+            element={
+              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
+            }
           />
           <Route
             path="/spaces/:spaceId/channels/:channelId"
-            element={<ScopedSpacesRoute accountId="acc-1" />}
+            element={
+              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
+            }
           />
         </Routes>
       </I18nProvider>

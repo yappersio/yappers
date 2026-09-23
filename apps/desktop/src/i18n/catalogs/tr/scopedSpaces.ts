@@ -133,6 +133,16 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   closePanel: "Paneli kapat",
 
   inviteHeading: "Birini davet et",
+  // Friend picker (MVP plan section 2.4, brief item 3): the default
+  // recipient surface is a picker over the account's own accepted friends;
+  // pasting an account id remains available for a non-friend, one toggle
+  // away.
+  inviteRecipientLabel: "Arkadaş",
+  inviteRecipientPlaceholder: "Bir arkadaş seç…",
+  inviteRecipientRequired: "Davet etmek için bir arkadaş seç.",
+  inviteNoFriends: "Henüz kabul edilmiş bir arkadaşın yok.",
+  inviteUseAccountId: "Bunun yerine bir hesap kimliği yapıştır",
+  inviteUseFriendPicker: "Bunun yerine bir arkadaş seç",
   inviteAccountIdLabel: "Hesap kimliği",
   inviteAccountIdPlaceholder: "64 karakterlik hesap kimliği",
   inviteAccountIdInvalid: "Geçerli bir hesap kimliği gir.",
@@ -142,6 +152,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   copied: "Kopyalandı",
   copyFailed: "Panoya kopyalanamadı.",
   cancelInvite: "Daveti iptal et",
+  // Sending the just-created invite link as a direct message to its friend
+  // recipient (brief item 3's "Send in a direct message"), through the same
+  // send path the Messages composer uses.
+  inviteSendDm: "Mesaj olarak gönder",
+  inviteSendingDm: "Gönderiliyor…",
+  inviteSendDmSent: "Mesaj olarak gönderildi.",
 
   joinWithLink: "Bağlantıyla katıl",
   joinWithLinkTitle: "Bağlantıyla bir Space'e katıl",

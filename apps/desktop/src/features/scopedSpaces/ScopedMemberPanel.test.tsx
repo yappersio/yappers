@@ -44,7 +44,14 @@ function render(isOwner: boolean, entry: ScopedSpaceMembersEntry | null = readyE
   return renderToStaticMarkup(
     <MemoryRouter>
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedMemberPanel spaceId={SPACE_ID} isOwner={isOwner} entry={entry} onClose={() => {}} />
+        <ScopedMemberPanel
+          spaceId={SPACE_ID}
+          isOwner={isOwner}
+          entry={entry}
+          contacts={[]}
+          onSnapshot={() => {}}
+          onClose={() => {}}
+        />
       </I18nProvider>
     </MemoryRouter>,
   );

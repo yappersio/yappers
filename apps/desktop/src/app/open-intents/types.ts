@@ -6,7 +6,8 @@ export type AppOpenIntent =
   | { kind: "navigate"; route: AppRouteDescriptor }
   | { kind: "add-friend"; invite: string }
   | { kind: "open-person"; accountId: string }
-  | { kind: "open-message"; accountId: string };
+  | { kind: "open-message"; accountId: string }
+  | { kind: "join-space"; link: string };
 
 export type OpenIntentParseError =
   | "url-too-long"

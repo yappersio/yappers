@@ -18,6 +18,7 @@ import {
   setFriendRequestPrefill,
 } from "./friendRequestPrefill";
 import { openIntentCoordinator } from "./OpenIntentCoordinator";
+import { openScopedSpaceJoin } from "./scopedJoinLinkPrefill";
 import type { AppOpenIntent, OpenIntentRejection } from "./types";
 
 export function OpenIntentGateOwner({ state }: { state: LoadState }) {
@@ -167,6 +168,9 @@ function dispatchIntent(
       ) {
         clearFriendRequestPrefill(accountId);
       }
+      return;
+    case "join-space":
+      openScopedSpaceJoin(accountId, intent.link, navigate);
       return;
   }
 }

@@ -5,15 +5,67 @@ import type {
 } from "./types";
 
 export const OPEN_INTENT_MAX_URL_CHARS = 4_096;
+/**
+ * `spaces/join`'s own `link` query value can carry a targeted invite link up
+ * to `hub_app::scoped_invite_link::SCOPED_INVITE_LINK_VISIBLE_CHARS` (8,192
+ * chars, mirrored as `SCOPED_INVITE_LINK_MAX_CHARS` in
+ * `scopedInvitesBridge.ts`) -- well past `OPEN_INTENT_MAX_URL_CHARS` above.
+ * Rather than raise that shared prefilter for every route, only a URL
+ * literally starting with this route's own fixed, unparsed prefix gets this
+ * wider cap; every other route (including every other `spaces/...` path)
+ * keeps exactly the bound it had.
+ */
+export const SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS = 9_000;
+const SPACES_JOIN_URL_PREFIX = "iroh-hub://spaces/join?link=";
+
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
 const FRIEND_INVITE = /^hubfriend2:[A-Za-z0-9_-]{1,2738}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
+/**
+ * `hub_app::SCOPED_INVITE_LINK_PREFIX`/`SCOPED_JOIN_LINK_PREFIX`
+ * (`crates/hub-app/src/scoped_invite_link.rs`/`scoped_join_link.rs`),
+ * mirrored the same way `scopedLinkRedemption.ts`'s own top-of-file doc
+ * explains for its identical private copy: a cheap prefix/charset/length
+ * filter, not a decode -- the backend's own parser is the only real
+ * authority over the ticket itself. `classifyScopedSpaceLink` is this app's
+ * one shared recognizer for both link kinds: used below to validate the
+ * `spaces/join` deep link's `link` query value, and reused as-is (via this
+ * same export) by the DM timeline's own invitation-card detector in
+ * `messagePresentation.ts`, so a message body and a deep link are recognized
+ * by exactly the same rule.
+ */
+export type ScopedSpaceLinkKind = "invite" | "join";
+const SCOPED_SPACE_LINK_BODY = /^[A-Za-z0-9_-]+$/u;
+const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
+const SCOPED_INVITE_LINK_MAX_CHARS = 8_192;
+const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
+const SCOPED_JOIN_LINK_MAX_CHARS = 256;
+
+export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | null {
+  if (value.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
+    return value.length <= SCOPED_INVITE_LINK_MAX_CHARS &&
+      SCOPED_SPACE_LINK_BODY.test(value.slice(SCOPED_INVITE_LINK_PREFIX.length))
+      ? "invite"
+      : null;
+  }
+  if (value.startsWith(SCOPED_JOIN_LINK_PREFIX)) {
+    return value.length <= SCOPED_JOIN_LINK_MAX_CHARS &&
+      SCOPED_SPACE_LINK_BODY.test(value.slice(SCOPED_JOIN_LINK_PREFIX.length))
+      ? "join"
+      : null;
+  }
+  return null;
+}
+
 export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
+  const maxUrlChars = rawUrl.startsWith(SPACES_JOIN_URL_PREFIX)
+    ? SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS
+    : OPEN_INTENT_MAX_URL_CHARS;
   if (
     rawUrl.length === 0 ||
-    rawUrl.length > OPEN_INTENT_MAX_URL_CHARS ||
-    new TextEncoder().encode(rawUrl).byteLength > OPEN_INTENT_MAX_URL_CHARS
+    rawUrl.length > maxUrlChars ||
+    new TextEncoder().encode(rawUrl).byteLength > maxUrlChars
   ) {
     return failure("url-too-long");
   }
@@ -136,9 +188,22 @@ function routeIntent(
     if (query.size !== 0) return failure("invalid-query");
     return accountIntent("open-message", path[0]!);
   }
+  if (host === "spaces") {
+    if (path.length === 1 && path[0] === "join") {
+      const link = query.get("link");
+      if (
+        query.size !== 1 ||
+        link === undefined ||
+        classifyScopedSpaceLink(link) === null
+      ) {
+        return failure("invalid-query");
+      }
+      return { ok: true, intent: { kind: "join-space", link } };
+    }
+    return failure("unsupported-destination");
+  }
   if (
     host === "canvases" ||
-    host === "spaces" ||
     host === "files" ||
     host === "audio" ||
     host === "streams"
@@ -166,7 +231,11 @@ function readQuery(
   if (entries.length > 1) return { ok: false, error: "invalid-query" };
   const result = new Map<string, string>();
   for (const [key, value] of entries) {
-    if (key !== "invite" || result.has(key) || CONTROL.test(value)) {
+    if (
+      (key !== "invite" && key !== "link") ||
+      result.has(key) ||
+      CONTROL.test(value)
+    ) {
       return { ok: false, error: "invalid-query" };
     }
     result.set(key, value);

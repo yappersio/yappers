@@ -336,6 +336,28 @@
   font-size: var(--hub-type-caption-size);
 }
 
+.message-space-invite-card {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.message-space-invite-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.message-space-invite-copy span {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.message-space-invite-join {
+  margin-inline-start: auto;
+}
+
 .message-delivery {
   display: flex;
   flex-wrap: wrap;

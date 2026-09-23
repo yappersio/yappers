@@ -258,4 +258,12 @@ export const messagesMessages = {
   controlFailed: (code: string) =>
     platformVaultErrorMessage(code) ??
     `Conversation action failed. Diagnostic code: ${code}`,
+
+  // The DM timeline's Space-invitation card (MVP plan section 2.4): a
+  // message whose trimmed text is exactly one recognized Space link renders
+  // as this compact card instead of the raw link text. The Join button
+  // itself reuses `scopedSpaces.join`.
+  spaceInviteCardTitle: "Space invitation",
+  spaceInviteCardKind: (kind: "invite" | "join") =>
+    kind === "invite" ? "Personal invite link" : "Space join link",
 } as const;

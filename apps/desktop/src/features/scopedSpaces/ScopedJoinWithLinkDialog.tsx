@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 
+import {
+  clearScopedJoinLinkPrefill,
+  useScopedJoinLinkPrefill,
+} from "../../app/open-intents/scopedJoinLinkPrefill";
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -17,6 +21,13 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
  * choice `ScopedNameDialog.tsx` already documents, so this does not need a
  * second registration in the Utility Layer or the compact-surface
  * inventory.
+ *
+ * Also where a link prefilled from outside the rail (a deep link or a DM
+ * Join card, both via `scopedJoinLinkPrefill.ts`'s `openScopedSpaceJoin`)
+ * lands in the text field: the moment `open` flips true, this reads and
+ * consumes any pending prefill for `accountId` before showing the modal. It
+ * only ever fills the field -- redemption still needs the user's own Join
+ * click below.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
@@ -30,6 +41,7 @@ export function ScopedJoinWithLinkDialog({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const pendingLink = useScopedJoinLinkPrefill(accountId);
   const [linkText, setLinkText] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,9 +51,15 @@ export function ScopedJoinWithLinkDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog === null) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      if (pendingLink !== "") {
+        setLinkText(pendingLink);
+        clearScopedJoinLinkPrefill(accountId);
+      }
+      dialog.showModal();
+    }
     if (!open && dialog.open) dialog.close();
-  }, [open]);
+  }, [open, accountId, pendingLink]);
 
   useEffect(() => {
     const dialog = dialogRef.current;

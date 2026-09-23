@@ -176,6 +176,8 @@ function intentKey(intent: AppOpenIntent): string {
     case "open-person":
     case "open-message":
       return `${intent.kind}:${intent.accountId}`;
+    case "join-space":
+      return `join-space:${intent.link}`;
   }
 }
 

@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, Link2, RotateCcw } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -7,13 +7,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { useNavigate } from "react-router";
 
+import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefill";
 import type {
   ActivityItemSnapshot,
   ConversationMessageSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import {
   chronologicalMessages,
@@ -21,8 +24,10 @@ import {
 } from "./messagesModel";
 import { DeliveryIndicator } from "./DeliveryIndicator";
 import {
+  detectSpaceInviteLinkMessage,
   isEmojiOnlyMessage,
   messageGroupPosition,
+  type SpaceInviteLinkMessage,
 } from "./messagePresentation";
 import {
   EMPTY_NEW_MESSAGE_DELTA_STATE,
@@ -32,6 +37,7 @@ import {
 
 interface MessageTimelineProps {
   scopeKey: string;
+  accountId: string;
   messages: readonly ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
@@ -46,6 +52,7 @@ interface MessageTimelineProps {
 
 export function MessageTimeline({
   scopeKey,
+  accountId,
   messages: newestFirst,
   nextBeforeSeq,
   readThroughSeq,
@@ -259,45 +266,55 @@ export function MessageTimeline({
           <p className="messages-empty">{messages.messages.emptyHistory}</p>
         ) : (
           <ol className="message-list">
-            {chronological.map((message, index) => (
-              <li
-                key={`${message.deliveryId}:${message.archiveSeq}`}
-                className={`message-row ${message.direction}`}
-                data-message-group={messageGroupPosition(
-                  chronological,
-                  index,
-                )}
-              >
-                <article
-                  className="message-bubble"
-                  tabIndex={0}
-                  data-message-direction={message.direction}
-                  data-archive-seq={message.archiveSeq}
-                  data-delivery-id={message.deliveryId}
-                  data-emoji-only={
-                    isEmojiOnlyMessage(message.text) || undefined
-                  }
-                >
-                  <p>{message.text}</p>
-                  <time
-                    dateTime={new Date(message.createdAtMs).toISOString()}
-                    aria-label={messages.messages.sentAt(
-                      timeFormat.format(message.createdAtMs),
-                    )}
-                  >
-                    {timeFormat.format(message.createdAtMs)}
-                  </time>
-                  {message.direction === "outgoing" && (
-                    <DeliveryIndicator
-                      message={message}
-                      response={sendResponses[message.deliveryId]}
-                      activityItems={activityItems}
-                      onRetryRequested={onRetryRequested}
-                    />
+            {chronological.map((message, index) => {
+              const spaceInvite = detectSpaceInviteLinkMessage(message.text);
+              return (
+                <li
+                  key={`${message.deliveryId}:${message.archiveSeq}`}
+                  className={`message-row ${message.direction}`}
+                  data-message-group={messageGroupPosition(
+                    chronological,
+                    index,
                   )}
-                </article>
-              </li>
-            ))}
+                >
+                  <article
+                    className="message-bubble"
+                    tabIndex={0}
+                    data-message-direction={message.direction}
+                    data-archive-seq={message.archiveSeq}
+                    data-delivery-id={message.deliveryId}
+                    data-emoji-only={
+                      isEmojiOnlyMessage(message.text) || undefined
+                    }
+                  >
+                    {spaceInvite !== null ? (
+                      <SpaceInviteMessageCard
+                        accountId={accountId}
+                        invite={spaceInvite}
+                      />
+                    ) : (
+                      <p>{message.text}</p>
+                    )}
+                    <time
+                      dateTime={new Date(message.createdAtMs).toISOString()}
+                      aria-label={messages.messages.sentAt(
+                        timeFormat.format(message.createdAtMs),
+                      )}
+                    >
+                      {timeFormat.format(message.createdAtMs)}
+                    </time>
+                    {message.direction === "outgoing" && (
+                      <DeliveryIndicator
+                        message={message}
+                        response={sendResponses[message.deliveryId]}
+                        activityItems={activityItems}
+                        onRetryRequested={onRetryRequested}
+                      />
+                    )}
+                  </article>
+                </li>
+              );
+            })}
           </ol>
         )}
       </div>
@@ -316,6 +333,43 @@ export function MessageTimeline({
           {messages.messages.readOnThisDevice(readThroughSeq)}
         </span>
       )}
+    </div>
+  );
+}
+
+/**
+ * The DM timeline's compact "Space invitation" card (MVP plan section 2.4,
+ * item 4): replaces the raw link text for a message that is exactly one
+ * recognized Space link (see `detectSpaceInviteLinkMessage`'s own doc).
+ * Join only ever prefills and navigates to the join screen through the same
+ * `openScopedSpaceJoin` path the deep link uses -- it never redeems the
+ * link itself.
+ */
+function SpaceInviteMessageCard({
+  accountId,
+  invite,
+}: {
+  accountId: string;
+  invite: SpaceInviteLinkMessage;
+}) {
+  const { messages } = useI18n();
+  const navigate = useNavigate();
+  return (
+    <div className="message-space-invite-card">
+      <Link2 aria-hidden="true" size={16} />
+      <div className="message-space-invite-copy">
+        <strong>{messages.messages.spaceInviteCardTitle}</strong>
+        <span>{messages.messages.spaceInviteCardKind(invite.kind)}</span>
+      </div>
+      <HubButton
+        type="button"
+        variant="secondary"
+        size="compact"
+        className="message-space-invite-join"
+        onClick={() => openScopedSpaceJoin(accountId, invite.link, navigate)}
+      >
+        {messages.scopedSpaces.join}
+      </HubButton>
     </div>
   );
 }

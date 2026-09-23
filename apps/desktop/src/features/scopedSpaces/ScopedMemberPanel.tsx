@@ -1,5 +1,6 @@
 import { Crown, Laptop, UsersRound } from "lucide-react";
 
+import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { SolidSurface } from "../../shared/ui/material/Surfaces";
@@ -24,11 +25,15 @@ export function ScopedMemberPanel({
   spaceId,
   isOwner,
   entry,
+  contacts,
+  onSnapshot,
   onClose,
 }: {
   spaceId: string;
   isOwner: boolean;
   entry: ScopedQueryEntry | null;
+  contacts: readonly ContactSnapshot[];
+  onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -104,7 +109,9 @@ export function ScopedMemberPanel({
         </ul>
       )}
 
-      {isOwner && <ScopedInvitePanel spaceId={spaceId} />}
+      {isOwner && (
+        <ScopedInvitePanel spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />
+      )}
     </SolidSurface>
   );
 }

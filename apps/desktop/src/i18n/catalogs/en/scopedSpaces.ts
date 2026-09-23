@@ -150,6 +150,16 @@ export const scopedSpacesMessages = {
   closePanel: "Close panel",
 
   inviteHeading: "Invite someone",
+  // Friend picker (MVP plan section 2.4, brief item 3): the default
+  // recipient surface is a picker over the account's own accepted friends;
+  // pasting an account id remains available for a non-friend, one toggle
+  // away.
+  inviteRecipientLabel: "Friend",
+  inviteRecipientPlaceholder: "Choose a friend…",
+  inviteRecipientRequired: "Choose a friend to invite.",
+  inviteNoFriends: "You have no accepted friends yet.",
+  inviteUseAccountId: "Paste an account id instead",
+  inviteUseFriendPicker: "Choose a friend instead",
   inviteAccountIdLabel: "Account id",
   inviteAccountIdPlaceholder: "64-character account id",
   inviteAccountIdInvalid: "Enter a valid account id.",
@@ -159,6 +169,12 @@ export const scopedSpacesMessages = {
   copied: "Copied",
   copyFailed: "Couldn't copy to the clipboard.",
   cancelInvite: "Cancel invite",
+  // Sending the just-created invite link as a direct message to its friend
+  // recipient (brief item 3's "Send in a direct message"), through the same
+  // send path the Messages composer uses.
+  inviteSendDm: "Send in a direct message",
+  inviteSendingDm: "Sending…",
+  inviteSendDmSent: "Sent in a direct message.",
 
   joinWithLink: "Join with a link",
   joinWithLinkTitle: "Join a Space with a link",
