@@ -244,6 +244,14 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .prepare_final_account_view(fetched.account_id())
             .await?;
         self.publish_rebuilt_account_view(&prepared_after_core)?;
+        if prepared_after_core.evidence.activity_withheld() {
+            // That publication wrote activity-retention Ready, which admits the
+            // activity documents its evidence withheld.
+            let current = self
+                .prepare_final_account_view(fetched.account_id())
+                .await?;
+            self.publish_rebuilt_account_view(&current)?;
+        }
         let ready = self
             .app
             .store()

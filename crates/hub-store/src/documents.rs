@@ -150,6 +150,14 @@ pub(crate) struct AccountViewDocumentReadSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountViewDocuments {
+    pub(crate) snapshots: Vec<AccountViewDocumentReadSnapshot>,
+    /// Activity documents were left out because activity retention was not
+    /// Ready, rather than retired by its floor.
+    pub(crate) activity_withheld: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentSummary {
     pub descriptor: DocumentDescriptor,
     pub revision: u64,
@@ -1460,7 +1468,7 @@ pub(crate) fn relationship_document_inventory(
 pub(crate) fn account_view_documents_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
-) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+) -> Result<AccountViewDocuments, DocumentStoreError> {
     let documents = read
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
@@ -1472,7 +1480,7 @@ pub(crate) fn account_view_documents_in_read_with_activity_admission(
     read: &redb::ReadTransaction,
     account_id: AccountId,
     admission: &crate::PreparedActivityRetentionAdmission,
-) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+) -> Result<AccountViewDocuments, DocumentStoreError> {
     if admission.account_id() != account_id {
         return Err(DocumentStoreError::ActivityRetentionAdmissionConflict);
     }
@@ -1494,7 +1502,7 @@ pub(crate) fn account_view_documents_in_read_with_activity_admission(
 pub(crate) fn account_view_documents_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
-) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+) -> Result<AccountViewDocuments, DocumentStoreError> {
     let documents = write
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
@@ -1506,7 +1514,7 @@ fn account_view_documents_from_table<T>(
     documents: &T,
     account_id: AccountId,
     retention: Option<&ActivityRetentionReady>,
-) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError>
+) -> Result<AccountViewDocuments, DocumentStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
@@ -1523,13 +1531,14 @@ fn account_view_documents_from_table_with_floor<T>(
     account_id: AccountId,
     floor: Option<&hub_core::view::ActivityRetentionView>,
     retention_available: bool,
-) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError>
+) -> Result<AccountViewDocuments, DocumentStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
 {
     let start = document_key(account_id, DocumentId::from_bytes([0; 32]));
     let end = document_key(account_id, DocumentId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
+    let mut activity_withheld = false;
     for entry in documents
         .range(start.as_slice()..=end.as_slice())
         .map_err(StoreError::from)?
@@ -1538,6 +1547,8 @@ where
         let (_, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
         if !descriptor_is_retained_by_floor(&stored.descriptor, floor, retention_available) {
+            // Without retention every activity document is left out, not only retired ones.
+            activity_withheld = !retention_available;
             continue;
         }
         let descriptor = if let Some(body) = stored.descriptor.account {
@@ -1558,7 +1569,10 @@ where
             return Err(DocumentStoreError::AccountDocumentQuotaExceeded);
         }
     }
-    Ok(snapshots)
+    Ok(AccountViewDocuments {
+        snapshots,
+        activity_withheld,
+    })
 }
 
 pub(crate) fn account_document_count<T>(

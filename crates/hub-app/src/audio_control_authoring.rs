@@ -138,7 +138,7 @@ impl<'app> AudioControlAuthoring<'app> {
                         created_at_ms: control.created_at_ms(),
                         expires_at_ms: Some(control.expires_at_ms()),
                         kind: PacketKind::GENERIC,
-                        content_type,
+                        content_type: content_type.clone(),
                         schema_version: 1,
                         payload_class: PayloadClass::SESSION_CONTROL,
                     },

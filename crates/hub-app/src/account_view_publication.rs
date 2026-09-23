@@ -80,11 +80,25 @@ impl HubApp {
                 )?);
         }
         let projected_peer = authority.projected_peer_governance_evidence();
-        let evidence = self
+        let mut evidence = self
             .store()
             .account_views()
-            .load_checkpoint_candidate(local_account)?
-            .with_projected_peer_governance(projected_peer)?;
+            .load_checkpoint_candidate(local_account)?;
+        if evidence.activity_withheld() {
+            // Installing the projected contact writes activity-retention Ready,
+            // which admits the activity documents this evidence withheld:
+            // establish Ready with a rebuilt publication and read them first.
+            let rebuilt = prepare_account_view_from_evidence(evidence, false, None)?;
+            self.store()
+                .account_views()
+                .publish_rebuilt_checkpoint(&rebuilt.evidence, &rebuilt.checkpoint)
+                .map_err(hub_store::PreparedAcceptedArtifactIngressError::from)?;
+            evidence = self
+                .store()
+                .account_views()
+                .load_checkpoint_candidate(local_account)?;
+        }
+        let evidence = evidence.with_projected_peer_governance(projected_peer)?;
         let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
@@ -107,12 +121,9 @@ impl HubApp {
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        let checkpoint = prepared.checkpoint.checkpoint().clone();
         run_rebuilt_view_pre_publish_hook(self, account_id);
-        self.store()
-            .account_views()
-            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        Ok(checkpoint)
+        let published = self.publish_rebuilt_account_view(prepared)?;
+        Ok(published.checkpoint.checkpoint().clone())
     }
 
     pub(crate) fn rebuild_account_reduction(
@@ -120,11 +131,29 @@ impl HubApp {
         account_id: AccountId,
     ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        let base = prepared.base.clone();
+        Ok(self.publish_rebuilt_account_view(prepared)?.base)
+    }
+
+    /// Publishes a rebuilt checkpoint and returns the preparation that is
+    /// current afterwards. Evidence read while activity-retention Ready was
+    /// missing withholds the activity documents, and the publication writes
+    /// Ready, so that checkpoint is stale once committed: the view is then
+    /// prepared and published once more over the documents Ready admits.
+    fn publish_rebuilt_account_view(
+        &self,
+        prepared: PreparedAccountViewPublication,
+    ) -> Result<PreparedAccountViewPublication, RebuildAccountViewError> {
         self.store()
             .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
-        Ok(base)
+        if !prepared.evidence.activity_withheld() {
+            return Ok(prepared);
+        }
+        let current = self.prepare_rebuilt_account_view(prepared.evidence.account_id())?;
+        self.store()
+            .account_views()
+            .publish_rebuilt_checkpoint(&current.evidence, &current.checkpoint)?;
+        Ok(current)
     }
 
     pub(crate) fn prepare_activity_retention_admission(
@@ -193,6 +222,17 @@ impl HubApp {
         session_id: hub_core::ids::PairingSessionId,
         prepared: PreparedAccountViewPublication,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        // The ready transition writes activity-retention Ready, which admits
+        // the activity documents this evidence withheld: establish Ready with
+        // a rebuilt publication first so the ready checkpoint covers them.
+        let prepared = if prepared.evidence.activity_withheld() {
+            self.store()
+                .account_views()
+                .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+            self.prepare_rebuilt_account_view(prepared.evidence.account_id())?
+        } else {
+            prepared
+        };
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()

@@ -273,6 +273,7 @@ pub struct UntrustedAccountViewEvidence {
     sources: Vec<AccountViewSourceChainEvidence>,
     manifests: Vec<DeviceManifest>,
     documents: Vec<AccountViewDocumentEvidence>,
+    activity_withheld: bool,
     quarantine_frontier: RelationshipQuarantineFrontier,
     lane_quarantine: Vec<StoredRelationshipLaneQuarantine>,
     selector_quarantine: Vec<RelationshipSelectorQuarantine>,
@@ -304,6 +305,13 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn documents(&self) -> &[AccountViewDocumentEvidence] {
         &self.documents
+    }
+    /// Activity-retention Ready was missing, so this evidence left out the
+    /// account's activity documents. Every checkpoint publication writes
+    /// Ready, after which a read includes them: a checkpoint built from this
+    /// evidence is stale as soon as it is published.
+    pub fn activity_withheld(&self) -> bool {
+        self.activity_withheld
     }
     pub fn quarantine_frontier(&self) -> &RelationshipQuarantineFrontier {
         &self.quarantine_frontier
@@ -1372,13 +1380,14 @@ fn load_evidence_in_read_inner(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_read(read, account_id)?;
-    let document_snapshots = match admission {
+    let account_documents = match admission {
         Some(admission) => documents::account_view_documents_in_read_with_activity_admission(
             read, account_id, admission,
         )?,
         None => documents::account_view_documents_in_read(read, account_id)?,
     };
-    let documents = document_snapshots
+    let documents = account_documents
+        .snapshots
         .into_iter()
         .map(|document| AccountViewDocumentEvidence {
             document_id: document.document_id,
@@ -1450,6 +1459,7 @@ fn load_evidence_in_read_inner(
         sources,
         manifests,
         documents,
+        activity_withheld: account_documents.activity_withheld,
         quarantine_frontier: quarantine.frontier,
         lane_quarantine: quarantine.lanes,
         selector_quarantine: quarantine.selectors,
@@ -1475,7 +1485,9 @@ fn load_evidence_in_write(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_write(write, account_id)?;
-    let documents = documents::account_view_documents_in_write(write, account_id)?
+    let account_documents = documents::account_view_documents_in_write(write, account_id)?;
+    let documents = account_documents
+        .snapshots
         .into_iter()
         .map(|document| AccountViewDocumentEvidence {
             document_id: document.document_id,
@@ -1547,6 +1559,7 @@ fn load_evidence_in_write(
         sources,
         manifests,
         documents,
+        activity_withheld: account_documents.activity_withheld,
         quarantine_frontier: quarantine.frontier,
         lane_quarantine: quarantine.lanes,
         selector_quarantine: quarantine.selectors,

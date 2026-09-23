@@ -1,7 +1,10 @@
 use std::sync::{Arc, Barrier};
 
-use hub_core::ids::DeliveryId;
-use hub_store::{OutboxStoreError, Store, StoreError};
+use hub_core::{
+    ids::{DeliveryId, DeviceId},
+    packet::derive_packet_id,
+};
+use hub_store::{OutboxStoreError, SenderSelector, Store, StoreError};
 use redb::TableDefinition;
 
 mod support;
@@ -362,6 +365,53 @@ fn concurrent_enqueues_allocate_unique_contiguous_sequences() {
         .collect();
     sequences.sort_unstable();
     assert_eq!(sequences, vec![1, 2]);
+}
+
+#[test]
+fn enqueue_retries_when_global_counters_move_before_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let other_sender = SenderSelector {
+        device_id: DeviceId::from_bytes([12; 32]),
+        ..sender()
+    };
+    let mut builds = 0;
+    let build = |allocation, entropy: &mut TwoFillEntropy| {
+        builds += 1;
+        if builds == 1 {
+            // Another device commits between this preflight and its write.
+            store
+                .outbox()
+                .enqueue_new(
+                    other_sender,
+                    recipient(),
+                    &mut TwoFillEntropy::new(46, 47),
+                    |allocation, entropy| {
+                        let mut envelope = build_envelope(allocation, entropy)?;
+                        envelope.from_device = other_sender.device_id;
+                        envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                        Ok(envelope)
+                    },
+                )
+                .unwrap();
+        }
+        build_envelope(allocation, entropy)
+    };
+    let mut entropy = TwoFillEntropy::new(44, 45);
+    let queued = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build)
+        .unwrap();
+
+    assert_eq!(builds, 2);
+    assert_eq!(queued.envelope.packet_seq, 1);
+    assert_eq!(
+        store.outbox().get(queued.envelope.delivery_id).unwrap(),
+        Some(queued)
+    );
+    assert_eq!(store.outbox().pending_due(u64::MAX, 10).unwrap().len(), 2);
+    store.outbox().audit(sender()).unwrap();
+    store.outbox().audit(other_sender).unwrap();
 }
 
 #[test]

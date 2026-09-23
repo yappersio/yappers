@@ -29,11 +29,11 @@ impl<'store> OutboxRepository<'store> {
         sender: SenderSelector,
         to_account: AccountId,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -62,11 +62,11 @@ impl<'store> OutboxRepository<'store> {
         sender: SenderSelector,
         to_account: AccountId,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -94,11 +94,11 @@ impl<'store> OutboxRepository<'store> {
         to_account: AccountId,
         expected_frontier: &[GovernanceOpId],
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -130,11 +130,11 @@ impl<'store> OutboxRepository<'store> {
         plaintext: &[u8],
         admitted_at_ms: u64,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -173,11 +173,11 @@ impl<'store> OutboxRepository<'store> {
         claim: ContentProviderClaim,
         now_ms: u64,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         if claim.unsigned.provider_account_id != local_account_id
             || claim.unsigned.audience.contact_account_id != Some(to_account)
@@ -223,11 +223,11 @@ impl<'store> OutboxRepository<'store> {
         published: &crate::PublishedContent,
         now_ms: u64,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -260,7 +260,7 @@ impl<'store> OutboxRepository<'store> {
         sender: SenderSelector,
         to_account: AccountId,
         entropy: &mut E,
-        build: F,
+        mut build: F,
         local_account: AccountId,
         target_event_id: RelationshipEventId,
         verified_lane: &RelationshipLaneReduction,
@@ -268,7 +268,7 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -299,11 +299,11 @@ impl<'store> OutboxRepository<'store> {
         expected_frontier: &[GovernanceOpId],
         control: crate::stream_session::StreamControl<'_>,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -334,11 +334,11 @@ impl<'store> OutboxRepository<'store> {
         expected_frontier: &[GovernanceOpId],
         control: crate::AudioControl<'_>,
         entropy: &mut E,
-        build: F,
+        mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.enqueue_new_inner(
             sender,
@@ -1310,13 +1310,19 @@ impl<'store> OutboxRepository<'store> {
         })
     }
 
+    /// Enqueues one new delivery. Allocation, packet construction and the
+    /// message-archive insert are prepared outside the write transaction, so
+    /// a commit that moves the sender's allocator, the global outbox counters
+    /// or the archive usage in between invalidates the preflight; the enqueue
+    /// then starts over from a fresh preflight and a freshly built packet, a
+    /// bounded number of times.
     #[allow(clippy::too_many_arguments)]
     fn enqueue_new_inner<E, F>(
         &self,
         sender: SenderSelector,
         to_account: AccountId,
         entropy: &mut E,
-        build: F,
+        mut build: F,
         authored: Option<(
             AccountId,
             RelationshipEventId,
@@ -1353,7 +1359,85 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(
+        F: FnMut(
+            OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
+    {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match self.enqueue_new_attempt(
+                sender,
+                to_account,
+                entropy,
+                &mut build,
+                authored,
+                expected_frontier,
+                content_finalization.as_ref(),
+                content_provider_claim.as_ref(),
+                stream_control,
+                audio_control,
+                message_archive.as_ref(),
+                room_invite.as_ref(),
+                room_join_grant.as_ref(),
+                room_join_request.as_ref(),
+            ) {
+                Err(
+                    OutboxStoreError::EnqueuePreflightChanged
+                    | OutboxStoreError::MessageArchive(
+                        crate::MessageArchiveStoreError::PreparedStateChanged,
+                    ),
+                ) if attempts < MAX_ENQUEUE_PREFLIGHT_ATTEMPTS => {}
+                result => return result,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_new_attempt<E, F>(
+        &self,
+        sender: SenderSelector,
+        to_account: AccountId,
+        entropy: &mut E,
+        build: &mut F,
+        authored: Option<(
+            AccountId,
+            RelationshipEventId,
+            &RelationshipLaneReduction,
+            &[RelationshipDocumentRecord],
+        )>,
+        expected_frontier: Option<&[GovernanceOpId]>,
+        content_finalization: Option<&ContentFinalizationHook<'_>>,
+        content_provider_claim: Option<&ContentProviderClaimHook<'_>>,
+        stream_control: Option<crate::stream_session::StreamControl<'_>>,
+        audio_control: Option<crate::AudioControl<'_>>,
+        message_archive: Option<&MessageArchiveHook<'_>>,
+        room_invite: Option<&(
+            RoomInviteEnqueueHook<'_>,
+            &DeviceKeyBundle,
+            &hub_core::manifest::DeviceManifest,
+            &hub_core::manifest::DeviceManifest,
+            u64,
+        )>,
+        room_join_grant: Option<&(
+            RoomJoinGrantEnqueueHook<'_>,
+            &DeviceKeyBundle,
+            &hub_core::manifest::DeviceManifest,
+            &hub_core::manifest::DeviceManifest,
+            u64,
+        )>,
+        room_join_request: Option<&(
+            RoomJoinRequestAcceptHook<'_>,
+            &DeviceKeyBundle,
+            &hub_core::manifest::DeviceManifest,
+            &hub_core::manifest::DeviceManifest,
+            u64,
+        )>,
+    ) -> Result<OutboxDelivery, OutboxStoreError>
+    where
+        E: EntropySource,
+        F: FnMut(
             OutboxAllocation,
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
@@ -1492,7 +1576,7 @@ impl<'store> OutboxRepository<'store> {
         let prepared_room_join_request;
         let (envelope, payload_source) =
             if let Some((hook, device, sender_manifest, recipient_manifest, dispatched_at_ms)) =
-                room_invite.as_ref()
+                room_invite
             {
                 let prepared = room_invite::PreparedRoomInviteDispatch::new(
                     hook.intent,
@@ -1515,7 +1599,7 @@ impl<'store> OutboxRepository<'store> {
                 sender_manifest,
                 recipient_manifest,
                 dispatched_at_ms,
-            )) = room_join_grant.as_ref()
+            )) = room_join_grant
             {
                 let prepared = room_join_grant::PreparedRoomJoinGrantDispatch::new(
                     hook.intent,
@@ -1538,7 +1622,7 @@ impl<'store> OutboxRepository<'store> {
                 sender_manifest,
                 recipient_manifest,
                 accepted_at_ms,
-            )) = room_join_request.as_ref()
+            )) = room_join_request
             {
                 let prepared = room_join_request::PreparedRoomJoinRequestDispatch::new(
                     hook.incoming,
@@ -1593,7 +1677,6 @@ impl<'store> OutboxRepository<'store> {
             return Err(OutboxStoreError::ByteQuotaExceeded);
         }
         let prepared_message_archive = message_archive
-            .as_ref()
             .map(|hook| {
                 crate::message_archive::prepare_insert(
                     self.store,
@@ -1836,9 +1919,7 @@ impl<'store> OutboxRepository<'store> {
         if let Some(prepared) = prepared_message_archive.as_ref() {
             crate::message_archive::apply_prepared_in_write_default(&write, prepared)?;
         }
-        if let (Some((hook, ..)), Some(prepared)) =
-            (room_invite.as_ref(), prepared_room_invite.as_ref())
-        {
+        if let (Some((hook, ..)), Some(prepared)) = (room_invite, prepared_room_invite.as_ref()) {
             crate::hub_card::assert_current_descriptor_in_write(
                 &write,
                 &hook.recipient_descriptor,
@@ -1854,7 +1935,7 @@ impl<'store> OutboxRepository<'store> {
             room_invite::bind_in_write(&write, prepared)?;
         }
         if let (Some((hook, ..)), Some(prepared)) =
-            (room_join_grant.as_ref(), prepared_room_join_grant.as_ref())
+            (room_join_grant, prepared_room_join_grant.as_ref())
         {
             crate::hub_card::assert_current_descriptor_in_write(
                 &write,
@@ -1862,10 +1943,9 @@ impl<'store> OutboxRepository<'store> {
             )?;
             room_join_grant::bind_in_write(&write, prepared)?;
         }
-        if let (Some((hook, ..)), Some(prepared)) = (
-            room_join_request.as_ref(),
-            prepared_room_join_request.as_ref(),
-        ) {
+        if let (Some((hook, ..)), Some(prepared)) =
+            (room_join_request, prepared_room_join_request.as_ref())
+        {
             crate::hub_card::assert_current_descriptor_in_write(
                 &write,
                 &hook.recipient_descriptor,
@@ -1899,7 +1979,7 @@ impl<'store> OutboxRepository<'store> {
                 provider.expected_revision,
                 provider.provider_governance,
                 provider.provider_authority_guard,
-                provider.claim,
+                provider.claim.clone(),
                 provider.now_ms,
             )?;
         }

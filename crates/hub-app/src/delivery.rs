@@ -33,7 +33,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
         self.store
             .outbox()
@@ -133,7 +133,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.store
             .outbox()
@@ -150,7 +150,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.store
             .outbox()
@@ -177,7 +177,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.store
             .outbox()
@@ -210,7 +210,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.store.outbox().enqueue_new_with_content_provider_claim(
             sender,
@@ -242,7 +242,7 @@ impl<'store> DeliveryUseCases<'store> {
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
-        F: FnOnce(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
+        F: FnMut(OutboxAllocation, &mut E) -> Result<(PacketEnvelope, Vec<u8>), OutboxStoreError>,
     {
         self.store.outbox().enqueue_new_with_content_finalization(
             sender,

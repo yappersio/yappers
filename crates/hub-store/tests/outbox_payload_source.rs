@@ -77,7 +77,7 @@ fn payload_source_size_is_bounded_without_leaving_delivery() {
             sender(),
             recipient(),
             &mut entropy,
-            |allocation, entropy| Ok((build_envelope(allocation, entropy)?, oversized)),
+            |allocation, entropy| Ok((build_envelope(allocation, entropy)?, oversized.clone())),
         )
         .unwrap_err();
     assert!(matches!(error, OutboxStoreError::PayloadSourceTooLarge));
