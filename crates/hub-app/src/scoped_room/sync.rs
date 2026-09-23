@@ -84,6 +84,25 @@
 //!    one interval. See [`send_live_admission`]'s own doc for exactly how
 //!    that comparison stays cheap and bounded.
 //!
+//! ## Live fan-out by gossip (ADR 0055 plan slice M11c)
+//!
+//! Step 6 is the flood, still the default. Under
+//! [`gossip::ScopedLiveFanout::Gossip`] (`super::ScopedRoomUseCases::set_live_fanout`,
+//! read once as a session starts) a session neither subscribes to the live
+//! broadcast nor pushes from it: before its loop reads a frame it registers
+//! with its room's gossip driver (see [`gossip`]'s module doc), which pushes,
+//! announces, grafts and prunes through this session's [`WriterQueue`], and
+//! whose membership diff also runs step 6's S16 check. The session serves
+//! the gossip frames its peer sends: a `GossipPush` on a topic the peer may
+//! read goes through [`gossip::SessionGossip::triage`], which keeps every
+//! operation this device already knows away from admission, and the rest
+//! are admitted as in step 4, chase and authority relay included
+//! ([`handle_gossip_push`]); a `GossipIHave`, `GossipGraft` or
+//! `GossipPrune` goes to the driver as it is. Under the flood those frames
+//! stay a protocol step this device does not run, and a `HeadsDigest` is
+//! one under either until plan slice M11e. Steps 1-5 run unchanged under
+//! both.
+//!
 //! ## Writer task: the loop never stops reading while it writes
 //!
 //! ADR 0055 plan slice S26 fixed a bidirectional flow-control deadlock (see
@@ -105,9 +124,9 @@
 //! owns the send stream for the rest of the session, as a dedicated task fed
 //! by [`WriterQueue`]; every place this module used to call `write_frame`
 //! directly now calls one of `WriterQueue`'s enqueue methods instead, which
-//! only ever encodes a frame and hands it to an unbounded channel -- neither
+//! only ever encodes a frame and hands it to an unbounded channel -- none
 //! ever awaits the network, so the loop's own `select!` is always free to
-//! come straight back around to `frame_rx.recv()`. The two enqueue methods
+//! come straight back around to `frame_rx.recv()`. The enqueue methods
 //! differ in what happens when the writer task is genuinely behind:
 //!
 //! - A live push (step 6) is an optimisation, not the correctness path --
@@ -134,6 +153,12 @@
 //!   room. A close frame ([`WriterQueue::enqueue_close`]) bypasses both
 //!   budgets outright: it is this session's own last frame, fixed and small,
 //!   and every shutdown path below needs it to actually reach the peer.
+//! - Gossip control frames (ADR 0055 plan slice M11c) -- announcements,
+//!   grafts and prunes -- are droppable like a live push, but counted on a
+//!   class of their own ([`WriterQueue::enqueue_control`], bounded by
+//!   [`SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES`]), so a backlog of pushes
+//!   never gets one dropped. The gossip driver announces a push the live
+//!   class dropped on this class instead.
 //!
 //! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`] keeps exactly its old meaning: the
 //! writer task itself still bounds every single write by it, so a peer that
@@ -416,8 +441,9 @@ use hub_core::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage, RoomScopedCloseCode,
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
-        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole, RoomScopedWantOpsList,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsList,
+        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
+        RoomScopedWantOpsList,
     },
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
@@ -433,7 +459,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
-use super::{EstablishedScopedSession, ScopedRoomError, admission, authoring, registry};
+use super::{EstablishedScopedSession, ScopedRoomError, admission, authoring, gossip, registry};
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
 /// independent of any live push (plan slice S11 row's own stated interval).
@@ -514,6 +540,12 @@ const SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES: usize = ROOM_SCOPED_SESSION_OPS_
 /// buffer more than four maximal pushes' worth of bytes it cannot get rid
 /// of, which is this session's problem to refuse, not to keep absorbing.
 const SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES: usize = SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES * 4;
+/// ADR 0055 plan slice M11c: ceiling on gossip control bytes -- announcements,
+/// grafts and prunes ([`WriterQueue::enqueue_control`]) -- buffered for
+/// [`spawn_frame_writer`]'s task at once, counted apart from every other
+/// class. A control frame past it is dropped: the peer's own grafts and
+/// anti-entropy recover what it would have told the peer.
+const SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES: usize = 64 * 1024;
 /// ADR 0055 plan slice S23c2a, owner decision 21: bound on one requester-side
 /// [`ScopedSyncHandle::request_attachment_permit`] call awaiting its own
 /// `AttachmentPermitResponse`. Generous relative to an ordinary round trip --
@@ -1137,28 +1169,37 @@ fn spawn_frame_reader(
 
 /// One frame queued for [`spawn_frame_writer`]'s dedicated task, paired
 /// with the exact encoded length [`WriterQueue`]'s enqueue methods already
-/// charged against its shared `outstanding_bytes` counter -- charged back
-/// off by that same exact number once the writer task has written it (or
-/// given up trying), so the counter never drifts. A close frame's own
-/// `encoded_len` is always `0`: [`WriterQueue::enqueue_close`] bypasses
-/// both budgets outright, so it never charges anything in the first place.
+/// charged against one of its byte counters -- the shared
+/// `outstanding_bytes`, or `control_bytes` for a gossip control frame (ADR
+/// 0055 plan slice M11c) -- charged back off that same counter by that same
+/// exact number once the writer task has written it (or given up trying),
+/// so neither counter ever drifts. A close frame's own `encoded_len` is
+/// always `0`: [`WriterQueue::enqueue_close`] bypasses every budget
+/// outright, so it never charges anything in the first place.
 pub(super) struct QueuedFrame {
     pub(super) frame: RoomScopedFrame,
     encoded_len: usize,
+    /// Charged to `control_bytes` rather than `outstanding_bytes`.
+    control: bool,
 }
 
 /// Feeds [`spawn_frame_writer`]'s dedicated task and tracks exactly how
 /// many bytes are enqueued but not yet written (ADR 0055 plan slice S26) --
 /// see the module doc's "Writer task: the loop never stops reading while it
-/// writes" for why this exists and how its two enqueue methods differ.
+/// writes" for why this exists and how its enqueue methods differ.
 /// [`run_scoped_sync_loop`] owns the one instance for a session's whole
 /// lifetime, lending it out by reference to
 /// [`run_scoped_sync_loop_body`] and everything that call tree enqueues
 /// through, so its own post-loop close-frame step can still reach it
-/// after that call returns.
+/// after that call returns. The room's gossip driver (ADR 0055 plan slice
+/// M11c) holds it only as a [`WeakWriterQueue`].
 pub(super) struct WriterQueue {
     frames: mpsc::UnboundedSender<QueuedFrame>,
     outstanding_bytes: Arc<AtomicUsize>,
+    /// ADR 0055 plan slice M11c: gossip control bytes enqueued but not yet
+    /// written ([`Self::enqueue_control`]), counted apart from every other
+    /// class.
+    control_bytes: Arc<AtomicUsize>,
 }
 
 impl WriterQueue {
@@ -1174,6 +1215,7 @@ impl WriterQueue {
             Self {
                 frames,
                 outstanding_bytes: Arc::new(AtomicUsize::new(0)),
+                control_bytes: Arc::new(AtomicUsize::new(0)),
             },
             receiver,
         )
@@ -1181,11 +1223,15 @@ impl WriterQueue {
 
     fn encode(frame: RoomScopedFrame) -> Result<QueuedFrame, ScopedSyncError> {
         let encoded_len = encode_canonical_body(&frame)?.len();
-        Ok(QueuedFrame { frame, encoded_len })
+        Ok(QueuedFrame {
+            frame,
+            encoded_len,
+            control: false,
+        })
     }
 
-    /// Reserves `len` more outstanding bytes against `budget`, atomically
-    /// -- a compare-and-swap loop over the shared counter, not merely a
+    /// Reserves `len` more bytes on `counter` against `budget`, atomically
+    /// -- a compare-and-swap loop over the counter, not merely a
     /// load-then-add: [`spawn_frame_writer`]'s own concurrent `fetch_sub`
     /// as it drains the queue must never race this into an incorrect
     /// admission. `true` and the reservation is made; `false` and nothing
@@ -1193,8 +1239,8 @@ impl WriterQueue {
     /// its argument unconditionally, and `current + len` (unlike the
     /// `saturating_add` used for the comparison itself) must never run when
     /// the budget check already failed.
-    fn reserve(&self, len: usize, budget: usize) -> bool {
-        self.outstanding_bytes
+    fn reserve(counter: &AtomicUsize, len: usize, budget: usize) -> bool {
+        counter
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current.saturating_add(len) <= budget).then(|| current + len)
             })
@@ -1207,10 +1253,12 @@ impl WriterQueue {
     /// behind enough that adding it would cross that budget. Returns
     /// whether it was actually enqueued, so [`send_live_admission`] knows
     /// to fall back to an immediate heads round for whatever a drop leaves
-    /// the peer missing.
-    fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+    /// the peer missing, and the gossip driver (ADR 0055 plan slice M11c)
+    /// to announce what it could not push.
+    pub(super) fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
         let queued = Self::encode(frame)?;
-        if !self.reserve(queued.encoded_len, SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES) {
+        let budget = SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES;
+        if !Self::reserve(&self.outstanding_bytes, queued.encoded_len, budget) {
             return Ok(false);
         }
         // The writer task is the only other holder of this channel's
@@ -1232,11 +1280,39 @@ impl WriterQueue {
     /// growth and never a block.
     fn enqueue_required(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
         let queued = Self::encode(frame)?;
-        if !self.reserve(queued.encoded_len, SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES) {
+        let budget = SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES;
+        if !Self::reserve(&self.outstanding_bytes, queued.encoded_len, budget) {
             return Err(ScopedSyncError::QueueLimitExceeded);
         }
         let _ = self.frames.send(queued);
         Ok(())
+    }
+
+    /// ADR 0055 plan slice M11c: enqueues a gossip control frame -- an
+    /// announcement, a graft or a prune -- on its own class (module doc
+    /// "Writer task"): dropped like a live push once
+    /// [`SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES`] of control frames already
+    /// wait, and counted apart from every other class, so a backlog of live
+    /// pushes never gets one dropped. Returns whether it was enqueued.
+    pub(super) fn enqueue_control(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+        let mut queued = Self::encode(frame)?;
+        let budget = SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES;
+        if !Self::reserve(&self.control_bytes, queued.encoded_len, budget) {
+            return Ok(false);
+        }
+        queued.control = true;
+        let _ = self.frames.send(queued);
+        Ok(true)
+    }
+
+    /// ADR 0055 plan slice M11c: this queue as the room's gossip driver holds
+    /// it, without keeping the writer task alive.
+    pub(super) fn downgrade(&self) -> WeakWriterQueue {
+        WeakWriterQueue {
+            frames: self.frames.downgrade(),
+            outstanding_bytes: Arc::clone(&self.outstanding_bytes),
+            control_bytes: Arc::clone(&self.control_bytes),
+        }
     }
 
     /// Enqueues a close frame, this session's own last, bypassing every
@@ -1259,7 +1335,29 @@ impl WriterQueue {
         let _ = self.frames.send(QueuedFrame {
             frame,
             encoded_len: 0,
+            control: false,
         });
+    }
+}
+
+/// ADR 0055 plan slice M11c: a [`WriterQueue`] held without keeping its
+/// session's writer task alive -- what a session registers with its room's
+/// gossip driver. Once the session drops its own queue, the writer task
+/// drains and ends, and [`Self::upgrade`] fails from then on.
+pub(super) struct WeakWriterQueue {
+    frames: mpsc::WeakUnboundedSender<QueuedFrame>,
+    outstanding_bytes: Arc<AtomicUsize>,
+    control_bytes: Arc<AtomicUsize>,
+}
+
+impl WeakWriterQueue {
+    /// The queue, while its session still holds it.
+    pub(super) fn upgrade(&self) -> Option<WriterQueue> {
+        Some(WriterQueue {
+            frames: self.frames.upgrade()?,
+            outstanding_bytes: Arc::clone(&self.outstanding_bytes),
+            control_bytes: Arc::clone(&self.control_bytes),
+        })
     }
 }
 
@@ -1284,13 +1382,19 @@ fn spawn_frame_writer(
     mut send: ScopedSendStream,
     mut queue_rx: mpsc::UnboundedReceiver<QueuedFrame>,
     outstanding_bytes: Arc<AtomicUsize>,
+    control_bytes: Arc<AtomicUsize>,
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(queued) = queue_rx.recv().await {
             let result =
                 write_frame(&mut send, &queued.frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await;
-            outstanding_bytes.fetch_sub(queued.encoded_len, Ordering::AcqRel);
+            let charged = if queued.control {
+                &control_bytes
+            } else {
+                &outstanding_bytes
+            };
+            charged.fetch_sub(queued.encoded_len, Ordering::AcqRel);
             if let Err(error) = result {
                 let _ = failure_tx.send(error);
                 return;
@@ -1317,6 +1421,18 @@ enum LoopStep {
     PermitCommand(Option<AttachmentPermitCommand>),
 }
 
+/// The next live-admitted batch for a session running the flood; never
+/// resolves for one running gossip, which holds no subscription (ADR 0055
+/// plan slice M11c).
+async fn next_live(
+    live_rx: &mut Option<broadcast::Receiver<registry::ScopedLiveAdmission>>,
+) -> Result<registry::ScopedLiveAdmission, broadcast::error::RecvError> {
+    match live_rx {
+        Some(live_rx) => live_rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Runs the ordinary sync loop to completion over an already-established
 /// stream (ADR 0055 plan slice S26): spawns the dedicated writer task
 /// ([`spawn_frame_writer`]), which owns `send` for the rest of this call,
@@ -1328,7 +1444,9 @@ enum LoopStep {
 /// (bounded by [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]) for it to actually
 /// drain and finish before returning -- so by the time this call returns,
 /// any close frame it enqueued has already had its chance to reach the
-/// peer.
+/// peer. Under gossip (ADR 0055 plan slice M11c) the session registers with
+/// its room's driver before the body runs ([`join_gossip`]) and leaves it
+/// once its queue is gone.
 async fn run_scoped_sync_loop(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -1343,26 +1461,40 @@ async fn run_scoped_sync_loop(
     let (frame_tx, frame_rx) = mpsc::unbounded_channel();
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
     let outstanding_bytes = Arc::new(AtomicUsize::new(0));
-    let writer_task =
-        spawn_frame_writer(send, frame_rx, Arc::clone(&outstanding_bytes), failure_tx);
+    let control_bytes = Arc::new(AtomicUsize::new(0));
+    let writer_task = spawn_frame_writer(
+        send,
+        frame_rx,
+        Arc::clone(&outstanding_bytes),
+        Arc::clone(&control_bytes),
+        failure_tx,
+    );
     let queue = WriterQueue {
         frames: frame_tx,
         outstanding_bytes,
+        control_bytes,
     };
 
-    let result = run_scoped_sync_loop_body(
-        app,
-        room_id,
-        peer_account_id,
-        &queue,
-        recv,
-        link,
-        cancel,
-        failure_rx,
-        device,
-        permit_commands,
-    )
-    .await;
+    let (gossip, result) = match join_gossip(app, room_id, peer_account_id, &queue) {
+        Ok(gossip) => {
+            let result = run_scoped_sync_loop_body(
+                app,
+                room_id,
+                peer_account_id,
+                &queue,
+                recv,
+                link,
+                cancel,
+                failure_rx,
+                device,
+                permit_commands,
+                gossip.as_ref(),
+            )
+            .await;
+            (gossip, result)
+        }
+        Err(error) => (None, Err(error)),
+    };
 
     if let Err(ref error) = result {
         if let Some(code) = close_code_for(error) {
@@ -1371,12 +1503,33 @@ async fn run_scoped_sync_loop(
     }
     // `run_scoped_sync_loop_body` and everything it called only ever
     // borrowed `queue`, never cloned it (there is nothing to clone: this
-    // is its one and only owner), so dropping it here is what lets
-    // `spawn_frame_writer`'s own `queue_rx.recv()` finally return `None`
-    // once it has drained the close frame just enqueued, if any.
+    // is its one and only owner, and the room's gossip driver holds it only
+    // weakly, upgrading it for one send at a time), so dropping it here is
+    // what lets `spawn_frame_writer`'s own `queue_rx.recv()` finally return
+    // `None` once it has drained the close frame just enqueued, if any.
     drop(queue);
+    // Unregisters this session from its room's gossip driver, if any.
+    drop(gossip);
     let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, writer_task).await;
     result
+}
+
+/// ADR 0055 plan slice M11c: registers this session with its room's gossip
+/// driver when this app runs gossip ([`gossip::ScopedLiveFanout`]) -- before
+/// the loop reads a frame, so the topics its peer may read are known first.
+/// `None` under the flood.
+fn join_gossip(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+) -> Result<Option<gossip::SessionGossip>, ScopedSyncError> {
+    match app.scoped_room_runtime.live_fanout() {
+        gossip::ScopedLiveFanout::Flood => Ok(None),
+        gossip::ScopedLiveFanout::Gossip => {
+            gossip::SessionGossip::join(app, room_id, peer_account_id, queue).map(Some)
+        }
+    }
 }
 
 async fn run_scoped_sync_loop_body(
@@ -1390,6 +1543,7 @@ async fn run_scoped_sync_loop_body(
     mut failure_rx: mpsc::UnboundedReceiver<ScopedSyncError>,
     device: &Arc<DeviceKeyBundle>,
     mut permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
+    gossip: Option<&gossip::SessionGossip>,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1432,7 +1586,13 @@ async fn run_scoped_sync_loop_body(
     )
     .await?;
 
-    let mut live_rx = app.scoped_room_runtime.subscribe_live(room_id);
+    // ADR 0055 plan slice M11c: only the flood subscribes to the room's live
+    // broadcast (step 6); under gossip the room's driver is its one
+    // subscriber, and this session never pushes from it.
+    let mut live_rx = match gossip {
+        Some(_) => None,
+        None => Some(app.scoped_room_runtime.subscribe_live(room_id)),
+    };
     // The *next* anti-entropy round is one full interval from now: the first
     // round already ran, unconditionally, immediately above. `interval_at`
     // (rather than `interval`) makes this deliberate -- this interval's own
@@ -1501,7 +1661,7 @@ async fn run_scoped_sync_loop_body(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
                 _ = interval.tick() => LoopStep::Tick,
-                live = live_rx.recv() => LoopStep::Live(live),
+                live = next_live(&mut live_rx) => LoopStep::Live(live),
                 next = frame_rx.recv() => LoopStep::Frame(next),
                 // ADR 0055 plan slice S23c2a: lowest priority among these
                 // arms (last in this `biased` select) is exactly right for a
@@ -1579,6 +1739,7 @@ async fn run_scoped_sync_loop_body(
                     device,
                     &mut pending_permit_requests,
                     &mut authority_relay,
+                    gossip,
                 )
                 .await?;
                 match outcome {
@@ -1647,6 +1808,7 @@ async fn handle_inbound_frame(
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
     authority_relay: &mut AuthorityRelayState,
+    gossip: Option<&gossip::SessionGossip>,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
@@ -1674,6 +1836,7 @@ async fn handle_inbound_frame(
                 objects.into_inner(),
                 chase_budget,
                 authority_relay,
+                gossip,
             )
             .await?;
             Ok(LoopControl::Continue)
@@ -1761,17 +1924,58 @@ async fn handle_inbound_frame(
             handle_authority_unavailable(account_id, nonce, authority_relay);
             Ok(LoopControl::Continue)
         }
-        // ADR 0055 plan slice M11b: the live fan-out and digest frames exist
-        // on the wire, but this device sends none of them until the gossip
-        // driver (plan slice M11c) and digest anti-entropy (M11e) land, which
-        // also serve them here. Until then one arriving is a protocol step
-        // this device does not run.
-        RoomScopedFrameKind::GossipPush { .. }
-        | RoomScopedFrameKind::GossipIHave { .. }
-        | RoomScopedFrameKind::GossipGraft { .. }
-        | RoomScopedFrameKind::GossipPrune { .. }
-        | RoomScopedFrameKind::HeadsDigest { .. } => Err(ScopedSyncError::Protocol(
-            "live fan-out frames are not served before plan slice M11c",
+        // ADR 0055 plan slice M11c: live fan-out frames, served while this
+        // session runs gossip (see the module doc's "Live fan-out by
+        // gossip"); a device running the flood sends none of them, and one
+        // arriving there is a protocol step it does not run.
+        RoomScopedFrameKind::GossipPush {
+            topic,
+            entries,
+            objects,
+        } => {
+            handle_gossip_push(
+                app,
+                room_id,
+                peer_account_id,
+                queue,
+                served_gossip(gossip)?,
+                topic,
+                entries.into_inner(),
+                objects.into_inner(),
+                chase_budget,
+                authority_relay,
+            )
+            .await?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::GossipIHave {
+            topic,
+            announcements,
+        } => {
+            served_gossip(gossip)?
+                .announced(topic, announcements.as_slice())
+                .await;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::GossipGraft {
+            topic,
+            operation_id,
+            round,
+        } => {
+            served_gossip(gossip)?
+                .grafted(topic, operation_id, round)
+                .await;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::GossipPrune { topic } => {
+            served_gossip(gossip)?.pruned(topic).await;
+            Ok(LoopControl::Continue)
+        }
+        // ADR 0055 plan slice M11b: digest anti-entropy is plan slice M11e's
+        // under either fan-out; until it lands one arriving is a protocol
+        // step this device does not run.
+        RoomScopedFrameKind::HeadsDigest { .. } => Err(ScopedSyncError::Protocol(
+            "heads digests are not served before plan slice M11e",
         )),
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
@@ -2255,7 +2459,9 @@ async fn send_all_heads(
 /// [`send_live_admission`]'s own ADR 0055 plan slice S16 immediate round
 /// (which reuses the `visible_scopes_for_peer` result it already had to
 /// compute for its own filter, rather than resolving it a second time).
-async fn send_heads_for_scopes(
+/// `pub(super)` for the gossip driver's own S16 round (ADR 0055 plan slice
+/// M11c).
+pub(super) async fn send_heads_for_scopes(
     store: &Store,
     scopes: &[RoomScopeIdBody],
     queue: &WriterQueue,
@@ -2500,9 +2706,16 @@ async fn handle_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
+    gossip: Option<&gossip::SessionGossip>,
 ) -> Result<(), ScopedSyncError> {
     let outcome =
         process_inbound_ops_push(app, room_id, peer_account_id, ops, objects, chase_budget)?;
+    // ADR 0055 plan slice M11c: under gossip the room's duplicate table
+    // records these verdicts too, so a later push or announcement of an
+    // operation left pending or rejected here goes no further.
+    if let Some(gossip) = gossip {
+        gossip.settle(&[], Some(&outcome.report));
+    }
     if !outcome.missing.is_empty() {
         send_want_ops(queue, &outcome.missing).await?;
     }
@@ -2514,6 +2727,70 @@ async fn handle_ops_push(
         request_authority_if_needed(queue, account_id, authority_relay)?;
     }
     Ok(())
+}
+
+/// ADR 0055 plan slice M11c: serves one `GossipPush` (see the module doc's
+/// "Live fan-out by gossip"). A push on a topic this session's peer may not
+/// read is dropped silently. [`gossip::SessionGossip::triage`] keeps every
+/// operation this device already knows away from admission; the rest are
+/// admitted as an eager push from the peer -- step 4's chase and authority
+/// relay included -- with their verdicts recorded, and the push's
+/// duplicates go to the room's driver, which prunes the peer from the
+/// topic's tree for them.
+async fn handle_gossip_push(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    gossip: &gossip::SessionGossip,
+    topic: RoomScopeId,
+    entries: Vec<RoomScopedGossipPushEntry>,
+    objects: Vec<RoomScopedObjectPush>,
+    chase_budget: &mut ChaseBudget,
+    authority_relay: &mut AuthorityRelayState,
+) -> Result<(), ScopedSyncError> {
+    if !gossip.peer_may_read(&topic) {
+        return Ok(());
+    }
+    let mut triage = gossip.triage(app.store(), entries)?;
+    let fresh = std::mem::take(&mut triage.fresh);
+    if !fresh.is_empty() {
+        let in_flight: Vec<RoomOperationId> = fresh
+            .iter()
+            .map(|entry| entry.operation.unsigned.operation_id)
+            .collect();
+        let rounds = fresh
+            .iter()
+            .map(|entry| (entry.operation.unsigned.operation_id, entry.round))
+            .collect();
+        let ops = fresh.into_iter().map(|entry| entry.operation).collect();
+        let arrival = admission::ScopedArrival::Pushed {
+            from: peer_account_id,
+            rounds,
+        };
+        let result = process_inbound_push(app, room_id, ops, objects, arrival, chase_budget);
+        let report = result.as_ref().ok().map(|outcome| &outcome.report);
+        gossip.settle(&in_flight, report);
+        let outcome = result?;
+        if !outcome.missing.is_empty() {
+            send_want_ops(queue, &outcome.missing).await?;
+        }
+        // As in `handle_ops_push`: the peer that pushed them is the one to ask.
+        for account_id in outcome.unknown_author_authorities {
+            request_authority_if_needed(queue, account_id, authority_relay)?;
+        }
+    }
+    gossip.report_duplicates(topic, triage).await;
+    Ok(())
+}
+
+/// ADR 0055 plan slice M11c: this session's gossip, or the protocol error a
+/// gossip frame is under the flood, where this device sends none of them.
+fn served_gossip(
+    gossip: Option<&gossip::SessionGossip>,
+) -> Result<&gossip::SessionGossip, ScopedSyncError> {
+    const UNDER_FLOOD: &str = "gossip frames are not served while this device runs the flood";
+    gossip.ok_or(ScopedSyncError::Protocol(UNDER_FLOOD))
 }
 
 /// Tracks the two bounds described in the module doc's "Unknown-reference
@@ -2625,18 +2902,39 @@ pub(super) struct AuthorityRelayState {
 /// S27a). Never both for the same underlying pending operation: admission's
 /// own steps 1-2 classify each candidate by exactly one
 /// [`admission::ScopedAdmissionPendingReason`] variant. `pub(super)`
-/// (struct and fields) so `sync_tests` can inspect both directly.
+/// (struct and fields) so `sync_tests` can inspect both directly. `report`
+/// is the admission's own (ADR 0055 plan slice M11c): the verdicts a gossip
+/// session records in its room's duplicate table.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct InboundOpsPushOutcome {
     pub(super) missing: Vec<RoomOperationId>,
     pub(super) unknown_author_authorities: BTreeSet<AccountId>,
+    pub(super) report: admission::ScopedAdmissionReport,
 }
 
 /// Admits one inbound `OpsPush` batch and reports the outcome
-/// [`handle_ops_push`] acts on (see [`InboundOpsPushOutcome`]), enforcing
-/// both [`ChaseBudget`] bounds (see the module doc's "Unknown-reference
-/// rounds"). `pub(super)` so `sync_tests` can drive the round bounds
-/// directly without a full network round trip per round.
+/// [`handle_ops_push`] acts on: [`process_inbound_push`] for a batch pulled
+/// from this session's peer. `pub(super)` so `sync_tests` can drive the
+/// round bounds directly without a full network round trip per round.
+pub(super) fn process_inbound_ops_push(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    ops: Vec<SignedRoomScopedOperation>,
+    objects: Vec<RoomScopedObjectPush>,
+    chase_budget: &mut ChaseBudget,
+) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
+    let arrival = admission::ScopedArrival::Pulled {
+        origin: Some(peer_account_id),
+    };
+    process_inbound_push(app, room_id, ops, objects, arrival, chase_budget)
+}
+
+/// Admits one batch this session's peer sent -- an `OpsPush`, or the
+/// operations of a `GossipPush` this device did not know (ADR 0055 plan
+/// slice M11c), as `arrival` says -- and reports the outcome (see
+/// [`InboundOpsPushOutcome`]), enforcing both [`ChaseBudget`] bounds (see
+/// the module doc's "Unknown-reference rounds").
 ///
 /// Admission re-evaluates the room's whole pending buffer with every batch,
 /// so its report also names operations other peers pushed. Only the
@@ -2648,12 +2946,12 @@ pub(super) struct InboundOpsPushOutcome {
 /// them, or may not be allowed to show them to this side, and charging it
 /// for them let one unobtainable reference end every session that pushed
 /// anything here.
-pub(super) fn process_inbound_ops_push(
+fn process_inbound_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
-    peer_account_id: AccountId,
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
+    arrival: admission::ScopedArrival,
     chase_budget: &mut ChaseBudget,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     chase_budget
@@ -2667,16 +2965,15 @@ pub(super) fn process_inbound_ops_push(
         })
         .collect();
 
-    // ADR 0055 plan slice S26: this batch's own origin is exactly
-    // `peer_account_id` -- this session's own authenticated peer is who
-    // pushed it -- so it goes through the peer-attributed entry point,
-    // never the plain `admit_batch` every other caller here uses. See
-    // `registry::ScopedLiveAdmission::origin`'s own doc for why that
-    // distinction is what stops `send_live_admission` from echoing it
-    // straight back to this same peer.
+    // ADR 0055 plan slice S26: this batch's own origin is exactly this
+    // session's own authenticated peer -- who pushed it -- which `arrival`
+    // names, never the origin-less arrival of
+    // the plain `admit_batch`. See `registry::ScopedLiveAdmission::origin`'s
+    // own doc for why that distinction is what stops `send_live_admission`
+    // from echoing it straight back to this same peer.
     let use_cases = app.scoped_rooms();
     let report = use_cases
-        .admit_batch_from_peer(room_id, ops, store_objects, peer_account_id)
+        .admit_batch_with_arrival(room_id, ops, store_objects, arrival)
         .map_err(ScopedSyncError::App)?;
 
     let still_pending: BTreeSet<RoomOperationId> = report
@@ -2741,6 +3038,7 @@ pub(super) fn process_inbound_ops_push(
     Ok(InboundOpsPushOutcome {
         missing: wanted.into_iter().collect(),
         unknown_author_authorities,
+        report,
     })
 }
 
@@ -2817,10 +3115,10 @@ async fn send_live_admission(
     }
 
     let mut visible_ops = Vec::new();
-    for operation in admission.operations {
-        let scope_id = derive_room_scope_id(&operation.unsigned.id_body.scope)?;
+    for live in admission.operations {
+        let scope_id = derive_room_scope_id(&live.operation.unsigned.id_body.scope)?;
         if visible_ids.contains(&scope_id) {
-            visible_ops.push(operation);
+            visible_ops.push(live.operation);
         }
     }
     if visible_ops.is_empty() {
@@ -2842,8 +3140,9 @@ async fn send_live_admission(
 }
 
 /// One operation's companion channel object, if it is a `MESSAGE` whose
-/// object this device holds.
-fn resolve_object_for_operation(
+/// object this device holds. `pub(super)` for the gossip driver's pushes
+/// (ADR 0055 plan slice M11c).
+pub(super) fn resolve_object_for_operation(
     store: &Store,
     operation: &SignedRoomScopedOperation,
 ) -> Result<Option<RoomScopedObjectPush>, ScopedSyncError> {

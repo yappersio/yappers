@@ -167,7 +167,7 @@ use crate::HubApp;
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedRoomError, ScopedSessionVisibility, ScopedSyncHandle,
-    authoring, session, sync,
+    admission, authoring, session, sync,
 };
 
 /// Bound on reading each join-phase frame. Matches the handshake's own
@@ -461,13 +461,17 @@ async fn finish_ticket_join(
 
     let use_cases = app.scoped_rooms();
     // ADR 0055 plan slice S26: this session's own authenticated peer is
-    // exactly who this acceptance arrived from, so it goes through the
-    // peer-attributed entry point -- see `registry::ScopedLiveAdmission::origin`.
-    let report = use_cases.admit_batch_from_peer(
+    // exactly who this acceptance arrived from, so it is attributed to it --
+    // see `registry::ScopedLiveAdmission::origin`. ADR 0055 plan slice M11c:
+    // admitted here, the issuer, it starts a broadcast under gossip.
+    let arrival = admission::ScopedArrival::JoinAcceptance {
+        origin: peer_account_id,
+    };
+    let report = use_cases.admit_batch_with_arrival(
         room_id,
         vec![operation.clone()],
         Vec::new(),
-        peer_account_id,
+        arrival,
     )?;
     if !report.admitted.contains(&operation_id) {
         return Err(abort(send, ScopedJoinError::Unauthorized).await);

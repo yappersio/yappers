@@ -101,7 +101,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hub_core::ids::{AccountId, RoomOperationId, RoomScopeId};
+use hub_core::{
+    ids::{AccountId, RoomOperationId, RoomScopeId},
+    limits::ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
+};
 use iroh_gossip::proto::{
     DeliveryScope, HyparviewConfig, PlumtreeConfig, Scope,
     topic::{
@@ -110,9 +113,10 @@ use iroh_gossip::proto::{
     },
 };
 
-/// Highest delivery round a push, announcement or graft carries; rounds above
-/// it are clamped on the way in and out.
-pub const ROOM_GOSSIP_MAX_ROUND: u16 = 1_024;
+/// Highest delivery round a push, announcement or graft carries -- the scoped
+/// session frames' own bound, so every round the core returns fits a frame;
+/// rounds above it are clamped on the way in and out.
+pub const ROOM_GOSSIP_MAX_ROUND: u16 = ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND;
 
 /// How long the core remembers an operation it was fed or announced. A
 /// duplicate push within it prunes its sender; see the module docs.

@@ -1,0 +1,1363 @@
+//! ADR 0055 plan slice M11c (owner decision 36): the gossip driver that runs
+//! live fan-out for a scoped Space over the sessions decision 24's runtime
+//! already keeps, behind [`ScopedLiveFanout`], which still defaults to the
+//! flood (`super::sync`'s step 6). Plan slice M11d makes gossip the default
+//! and deletes the flood.
+//!
+//! ## The driver
+//!
+//! Under [`ScopedLiveFanout::Gossip`] each room gets one driver task, owned
+//! by the registry (`super::registry::ScopedRoomRuntime::gossip_room`) and
+//! started by the room's first session. It owns one [`RoomGossipCore`] --
+//! `hub_net`'s pure PlumTree core, one tree per topic: the Space's governance
+//! scope, or one channel with its writer lanes -- is the one subscriber of
+//! the room's admission broadcast, receives the gossip frames sessions hand
+//! it over a bounded channel, drives the core's timers on tokio time, so a
+//! paused test clock drives them too, and sends what the core asks for as
+//! frames through each session's own writer queue. A session registers only
+//! a weak handle to that queue: the session's end still ends its writer
+//! task, and a handle that no longer upgrades counts as that session's end.
+//! Sessions register, and unregister when dropped, through state the driver
+//! applies before anything else it handles, so a session's registration
+//! always precedes whatever its frames cause. The task holds the app weakly
+//! too, and ends once the app and every session of the room are gone.
+//!
+//! A topic's neighbours are the live sessions whose peer may read it, by
+//! this device's own state and the rule every heads round already follows
+//! (`super::sync::visible_scopes_for_peer`). They are recomputed when a
+//! session registers, when a Space-scope or channel-authority-scope
+//! operation is admitted -- a membership, a denial, a channel or an access
+//! grant, so a removed member leaves every topic in the admitting step --
+//! and when the driver falls behind the broadcast, never otherwise. A peer
+//! whose visible scopes grow gets an immediate heads round, what plan slice
+//! S16's check does under the flood.
+//!
+//! ## What the core is fed
+//!
+//! The broadcast names how each operation was admitted
+//! (`super::registry::ScopedAdmissionPath`). One authored here, or the
+//! joiner's acceptance the issuer of a join exchange admitted, starts a
+//! broadcast; one that arrived by eager push is forwarded as it was
+//! received; one released from the pending buffer is forwarded with the
+//! sender and round [`GossipSeen`] remembered from its push, if it arrived
+//! by one; a pulled one is never re-broadcast. The core therefore only ever
+//! forwards what this device admitted.
+//!
+//! ## Duplicates before verification
+//!
+//! [`GossipSeen`], one per room and shared by the driver and the room's
+//! sessions, keeps a verdict for up to 64 Ki operation ids -- in flight,
+//! pending, admitted or rejected -- the least recently used leaving first. A
+//! session consults it, then the store, for every pushed operation before
+//! any signature is verified and before the room lock is taken: a known one
+//! is never admitted again, and is reported to the core as a duplicate,
+//! which prunes its sender from the tree, only within the core's window
+//! ([`ROOM_GOSSIP_DUPLICATE_WINDOW`], 90 s) after it was admitted here; a
+//! second copy of an operation another session is still admitting waits for
+//! that copy's verdict. Admission's own duplicate check stays as the
+//! backstop. The driver consults the same table, then the store, before an
+//! announcement reaches the core, so nothing this device holds, pending
+//! included, is ever grafted.
+//!
+//! ## Frames
+//!
+//! A push travels as a `GossipPush` on the writer queue's droppable live
+//! class, and one the queue drops is announced to the same peer instead.
+//! Announcements, grafts and prunes travel on the control class. A graft for
+//! an operation the core no longer caches is answered from the store, the
+//! way a `WantOps` is. A gossip frame on a topic its sender may not read is
+//! dropped silently.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
+    limits::{
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+    },
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_session::{
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipAnnouncement,
+        RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries, RoomScopedGossipPushEntry,
+        RoomScopedObjectBatch, RoomScopedObjectPush, derive_room_scoped_gossip_topic,
+    },
+    wire::WireVersion,
+};
+use hub_net::{
+    ROOM_GOSSIP_DUPLICATE_WINDOW, RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore,
+    RoomGossipTimer,
+};
+use hub_store::Store;
+use tokio::sync::{Notify, broadcast, mpsc};
+
+use crate::HubApp;
+
+use super::{
+    ScopedRoomError, ScopedRoomUseCases,
+    admission::ScopedAdmissionReport,
+    registry::{ScopedAdmissionPath, ScopedLiveAdmission},
+    sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
+};
+
+/// Operation ids one room's [`GossipSeen`] keeps a verdict for (64 Ki).
+const GOSSIP_SEEN_CAPACITY: usize = 64 * 1024;
+
+/// Bound on the channel a room's sessions hand the driver their gossip
+/// frames over; a session waits for room rather than dropping one.
+const GOSSIP_EVENT_CAPACITY: usize = 256;
+
+/// Bound on a session waiting for another session's verdict on an operation
+/// both received. Past it the second copy is dropped unreported, which
+/// costs at most one prune.
+const GOSSIP_VERDICT_WAIT: Duration = Duration::from_secs(5);
+
+/// Tells apart the sessions one peer holds with this device at once: a
+/// double dial settling, or a session replacing one that is still ending.
+static NEXT_GOSSIP_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Operation bodies the driver holds while it performs the core's actions,
+/// by id.
+type InHand = HashMap<RoomOperationId, SignedRoomScopedOperation>;
+
+/// Which live fan-out this device's scoped sessions run (ADR 0055 plan slice
+/// M11c); see the module doc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScopedLiveFanout {
+    /// Every session pushes each admission its peer may see straight to that
+    /// peer (`super::sync`'s step 6). Today's default.
+    #[default]
+    Flood,
+    /// Each room's gossip driver pushes an admission along one tree per topic
+    /// and announces it to the rest.
+    Gossip,
+}
+
+impl ScopedRoomUseCases {
+    /// Switches the live fan-out this app's scoped sessions run from their
+    /// next start on (ADR 0055 plan slice M11c): [`ScopedLiveFanout::Flood`]
+    /// until this sets [`ScopedLiveFanout::Gossip`]. A running session keeps
+    /// the one it started with.
+    pub fn set_live_fanout(&self, fanout: ScopedLiveFanout) {
+        self.app.scoped_room_runtime.set_live_fanout(fanout);
+    }
+}
+
+/// The peer an operation first arrived from by eager push, and the round it
+/// was pushed at.
+#[derive(Clone, Copy, Debug)]
+struct GossipArrival {
+    from: AccountId,
+    round: u16,
+}
+
+/// What one room's [`GossipSeen`] holds for an operation id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeenState {
+    /// A session is admitting a pushed copy right now.
+    InFlight,
+    /// Admission left it in the pending buffer.
+    Pending,
+    /// Admitted here, at `at` on the tokio clock.
+    Admitted { at: Instant },
+    /// Admission rejected it.
+    Rejected,
+}
+
+#[derive(Debug)]
+struct SeenEntry {
+    state: SeenState,
+    /// The first eager push it arrived by, if any.
+    arrival: Option<GossipArrival>,
+    /// Its key in [`GossipSeen::uses`].
+    last_use: u64,
+}
+
+/// One room's duplicate table (see the module doc): a verdict for every
+/// operation id it was told of, at most [`GOSSIP_SEEN_CAPACITY`] of them, the
+/// least recently used leaving first.
+#[derive(Debug, Default)]
+struct GossipSeen {
+    entries: HashMap<RoomOperationId, SeenEntry>,
+    /// Every entry's id by its last use, oldest first.
+    uses: BTreeMap<u64, RoomOperationId>,
+    next_use: u64,
+}
+
+impl GossipSeen {
+    /// `operation`'s state, which counts as a use.
+    fn state(&mut self, operation: RoomOperationId) -> Option<SeenState> {
+        let entry = self.entries.get_mut(&operation)?;
+        self.uses.remove(&entry.last_use);
+        entry.last_use = self.next_use;
+        self.uses.insert(self.next_use, operation);
+        self.next_use += 1;
+        Some(entry.state)
+    }
+
+    /// `operation`'s state, without counting as a use.
+    fn peek(&self, operation: &RoomOperationId) -> Option<SeenState> {
+        self.entries.get(operation).map(|entry| entry.state)
+    }
+
+    /// Records `state` for `operation`, keeping an arrival already known over
+    /// `arrival`, and makes room past [`GOSSIP_SEEN_CAPACITY`].
+    fn record(
+        &mut self,
+        operation: RoomOperationId,
+        state: SeenState,
+        arrival: Option<GossipArrival>,
+    ) {
+        let last_use = self.next_use;
+        self.next_use += 1;
+        if let Some(entry) = self.entries.get_mut(&operation) {
+            self.uses.remove(&entry.last_use);
+            entry.state = state;
+            entry.arrival = entry.arrival.or(arrival);
+            entry.last_use = last_use;
+        } else {
+            let entry = SeenEntry {
+                state,
+                arrival,
+                last_use,
+            };
+            self.entries.insert(operation, entry);
+        }
+        self.uses.insert(last_use, operation);
+        while self.entries.len() > GOSSIP_SEEN_CAPACITY
+            && let Some((_, oldest)) = self.uses.pop_first()
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// Records `operation` as admitted at `at`, and returns the eager push it
+    /// first arrived by, if any.
+    fn admitted(&mut self, operation: RoomOperationId, at: Instant) -> Option<GossipArrival> {
+        self.record(operation, SeenState::Admitted { at }, None);
+        self.entries.get(&operation).and_then(|entry| entry.arrival)
+    }
+
+    /// Remembers `arrival` for `operation` when it has none yet.
+    fn note_arrival(&mut self, operation: &RoomOperationId, arrival: GossipArrival) {
+        if let Some(entry) = self.entries.get_mut(operation) {
+            entry.arrival = entry.arrival.or(Some(arrival));
+        }
+    }
+
+    /// Forgets `operation`.
+    fn forget(&mut self, operation: &RoomOperationId) {
+        if let Some(entry) = self.entries.remove(operation) {
+            self.uses.remove(&entry.last_use);
+        }
+    }
+}
+
+/// What one room's driver and sessions share.
+#[derive(Default)]
+struct GossipShared {
+    seen: Mutex<GossipSeen>,
+    /// Woken whenever a session records verdicts, for a session waiting on
+    /// another's ([`SessionGossip::report_duplicates`]).
+    verdicts: Notify,
+    /// The topics each registered peer may read: seeded by each session as
+    /// it registers, and kept current by the driver.
+    peer_topics: Mutex<BTreeMap<AccountId, BTreeSet<RoomScopeId>>>,
+    /// Sessions that started or ended since the driver last looked, in
+    /// order. The driver applies them before whatever else it handles, and
+    /// a session registers before it reads a frame, so a session's
+    /// registration always comes before anything its frames cause.
+    sessions: Mutex<Vec<SessionChange>>,
+    /// Woken when `sessions` gains a change.
+    sessions_changed: Notify,
+}
+
+impl GossipShared {
+    fn seen(&self) -> MutexGuard<'_, GossipSeen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn peer_topics(&self) -> MutexGuard<'_, BTreeMap<AccountId, BTreeSet<RoomScopeId>>> {
+        self.peer_topics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Vec<SessionChange>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues `change` for the driver and wakes it.
+    fn session_changed(&self, change: SessionChange) {
+        self.sessions().push(change);
+        self.sessions_changed.notify_one();
+    }
+}
+
+/// A session of the room starting or ending, as its driver learns of it.
+enum SessionChange {
+    /// A session with `peer` started: its writer queue, held weakly, and
+    /// every scope the peer may read.
+    Join {
+        peer: AccountId,
+        session: u64,
+        queue: WeakWriterQueue,
+        visible: Vec<RoomScopeIdBody>,
+    },
+    /// That session ended.
+    Leave { peer: AccountId, session: u64 },
+}
+
+/// A gossip frame a session hands its room's driver, or what the session
+/// made of one.
+enum GossipEvent {
+    /// `from` pushed on `topic` operations admitted here within the
+    /// duplicate window.
+    Duplicates {
+        from: AccountId,
+        topic: RoomScopeId,
+        operations: Vec<RoomOperationId>,
+    },
+    /// `from` announced operations on `topic`.
+    IHave {
+        from: AccountId,
+        topic: RoomScopeId,
+        announcements: Vec<RoomGossipAnnouncement>,
+    },
+    /// `from` asked for eager pushes on `topic` and, naming an operation, for
+    /// that operation.
+    Graft {
+        from: AccountId,
+        topic: RoomScopeId,
+        operation: Option<RoomOperationId>,
+        round: u16,
+    },
+    /// `from` asked for announcements only on `topic`.
+    Prune { from: AccountId, topic: RoomScopeId },
+}
+
+/// A handle on one room's gossip driver (ADR 0055 plan slice M11c), held by
+/// the registry and by every session of the room that runs gossip.
+#[derive(Clone)]
+pub(super) struct ScopedGossipRoom {
+    shared: Arc<GossipShared>,
+    events: mpsc::Sender<GossipEvent>,
+}
+
+impl ScopedGossipRoom {
+    /// Starts `room_id`'s driver: subscribes it to the room's admission
+    /// broadcast and spawns its task, which holds `app` only weakly and ends
+    /// once every handle on it is gone.
+    pub(super) fn start(app: &Arc<HubApp>, room_id: RoomId) -> Result<Self, ScopedRoomError> {
+        let me = app
+            .store()
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?
+            .account_id();
+        let shared = Arc::new(GossipShared::default());
+        let (events, received) = mpsc::channel(GOSSIP_EVENT_CAPACITY);
+        let driver = GossipDriver {
+            app: Arc::downgrade(app),
+            room_id,
+            core: RoomGossipCore::new(me, gossip_seed(me, room_id)),
+            shared: Arc::clone(&shared),
+            peers: BTreeMap::new(),
+            timers: BinaryHeap::new(),
+        };
+        let live = app.scoped_room_runtime.subscribe_live(room_id);
+        tokio::spawn(driver.run(live, received));
+        Ok(Self { shared, events })
+    }
+
+    /// Whether the room's driver still runs.
+    pub(super) fn is_running(&self) -> bool {
+        !self.events.is_closed()
+    }
+
+    /// Test-only: what the room's duplicate table holds for `operation`.
+    #[cfg(test)]
+    pub(super) fn seen(&self, operation: RoomOperationId) -> Option<SeenState> {
+        self.shared.seen().peek(&operation)
+    }
+}
+
+/// One session's part in its room's gossip (ADR 0055 plan slice M11c): its
+/// registration with the room's driver, held for the session's lifetime and
+/// withdrawn when dropped, however the session ends, and the session's half
+/// of duplicate handling (see the module doc).
+pub(super) struct SessionGossip {
+    room: ScopedGossipRoom,
+    peer: AccountId,
+    session: u64,
+}
+
+impl Drop for SessionGossip {
+    fn drop(&mut self) {
+        let left = SessionChange::Leave {
+            peer: self.peer,
+            session: self.session,
+        };
+        self.room.shared.session_changed(left);
+    }
+}
+
+/// What [`SessionGossip::triage`] made of one push's operations.
+#[derive(Default)]
+pub(super) struct PushTriage {
+    /// Operations this device has not seen, now marked in flight: the
+    /// session admits these.
+    pub(super) fresh: Vec<RoomScopedGossipPushEntry>,
+    /// Operations another session is admitting right now.
+    waiting: Vec<(RoomOperationId, GossipArrival)>,
+    /// Operations admitted here within the duplicate window.
+    duplicates: Vec<RoomOperationId>,
+}
+
+impl SessionGossip {
+    /// Registers a session with `peer` with its room's driver, starting the
+    /// driver when the room runs none, and records the topics the peer may
+    /// read, all before the session reads its first frame. The driver gets
+    /// a weak handle to `queue`.
+    pub(super) fn join(
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        peer: AccountId,
+        queue: &WriterQueue,
+    ) -> Result<Self, ScopedSyncError> {
+        let room = app.scoped_room_runtime.gossip_room(app, room_id)?;
+        let visible = sync::visible_scopes_for_peer(app, room_id, peer)?;
+        let topics = topic_scopes(&visible).into_keys().collect();
+        room.shared.peer_topics().insert(peer, topics);
+        let session = NEXT_GOSSIP_SESSION.fetch_add(1, Ordering::Relaxed);
+        let joined = SessionChange::Join {
+            peer,
+            session,
+            queue: queue.downgrade(),
+            visible,
+        };
+        room.shared.session_changed(joined);
+        Ok(Self {
+            room,
+            peer,
+            session,
+        })
+    }
+
+    /// Whether this session's peer may read `topic`, by this device's state.
+    pub(super) fn peer_may_read(&self, topic: &RoomScopeId) -> bool {
+        self.room
+            .shared
+            .peer_topics()
+            .get(&self.peer)
+            .is_some_and(|topics| topics.contains(topic))
+    }
+
+    /// Sorts one push's operations by what this device already knows of
+    /// them, before any signature is verified (see the module doc): one it
+    /// has not seen and does not hold is marked in flight, arriving from this
+    /// session's peer at its round, and returned for the session to admit;
+    /// one another session is admitting waits for that copy's verdict; one
+    /// admitted here within the duplicate window is a duplicate to report;
+    /// anything else known is dropped, with this push noted as the arrival
+    /// of one still pending without one. An operation the push repeats
+    /// counts once.
+    pub(super) fn triage(
+        &self,
+        store: &Store,
+        entries: Vec<RoomScopedGossipPushEntry>,
+    ) -> Result<PushTriage, ScopedSyncError> {
+        let mut unique = BTreeSet::new();
+        let mut candidates = Vec::with_capacity(entries.len());
+        let mut held = BTreeSet::new();
+        for entry in entries {
+            let operation_id = entry.operation.unsigned.operation_id;
+            if !unique.insert(operation_id) {
+                continue;
+            }
+            // The store is read without holding the table.
+            if self.room.shared.seen().peek(&operation_id).is_none() {
+                let scope_id = derive_room_scope_id(&entry.operation.unsigned.id_body.scope)?;
+                if store
+                    .room_scoped_durable_operation(scope_id, operation_id)
+                    .map_err(ScopedRoomError::from)?
+                    .is_some()
+                {
+                    held.insert(operation_id);
+                }
+            }
+            candidates.push(entry);
+        }
+        let now = gossip_now();
+        let mut seen = self.room.shared.seen();
+        let mut triage = PushTriage::default();
+        for entry in candidates {
+            let operation_id = entry.operation.unsigned.operation_id;
+            let arrival = GossipArrival {
+                from: self.peer,
+                round: entry.round,
+            };
+            match seen.state(operation_id) {
+                None if held.contains(&operation_id) => {}
+                None => {
+                    seen.record(operation_id, SeenState::InFlight, Some(arrival));
+                    triage.fresh.push(entry);
+                }
+                Some(SeenState::InFlight) => triage.waiting.push((operation_id, arrival)),
+                Some(SeenState::Pending) => seen.note_arrival(&operation_id, arrival),
+                Some(SeenState::Admitted { at }) => {
+                    if within_duplicate_window(now, at) {
+                        triage.duplicates.push(operation_id);
+                    }
+                }
+                Some(SeenState::Rejected) => {}
+            }
+        }
+        Ok(triage)
+    }
+
+    /// Records the verdicts of `report` in the room's table: the admission of
+    /// `in_flight`, the operations this session marked, or of pulled ones
+    /// (`in_flight` empty); `None` when that admission failed. An operation
+    /// of `in_flight` the report does not name is forgotten rather than left
+    /// in flight. Wakes every session waiting on a verdict.
+    pub(super) fn settle(
+        &self,
+        in_flight: &[RoomOperationId],
+        report: Option<&ScopedAdmissionReport>,
+    ) {
+        let now = gossip_now();
+        {
+            let mut seen = self.room.shared.seen();
+            if let Some(report) = report {
+                for operation_id in &report.admitted {
+                    seen.record(*operation_id, SeenState::Admitted { at: now }, None);
+                }
+                for pending in &report.pending {
+                    seen.record(pending.operation_id, SeenState::Pending, None);
+                }
+                for rejection in &report.rejected {
+                    seen.record(rejection.operation_id, SeenState::Rejected, None);
+                }
+            }
+            for operation_id in in_flight {
+                if seen.peek(operation_id) == Some(SeenState::InFlight) {
+                    seen.forget(operation_id);
+                }
+            }
+        }
+        self.room.shared.verdicts.notify_waiters();
+    }
+
+    /// Waits, at most [`GOSSIP_VERDICT_WAIT`], for the verdict on each
+    /// operation of `triage` another session was admitting, then reports
+    /// every duplicate the push carried to the room's driver, which prunes
+    /// this session's peer from `topic`'s tree for them.
+    pub(super) async fn report_duplicates(&self, topic: RoomScopeId, triage: PushTriage) {
+        let PushTriage {
+            mut waiting,
+            mut duplicates,
+            ..
+        } = triage;
+        let deadline = tokio::time::Instant::now() + GOSSIP_VERDICT_WAIT;
+        while !waiting.is_empty() {
+            // Registered before the table is read, so a verdict recorded in
+            // between still wakes this wait.
+            let verdict = self.room.shared.verdicts.notified();
+            self.collect_verdicts(&mut waiting, &mut duplicates);
+            if !waiting.is_empty() && tokio::time::timeout_at(deadline, verdict).await.is_err() {
+                break;
+            }
+        }
+        if !duplicates.is_empty() {
+            let event = GossipEvent::Duplicates {
+                from: self.peer,
+                topic,
+                operations: duplicates,
+            };
+            self.forward(event).await;
+        }
+    }
+
+    /// Moves every operation of `waiting` that has a verdict out of it: into
+    /// `duplicates` when it was admitted within the duplicate window, with
+    /// its arrival noted when it waits pending.
+    fn collect_verdicts(
+        &self,
+        waiting: &mut Vec<(RoomOperationId, GossipArrival)>,
+        duplicates: &mut Vec<RoomOperationId>,
+    ) {
+        let now = gossip_now();
+        let mut seen = self.room.shared.seen();
+        waiting.retain(|(operation_id, arrival)| match seen.peek(operation_id) {
+            Some(SeenState::InFlight) => true,
+            Some(SeenState::Admitted { at }) => {
+                if within_duplicate_window(now, at) {
+                    duplicates.push(*operation_id);
+                }
+                false
+            }
+            Some(SeenState::Pending) => {
+                seen.note_arrival(operation_id, *arrival);
+                false
+            }
+            Some(SeenState::Rejected) | None => false,
+        });
+    }
+
+    /// Hands the room's driver the operations this session's peer announced
+    /// on `topic`.
+    pub(super) async fn announced(
+        &self,
+        topic: RoomScopeId,
+        announcements: &[RoomScopedGossipAnnouncement],
+    ) {
+        let announcements = announcements
+            .iter()
+            .map(|announcement| RoomGossipAnnouncement {
+                operation: announcement.operation_id,
+                round: announcement.round,
+            })
+            .collect();
+        let event = GossipEvent::IHave {
+            from: self.peer,
+            topic,
+            announcements,
+        };
+        self.forward(event).await;
+    }
+
+    /// Hands the room's driver a graft this session's peer sent on `topic`.
+    pub(super) async fn grafted(
+        &self,
+        topic: RoomScopeId,
+        operation: Option<RoomOperationId>,
+        round: u16,
+    ) {
+        let event = GossipEvent::Graft {
+            from: self.peer,
+            topic,
+            operation,
+            round,
+        };
+        self.forward(event).await;
+    }
+
+    /// Hands the room's driver a prune this session's peer sent on `topic`.
+    pub(super) async fn pruned(&self, topic: RoomScopeId) {
+        let event = GossipEvent::Prune {
+            from: self.peer,
+            topic,
+        };
+        self.forward(event).await;
+    }
+
+    /// Sends `event` to the room's driver. One that already ended takes
+    /// nothing more, and this session still admits what its peer pushes.
+    async fn forward(&self, event: GossipEvent) {
+        let _ = self.room.events.send(event).await;
+    }
+}
+
+/// One peer registered with the driver.
+#[derive(Default)]
+struct GossipPeer {
+    /// The writer queues of its live sessions, newest last.
+    sessions: Vec<(u64, WeakWriterQueue)>,
+    /// Every scope it may read, by the topic that scope travels on.
+    topics: BTreeMap<RoomScopeId, Vec<RoomScopeId>>,
+}
+
+/// One room's gossip driver task (see the module doc).
+struct GossipDriver {
+    app: Weak<HubApp>,
+    room_id: RoomId,
+    core: RoomGossipCore,
+    shared: Arc<GossipShared>,
+    peers: BTreeMap<AccountId, GossipPeer>,
+    /// The core's timers, soonest first.
+    timers: BinaryHeap<Reverse<(tokio::time::Instant, RoomGossipTimer)>>,
+}
+
+/// One driver loop step, decided inside its `select!` and handled outside
+/// it.
+enum DriverStep {
+    Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
+    Event(Option<GossipEvent>),
+    Sessions,
+    Timers,
+}
+
+impl GossipDriver {
+    async fn run(
+        mut self,
+        mut live: broadcast::Receiver<ScopedLiveAdmission>,
+        mut events: mpsc::Receiver<GossipEvent>,
+    ) {
+        // A closed broadcast's `recv` is ready on every poll: its arm is
+        // disabled once closed, or this loop would spin.
+        let mut live_open = true;
+        loop {
+            let next_timer = self.timers.peek().map(|Reverse((at, _))| *at);
+            // Admissions first: a session reports a duplicate only after the
+            // copy it duplicates was admitted and published, so the core is
+            // fed that admission before the report and prunes its sender.
+            let step = tokio::select! {
+                biased;
+                admission = live.recv(), if live_open => DriverStep::Admission(admission),
+                event = events.recv() => DriverStep::Event(event),
+                () = self.shared.sessions_changed.notified() => DriverStep::Sessions,
+                () = timer_due(next_timer) => DriverStep::Timers,
+            };
+            // Whatever this step is, the sessions it could concern registered
+            // before it happened.
+            self.apply_session_changes().await;
+            match step {
+                DriverStep::Admission(Ok(admission)) => self.admitted(admission).await,
+                DriverStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    // The missed admissions travel by anti-entropy alone, but
+                    // they may have changed who reads what.
+                    let mut actions = Vec::new();
+                    self.refresh_peers(&mut actions).await;
+                    self.perform(actions, &InHand::new());
+                }
+                DriverStep::Admission(Err(broadcast::error::RecvError::Closed)) => {
+                    live_open = false;
+                }
+                DriverStep::Event(Some(event)) => self.handle(event),
+                // Every sender is gone: the app and every session of the
+                // room.
+                DriverStep::Event(None) => return,
+                // Applied above.
+                DriverStep::Sessions => {}
+                DriverStep::Timers => self.fire_timers(),
+            }
+        }
+    }
+
+    /// Registers the sessions that started and forgets those that ended
+    /// since the driver last looked, in order.
+    async fn apply_session_changes(&mut self) {
+        let changes = std::mem::take(&mut *self.shared.sessions());
+        if changes.is_empty() {
+            return;
+        }
+        let now = gossip_now();
+        let mut actions = Vec::new();
+        for change in changes {
+            match change {
+                SessionChange::Join {
+                    peer,
+                    session,
+                    queue,
+                    visible,
+                } => {
+                    let state = self.peers.entry(peer).or_default();
+                    state.sessions.push((session, queue));
+                    // The session sent its own heads round as it started.
+                    self.update_peer(peer, &visible, false, &mut actions).await;
+                }
+                SessionChange::Leave { peer, session } => {
+                    if let Some(state) = self.peers.get_mut(&peer) {
+                        state.sessions.retain(|(id, _)| *id != session);
+                        if state.sessions.is_empty() {
+                            actions.extend(self.drop_peer(peer, now));
+                        }
+                    }
+                }
+            }
+        }
+        self.perform(actions, &InHand::new());
+    }
+
+    /// Feeds one admission to the core (see the module doc), after
+    /// recomputing who reads what when it admitted a Space-scope or
+    /// channel-authority-scope operation: a new member then hears of it, a
+    /// removed one does not.
+    async fn admitted(&mut self, admission: ScopedLiveAdmission) {
+        let mut actions = Vec::new();
+        let readers_may_change = admission
+            .operations
+            .iter()
+            .any(|live| changes_readers(&live.operation));
+        if readers_may_change {
+            self.refresh_peers(&mut actions).await;
+        }
+        let now = gossip_now();
+        let mut in_hand = InHand::new();
+        for live in admission.operations {
+            let id = live.operation.unsigned.operation_id;
+            let arrival = self.shared.seen().admitted(id, now);
+            let scope = live.operation.unsigned.id_body.scope;
+            let Ok(Some(topic)) = derive_room_scoped_gossip_topic(&scope) else {
+                continue;
+            };
+            let fed = match live.path {
+                ScopedAdmissionPath::Broadcast => self.core.broadcast(topic, id, now),
+                ScopedAdmissionPath::Pushed { from, round } => {
+                    self.core.admitted_push(topic, from, id, round, now)
+                }
+                // Forwarded only when it first arrived by eager push.
+                ScopedAdmissionPath::Released => match arrival {
+                    Some(GossipArrival { from, round }) => {
+                        self.core.admitted_push(topic, from, id, round, now)
+                    }
+                    None => Vec::new(),
+                },
+                ScopedAdmissionPath::Pulled => Vec::new(),
+            };
+            actions.extend(fed);
+            in_hand.insert(id, live.operation);
+        }
+        self.perform(actions, &in_hand);
+    }
+
+    /// Handles one event a session sent.
+    fn handle(&mut self, event: GossipEvent) {
+        let now = gossip_now();
+        let mut actions = Vec::new();
+        let mut in_hand = InHand::new();
+        match event {
+            GossipEvent::Duplicates {
+                from,
+                topic,
+                operations,
+            } => {
+                for id in operations {
+                    actions.extend(self.core.duplicate_push(topic, from, id, now));
+                }
+            }
+            GossipEvent::IHave {
+                from,
+                topic,
+                announcements,
+            } => {
+                let unknown = self.unknown(from, topic, announcements);
+                if !unknown.is_empty() {
+                    actions.extend(self.core.ihave(topic, from, &unknown, now));
+                }
+            }
+            GossipEvent::Graft {
+                from,
+                topic,
+                operation,
+                round,
+            } => {
+                let grafted = self.core.graft(topic, from, operation, round, now);
+                // An operation the core no longer caches is pushed from the
+                // store, the way a `WantOps` is answered.
+                let stale = operation.filter(|id| !answers(&grafted, from, *id));
+                actions.extend(grafted);
+                if let Some(id) = stale
+                    && let Some(found) = self.readable_operation(from, topic, id)
+                {
+                    actions.push(RoomGossipAction::Push {
+                        topic,
+                        to: from,
+                        operation: id,
+                        round,
+                    });
+                    in_hand.insert(id, found);
+                }
+            }
+            GossipEvent::Prune { from, topic } => {
+                actions.extend(self.core.prune(topic, from, now));
+            }
+        }
+        self.perform(actions, &in_hand);
+    }
+
+    /// Makes `peer`'s topics those `visible` spans: it becomes a neighbour of
+    /// each topic it gained and stops being one of each topic it lost. With
+    /// `heads_on_growth`, a peer whose visible scopes grew also gets a heads
+    /// round for all of them at once -- plan slice S16's check, which the
+    /// flood runs on every live batch.
+    async fn update_peer(
+        &mut self,
+        peer: AccountId,
+        visible: &[RoomScopeIdBody],
+        heads_on_growth: bool,
+        actions: &mut Vec<RoomGossipAction>,
+    ) {
+        let now = gossip_now();
+        let topics = topic_scopes(visible);
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let known: BTreeSet<RoomScopeId> = state.topics.values().flatten().copied().collect();
+        let grew = topics
+            .values()
+            .flatten()
+            .any(|scope| !known.contains(scope));
+        let lost: Vec<RoomScopeId> = state
+            .topics
+            .keys()
+            .filter(|topic| !topics.contains_key(*topic))
+            .copied()
+            .collect();
+        let gained: Vec<RoomScopeId> = topics
+            .keys()
+            .filter(|topic| !state.topics.contains_key(*topic))
+            .copied()
+            .collect();
+        let readable: BTreeSet<RoomScopeId> = topics.keys().copied().collect();
+        state.topics = topics;
+        self.shared.peer_topics().insert(peer, readable);
+        for topic in lost {
+            actions.extend(self.core.neighbour_down(topic, peer, now));
+        }
+        for topic in gained {
+            actions.extend(self.core.neighbour_up(topic, peer, now));
+        }
+        if heads_on_growth && grew {
+            self.send_heads(peer, visible).await;
+        }
+    }
+
+    /// Recomputes every registered peer's topics from this device's state.
+    async fn refresh_peers(&mut self, actions: &mut Vec<RoomGossipAction>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let peers: Vec<AccountId> = self.peers.keys().copied().collect();
+        for peer in peers {
+            match sync::visible_scopes_for_peer(&app, self.room_id, peer) {
+                Ok(visible) => self.update_peer(peer, &visible, true, actions).await,
+                Err(error) => {
+                    tracing::debug!(
+                        room = ?self.room_id,
+                        ?peer,
+                        ?error,
+                        "scoped gossip: reading what a peer may see failed; keeping its topics"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Sends `peer`'s newest session a heads round for `visible`.
+    async fn send_heads(&mut self, peer: AccountId, visible: &[RoomScopeIdBody]) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Some(queue) = self.writer(peer) else {
+            return;
+        };
+        if let Err(error) = sync::send_heads_for_scopes(app.store(), visible, &queue).await {
+            tracing::debug!(
+                room = ?self.room_id,
+                ?peer,
+                ?error,
+                "scoped gossip: a heads round for grown visibility failed"
+            );
+        }
+    }
+
+    /// Hands the core every timer whose instant has passed.
+    fn fire_timers(&mut self) {
+        let now = tokio::time::Instant::now();
+        let mut actions = Vec::new();
+        while let Some(Reverse((at, timer))) = self.timers.peek().copied()
+            && at <= now
+        {
+            self.timers.pop();
+            actions.extend(self.core.timer_fired(timer, now.into_std()));
+        }
+        self.perform(actions, &InHand::new());
+    }
+
+    /// Performs the core's `actions`, the pushes grouped per peer and topic,
+    /// on the newest session of each peer that still has a writer. A peer
+    /// none of whose sessions does leaves every topic, and what that asks
+    /// for is performed too.
+    fn perform(&mut self, actions: Vec<RoomGossipAction>, in_hand: &InHand) {
+        let mut actions = actions;
+        while !actions.is_empty() {
+            let mut pushes: BTreeMap<(AccountId, RoomScopeId), Vec<RoomGossipAnnouncement>> =
+                BTreeMap::new();
+            let mut ended = BTreeSet::new();
+            for action in actions {
+                match action {
+                    RoomGossipAction::Push {
+                        topic,
+                        to,
+                        operation,
+                        round,
+                    } => {
+                        let pushed = RoomGossipAnnouncement { operation, round };
+                        pushes.entry((to, topic)).or_default().push(pushed);
+                    }
+                    RoomGossipAction::IHave {
+                        topic,
+                        to,
+                        announcements,
+                    } => self.announce(to, topic, &announcements, &mut ended),
+                    RoomGossipAction::Graft {
+                        topic,
+                        to,
+                        operation,
+                        round,
+                    } => {
+                        let graft = RoomScopedFrameKind::GossipGraft {
+                            topic,
+                            operation_id: operation,
+                            round,
+                        };
+                        self.send_control(to, graft, &mut ended);
+                    }
+                    RoomGossipAction::Prune { topic, to } => {
+                        let prune = RoomScopedFrameKind::GossipPrune { topic };
+                        self.send_control(to, prune, &mut ended);
+                    }
+                    RoomGossipAction::ScheduleTimer { at, timer } => {
+                        let at = tokio::time::Instant::from_std(at);
+                        self.timers.push(Reverse((at, timer)));
+                    }
+                    // Admission already delivered it here.
+                    RoomGossipAction::Delivered { .. } => {}
+                }
+            }
+            for ((to, topic), entries) in pushes {
+                self.push(to, topic, entries, in_hand, &mut ended);
+            }
+            let now = gossip_now();
+            actions = ended
+                .into_iter()
+                .flat_map(|peer| self.drop_peer(peer, now))
+                .collect();
+        }
+    }
+
+    /// Pushes `entries` to `peer` on `topic` in as few `GossipPush` frames as
+    /// their bounds allow. An operation comes from `in_hand` or else from the
+    /// scopes of `topic` the peer may read; one found in neither is skipped,
+    /// and so is one whose channel object cannot be read. A frame the live
+    /// class drops is announced to the peer instead, so it can still graft
+    /// what it lacks.
+    fn push(
+        &mut self,
+        peer: AccountId,
+        topic: RoomScopeId,
+        entries: Vec<RoomGossipAnnouncement>,
+        in_hand: &InHand,
+        ended: &mut BTreeSet<AccountId>,
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let store = app.store();
+        let scopes = self.readable_scopes(peer, topic);
+        let mut frames = Vec::new();
+        let mut frame = PushFrame::default();
+        for entry in entries {
+            let operation = match in_hand.get(&entry.operation) {
+                Some(operation) => operation.clone(),
+                None => match stored_operation(store, &scopes, entry.operation) {
+                    Some(operation) => operation,
+                    None => continue,
+                },
+            };
+            let Ok(object) = sync::resolve_object_for_operation(store, &operation) else {
+                continue;
+            };
+            if frame.is_full(object.is_some()) {
+                frames.push(std::mem::take(&mut frame));
+            }
+            frame.entries.push(RoomScopedGossipPushEntry {
+                round: entry.round,
+                operation,
+            });
+            frame.objects.extend(object);
+        }
+        if !frame.entries.is_empty() {
+            frames.push(frame);
+        }
+        for frame in frames {
+            let Some(queue) = self.writer(peer) else {
+                ended.insert(peer);
+                return;
+            };
+            let announcements = frame.announcements();
+            let Some(frame) = frame.into_frame(topic) else {
+                continue;
+            };
+            match queue.enqueue_live(frame) {
+                Ok(true) => {}
+                // The peer is behind: it hears of them instead, and grafts.
+                Ok(false) => self.announce(peer, topic, &announcements, ended),
+                Err(error) => {
+                    tracing::debug!(
+                        room = ?self.room_id,
+                        ?peer,
+                        ?error,
+                        "scoped gossip: a push did not encode"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Announces `announcements` to `peer` on `topic`: each operation once,
+    /// ascending, at most [`ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS`] per
+    /// frame.
+    fn announce(
+        &mut self,
+        peer: AccountId,
+        topic: RoomScopeId,
+        announcements: &[RoomGossipAnnouncement],
+        ended: &mut BTreeSet<AccountId>,
+    ) {
+        let mut entries: Vec<RoomScopedGossipAnnouncement> = announcements
+            .iter()
+            .map(|announcement| RoomScopedGossipAnnouncement {
+                operation_id: announcement.operation,
+                round: announcement.round,
+            })
+            .collect();
+        entries.sort_unstable_by_key(|entry| (entry.operation_id, entry.round));
+        entries.dedup_by_key(|entry| entry.operation_id);
+        for chunk in entries.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
+            let Ok(announcements) = RoomScopedGossipAnnouncements::new(chunk.to_vec()) else {
+                continue;
+            };
+            let ihave = RoomScopedFrameKind::GossipIHave {
+                topic,
+                announcements,
+            };
+            self.send_control(peer, ihave, ended);
+        }
+    }
+
+    /// Sends `kind` to `peer` on the control class. One the class drops past
+    /// its budget is lost: grafts and anti-entropy recover what it carried.
+    fn send_control(
+        &mut self,
+        peer: AccountId,
+        kind: RoomScopedFrameKind,
+        ended: &mut BTreeSet<AccountId>,
+    ) {
+        let Some(queue) = self.writer(peer) else {
+            ended.insert(peer);
+            return;
+        };
+        if let Err(error) = queue.enqueue_control(gossip_frame(kind)) {
+            tracing::debug!(
+                room = ?self.room_id,
+                ?peer,
+                ?error,
+                "scoped gossip: a control frame did not encode"
+            );
+        }
+    }
+
+    /// The writer queue of `peer`'s newest session that still has one,
+    /// forgetting the sessions that ended; `None` once none has.
+    fn writer(&mut self, peer: AccountId) -> Option<WriterQueue> {
+        let sessions = &mut self.peers.get_mut(&peer)?.sessions;
+        while let Some((_, queue)) = sessions.last() {
+            if let Some(queue) = queue.upgrade() {
+                return Some(queue);
+            }
+            sessions.pop();
+        }
+        None
+    }
+
+    /// `peer` has no session with a writer left: it leaves every topic.
+    fn drop_peer(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
+        self.peers.remove(&peer);
+        self.shared.peer_topics().remove(&peer);
+        self.core.peer_down(peer, now)
+    }
+
+    /// The ids of the scopes of `topic` `peer` may read; none when it may not
+    /// read `topic` at all.
+    fn readable_scopes(&self, peer: AccountId, topic: RoomScopeId) -> Vec<RoomScopeId> {
+        self.peers
+            .get(&peer)
+            .and_then(|state| state.topics.get(&topic))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// `operation` from the store, in a scope of `topic` `peer` may read.
+    fn readable_operation(
+        &self,
+        peer: AccountId,
+        topic: RoomScopeId,
+        operation: RoomOperationId,
+    ) -> Option<SignedRoomScopedOperation> {
+        let app = self.app.upgrade()?;
+        stored_operation(app.store(), &self.readable_scopes(peer, topic), operation)
+    }
+
+    /// The announcements `from` sent on `topic` of operations this device has
+    /// not seen ([`GossipSeen`]) and does not hold in a scope of `topic` that
+    /// `from` may read; none when `from` may not read `topic` at all.
+    fn unknown(
+        &self,
+        from: AccountId,
+        topic: RoomScopeId,
+        announcements: Vec<RoomGossipAnnouncement>,
+    ) -> Vec<RoomGossipAnnouncement> {
+        let scopes = self.readable_scopes(from, topic);
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        if scopes.is_empty() {
+            return Vec::new();
+        }
+        let unseen: Vec<RoomGossipAnnouncement> = {
+            let seen = self.shared.seen();
+            announcements
+                .into_iter()
+                .filter(|announcement| seen.peek(&announcement.operation).is_none())
+                .collect()
+        };
+        unseen
+            .into_iter()
+            .filter(|announcement| !holds(app.store(), &scopes, announcement.operation))
+            .collect()
+    }
+}
+
+/// One `GossipPush` frame being filled.
+#[derive(Default)]
+struct PushFrame {
+    entries: Vec<RoomScopedGossipPushEntry>,
+    objects: Vec<RoomScopedObjectPush>,
+}
+
+impl PushFrame {
+    /// Whether one more operation, with an object or without, would take the
+    /// frame past its bounds.
+    fn is_full(&self, with_object: bool) -> bool {
+        let objects = self.objects.len() + usize::from(with_object);
+        !self.entries.is_empty()
+            && (self.entries.len() >= ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS
+                || objects > ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH)
+    }
+
+    /// What announcing the frame's operations instead of pushing them names.
+    fn announcements(&self) -> Vec<RoomGossipAnnouncement> {
+        self.entries
+            .iter()
+            .map(|entry| RoomGossipAnnouncement {
+                operation: entry.operation.unsigned.operation_id,
+                round: entry.round,
+            })
+            .collect()
+    }
+
+    /// The frame on `topic`, or `None` should its bounds refuse it.
+    fn into_frame(self, topic: RoomScopeId) -> Option<RoomScopedFrame> {
+        let entries = RoomScopedGossipPushEntries::new(self.entries).ok()?;
+        let objects = RoomScopedObjectBatch::new(self.objects).ok()?;
+        let push = RoomScopedFrameKind::GossipPush {
+            topic,
+            entries,
+            objects,
+        };
+        Some(gossip_frame(push))
+    }
+}
+
+/// `visible`'s scope ids grouped by the topic each travels on; a scope on no
+/// topic is left out.
+fn topic_scopes(visible: &[RoomScopeIdBody]) -> BTreeMap<RoomScopeId, Vec<RoomScopeId>> {
+    let mut topics: BTreeMap<RoomScopeId, Vec<RoomScopeId>> = BTreeMap::new();
+    for scope in visible {
+        let Ok(Some(topic)) = derive_room_scoped_gossip_topic(scope) else {
+            continue;
+        };
+        if let Ok(scope_id) = derive_room_scope_id(scope) {
+            topics.entry(topic).or_default().push(scope_id);
+        }
+    }
+    topics
+}
+
+/// Whether admitting `operation` may change who reads which topic: a
+/// Space-scope operation (a membership or a denial) or a channel-authority
+/// one (a channel or an access grant).
+fn changes_readers(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        operation.unsigned.id_body.scope.kind,
+        RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+    )
+}
+
+/// Whether `actions` push `operation` to `peer`.
+fn answers(actions: &[RoomGossipAction], peer: AccountId, operation: RoomOperationId) -> bool {
+    actions.iter().any(|action| match action {
+        RoomGossipAction::Push {
+            to,
+            operation: pushed,
+            ..
+        } => *to == peer && *pushed == operation,
+        _ => false,
+    })
+}
+
+/// `operation` from the store, looked up in `scopes` -- the lookup a
+/// `WantOps` is answered with.
+fn stored_operation(
+    store: &Store,
+    scopes: &[RoomScopeId],
+    operation: RoomOperationId,
+) -> Option<SignedRoomScopedOperation> {
+    scopes.iter().find_map(|scope| {
+        store
+            .room_scoped_durable_operation(*scope, operation)
+            .ok()
+            .flatten()
+    })
+}
+
+/// Whether the store holds `operation` in one of `scopes`.
+fn holds(store: &Store, scopes: &[RoomScopeId], operation: RoomOperationId) -> bool {
+    stored_operation(store, scopes, operation).is_some()
+}
+
+fn gossip_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    }
+}
+
+/// The tokio clock's now, as the core takes it: a paused test clock holds it
+/// still.
+fn gossip_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+/// Whether an operation admitted at `at` is still inside the core's
+/// duplicate window at `now`.
+fn within_duplicate_window(now: Instant, at: Instant) -> bool {
+    now.saturating_duration_since(at) < ROOM_GOSSIP_DUPLICATE_WINDOW
+}
+
+/// Resolves at `deadline`, or never without one.
+async fn timer_due(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The seed of the core's HyParView randomness, which it never draws on with
+/// its passive view empty; derived rather than drawn, so a run replays.
+fn gossip_seed(me: AccountId, room_id: RoomId) -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = *me.as_bytes();
+    let [i, j, k, l, m, n, o, p, ..] = *room_id.as_bytes();
+    u64::from_le_bytes([a, b, c, d, e, f, g, h]) ^ u64::from_le_bytes([i, j, k, l, m, n, o, p])
+}

@@ -168,6 +168,64 @@ pub struct ScopedAdmissionReport {
     pub rejected: Vec<ScopedAdmissionRejection>,
 }
 
+/// How a batch handed to [`ScopedRoomUseCases::admit_batch_with_arrival`]
+/// reached this device (ADR 0055 plan slices S26 and M11c): the session it
+/// arrived on, if any -- `registry::ScopedLiveAdmission::origin`, which the
+/// flood never echoes a batch back to -- and how each operation it newly
+/// admits was admitted ([`registry::ScopedAdmissionPath`]), which decides
+/// what the room's gossip driver does with it. An operation the batch did
+/// not carry, released from the pending buffer by it, is always
+/// [`registry::ScopedAdmissionPath::Released`].
+#[derive(Debug)]
+pub(super) enum ScopedArrival {
+    /// Imported with no session, or pulled over the session with `origin`:
+    /// an `OpsPush` answering `WantOps`, or the re-admission a relayed
+    /// authority starts.
+    Pulled { origin: Option<AccountId> },
+    /// The joiner's acceptance the issuer of a join exchange admits, over
+    /// the session with `origin`.
+    JoinAcceptance { origin: AccountId },
+    /// An eager push from `from`, each operation at its round.
+    Pushed {
+        from: AccountId,
+        rounds: BTreeMap<RoomOperationId, u16>,
+    },
+}
+
+impl ScopedArrival {
+    /// The session this batch arrived on, if any.
+    fn origin(&self) -> Option<AccountId> {
+        match self {
+            Self::Pulled { origin } => *origin,
+            Self::JoinAcceptance { origin } => Some(*origin),
+            Self::Pushed { from, .. } => Some(*from),
+        }
+    }
+
+    /// How `operation_id`, newly admitted by this batch, was admitted:
+    /// `supplied` names what the batch carried itself.
+    fn path(
+        &self,
+        supplied: &BTreeSet<RoomOperationId>,
+        operation_id: RoomOperationId,
+    ) -> registry::ScopedAdmissionPath {
+        if !supplied.contains(&operation_id) {
+            return registry::ScopedAdmissionPath::Released;
+        }
+        match self {
+            Self::Pulled { .. } => registry::ScopedAdmissionPath::Pulled,
+            Self::JoinAcceptance { .. } => registry::ScopedAdmissionPath::Broadcast,
+            Self::Pushed { from, rounds } => match rounds.get(&operation_id) {
+                Some(round) => registry::ScopedAdmissionPath::Pushed {
+                    from: *from,
+                    round: *round,
+                },
+                None => registry::ScopedAdmissionPath::Pulled,
+            },
+        }
+    }
+}
+
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
 /// return type. `Integrity` and `Signature` are new admission-pipeline
@@ -226,25 +284,25 @@ impl ScopedRoomUseCases {
     /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
     /// matters): every operation this call admits is published as locally
     /// originated (ADR 0055 plan slice S26), so `send_live_admission` never
-    /// withholds it from any connected session. [`Self::import_operations`],
-    /// the public, source-stable entry point every existing test already
-    /// uses, delegates here -- none of those callers has a real peer
-    /// session to attribute a batch to in the first place.
+    /// withholds it from any connected session, and as pulled (ADR 0055
+    /// plan slice M11c), so the gossip driver never re-broadcasts it.
+    /// [`Self::import_operations`], the public, source-stable entry point
+    /// every existing test already uses, delegates here -- none of those
+    /// callers has a real peer session to attribute a batch to in the first
+    /// place.
     pub(super) fn admit_batch(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
-        self.admit_batch_with_origin(room_id, operations, objects, None)
+        let arrival = ScopedArrival::Pulled { origin: None };
+        self.admit_batch_with_arrival(room_id, operations, objects, arrival)
     }
 
     /// [`Self::admit_batch`], attributed to the peer account whose session
-    /// this batch arrived on (ADR 0055 plan slice S26): `super::sync`'s own
-    /// inbound `OpsPush` handling and `super::join`'s issuer-side
-    /// acceptance admission are the two production callers that know this,
-    /// and both call here instead of the plain, origin-less
-    /// [`Self::admit_batch`] for exactly that reason -- see
+    /// this batch was pulled over (ADR 0055 plan slice S26): the
+    /// re-admission a relayed authority starts in `super::sync`. See
     /// `registry::ScopedLiveAdmission::origin`'s own doc for what the
     /// distinction is for.
     pub(super) fn admit_batch_from_peer(
@@ -254,22 +312,30 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         origin: AccountId,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
-        self.admit_batch_with_origin(room_id, operations, objects, Some(origin))
+        let arrival = ScopedArrival::Pulled {
+            origin: Some(origin),
+        };
+        self.admit_batch_with_arrival(room_id, operations, objects, arrival)
     }
 
     /// The full S10 inbound admission pipeline: see the module documentation
     /// for the exact per-operation order and the one atomic commit this
     /// performs. Shared body behind [`Self::admit_batch`] and
-    /// [`Self::admit_batch_from_peer`], which differ only in `origin`.
-    fn admit_batch_with_origin(
+    /// [`Self::admit_batch_from_peer`], and the entry point of every caller
+    /// that knows more of how a batch arrived ([`ScopedArrival`]):
+    /// `super::sync`'s inbound `OpsPush` and `GossipPush` handling and
+    /// `super::join`'s issuer-side acceptance admission.
+    pub(super) fn admit_batch_with_arrival(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        origin: Option<AccountId>,
+        arrival: ScopedArrival,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
         #[cfg(test)]
         let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
+        #[cfg(test)]
+        self.app.scoped_room_runtime.count_admissions(&operations);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
@@ -304,6 +370,12 @@ impl ScopedRoomUseCases {
                 carried_objects.insert(digest, object);
             }
         }
+        // ADR 0055 plan slice M11c: what this call was handed itself, as
+        // opposed to what it re-evaluates from the pending buffer.
+        let supplied: BTreeSet<RoomOperationId> = operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
         for operation in operations {
             if seen.insert(operation.unsigned.operation_id) {
                 candidates.push(operation);
@@ -530,12 +602,23 @@ impl ScopedRoomUseCases {
             // ADR 0055 plan slice S11b1: live-push exactly the operations
             // this call newly admitted (never an idempotent re-admission
             // already reported above, and never a rejection) to every
-            // connected sync session for this room.
+            // connected sync session for this room -- each with how it was
+            // admitted (ADR 0055 plan slice M11c), for the room's gossip
+            // driver.
+            let operations = batch
+                .operations
+                .as_slice()
+                .iter()
+                .map(|operation| registry::ScopedLiveOperation {
+                    operation: operation.clone(),
+                    path: arrival.path(&supplied, operation.unsigned.operation_id),
+                })
+                .collect();
             self.app.scoped_room_runtime.publish_live(
                 room_id,
                 registry::ScopedLiveAdmission {
-                    operations: batch.operations.as_slice().to_vec(),
-                    origin,
+                    operations,
+                    origin: arrival.origin(),
                 },
             );
             // ADR 0055 plan slice S18: this is the *only* path that can

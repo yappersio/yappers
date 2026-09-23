@@ -3,8 +3,10 @@
 //! importing into, a small bounded pending buffer for
 //! [`super::ScopedRoomUseCases::import_operations`], and (K2b, owner
 //! decision 20) a process-local cache of this device's own already-opened
-//! channel epoch keys, and (ADR 0055 plan slice S28b) the reduced-state
-//! cache behind `authoring::fetch_state` (see `super::reduced_state_cache`).
+//! channel epoch keys, (ADR 0055 plan slice S28b) the reduced-state cache
+//! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
+//! (ADR 0055 plan slice M11c) the live fan-out switch with each room's
+//! gossip driver (see `super::gossip`).
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -35,7 +37,8 @@ use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::RoomScopedAdmissionObject;
 use tokio::sync::broadcast;
 
-use super::ScopedRoomError;
+use super::{ScopedRoomError, gossip};
+use crate::HubApp;
 
 /// Bounds the combined pending buffer (already-buffered plus newly supplied)
 /// for one room across [`super::ScopedRoomUseCases::import_operations`]
@@ -94,23 +97,52 @@ fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
 /// forces it back to a plain heads exchange (see `super::sync`'s module
 /// doc). Generous for one room's realistic live traffic; a session that
 /// still cannot keep up simply re-syncs through anti-entropy instead of
-/// failing.
+/// failing, and a gossip driver that falls behind recomputes its topic
+/// neighbours (see `super::gossip`'s module doc).
 const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
+
+/// How one live-admitted operation reached this device (ADR 0055 plan slice
+/// M11c), which decides what the room's gossip driver (`super::gossip`) does
+/// with it. The flood ignores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScopedAdmissionPath {
+    /// Authored here, or the joiner's acceptance the issuer of a join
+    /// exchange admitted: the driver starts a broadcast.
+    Broadcast,
+    /// Arrived by eager push from `from` at delivery round `round`: the
+    /// driver forwards it along the topic's tree.
+    Pushed { from: AccountId, round: u16 },
+    /// Released from the pending buffer by a later admission: the driver
+    /// forwards it with the sender and round it remembered, if it first
+    /// arrived by eager push.
+    Released,
+    /// Pulled through anti-entropy, or imported: never re-broadcast.
+    Pulled,
+}
+
+/// One operation of a [`ScopedLiveAdmission`] and how it was admitted.
+#[derive(Clone, Debug)]
+pub(super) struct ScopedLiveOperation {
+    pub(super) operation: SignedRoomScopedOperation,
+    pub(super) path: ScopedAdmissionPath,
+}
 
 /// One live-admitted batch, published by every authoring and inbound
 /// admission commit path (`super::mod::ScopedRoomUseCases::commit_one`,
-/// `super::admission::ScopedRoomUseCases::admit_batch`/`admit_batch_from_peer`)
-/// so every connected [`super::sync`] session can push it to peers that may
-/// see it without waiting for the next anti-entropy tick. Carries only the
-/// newly admitted operations: a subscriber re-resolves each operation's
-/// companion channel object fresh from the durable store (the same lookup
-/// `super::sync` already performs when serving a `WantOps` request), so
-/// this event never goes stale relative to what is actually committed.
+/// `super::admission::ScopedRoomUseCases::admit_batch_with_arrival` and the
+/// two entry points over it) so every connected [`super::sync`] session can
+/// push it to peers that may see it without waiting for the next
+/// anti-entropy tick. Carries only the newly admitted operations: a
+/// subscriber re-resolves each operation's companion channel object fresh
+/// from the durable store (the same lookup `super::sync` already performs
+/// when serving a `WantOps` request), so this event never goes stale
+/// relative to what is actually committed.
 ///
 /// ADR 0055 plan slice S26: `origin` is the peer account whose session this
-/// batch arrived on -- `Some` for anything admitted through
-/// `admit_batch_from_peer` (the ordinary sync loop's own inbound `OpsPush`
-/// handling, and the join exchange's issuer-side acceptance admission),
+/// batch arrived on -- `Some` for anything admitted from a peer's session
+/// (the ordinary sync loop's own inbound `OpsPush` and `GossipPush`
+/// handling, the re-admission a relayed authority starts, and the join
+/// exchange's issuer-side acceptance admission),
 /// `None` for anything committed locally (`commit_one`, i.e. this device's
 /// own authoring) or admitted through the plain, peer-unaware `admit_batch`
 /// (every existing test's own direct import). `super::sync::send_live_admission`
@@ -123,9 +155,14 @@ const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
 /// session per `(RoomId, AccountId)` pair alive at a time, so there is
 /// never a second, different session to this same peer that this batch
 /// could otherwise have arrived on instead.
+///
+/// ADR 0055 plan slice M11c: each operation also carries its
+/// [`ScopedAdmissionPath`]. Under [`gossip::ScopedLiveFanout::Gossip`] no
+/// session subscribes; the room's gossip driver is this broadcast's one
+/// subscriber and feeds its fan-out core from those paths.
 #[derive(Clone, Debug)]
 pub(super) struct ScopedLiveAdmission {
-    pub(super) operations: Vec<SignedRoomScopedOperation>,
+    pub(super) operations: Vec<ScopedLiveOperation>,
     pub(super) origin: Option<AccountId>,
 }
 
@@ -176,6 +213,19 @@ pub(crate) struct ScopedRoomRuntime {
     /// like `channel_epoch_keys`, never the record of anything: every entry
     /// is a fold of operations the store holds durably.
     reduced_states: super::reduced_state_cache::ReducedStateCache,
+    /// ADR 0055 plan slice M11c: which live fan-out this app's scoped
+    /// sessions run, read by each session as it starts -- the flood unless
+    /// `super::ScopedRoomUseCases::set_live_fanout` switched it.
+    live_fanout: Mutex<gossip::ScopedLiveFanout>,
+    /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
+    /// room's first session under [`gossip::ScopedLiveFanout::Gossip`]; see
+    /// [`Self::gossip_room`].
+    gossip_rooms: Mutex<BTreeMap<RoomId, gossip::ScopedGossipRoom>>,
+    /// Test-only: how many times arrivals handed each operation to admission
+    /// (`super::admission`), what the gossip tests bound per delivered
+    /// message.
+    #[cfg(test)]
+    admissions: Mutex<BTreeMap<hub_core::ids::RoomOperationId, u64>>,
 }
 
 impl ScopedRoomRuntime {
@@ -330,5 +380,88 @@ impl ScopedRoomRuntime {
     /// `authoring::fetch_state` folds through.
     pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
         &self.reduced_states
+    }
+
+    /// ADR 0055 plan slice M11c: the live fan-out a session starting now
+    /// runs.
+    pub(super) fn live_fanout(&self) -> gossip::ScopedLiveFanout {
+        *self
+            .live_fanout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// ADR 0055 plan slice M11c: switches the live fan-out that sessions
+    /// started from now on run; a running session keeps its own.
+    pub(super) fn set_live_fanout(&self, fanout: gossip::ScopedLiveFanout) {
+        *self
+            .live_fanout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = fanout;
+    }
+
+    /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when
+    /// the room has none running -- for its first session under
+    /// [`gossip::ScopedLiveFanout::Gossip`], or the first after a driver
+    /// ended.
+    pub(super) fn gossip_room(
+        &self,
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+    ) -> Result<gossip::ScopedGossipRoom, ScopedRoomError> {
+        let mut rooms = self
+            .gossip_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(room) = rooms.get(&room_id)
+            && room.is_running()
+        {
+            return Ok(room.clone());
+        }
+        let room = gossip::ScopedGossipRoom::start(app, room_id)?;
+        rooms.insert(room_id, room.clone());
+        Ok(room)
+    }
+
+    /// Test-only: counts one hand-off to admission of each of `operations`,
+    /// all of them one arrival's.
+    #[cfg(test)]
+    pub(super) fn count_admissions(&self, operations: &[SignedRoomScopedOperation]) {
+        let mut admissions = self
+            .admissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for operation in operations {
+            *admissions
+                .entry(operation.unsigned.operation_id)
+                .or_default() += 1;
+        }
+    }
+
+    /// Test-only: how many times arrivals have handed `operation_id` to
+    /// admission so far.
+    #[cfg(test)]
+    pub(super) fn admissions_of(&self, operation_id: hub_core::ids::RoomOperationId) -> u64 {
+        let admissions = self
+            .admissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        admissions.get(&operation_id).copied().unwrap_or(0)
+    }
+
+    /// Test-only: what `room_id`'s gossip duplicate table holds for
+    /// `operation_id`, or `None` when the room runs no driver or the table
+    /// has no entry for it.
+    #[cfg(test)]
+    pub(super) fn gossip_seen(
+        &self,
+        room_id: RoomId,
+        operation_id: hub_core::ids::RoomOperationId,
+    ) -> Option<gossip::SeenState> {
+        let rooms = self
+            .gossip_rooms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        rooms.get(&room_id)?.seen(operation_id)
     }
 }

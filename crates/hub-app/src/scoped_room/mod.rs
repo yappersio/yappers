@@ -63,6 +63,11 @@ mod endpoint_hint;
 mod epoch_rotation;
 #[cfg(test)]
 mod epoch_rotation_tests;
+// ADR 0055 plan slice M11c, owner decision 36: live fan-out by PlumTree over
+// the room's sessions, behind a switch that still defaults to the flood.
+mod gossip;
+#[cfg(test)]
+mod gossip_tests;
 mod join;
 // ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
 // the session exchange itself lives in `join` and `session_runtime`.
@@ -3248,11 +3253,21 @@ impl ScopedRoomUseCases {
         // out to every connected sync session live, so they need not wait
         // for the next anti-entropy tick. `batch` is only ever borrowed
         // above, so its own operation list is still available to publish
-        // from here.
+        // from here. Authored here, each starts a broadcast under gossip
+        // (ADR 0055 plan slice M11c).
+        let operations = batch
+            .operations
+            .as_slice()
+            .iter()
+            .map(|operation| registry::ScopedLiveOperation {
+                operation: operation.clone(),
+                path: registry::ScopedAdmissionPath::Broadcast,
+            })
+            .collect();
         self.app.scoped_room_runtime.publish_live(
             room_id,
             registry::ScopedLiveAdmission {
-                operations: batch.operations.as_slice().to_vec(),
+                operations,
                 // ADR 0055 plan slice S26: this is always this device's own
                 // local authoring, never a peer's session -- see
                 // `registry::ScopedLiveAdmission::origin`'s own doc.
