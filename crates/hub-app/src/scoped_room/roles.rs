@@ -18,10 +18,20 @@
 //! device's concurrent removal can see to that -- so naming each one keeps
 //! the removal standing whichever of them loses its effect.
 //!
+//! An unassignment, an Admin removal, a role deletion and an update that
+//! drops a bit of the role's mask each take something from their subjects,
+//! and a channel learns of that loss only through a record there (ADR 0055
+//! plan slice S34a, owner decision 33): each is committed as a loss batch
+//! (`super::denial`'s "Loss batches") carrying, in every channel this device
+//! can see, a record of it for each subject holding a chain there, so what a
+//! demoted moderator did in the channel before stays and what it did after,
+//! not having seen the revocation, loses the bits it took.
+//!
 //! A role write, an assignment or an appointment changes permissions, so
 //! every batch here wakes the Space's own queries -- its member list and
 //! moderation -- and the Space list, whose summary carries the local
-//! account's own permission mask (ADR 0055 plan slice S18).
+//! account's own permission mask (ADR 0055 plan slice S18); a loss batch
+//! also wakes each channel it records the loss in.
 //!
 //! # Refusals
 //!
@@ -101,9 +111,11 @@ impl ScopedRoomUseCases {
     }
 
     /// Replaces role `role_id`'s name and mask with `name` and `permissions`
-    /// (`ROLE_UPDATED`). Needs `manage_roles` and every bit of `permissions`,
-    /// and adds no bit to a role the local account holds itself -- see the
-    /// module doc's refusals. Returns the update's own operation id.
+    /// (`ROLE_UPDATED`); one dropping a bit of the mask is committed with
+    /// its channel records (see the module doc). Needs `manage_roles` and
+    /// every bit of `permissions`, and adds no bit to a role the local
+    /// account holds itself -- see the module doc's refusals. Returns the
+    /// update's own operation id.
     pub fn update_role(
         &self,
         device: &DeviceKeyBundle,
@@ -133,12 +145,17 @@ impl ScopedRoomUseCases {
             permissions,
         };
         let control = RoomScopedControlAction::role_updated(&action)?;
-        self.author_role_operation(device, author, &state, &control, now_ms)
+        if permissions.contains(role.permissions) {
+            self.author_role_operation(device, author, &state, &control, now_ms)
+        } else {
+            self.author_role_revocation(device, author, &state, &control, now_ms)
+        }
     }
 
     /// Deletes role `role_id` (`ROLE_DELETED`), ending every assignment of
-    /// it; a deletion is terminal. Needs `manage_roles`. Returns the
-    /// deletion's own operation id.
+    /// it, committed with its channel records (see the module doc); a
+    /// deletion is terminal. Needs `manage_roles`. Returns the deletion's
+    /// own operation id.
     pub fn delete_role(
         &self,
         device: &DeviceKeyBundle,
@@ -157,7 +174,7 @@ impl ScopedRoomUseCases {
             role_id,
         };
         let control = RoomScopedControlAction::role_deleted(&action)?;
-        self.author_role_operation(device, author, &state, &control, now_ms)
+        self.author_role_revocation(device, author, &state, &control, now_ms)
     }
 
     /// Assigns role `role_id` to `subject_account_id` (`ROLE_ASSIGNED`),
@@ -212,11 +229,11 @@ impl ScopedRoomUseCases {
 
     /// Takes role `role_id` from `subject_account_id`: one `ROLE_UNASSIGNED`
     /// naming each of the subject's assignments of the role in force here,
-    /// in one batch (see the module doc). Needs `manage_roles`, and only the
-    /// owner takes a role from an Admin; refused with
-    /// [`ScopedRoomError::RoleNotAssigned`] when the subject holds the role
-    /// through no assignment. Returns the unassignments' own operation ids,
-    /// in the order they were authored.
+    /// in one batch with their channel records (see the module doc). Needs
+    /// `manage_roles`, and only the owner takes a role from an Admin;
+    /// refused with [`ScopedRoomError::RoleNotAssigned`] when the subject
+    /// holds the role through no assignment. Returns the unassignments' own
+    /// operation ids, in the order they were authored.
     pub fn unassign_role(
         &self,
         device: &DeviceKeyBundle,
@@ -297,10 +314,10 @@ impl ScopedRoomUseCases {
     }
 
     /// Ends `subject_account_id`'s Admin standing: one `ADMIN_REMOVED`
-    /// naming each of its appointments in force here, in one batch (see the
-    /// module doc). Owner-only; refused with [`ScopedRoomError::NotAdmin`]
-    /// when the subject is no Admin. Returns the removals' own operation ids,
-    /// in the order they were authored.
+    /// naming each of its appointments in force here, in one batch with
+    /// their channel records (see the module doc). Owner-only; refused with
+    /// [`ScopedRoomError::NotAdmin`] when the subject is no Admin. Returns
+    /// the removals' own operation ids, in the order they were authored.
     pub fn remove_admin(
         &self,
         device: &DeviceKeyBundle,
@@ -358,19 +375,70 @@ impl ScopedRoomUseCases {
         control: &RoomScopedControlAction,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        let operation = self.sign_role_operation(device, &author, state, control, now_ms)?;
+        let operation_id = operation.unsigned.operation_id;
+        let room_id = author.room_id();
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), author);
+        self.commit_operations(
+            room_id,
+            vec![operation],
+            Vec::new(),
+            &authorities,
+            role_invalidations(room_id),
+        )?;
+        Ok(operation_id)
+    }
+
+    /// [`Self::author_role_operation`] for a role deletion or an update
+    /// dropping a bit of the mask: committed as a loss batch with its channel
+    /// records ([`Self::author_loss_batch`], see the module doc). Returns its
+    /// operation id.
+    fn author_role_revocation(
+        &self,
+        device: &DeviceKeyBundle,
+        author: AcceptedRoomAccountAuthority,
+        state: &ScopedSpaceState,
+        control: &RoomScopedControlAction,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let revocation = self.sign_role_operation(device, &author, state, control, now_ms)?;
+        let operation_id = revocation.unsigned.operation_id;
+        let invalidations = role_invalidations(author.room_id());
+        self.author_loss_batch(
+            device,
+            author,
+            vec![revocation],
+            false,
+            invalidations,
+            now_ms,
+        )?;
+        Ok(operation_id)
+    }
+
+    /// Signs `control` as `author`'s `device`'s next Space-scope operation
+    /// and checks it against `state`, the Space fold every refusal was
+    /// decided from.
+    fn sign_role_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &ScopedSpaceState,
+        control: &RoomScopedControlAction,
+        now_ms: u64,
+    ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
         let space = authoring::space_scope(state.room_id());
         let store = self.app.store();
         let operation =
-            denial::sign_next_governance(store, device, space, &author, control, &[], now_ms)?;
-        let operation_id = operation.unsigned.operation_id;
+            denial::sign_next_governance(store, device, space, author, control, &[], now_ms)?;
         require_admit(state, &operation)?;
-        self.commit_role_operations(author, vec![operation])?;
-        Ok(operation_id)
+        Ok(operation)
     }
 
     /// Signs each of `controls` -- removals -- as `author`'s `device`'s next
     /// Space-scope operation after the one before it, checks each against a
-    /// fold already holding those before it, and commits them in one batch.
+    /// fold already holding those before it, and commits them as one loss
+    /// batch with their channel records ([`Self::author_loss_batch`]).
     /// Returns their operation ids in order.
     fn author_role_removals(
         &self,
@@ -401,35 +469,21 @@ impl ScopedRoomUseCases {
             .iter()
             .map(|operation| operation.unsigned.operation_id)
             .collect();
-        self.commit_role_operations(author, operations)?;
+        let invalidations = role_invalidations(room_id);
+        self.author_loss_batch(device, author, operations, false, invalidations, now_ms)?;
         Ok(operation_ids)
     }
+}
 
-    /// Commits `operations`, `author`'s role or Admin operations, in one
-    /// batch.
-    fn commit_role_operations(
-        &self,
-        author: AcceptedRoomAccountAuthority,
-        operations: Vec<SignedRoomScopedOperation>,
-    ) -> Result<(), ScopedRoomError> {
-        let room_id = author.room_id();
-        let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, author.account_id()), author);
-        // ADR 0055 plan slice S18: a role or Admin change changes members'
-        // roles and permissions -- the member list and moderation (`Space`)
-        // and the Space list's summary of the local account's own
-        // (`SpaceList`).
-        self.commit_operations(
-            room_id,
-            operations,
-            Vec::new(),
-            &authorities,
-            vec![
-                StateInvalidationScope::SpaceList,
-                StateInvalidationScope::Space { room_id },
-            ],
-        )
-    }
+/// What a role or Admin change wakes (ADR 0055 plan slice S18): it changes
+/// members' roles and permissions -- the member list and moderation
+/// (`Space`) and the Space list's summary of the local account's own
+/// (`SpaceList`).
+fn role_invalidations(room_id: RoomId) -> Vec<StateInvalidationScope> {
+    vec![
+        StateInvalidationScope::SpaceList,
+        StateInvalidationScope::Space { room_id },
+    ]
 }
 
 /// Role `role_id` as it stands in `state`, else

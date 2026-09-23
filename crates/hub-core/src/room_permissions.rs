@@ -58,6 +58,13 @@ impl RoomPermissions {
     pub const fn intersection(self, other: Self) -> Self {
         Self(self.0 & other.0)
     }
+
+    /// Every bit this mask holds and `other` does not: what a role update
+    /// takes from the mask it replaces (ADR 0055 owner decision 33).
+    #[must_use]
+    pub const fn difference(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 }
 
 impl Serialize for RoomPermissions {

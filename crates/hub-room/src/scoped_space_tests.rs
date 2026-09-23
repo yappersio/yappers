@@ -4,10 +4,12 @@
 //! [`single_phase_reduction`], a copy of the single fixed point the two
 //! phases replaced, and a property test proving both reach the same result
 //! over random histories that mix governance and content -- and, for kicks,
-//! bans, unbans, leaves and channel cutoff records (plan slice S31a), a
+//! bans, unbans, leaves and their channel records (plan slice S31a), a
 //! property test over random histories that mix those in too, and one more
-//! that also mixes in roles and Admins (plan slice S33a). Fixtures follow
-//! the integration tests' own.
+//! that also mixes in roles, Admins, their losses and those losses' channel
+//! records (plan slices S33a and S34a). The histories build on what the
+//! reducer admits of them so far, never on a guess. Fixtures follow the
+//! integration tests' own.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,7 +41,7 @@ use hub_core::{
         RoomCategoryId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     room::RoomName,
-    room_category::{RoomCategoryIdBody, derive_room_category_id},
+    room_category::RoomCategoryIdBody,
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_metadata::{
@@ -58,7 +60,7 @@ use hub_core::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
-        RoomPublicDenialCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
         RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
         RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
         RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
@@ -83,8 +85,9 @@ use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
     ScopedAuthorization, ScopedSpaceReduction, ScopedSpaceState, apply_admitted_operation,
-    authorize_scoped_operation, canonical_operation_order, extend_scoped_space, is_message_kind,
-    reduce_scoped_space_extensible,
+    apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
+    extend_scoped_space, is_message_kind, reduce_scoped_space, reduce_scoped_space_extensible,
+    settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -109,7 +112,8 @@ const ROLE_SEEDS: u64 = 40;
 /// plan slice S30 split it into two phases, kept only as the reference the
 /// two phases must match while permissions only grow: every operation,
 /// governance and content alike, evaluated in one canonical order, round
-/// after round, then the same final rejection pass.
+/// after round, admitted with effect or without as each phase admits it,
+/// then the same final pass over what is left ([`settle_unadmitted`]).
 fn single_phase_reduction(
     room_id: RoomId,
     operations: &[SignedRoomScopedOperation],
@@ -125,17 +129,19 @@ fn single_phase_reduction(
     loop {
         let mut progressed = false;
         for operation_id in &order {
-            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
-                matches!(
-                    authorize_scoped_operation(&state, operation),
-                    ScopedAuthorization::Admit
-                )
-            });
-            if !admissible {
+            let Some(operation) = unadmitted.get(operation_id) else {
                 continue;
-            }
+            };
+            let ineffective = match authorize_scoped_operation(&state, operation) {
+                ScopedAuthorization::Admit => None,
+                ScopedAuthorization::NoEffect(reason) => Some(reason),
+                ScopedAuthorization::Pending { .. } | ScopedAuthorization::Reject(_) => continue,
+            };
             if let Some(operation) = unadmitted.remove(operation_id) {
-                apply_admitted_operation(&mut state, operation);
+                match ineffective {
+                    None => apply_admitted_operation(&mut state, operation),
+                    Some(reason) => apply_ineffective_operation(&mut state, operation, reason),
+                }
                 progressed = true;
             }
         }
@@ -143,12 +149,7 @@ fn single_phase_reduction(
             break;
         }
     }
-
-    for (operation_id, operation) in &unadmitted {
-        if let ScopedAuthorization::Reject(reason) = authorize_scoped_operation(&state, operation) {
-            state.rejected.insert(*operation_id, reason);
-        }
-    }
+    settle_unadmitted(&mut state, &unadmitted);
 
     ScopedSpaceReduction {
         state: Arc::new(state),
@@ -479,99 +480,50 @@ struct Draft {
     name_heads: bool,
 }
 
-/// One target invite a history issued to be admitted, and whether it is
-/// still open as far as the history can tell.
-#[derive(Clone, Copy)]
-struct ModelInvite {
-    operation_id: RoomOperationId,
-    target: AccountId,
-    open: bool,
-}
-
-/// One channel a history created to be admitted: the access grant it issued
-/// each account there and every epoch it announced there to be admitted,
-/// the channel's current one last (ADR 0055 plan slice S32).
-struct ModelChannel {
-    channel_id: RoomChannelId,
-    grants: BTreeMap<AccountId, RoomOperationId>,
-    epochs: Vec<ChannelKeyEpochIdBody>,
-}
-
-/// One category a history created to be admitted.
-#[derive(Clone, Copy)]
-struct ModelCategory {
-    category_id: RoomCategoryId,
-    archived: bool,
-}
-
-/// One message create a later step can edit or delete.
+/// One message create a later step can edit or delete once the fold admits
+/// it.
 #[derive(Clone, Copy)]
 struct ModelMessage {
     create_operation_id: RoomOperationId,
     identity: RoomScopedMessageIdBody,
 }
 
-/// One kick, ban or leave a history authored to be admitted.
-#[derive(Clone, Copy)]
-struct ModelDenial {
-    operation_id: RoomOperationId,
-    kind: RoomScopedDenialKind,
-    subject: AccountId,
-}
-
-/// One role a history defined to be admitted, and whether it authored the
-/// role's deletion to be admitted since.
-#[derive(Clone, Copy)]
-struct ModelRole {
-    role_id: RoomOperationId,
-    deleted: bool,
-}
-
-/// One role assignment -- or, for no role, Admin appointment -- a history
-/// authored to be admitted and has not authored the removal of yet.
-#[derive(Clone, Copy)]
-struct ModelRoleGrant {
-    operation_id: RoomOperationId,
-    role_id: Option<RoomOperationId>,
-}
-
-/// Authors one random history, keeping what it issued and which of it the
-/// reducer should admit. That guess only steers what later steps build on:
-/// a wrong one, such as a race canonical order settles the other way,
-/// merely leaves more operations pending or rejected, and the property
-/// holds for those just the same.
+/// Authors one random history on what the reducer admits of it (ADR 0055
+/// plan slice S34a): every step starts from a fold of the history built so
+/// far ([`HistoryBuilder::settle`]), and every operation it signs is applied
+/// to that fold as the fold takes it there, so the heads a step names and
+/// the invites, memberships, channels, epochs, access grants, categories,
+/// denials, roles and losses it builds on are the fold's own, never a guess.
+/// A race canonical order settles otherwise in the full history merely
+/// leaves more operations pending or refused, and the property holds for
+/// those just the same.
 struct HistoryBuilder<'a> {
     cast: &'a [Author],
     rng: SplitMix64,
     seed: u64,
     step: usize,
     room: RoomId,
-    /// Whether steps also kick, ban, unban, leave and write channel cutoff
-    /// records (ADR 0055 plan slice S31a).
+    /// Whether steps also kick, ban, unban, leave and record losses in
+    /// channels (ADR 0055 plan slice S31a).
     denials: bool,
     /// Whether steps also define, update, delete, assign and unassign roles
     /// and appoint and remove Admins (ADR 0055 plan slice S33a); a history
     /// with roles has denials too.
     roles: bool,
-    /// Each device's chain head in each scope: its `author_seq` and id.
+    /// Each device's last operation in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
-    /// Each scope's heads among the operations authored to be admitted.
-    heads: BTreeMap<RoomScopeId, BTreeSet<RoomOperationId>>,
     operations: Vec<SignedRoomScopedOperation>,
-    memberships: BTreeMap<AccountId, RoomOperationId>,
-    invites: Vec<ModelInvite>,
-    channels: Vec<ModelChannel>,
-    categories: Vec<ModelCategory>,
+    /// The fold of `operations` as of this step's start, with every operation
+    /// the step signed since applied as that fold takes it.
+    state: ScopedSpaceState,
+    /// Whether `state` is the fold of `operations`, but for content signed
+    /// since: content never changes governance, and what a later step
+    /// builds on it is applied as it is signed.
+    settled: bool,
+    /// Every target invite signed, with its target.
+    invites: Vec<(RoomOperationId, AccountId)>,
+    /// Every message create signed.
     messages: Vec<ModelMessage>,
-    /// Every denial authored to be admitted, and the bans among them no
-    /// unban lifted yet.
-    denied: Vec<ModelDenial>,
-    bans: Vec<ModelDenial>,
-    /// The access grants of incarnations a denial ended, whose lanes keep
-    /// writing -- into their cut.
-    retired: Vec<(RoomChannelId, AccountId, RoomOperationId)>,
-    defined_roles: Vec<ModelRole>,
-    role_grants: Vec<ModelRoleGrant>,
 }
 
 impl HistoryBuilder<'_> {
@@ -594,14 +546,23 @@ impl HistoryBuilder<'_> {
             .collect()
     }
 
-    /// The device authoring a governance step and whether it may: one of
-    /// OWNER's two four times in five, else one of MEMBER's or THIRD's,
-    /// whose governance the history takes as refused (see [`cast`]).
-    fn governor(&mut self) -> (usize, bool) {
+    /// Folds the history built so far, unless only content was signed since
+    /// the last fold: what the next operations build on.
+    fn settle(&mut self) {
+        if !self.settled {
+            self.state = reduce_scoped_space(self.room, &self.operations).unwrap();
+            self.settled = true;
+        }
+    }
+
+    /// The device authoring a governance step: one of OWNER's two four times
+    /// in five, else one of MEMBER's or THIRD's, which hold only what the
+    /// Space's default mask and their roles give them (see [`cast`]).
+    fn governor(&mut self) -> usize {
         if self.rng.below(5) == 0 {
-            (2 + self.rng.below(3), false)
+            2 + self.rng.below(3)
         } else {
-            (self.rng.below(2), true)
+            self.rng.below(2)
         }
     }
 
@@ -627,21 +588,59 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// Signs `draft` as `author`'s next operation in its scope and adds it to
-    /// the history. `admissible` is whether the history authored it to be
-    /// admitted: only such an operation becomes a head later operations
-    /// name, and a refused one continues its device's chain only one time in
-    /// four -- otherwise the device forks from its last operation rather
-    /// than leave everything after it pending.
-    fn sign(&mut self, author: usize, draft: Draft, admissible: bool) -> RoomOperationId {
-        let scope_id = derive_room_scope_id(&draft.scope).unwrap();
-        let (author_seq, previous) = match self.chains.get(&(scope_id, author)) {
-            Some((author_seq, operation_id)) => (author_seq + 1, Some(*operation_id)),
-            None => (1, None),
+    /// Where `author`'s next operation in `scope` goes, as its `author_seq`
+    /// and previous operation: after its last one there when the fold
+    /// admitted that -- or, one time in four, even when not, leaving what
+    /// follows waiting on it -- else after its last one there the fold
+    /// admitted, forking its chain, and first in a chain with none.
+    fn place(&mut self, author: usize, scope: &RoomScopeIdBody) -> (u64, Option<RoomOperationId>) {
+        let scope_id = derive_room_scope_id(scope).unwrap();
+        let Some((author_seq, last)) = self.chains.get(&(scope_id, author)).copied() else {
+            return (1, None);
         };
+        if self.state.is_admitted(last) || self.rng.below(4) == 0 {
+            return (author_seq + 1, Some(last));
+        }
+        let device = self.cast[author].key.device_id();
+        let head = self
+            .operations
+            .iter()
+            .map(|operation| &operation.unsigned)
+            .filter(|unsigned| {
+                unsigned.id_body.scope == *scope
+                    && unsigned.id_body.author_device_id == device
+                    && self.state.is_admitted(unsigned.operation_id)
+            })
+            .max_by_key(|unsigned| unsigned.id_body.author_seq);
+        match head {
+            Some(unsigned) => (unsigned.id_body.author_seq + 1, Some(unsigned.operation_id)),
+            None => (1, None),
+        }
+    }
+
+    /// Signs `draft` as `author`'s next operation in its scope (see
+    /// [`HistoryBuilder::place`]), adds it to the history and applies it to
+    /// the fold as the fold takes it there. Returns its id and whether the
+    /// fold admitted it, with effect or without.
+    fn sign(&mut self, author: usize, draft: Draft) -> (RoomOperationId, bool) {
+        let place = self.place(author, &draft.scope);
+        self.sign_at(author, draft, place)
+    }
+
+    /// [`HistoryBuilder::sign`] at a place [`HistoryBuilder::place`] chose.
+    fn sign_at(
+        &mut self,
+        author: usize,
+        draft: Draft,
+        (author_seq, previous): (u64, Option<RoomOperationId>),
+    ) -> (RoomOperationId, bool) {
+        let scope_id = derive_room_scope_id(&draft.scope).unwrap();
+        if draft.kind == RoomOperationKind::GOVERNANCE {
+            self.settled = false;
+        }
         let mut parents = draft.parents;
         if draft.name_heads && self.rng.below(2) == 0 {
-            parents.extend(self.heads.get(&scope_id).into_iter().flatten().copied());
+            parents.extend(self.heads_in(&draft.scope));
         }
         parents.retain(|parent| Some(*parent) != previous);
         parents.sort_unstable();
@@ -657,7 +656,7 @@ impl HistoryBuilder<'_> {
             author_manifest_id: signer.manifest,
             author_seq,
             previous_operation_id: previous,
-            causal_parents: BoundedVec::new(parents.clone()).unwrap(),
+            causal_parents: BoundedVec::new(parents).unwrap(),
             authority: draft.authority,
             created_at_ms: self.clock(),
             operation_kind: draft.kind,
@@ -672,32 +671,39 @@ impl HistoryBuilder<'_> {
             })
             .unwrap();
         let operation_id = operation.unsigned.operation_id;
-        if admissible || self.rng.below(4) == 0 {
-            self.chains
-                .insert((scope_id, author), (author_seq, operation_id));
-        }
-        if admissible {
-            let heads = self.heads.entry(scope_id).or_default();
-            heads.retain(|head| Some(*head) != previous && !parents.contains(head));
-            heads.insert(operation_id);
-        }
+        self.chains
+            .insert((scope_id, author), (author_seq, operation_id));
         // A refused operation repeated from the same fork point on the same
         // clock tick is byte-identical to the first; keep one copy.
-        if !self
+        if self
             .operations
             .iter()
             .any(|earlier| earlier.unsigned.operation_id == operation_id)
         {
-            self.operations.push(operation);
+            return (operation_id, self.state.is_admitted(operation_id));
         }
-        operation_id
+        let admitted = match authorize_scoped_operation(&self.state, &operation) {
+            ScopedAuthorization::Admit => {
+                apply_admitted_operation(&mut self.state, Arc::new(operation.clone()));
+                true
+            }
+            ScopedAuthorization::NoEffect(reason) => {
+                apply_ineffective_operation(&mut self.state, Arc::new(operation.clone()), reason);
+                true
+            }
+            ScopedAuthorization::Pending { .. } | ScopedAuthorization::Reject(_) => false,
+        };
+        self.operations.push(operation);
+        (operation_id, admitted)
     }
 
-    /// One random step. A history with denials also kicks, bans, unbans and
-    /// leaves, and writes channel cutoff records twice as often as each; one
-    /// with roles also defines, updates and deletes roles, assigns them twice
-    /// as often, unassigns them, and appoints and removes Admins.
+    /// One random step on the history folded so far. A history with denials
+    /// also kicks, bans, unbans and leaves, and records losses in channels
+    /// twice as often as each; one with roles also defines, updates and
+    /// deletes roles, assigns them twice as often, unassigns them, and
+    /// appoints and removes Admins.
     fn random_step(&mut self) {
+        self.settle();
         let kinds = if self.roles {
             38
         } else if self.denials {
@@ -736,7 +742,7 @@ impl HistoryBuilder<'_> {
     }
 
     fn invite(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let target = [MEMBER, THIRD][self.rng.below(2)];
         let action = RoomTargetInviteAction {
             version: WireVersion::new(),
@@ -746,27 +752,41 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
         let draft = self.space_draft(&control);
-        let operation_id = self.sign(author, draft, admissible);
-        if admissible {
-            self.invites.push(ModelInvite {
-                operation_id,
-                target,
-                open: true,
-            });
-        }
+        let (operation_id, _) = self.sign(author, draft);
+        self.invites.push((operation_id, target));
     }
 
-    /// Accepts an invite from one of its target's devices, naming the invite
-    /// as a causal parent; accepting an invite already accepted or cancelled
-    /// is refused.
+    /// Accepts an invite the fold admitted from one of its target's devices,
+    /// naming the invite as a causal parent: three times in four one still
+    /// open, if any is. Accepting one accepted or cancelled already is
+    /// refused.
     fn accept(&mut self) {
-        if self.invites.is_empty() {
+        let admitted: Vec<(RoomOperationId, AccountId)> = self
+            .invites
+            .iter()
+            .copied()
+            .filter(|(invite_id, _)| self.state.is_admitted(*invite_id))
+            .collect();
+        let open: Vec<(RoomOperationId, AccountId)> = admitted
+            .iter()
+            .copied()
+            .filter(|(invite_id, _)| {
+                self.state
+                    .invite(*invite_id)
+                    .is_some_and(|invite| invite.accepted_by.is_none() && !invite.cancelled)
+            })
+            .collect();
+        let candidates = if !open.is_empty() && self.rng.below(4) != 0 {
+            open
+        } else {
+            admitted
+        };
+        if candidates.is_empty() {
             self.invite();
             return;
         }
-        let index = self.rng.below(self.invites.len());
-        let invite = self.invites[index];
-        let devices = self.devices_of(invite.target);
+        let (invite_id, target) = candidates[self.rng.below(candidates.len())];
+        let devices = self.devices_of(target);
         let author = devices[self.rng.below(devices.len())];
         let cast = self.cast;
         let requester = &cast[author];
@@ -775,8 +795,8 @@ impl HistoryBuilder<'_> {
             .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
                 version: WireVersion::new(),
                 room_id: self.room,
-                invite_operation_id: invite.operation_id,
-                requester_account_id: invite.target,
+                invite_operation_id: invite_id,
+                requester_account_id: target,
                 requester_device_id: requester.key.device_id(),
                 requester_device_generation: requester.key.generation(),
                 requester_manifest_id: requester.manifest,
@@ -786,43 +806,49 @@ impl HistoryBuilder<'_> {
             .unwrap();
         let action = RoomTargetInviteAcceptanceAction {
             version: WireVersion::new(),
-            invite_operation_id: invite.operation_id,
-            target_account_id: invite.target,
+            invite_operation_id: invite_id,
+            target_account_id: target,
             request,
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.push(invite.operation_id);
-        let operation_id = self.sign(author, draft, invite.open);
-        if invite.open {
-            self.invites[index].open = false;
-            self.memberships.insert(invite.target, operation_id);
-        }
+        draft.parents.push(invite_id);
+        self.sign(author, draft);
     }
 
+    /// Cancels an invite the fold admitted; cancelling one accepted or
+    /// cancelled already is refused.
     fn cancel_invite(&mut self) {
-        if self.invites.is_empty() {
+        let admitted: Vec<RoomOperationId> = self
+            .invites
+            .iter()
+            .map(|(invite_id, _)| *invite_id)
+            .filter(|invite_id| self.state.is_admitted(*invite_id))
+            .collect();
+        if admitted.is_empty() {
             self.invite();
             return;
         }
-        let index = self.rng.below(self.invites.len());
-        let invite = self.invites[index];
-        let (author, privileged) = self.governor();
-        let admissible = privileged && invite.open;
+        let invite_id = admitted[self.rng.below(admitted.len())];
+        let author = self.governor();
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
-            invite_operation_id: invite.operation_id,
+            invite_operation_id: invite_id,
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
-        if admissible {
-            self.invites[index].open = false;
-        }
+        self.sign(author, draft);
     }
 
+    /// Every channel the fold admitted.
+    fn channel_ids(&self) -> Vec<RoomChannelId> {
+        self.state.channels.keys().copied().collect()
+    }
+
+    /// Creates a channel and, when the fold admits it, announces its first
+    /// epoch right after, as authoring does.
     fn create_channel(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
             room_id: self.room,
@@ -846,35 +872,27 @@ impl HistoryBuilder<'_> {
             parents: Vec::new(),
             name_heads: false,
         };
-        self.sign(author, draft, admissible);
-        if admissible {
-            // Authoring announces a channel's first epoch right after
-            // creating it.
-            let epoch = self.sign_epoch(author, channel_id, None, true);
-            self.channels.push(ModelChannel {
-                channel_id,
-                grants: BTreeMap::new(),
-                epochs: vec![epoch],
-            });
+        let (_, admitted) = self.sign(author, draft);
+        if admitted {
+            self.sign_epoch(author, channel_id, None);
         }
     }
 
-    /// Grants an account access to a channel under the membership the
-    /// history last gave it; a second grant for the same account is refused.
+    /// Grants an account access to a channel under its current membership;
+    /// a second grant for an account holding one there is refused.
     fn grant_access(&mut self) {
-        if self.channels.is_empty() {
+        let channels = self.channel_ids();
+        if channels.is_empty() {
             self.create_channel();
             return;
         }
         let subject = [OWNER, MEMBER, THIRD][self.rng.below(3)];
-        let Some(membership) = self.memberships.get(&subject).copied() else {
+        let Some(membership) = self.state.membership(subject) else {
             self.accept();
             return;
         };
-        let index = self.rng.below(self.channels.len());
-        let (author, privileged) = self.governor();
-        let channel_id = self.channels[index].channel_id;
-        let admissible = privileged && !self.channels[index].grants.contains_key(&subject);
+        let channel_id = channels[self.rng.below(channels.len())];
+        let author = self.governor();
         let action = RoomChannelAccessGrantedAction {
             version: WireVersion::new(),
             subject_account_id: subject,
@@ -883,44 +901,37 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
-        let operation_id = self.sign(author, draft, admissible);
-        if admissible {
-            self.channels[index].grants.insert(subject, operation_id);
-        }
+        self.sign(author, draft);
     }
 
     /// Rotates a channel's epoch, naming its current one; a quarter of the
-    /// announcements claim the first epoch again instead, which is refused.
+    /// announcements claim the first epoch again instead, which is refused
+    /// once the channel has one.
     fn announce_epoch(&mut self) {
-        if self.channels.is_empty() {
+        let channels = self.channel_ids();
+        if channels.is_empty() {
             self.create_channel();
             return;
         }
-        let index = self.rng.below(self.channels.len());
-        let (author, privileged) = self.governor();
-        let channel_id = self.channels[index].channel_id;
+        let channel_id = channels[self.rng.below(channels.len())];
+        let author = self.governor();
         let stale = self.rng.below(4) == 0;
-        let previous = self.channels[index]
-            .epochs
-            .last()
-            .copied()
+        let previous = self
+            .state
+            .channel_key_epoch(channel_id)
+            .map(|epoch| epoch.epoch_id_body)
             .filter(|_| !stale);
-        let admissible = privileged && !stale;
-        let epoch = self.sign_epoch(author, channel_id, previous, admissible);
-        if admissible {
-            self.channels[index].epochs.push(epoch);
-        }
+        self.sign_epoch(author, channel_id, previous);
     }
 
     /// Signs `author`'s announcement of `channel_id`'s epoch after
-    /// `previous`, or of its first one, and returns the epoch's body.
+    /// `previous`, or of its first one.
     fn sign_epoch(
         &mut self,
         author: usize,
         channel_id: RoomChannelId,
         previous: Option<ChannelKeyEpochIdBody>,
-        admissible: bool,
-    ) -> ChannelKeyEpochIdBody {
+    ) {
         let reason = if previous.is_some() {
             ChannelKeyEpochReasonKind::ROTATED
         } else {
@@ -946,36 +957,49 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
-        self.sign(author, draft, admissible);
-        epoch
+        self.sign(author, draft);
+    }
+
+    /// Every epoch the fold admitted in `channel_id`, current or not.
+    fn epochs_of(&self, channel_id: RoomChannelId) -> Vec<ChannelKeyEpochIdBody> {
+        self.state
+            .channel_key_epochs
+            .values()
+            .map(|epoch| epoch.epoch_id_body)
+            .filter(|body| body.channel_id == channel_id)
+            .collect()
     }
 
     /// Seals one of a channel's epoch keys -- its current one or, since ADR
     /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
-    /// subset of the devices whose account the history granted access there.
+    /// subset of the devices of the accounts holding access there.
     fn seal_epoch_keys(&mut self) {
-        let sealable: Vec<usize> = self
-            .channels
-            .iter()
-            .enumerate()
-            .filter(|(_, channel)| !channel.grants.is_empty())
-            .map(|(index, _)| index)
-            .collect();
+        let mut sealable: Vec<(RoomChannelId, BTreeMap<AccountId, RoomOperationId>)> = Vec::new();
+        for channel_id in self.channel_ids() {
+            let holders: BTreeMap<AccountId, RoomOperationId> = [OWNER, MEMBER, THIRD]
+                .into_iter()
+                .filter_map(|account| {
+                    let grant = self.state.channel_access_grant(channel_id, account)?;
+                    Some((account, grant))
+                })
+                .collect();
+            if !holders.is_empty() && !self.epochs_of(channel_id).is_empty() {
+                sealable.push((channel_id, holders));
+            }
+        }
         if sealable.is_empty() {
             self.announce_epoch();
             return;
         }
-        let index = sealable[self.rng.below(sealable.len())];
-        let (author, admissible) = self.governor();
-        let cast = self.cast;
-        let channel_id = self.channels[index].channel_id;
-        let epochs = &self.channels[index].epochs;
+        let (channel_id, holders) = sealable.swap_remove(self.rng.below(sealable.len()));
+        let author = self.governor();
+        let epochs = self.epochs_of(channel_id);
         let epoch = epochs[self.rng.below(epochs.len())];
         let epoch_id = derive_channel_key_epoch_id(&epoch).unwrap();
-        let access_grants = &self.channels[index].grants;
+        let cast = self.cast;
         let mut grants = Vec::new();
         for target in cast {
-            let Some(access_grant) = access_grants.get(&target.account) else {
+            let Some(access_grant) = holders.get(&target.account) else {
                 continue;
             };
             if grants.is_empty() || self.rng.below(2) == 0 {
@@ -996,17 +1020,21 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::channel_key_epoch_sealed(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
-        self.sign(author, draft, admissible);
+        self.sign(author, draft);
+    }
+
+    /// Every category the fold admitted, archived or not.
+    fn category_ids(&self) -> Vec<RoomCategoryId> {
+        self.state.categories.keys().copied().collect()
     }
 
     fn create_category(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let category = RoomCategoryIdBody {
             version: WireVersion::new(),
             room_id: self.room,
             nonce: self.nonce(),
         };
-        let category_id = derive_room_category_id(&category).unwrap();
         let action = RoomCategoryCreatedAction {
             version: WireVersion::new(),
             kind: RoomCategoryCreatedKind::GENESIS,
@@ -1016,23 +1044,17 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::category_created(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
-        if admissible {
-            self.categories.push(ModelCategory {
-                category_id,
-                archived: false,
-            });
-        }
+        self.sign(author, draft);
     }
 
     fn update_category(&mut self) {
-        if self.categories.is_empty() {
+        let categories = self.category_ids();
+        if categories.is_empty() {
             self.create_category();
             return;
         }
-        let index = self.rng.below(self.categories.len());
-        let category_id = self.categories[index].category_id;
-        let (author, admissible) = self.governor();
+        let category_id = categories[self.rng.below(categories.len())];
+        let author = self.governor();
         let name = RoomChannelName::new(format!("Renamed {}", self.step)).unwrap();
         let action = RoomCategoryUpdatedAction {
             version: WireVersion::new(),
@@ -1042,45 +1064,41 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::category_updated(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
+        self.sign(author, draft);
     }
 
     /// Archives a category; archiving one already archived is refused.
     fn archive_category(&mut self) {
-        if self.categories.is_empty() {
+        let categories = self.category_ids();
+        if categories.is_empty() {
             self.create_category();
             return;
         }
-        let index = self.rng.below(self.categories.len());
-        let category = self.categories[index];
-        let (author, privileged) = self.governor();
-        let admissible = privileged && !category.archived;
+        let category_id = categories[self.rng.below(categories.len())];
+        let author = self.governor();
         let action = RoomCategoryArchivedAction {
             version: WireVersion::new(),
-            category_id: category.category_id,
+            category_id,
         };
         let control = RoomScopedControlAction::category_archived(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
-        if admissible {
-            self.categories[index].archived = true;
-        }
+        self.sign(author, draft);
     }
 
     fn place_channel(&mut self) {
-        if self.channels.is_empty() {
+        let channels = self.channel_ids();
+        if channels.is_empty() {
             self.create_channel();
             return;
         }
-        let index = self.rng.below(self.channels.len());
-        let channel_id = self.channels[index].channel_id;
-        let category_id = if self.categories.is_empty() || self.rng.below(3) == 0 {
+        let channel_id = channels[self.rng.below(channels.len())];
+        let categories = self.category_ids();
+        let category_id = if categories.is_empty() || self.rng.below(3) == 0 {
             None
         } else {
-            let category = self.rng.below(self.categories.len());
-            Some(self.categories[category].category_id)
+            Some(categories[self.rng.below(categories.len())])
         };
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let action = RoomChannelPlacementSetAction {
             version: WireVersion::new(),
             category_id,
@@ -1088,11 +1106,11 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::channel_placement_set(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
-        self.sign(author, draft, admissible);
+        self.sign(author, draft);
     }
 
     fn set_avatar(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let fill = 1 + (self.step % 250) as u8;
         let avatar = (self.rng.below(4) != 0).then(|| space_avatar_fixture(fill, 64));
         let action = RoomSpaceAvatarSetAction {
@@ -1101,11 +1119,11 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
+        self.sign(author, draft);
     }
 
     fn set_join_policy(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let policy = [
             RoomScopedJoinPolicy::INVITE_ONLY,
             RoomScopedJoinPolicy::APPROVAL,
@@ -1117,79 +1135,79 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
         let draft = self.space_draft(&control);
-        self.sign(author, draft, admissible);
+        self.sign(author, draft);
     }
 
-    /// The epoch a content step's publication binds, and whether the history
-    /// takes it as admissible (ADR 0055 plan slice S32): mostly its
-    /// channel's current epoch, one time in eight any epoch the channel
-    /// keeps, and one time in eight each another channel's current epoch or
-    /// one no step announced, which are rejected or left pending.
-    fn bound_epoch(&mut self, channel_id: RoomChannelId) -> (ChannelKeyEpochId, bool) {
-        let never_announced = (ChannelKeyEpochId::from_bytes(self.nonce()), false);
-        let Some(channel) = self
-            .channels
-            .iter()
-            .find(|channel| channel.channel_id == channel_id)
-        else {
+    /// The epoch a content step's publication binds (ADR 0055 plan slice
+    /// S32): mostly its channel's current epoch, one time in eight any epoch
+    /// the channel keeps, and one time in eight each another channel's
+    /// current epoch or one no step announced, which are rejected or left
+    /// pending.
+    fn bound_epoch(&mut self, channel_id: RoomChannelId) -> ChannelKeyEpochId {
+        let never_announced = ChannelKeyEpochId::from_bytes(self.nonce());
+        let Some(current) = self.state.channel_key_epoch(channel_id) else {
             return never_announced;
         };
-        let epochs = &channel.epochs;
-        let epoch = match self.rng.below(8) {
-            0 => return never_announced,
-            1 => {
-                let foreign = self
-                    .channels
-                    .iter()
-                    .find(|other| other.channel_id != channel_id)
-                    .and_then(|other| other.epochs.last());
-                return match foreign {
-                    Some(epoch) => (derive_channel_key_epoch_id(epoch).unwrap(), false),
-                    None => never_announced,
-                };
+        let current = current.epoch_id;
+        let foreign = self
+            .state
+            .current_channel_key_epochs
+            .iter()
+            .find(|(other, _)| **other != channel_id)
+            .map(|(_, epoch_id)| *epoch_id);
+        match self.rng.below(8) {
+            0 => never_announced,
+            1 => foreign.unwrap_or(never_announced),
+            2 => {
+                let epochs = self.epochs_of(channel_id);
+                let epoch = epochs[self.rng.below(epochs.len())];
+                derive_channel_key_epoch_id(&epoch).unwrap()
             }
-            2 => epochs[self.rng.below(epochs.len())],
-            _ => epochs[epochs.len() - 1],
-        };
-        (derive_channel_key_epoch_id(&epoch).unwrap(), true)
+            _ => current,
+        }
     }
 
-    /// One content operation by a device of an account the history granted
-    /// access to a channel, in that account's writer lane there: a lane
+    /// One content operation by a device of an account holding an access
+    /// grant with effect in a channel, in its writer lane there: a lane
     /// open, a message, an attachment, an edit of one of the account's own
     /// messages, a tombstone for any message in the channel (refused unless
-    /// the account wrote it or is OWNER), or an edit claiming the editing
-    /// account as the message's author (refused unless it is). Once a
-    /// denial retired an access grant, a third of these steps write under
-    /// one of those instead, however the denial's records cut its lanes. A
-    /// publication binds the epoch [`HistoryBuilder::bound_epoch`] picks.
+    /// the account wrote it or holds delete_others_messages), or an edit
+    /// claiming the editing account as the message's author (refused unless
+    /// it is). Once a denial ended an access grant's incarnation, a third of
+    /// these steps write under one of those instead, however the denial's
+    /// records cut its lanes. A publication binds the epoch
+    /// [`HistoryBuilder::bound_epoch`] picks.
     fn write_content(&mut self) {
-        let lanes: Vec<(RoomChannelId, AccountId, RoomOperationId)> = self
-            .channels
-            .iter()
-            .flat_map(|channel| {
-                channel
-                    .grants
-                    .iter()
-                    .map(move |(account, grant)| (channel.channel_id, *account, *grant))
-            })
-            .collect();
-        let retired = !self.retired.is_empty() && self.rng.below(3) == 0;
-        if lanes.is_empty() && !retired {
+        let mut current = Vec::new();
+        let mut retired = Vec::new();
+        for (grant_id, grant) in &self.state.access_grants {
+            let (channel_id, account_id) = (grant.channel_id, grant.account_id);
+            let lane = (channel_id, account_id, *grant_id);
+            if self.state.channel_access_grant(channel_id, account_id) == Some(*grant_id) {
+                current.push(lane);
+            } else {
+                retired.push(lane);
+            }
+        }
+        let write_retired = !retired.is_empty() && self.rng.below(3) == 0;
+        if current.is_empty() && !write_retired {
             self.grant_access();
             return;
         }
-        let (channel_id, account, grant) = if retired {
-            self.retired[self.rng.below(self.retired.len())]
+        let (channel_id, account, grant) = if write_retired {
+            retired[self.rng.below(retired.len())]
         } else {
-            lanes[self.rng.below(lanes.len())]
+            current[self.rng.below(current.len())]
         };
         let devices = self.devices_of(account);
         let author = devices[self.rng.below(devices.len())];
         let in_channel: Vec<ModelMessage> = self
             .messages
             .iter()
-            .filter(|message| message.identity.channel_id == channel_id)
+            .filter(|message| {
+                message.identity.channel_id == channel_id
+                    && self.state.is_admitted(message.create_operation_id)
+            })
             .copied()
             .collect();
         let own: Vec<ModelMessage> = in_channel
@@ -1200,13 +1218,12 @@ impl HistoryBuilder<'_> {
         let cast = self.cast;
         let writer = writer_scope(self.room, channel_id, account, grant);
         let nonce = self.nonce();
-        let (epoch_id, bound) = self.bound_epoch(channel_id);
+        let epoch_id = self.bound_epoch(channel_id);
         let mut created = None;
-        let (kind, payload, admissible) = match self.rng.below(8) {
+        let (kind, payload) = match self.rng.below(8) {
             0 => (
                 RoomOperationKind::WRITER_LANE_CONTROL,
                 opened_payload(writer, &cast[author], nonce),
-                true,
             ),
             1 => (
                 RoomOperationKind::MESSAGE,
@@ -1219,7 +1236,6 @@ impl HistoryBuilder<'_> {
                     None,
                     epoch_id,
                 ),
-                bound,
             ),
             2 | 3 if !own.is_empty() => {
                 let target = own[self.rng.below(own.len())];
@@ -1234,16 +1250,11 @@ impl HistoryBuilder<'_> {
                         Some(target.create_operation_id),
                         epoch_id,
                     ),
-                    bound,
                 )
             }
             4 | 5 if !in_channel.is_empty() => {
                 let target = in_channel[self.rng.below(in_channel.len())];
-                (
-                    RoomOperationKind::MODERATION,
-                    tombstone_payload(target),
-                    account == OWNER || target.identity.author_account_id == account,
-                )
+                (RoomOperationKind::MODERATION, tombstone_payload(target))
             }
             6 if !in_channel.is_empty() => {
                 let target = in_channel[self.rng.below(in_channel.len())];
@@ -1262,7 +1273,6 @@ impl HistoryBuilder<'_> {
                         Some(target.create_operation_id),
                         epoch_id,
                     ),
-                    bound && target.identity.author_account_id == account,
                 )
             }
             _ => {
@@ -1273,9 +1283,7 @@ impl HistoryBuilder<'_> {
                     author_account_id: account,
                     nonce,
                 };
-                // Only a create the history takes as admissible is one a
-                // later step edits or deletes.
-                created = bound.then_some(identity);
+                created = Some(identity);
                 (
                     RoomOperationKind::MESSAGE,
                     publication_payload(
@@ -1287,7 +1295,6 @@ impl HistoryBuilder<'_> {
                         None,
                         epoch_id,
                     ),
-                    bound,
                 )
             }
         };
@@ -1299,7 +1306,7 @@ impl HistoryBuilder<'_> {
             parents: Vec::new(),
             name_heads: false,
         };
-        let create_operation_id = self.sign(author, draft, admissible);
+        let (create_operation_id, _) = self.sign(author, draft);
         if let Some(identity) = created {
             self.messages.push(ModelMessage {
                 create_operation_id,
@@ -1308,46 +1315,38 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// Kicks MEMBER or THIRD out of the incarnation the history last gave
-    /// it, or one time in six tries to kick OWNER, which is refused.
+    /// Kicks MEMBER or THIRD out of its current membership, or one time in
+    /// six tries to kick OWNER, which is refused.
     fn kick(&mut self) {
         let subject = if self.rng.below(6) == 0 {
             OWNER
         } else {
             [MEMBER, THIRD][self.rng.below(2)]
         };
-        let Some(membership) = self.memberships.get(&subject).copied() else {
+        let Some(membership) = self.state.membership(subject) else {
             self.accept();
             return;
         };
-        let (author, privileged) = self.governor();
+        let author = self.governor();
         self.deny(
             author,
             RoomScopedDenialKind::GRANT_REVOKED,
             subject,
             Some(membership),
-            privileged && subject != OWNER,
         );
     }
 
     /// Bans MEMBER or THIRD, whether it is a member or not.
     fn ban(&mut self) {
         let subject = [MEMBER, THIRD][self.rng.below(2)];
-        let (author, admissible) = self.governor();
-        self.deny(
-            author,
-            RoomScopedDenialKind::ACCOUNT_BANNED,
-            subject,
-            None,
-            admissible,
-        );
+        let author = self.governor();
+        self.deny(author, RoomScopedDenialKind::ACCOUNT_BANNED, subject, None);
     }
 
-    /// One of MEMBER's or THIRD's devices leaves the incarnation the
-    /// history last gave its account.
+    /// One of MEMBER's or THIRD's devices leaves its current membership.
     fn leave(&mut self) {
         let subject = [MEMBER, THIRD][self.rng.below(2)];
-        let Some(membership) = self.memberships.get(&subject).copied() else {
+        let Some(membership) = self.state.membership(subject) else {
             self.accept();
             return;
         };
@@ -1358,29 +1357,28 @@ impl HistoryBuilder<'_> {
             RoomScopedDenialKind::MEMBER_LEFT,
             subject,
             Some(membership),
-            true,
         );
     }
 
     /// Signs `author`'s Space-scope denial of `subject`, naming the
     /// incarnation it ends, if any, and half the time the scope's heads,
     /// with the subject's Space chains cut as [`HistoryBuilder::cut_chains`]
-    /// cuts them. One the history authored to be admitted ends the
-    /// subject's membership and retires its access grants.
+    /// cuts them, then half the time records it at once (see
+    /// [`HistoryBuilder::record_at_once`]).
     fn deny(
         &mut self,
         author: usize,
         kind: RoomScopedDenialKind,
         subject: AccountId,
         membership: Option<RoomOperationId>,
-        admissible: bool,
     ) {
         let scope = space_scope(self.room);
         let mut parents: Vec<RoomOperationId> = membership.into_iter().collect();
         if self.rng.below(2) == 0 {
-            parents.extend(self.heads_in(scope));
+            parents.extend(self.heads_in(&scope));
         }
-        let (cutoffs, below) = self.cut_chains(author, scope, &parents, subject);
+        let place = self.place(author, &scope);
+        let cutoffs = self.cut_chains(scope, &parents, place.1, subject);
         let action = RoomScopedDenialAction {
             version: WireVersion::new(),
             kind,
@@ -1392,47 +1390,32 @@ impl HistoryBuilder<'_> {
         let mut draft = self.space_draft(&control);
         draft.parents = parents;
         draft.name_heads = false;
-        let admissible = admissible && !below;
-        let operation_id = self.sign(author, draft, admissible);
-        if !admissible {
-            return;
-        }
-        let denial = ModelDenial {
-            operation_id,
-            kind,
-            subject,
-        };
-        self.denied.push(denial);
-        if kind == RoomScopedDenialKind::ACCOUNT_BANNED {
-            self.bans.push(denial);
-        }
-        self.memberships.remove(&subject);
-        for channel in &mut self.channels {
-            if let Some(grant) = channel.grants.remove(&subject) {
-                self.retired.push((channel.channel_id, subject, grant));
-            }
-        }
+        let (denial_id, _) = self.sign_at(author, draft, place);
+        self.record_at_once(author, denial_id);
     }
 
-    /// Lifts a random nonempty subset of one account's bans no unban lifted
-    /// yet, naming them as causal parents -- or, one time in six, not
-    /// naming them, which is refused unless its causal past holds them
-    /// anyway.
+    /// Lifts a random nonempty subset of the bans in force on one account,
+    /// naming them as causal parents -- or, one time in six, not naming
+    /// them, which is refused unless its causal past holds them anyway.
     fn unban(&mut self) {
-        if self.bans.is_empty() {
+        let banned: Vec<AccountId> = [MEMBER, THIRD]
+            .into_iter()
+            .filter(|account| self.state.effective_bans(*account).next().is_some())
+            .collect();
+        if banned.is_empty() {
             self.ban();
             return;
         }
-        let index = self.rng.below(self.bans.len());
-        let subject = self.bans[index].subject;
+        let subject = banned[self.rng.below(banned.len())];
+        let bans: Vec<RoomOperationId> = self.state.effective_bans(subject).collect();
         let mut observed = Vec::new();
-        for ban in &self.bans {
-            if ban.subject == subject && (observed.is_empty() || self.rng.below(2) == 0) {
-                observed.push(ban.operation_id);
+        for ban in bans {
+            if observed.is_empty() || self.rng.below(2) == 0 {
+                observed.push(ban);
             }
         }
         observed.sort_unstable();
-        let (author, privileged) = self.governor();
+        let author = self.governor();
         let covered = self.rng.below(6) != 0;
         let action = RoomObservedUnbanAction {
             version: WireVersion::new(),
@@ -1442,59 +1425,114 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::observed_unban(&action).unwrap();
         let mut draft = self.space_draft(&control);
         if covered {
-            draft.parents.clone_from(&observed);
+            draft.parents = observed;
         }
-        let admissible = privileged && covered;
-        self.sign(author, draft, admissible);
-        if admissible {
-            self.bans
-                .retain(|ban| !observed.contains(&ban.operation_id));
-        }
+        self.sign(author, draft);
     }
 
-    /// A channel's cutoff record for a denial the history authored, in a
-    /// channel where the subject has lanes if there is one, by one of
-    /// OWNER's devices -- or, for a leave, half the time by the leaver
-    /// itself: the subject's channel-authority chains there, cut as
-    /// [`HistoryBuilder::cut_chains`] cuts them, and each of its writer
-    /// lanes there, cut anywhere up to the last position the history
-    /// authored in it.
+    /// Records a loss in a channel (see [`HistoryBuilder::loss_to_record`]),
+    /// by the device [`HistoryBuilder::record_author`] picks.
     fn record_cutoffs(&mut self) {
-        if self.denied.is_empty() || self.channels.is_empty() {
+        let Some((channel_id, revocation_id, subject)) = self.loss_to_record() else {
             self.kick();
             return;
+        };
+        let author = self.record_author(revocation_id, subject);
+        self.record(author, channel_id, revocation_id, subject);
+    }
+
+    /// A loss a record step records, and the channel it records it in: three
+    /// times in four one the fold finds unrecorded there while its subject
+    /// holds a chain there, if there is one; else half the time one the
+    /// channel has a record of already, which a concurrent record intersects;
+    /// else any denial, in any channel.
+    fn loss_to_record(&mut self) -> Option<(RoomChannelId, RoomOperationId, AccountId)> {
+        let channels = self.channel_ids();
+        let mut unrecorded = Vec::new();
+        for channel_id in &channels {
+            for (revocation_id, subject) in self.state.unrecorded_losses(*channel_id) {
+                unrecorded.push((*channel_id, revocation_id, subject));
+            }
         }
-        let denial = self.denied[self.rng.below(self.denied.len())];
-        let with_lanes: Vec<RoomChannelId> = self
-            .channels
-            .iter()
-            .map(|channel| channel.channel_id)
-            .filter(|channel_id| !self.grants_of(*channel_id, denial.subject).is_empty())
+        if !unrecorded.is_empty() && self.rng.below(4) != 0 {
+            return Some(unrecorded[self.rng.below(unrecorded.len())]);
+        }
+        let recorded: Vec<(RoomChannelId, RoomOperationId, AccountId)> = self
+            .state
+            .revocation_records
+            .keys()
+            .map(|(revocation_id, channel_id, subject)| (*channel_id, *revocation_id, *subject))
             .collect();
-        let channel_id = if with_lanes.is_empty() {
-            let index = self.rng.below(self.channels.len());
-            self.channels[index].channel_id
-        } else {
-            with_lanes[self.rng.below(with_lanes.len())]
-        };
-        let leave = denial.kind == RoomScopedDenialKind::MEMBER_LEFT;
-        let (author, privileged) = if leave && self.rng.below(2) == 0 {
-            let devices = self.devices_of(denial.subject);
-            (devices[self.rng.below(devices.len())], true)
-        } else {
-            self.governor()
-        };
-        let scope = channel_scope(self.room, channel_id);
-        let mut parents = vec![denial.operation_id];
-        if self.rng.below(2) == 0 {
-            parents.extend(self.heads_in(scope));
+        if !recorded.is_empty() && self.rng.below(2) == 0 {
+            return Some(recorded[self.rng.below(recorded.len())]);
         }
-        let (mut cutoffs, below) = self.cut_chains(author, scope, &parents, denial.subject);
+        let denials: Vec<(RoomOperationId, AccountId)> = self
+            .state
+            .denials
+            .iter()
+            .map(|(denial_id, denial)| (*denial_id, denial.subject_account_id))
+            .collect();
+        if channels.is_empty() || denials.is_empty() {
+            return None;
+        }
+        let (denial_id, subject) = denials[self.rng.below(denials.len())];
+        Some((channels[self.rng.below(channels.len())], denial_id, subject))
+    }
+
+    /// The device recording the loss `revocation_id` of `subject`: for a
+    /// leave, half the time one of the leaver's own, which needs no
+    /// permission for it; else one time in four one of the loss's author's,
+    /// which needs none either; else a governing one, which needs
+    /// manage_channels.
+    fn record_author(&mut self, revocation_id: RoomOperationId, subject: AccountId) -> usize {
+        let leave = self
+            .state
+            .denial(revocation_id)
+            .is_some_and(|denial| denial.kind == RoomScopedDenialKind::MEMBER_LEFT);
+        let loss_author = self
+            .state
+            .admitted
+            .get(&revocation_id)
+            .map_or(subject, |revocation| {
+                revocation.unsigned.id_body.author_account_id
+            });
+        let account = if leave && self.rng.below(2) == 0 {
+            subject
+        } else if self.rng.below(4) == 0 {
+            loss_author
+        } else {
+            return self.governor();
+        };
+        let devices = self.devices_of(account);
+        devices[self.rng.below(devices.len())]
+    }
+
+    /// Signs `author`'s record of the loss `revocation_id` of `subject` in
+    /// `channel_id`, naming the channel's heads half the time and nothing of
+    /// another scope: the subject's channel-authority chains there cut as
+    /// [`HistoryBuilder::cut_chains`] cuts them, and each of its writer lanes
+    /// there cut anywhere up to the last position the history authored in
+    /// it.
+    fn record(
+        &mut self,
+        author: usize,
+        channel_id: RoomChannelId,
+        revocation_id: RoomOperationId,
+        subject: AccountId,
+    ) {
+        let scope = channel_scope(self.room, channel_id);
+        let parents = if self.rng.below(2) == 0 {
+            self.heads_in(&scope)
+        } else {
+            Vec::new()
+        };
+        let place = self.place(author, &scope);
+        let mut cutoffs = self.cut_chains(scope, &parents, place.1, subject);
         let cast = self.cast;
-        for grant in self.grants_of(channel_id, denial.subject) {
-            let writer = writer_scope(self.room, channel_id, denial.subject, grant);
+        for grant in self.grants_of(channel_id, subject) {
+            let writer = writer_scope(self.room, channel_id, subject, grant);
             let writer_id = derive_room_scope_id(&writer).unwrap();
-            for device in self.devices_of(denial.subject) {
+            for device in self.devices_of(subject) {
                 let authored = self
                     .chains
                     .get(&(writer_id, device))
@@ -1511,17 +1549,35 @@ impl HistoryBuilder<'_> {
             }
         }
         cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
-        let action = RoomPublicDenialCutoffAction {
+        let action = RoomRevocationCutoffAction {
             version: WireVersion::new(),
-            public_denial_id: denial.operation_id,
-            subject_account_id: denial.subject,
+            revocation_id,
+            subject_account_id: subject,
             cutoffs: BoundedVec::new(cutoffs).unwrap(),
         };
-        let control = RoomScopedControlAction::public_denial_cutoff(&action).unwrap();
+        let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);
         draft.parents = parents;
         draft.name_heads = false;
-        self.sign(author, draft, privileged && !below);
+        self.sign_at(author, draft, place);
+    }
+
+    /// Half the time, records the revocation `revocation_id` at once, as
+    /// authoring a loss does (ADR 0055 plan slice S34a): folds the history
+    /// with it, then has `author` record it for each subject in every channel
+    /// the fold finds waiting on such a record.
+    fn record_at_once(&mut self, author: usize, revocation_id: RoomOperationId) {
+        if self.rng.below(2) == 0 {
+            return;
+        }
+        self.settle();
+        for channel_id in self.channel_ids() {
+            for (loss, subject) in self.state.unrecorded_losses(channel_id) {
+                if loss == revocation_id {
+                    self.record(author, channel_id, loss, subject);
+                }
+            }
+        }
     }
 
     /// A random mask of assignable bits.
@@ -1530,9 +1586,15 @@ impl HistoryBuilder<'_> {
         RoomPermissions::from_bits(bits).unwrap()
     }
 
+    /// Every role whose definition the fold admitted with effect, deleted or
+    /// not.
+    fn role_ids(&self) -> Vec<RoomOperationId> {
+        self.state.roles.keys().copied().collect()
+    }
+
     /// Defines a role with a random mask.
     fn define_role(&mut self) {
-        let (author, admissible) = self.governor();
+        let author = self.governor();
         let action = RoomRoleDefinedAction {
             version: WireVersion::new(),
             name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
@@ -1540,138 +1602,138 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         let draft = self.space_draft(&control);
-        let role_id = self.sign(author, draft, admissible);
-        if admissible {
-            self.defined_roles.push(ModelRole {
-                role_id,
-                deleted: false,
-            });
-        }
+        self.sign(author, draft);
     }
 
-    /// Renames a role and gives it a random mask, naming its definition.
+    /// Renames a role and gives it a random mask, naming its definition,
+    /// then half the time records at once what that takes from its holders.
     fn update_role(&mut self) {
-        if self.defined_roles.is_empty() {
+        let roles = self.role_ids();
+        if roles.is_empty() {
             self.define_role();
             return;
         }
-        let index = self.rng.below(self.defined_roles.len());
-        let role = self.defined_roles[index];
-        let (author, privileged) = self.governor();
+        let role_id = roles[self.rng.below(roles.len())];
+        let author = self.governor();
         let action = RoomRoleUpdatedAction {
             version: WireVersion::new(),
-            role_id: role.role_id,
+            role_id,
             name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
             permissions: self.random_mask(),
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.push(role.role_id);
-        self.sign(author, draft, privileged && !role.deleted);
+        draft.parents.push(role_id);
+        let (update_id, _) = self.sign(author, draft);
+        self.record_at_once(author, update_id);
     }
 
-    /// Deletes a role, naming its definition.
+    /// Deletes a role, naming its definition, then half the time records at
+    /// once what that takes from its holders.
     fn delete_role(&mut self) {
-        if self.defined_roles.is_empty() {
+        let roles = self.role_ids();
+        if roles.is_empty() {
             self.define_role();
             return;
         }
-        let index = self.rng.below(self.defined_roles.len());
-        let role = self.defined_roles[index];
-        let (author, privileged) = self.governor();
+        let role_id = roles[self.rng.below(roles.len())];
+        let author = self.governor();
         let action = RoomRoleDeletedAction {
             version: WireVersion::new(),
-            role_id: role.role_id,
+            role_id,
         };
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.push(role.role_id);
-        let admissible = privileged && !role.deleted;
-        self.sign(author, draft, admissible);
-        if admissible {
-            self.defined_roles[index].deleted = true;
-        }
+        draft.parents.push(role_id);
+        let (deletion_id, _) = self.sign(author, draft);
+        self.record_at_once(author, deletion_id);
     }
 
-    /// Assigns a role to MEMBER or THIRD under the incarnation the history
-    /// last gave it -- or, one time in eight, to OWNER, which has no effect
-    /// -- naming the role's definition and the incarnation.
+    /// Assigns a role to MEMBER or THIRD under its current membership -- or,
+    /// one time in eight, to OWNER, which has no effect -- naming the role's
+    /// definition and the membership.
     fn assign_role(&mut self) {
-        if self.defined_roles.is_empty() {
+        let roles = self.role_ids();
+        if roles.is_empty() {
             self.define_role();
             return;
         }
-        let index = self.rng.below(self.defined_roles.len());
-        let role = self.defined_roles[index];
+        let role_id = roles[self.rng.below(roles.len())];
         let subject = if self.rng.below(8) == 0 {
             OWNER
         } else {
             [MEMBER, THIRD][self.rng.below(2)]
         };
-        let Some(membership) = self.memberships.get(&subject).copied() else {
+        let Some(membership) = self.state.membership(subject) else {
             self.accept();
             return;
         };
-        let (author, privileged) = self.governor();
+        let author = self.governor();
         let action = RoomRoleAssignedAction {
             version: WireVersion::new(),
-            role_id: role.role_id,
+            role_id,
             subject_account_id: subject,
             subject_membership_operation_id: membership,
         };
         let control = RoomScopedControlAction::role_assigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.extend([role.role_id, membership]);
-        let admissible = privileged && subject != OWNER && !role.deleted;
-        let operation_id = self.sign(author, draft, admissible);
-        if admissible {
-            self.role_grants.push(ModelRoleGrant {
-                operation_id,
-                role_id: Some(role.role_id),
-            });
+        draft.parents.extend([role_id, membership]);
+        self.sign(author, draft);
+    }
+
+    /// Role assignments -- or, for `admin`, Admin appointments -- with effect
+    /// a removal can name: three times in four the ones no removal ended
+    /// yet, if there are any, else every one.
+    fn grants_to_remove(&mut self, admin: bool) -> Vec<RoomOperationId> {
+        let state = &self.state;
+        let mut every = Vec::new();
+        let mut standing = Vec::new();
+        for (grant_id, grant) in &state.role_grants {
+            if grant.role_id.is_none() != admin {
+                continue;
+            }
+            every.push(*grant_id);
+            if !state.grant_removed(grant) {
+                standing.push(*grant_id);
+            }
+        }
+        if !standing.is_empty() && self.rng.below(4) != 0 {
+            standing
+        } else {
+            every
         }
     }
 
-    /// Unassigns one of the role assignments the history authored, naming
-    /// it.
+    /// Unassigns a role, naming its assignment, then half the time records
+    /// at once what that takes.
     fn unassign_role(&mut self) {
-        let assignments: Vec<usize> = self
-            .role_grants
-            .iter()
-            .enumerate()
-            .filter(|(_, grant)| grant.role_id.is_some())
-            .map(|(index, _)| index)
-            .collect();
+        let assignments = self.grants_to_remove(false);
         if assignments.is_empty() {
             self.assign_role();
             return;
         }
-        let index = assignments[self.rng.below(assignments.len())];
-        let grant = self.role_grants[index];
-        let (author, privileged) = self.governor();
+        let assignment_id = assignments[self.rng.below(assignments.len())];
+        let author = self.governor();
         let action = RoomRoleUnassignedAction {
             version: WireVersion::new(),
-            assignment_operation_id: grant.operation_id,
+            assignment_operation_id: assignment_id,
         };
         let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.push(grant.operation_id);
-        self.sign(author, draft, privileged);
-        if privileged {
-            self.role_grants.remove(index);
-        }
+        draft.parents.push(assignment_id);
+        let (unassignment_id, _) = self.sign(author, draft);
+        self.record_at_once(author, unassignment_id);
     }
 
-    /// Appoints MEMBER or THIRD an Admin under the incarnation the history
-    /// last gave it, naming the incarnation; only OWNER's appointment is
-    /// admissible.
+    /// Appoints MEMBER or THIRD an Admin under its current membership,
+    /// naming the membership; only OWNER's appointment is admitted.
     fn appoint_admin(&mut self) {
         let subject = [MEMBER, THIRD][self.rng.below(2)];
-        let Some(membership) = self.memberships.get(&subject).copied() else {
+        let Some(membership) = self.state.membership(subject) else {
             self.accept();
             return;
         };
-        let (author, owner) = self.governor();
+        let author = self.governor();
         let action = RoomAdminAppointedAction {
             version: WireVersion::new(),
             subject_account_id: subject,
@@ -1680,65 +1742,48 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(membership);
-        let operation_id = self.sign(author, draft, owner);
-        if owner {
-            self.role_grants.push(ModelRoleGrant {
-                operation_id,
-                role_id: None,
-            });
-        }
+        self.sign(author, draft);
     }
 
-    /// Removes one of the Admin appointments the history authored, naming
-    /// it; only OWNER's removal is admissible.
+    /// Removes an Admin, naming its appointment, then half the time records
+    /// at once what that takes; only OWNER's removal is admitted.
     fn remove_admin(&mut self) {
-        let appointments: Vec<usize> = self
-            .role_grants
-            .iter()
-            .enumerate()
-            .filter(|(_, grant)| grant.role_id.is_none())
-            .map(|(index, _)| index)
-            .collect();
+        let appointments = self.grants_to_remove(true);
         if appointments.is_empty() {
             self.appoint_admin();
             return;
         }
-        let index = appointments[self.rng.below(appointments.len())];
-        let grant = self.role_grants[index];
-        let (author, owner) = self.governor();
+        let appointment_id = appointments[self.rng.below(appointments.len())];
+        let author = self.governor();
         let action = RoomAdminRemovedAction {
             version: WireVersion::new(),
-            appointment_operation_id: grant.operation_id,
+            appointment_operation_id: appointment_id,
         };
         let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         let mut draft = self.space_draft(&control);
-        draft.parents.push(grant.operation_id);
-        self.sign(author, draft, owner);
-        if owner {
-            self.role_grants.remove(index);
-        }
+        draft.parents.push(appointment_id);
+        let (removal_id, _) = self.sign(author, draft);
+        self.record_at_once(author, removal_id);
     }
 
-    /// `subject`'s chain cutoffs in `scope` for the operation `author` is
-    /// about to sign there naming `parents`, and whether one of them is cut
-    /// below that operation's own causal past. Each of the subject's device
-    /// chains is cut anywhere from the last position that causal past holds
-    /// to the last one the history authored -- or, one time in eight where
-    /// the causal past holds any of it, just below that, which is refused.
+    /// `subject`'s chain cutoffs in `scope` for an operation there naming
+    /// `parents` after `previous`. Each of the subject's device chains is cut
+    /// anywhere from the last position that operation's causal past holds to
+    /// the last one the history authored -- or, one time in eight where the
+    /// causal past holds any of it, just below that, which is refused.
     fn cut_chains(
         &mut self,
-        author: usize,
         scope: RoomScopeIdBody,
         parents: &[RoomOperationId],
+        previous: Option<RoomOperationId>,
         subject: AccountId,
-    ) -> (Vec<RoomScopedChainCutoff>, bool) {
+    ) -> Vec<RoomScopedChainCutoff> {
         let scope_id = derive_room_scope_id(&scope).unwrap();
         let mut roots = parents.to_vec();
-        roots.extend(self.chains.get(&(scope_id, author)).map(|(_, head)| *head));
+        roots.extend(previous);
         let held = self.past_positions(&roots, subject, scope);
         let cast = self.cast;
         let mut cutoffs = Vec::new();
-        let mut below = false;
         for device in self.devices_of(subject) {
             let chain = (cast[device].key.device_id(), cast[device].key.generation());
             let past = held.get(&chain).copied().unwrap_or(0);
@@ -1749,7 +1794,6 @@ impl HistoryBuilder<'_> {
             let mut author_seq = past + self.rng.below((authored - past + 1) as usize) as u64;
             if past > 0 && self.rng.below(8) == 0 {
                 author_seq = past - 1;
-                below = true;
             }
             if author_seq > 0 {
                 cutoffs.push(RoomScopedChainCutoff {
@@ -1761,7 +1805,7 @@ impl HistoryBuilder<'_> {
             }
         }
         cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
-        (cutoffs, below)
+        cutoffs
     }
 
     /// The last `author_seq` of each of `account`'s device chains in `scope`
@@ -1799,47 +1843,56 @@ impl HistoryBuilder<'_> {
         positions
     }
 
-    /// The heads of `scope` among the operations authored to be admitted.
-    fn heads_in(&self, scope: RoomScopeIdBody) -> Vec<RoomOperationId> {
-        let scope_id = derive_room_scope_id(&scope).unwrap();
-        let heads = self.heads.get(&scope_id).into_iter().flatten();
-        heads.copied().collect()
+    /// The heads of `scope` among the operations the fold admitted: those no
+    /// other one there names as its previous operation or a causal parent.
+    fn heads_in(&self, scope: &RoomScopeIdBody) -> Vec<RoomOperationId> {
+        let mut heads = BTreeSet::new();
+        let mut named: BTreeSet<RoomOperationId> = BTreeSet::new();
+        for operation in &self.operations {
+            let body = &operation.unsigned.id_body;
+            if body.scope != *scope || !self.state.is_admitted(operation.unsigned.operation_id) {
+                continue;
+            }
+            heads.insert(operation.unsigned.operation_id);
+            named.extend(body.previous_operation_id);
+            named.extend(body.causal_parents.as_slice());
+        }
+        heads.retain(|head| !named.contains(head));
+        heads.into_iter().collect()
     }
 
-    /// Every access grant the history issued `account` in `channel_id`,
-    /// retired or current.
+    /// Every access grant with effect `account` holds or held in
+    /// `channel_id`, current or not.
     fn grants_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
-        let mut grants = Vec::new();
-        for (channel, holder, grant) in &self.retired {
-            if *channel == channel_id && *holder == account {
-                grants.push(*grant);
-            }
-        }
-        for channel in &self.channels {
-            if channel.channel_id == channel_id {
-                grants.extend(channel.grants.get(&account).copied());
-            }
-        }
-        grants
+        self.state
+            .channel_access_grants
+            .get(&(channel_id, account))
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect()
     }
 }
 
 /// The Space's genesis by OWNER's first device, then [`MIXED_STEPS`] random
-/// steps, each authoring one operation: governance (invites, acceptances,
-/// cancellations, channels, access grants, epoch announcements, sealed
-/// keys, categories and their updates and archival, placements, the avatar,
-/// the join policy) or content (lane opens, messages, attachments, edits,
-/// tombstones), each continuing its author's own chain in its scope. No
-/// governance operation names content as a dependency, and nothing is
-/// older than what it depends on. Content ids are random, so content
-/// routinely sorts before the governance it depends on.
+/// steps, each authoring one operation on what the reducer admits of the
+/// history so far (see [`HistoryBuilder`]): governance (invites,
+/// acceptances, cancellations, channels, access grants, epoch
+/// announcements, sealed keys, categories and their updates and archival,
+/// placements, the avatar, the join policy) or content (lane opens,
+/// messages, attachments, edits, tombstones), each continuing its author's
+/// own chain in its scope. No operation names another scope's as a
+/// dependency, and nothing is older than what it depends on. Content ids are
+/// random, so content routinely sorts before the governance it depends on.
 ///
-/// With `denials`, steps also kick, ban, unban, leave and write channel
-/// cutoff records, and members also hold invite and kick, so a denied
-/// member's own governance and denials of a denial's author occur. With
-/// `roles` as well, steps also define, update, delete, assign and unassign
-/// roles with random masks and appoint and remove Admins, so members use
-/// bits their roles give them, concurrently with those roles' revocations.
+/// With `denials`, steps also kick, ban, unban, leave and record losses in
+/// channels, and members also hold invite and kick, so a denied member's own
+/// governance and denials of a denial's author occur. With `roles` as well,
+/// steps also define, update, delete, assign and unassign roles with random
+/// masks and appoint and remove Admins, so members use bits their roles give
+/// them, concurrently with those roles' revocations. A revocation is
+/// recorded in the channels waiting on it at once half the time, as
+/// authoring does, and otherwise by a later step, if any.
 fn random_mixed_history(
     cast: &[Author],
     seed: u64,
@@ -1864,18 +1917,11 @@ fn random_mixed_history(
         denials: denials || roles,
         roles,
         chains: BTreeMap::new(),
-        heads: BTreeMap::new(),
         operations: Vec::new(),
-        memberships: BTreeMap::new(),
+        state: ScopedSpaceState::empty(room),
+        settled: true,
         invites: Vec::new(),
-        channels: Vec::new(),
-        categories: Vec::new(),
         messages: Vec::new(),
-        denied: Vec::new(),
-        bans: Vec::new(),
-        retired: Vec::new(),
-        defined_roles: Vec::new(),
-        role_grants: Vec::new(),
     };
     let mut member_bits = RoomPermissions::VIEW_CHANNEL.bits();
     member_bits |= RoomPermissions::SEND_MESSAGE.bits();
@@ -1893,8 +1939,7 @@ fn random_mixed_history(
     let control = RoomScopedControlAction::space_created(&action).unwrap();
     // The first operation in the Space scope: no head to name yet.
     let draft = builder.space_draft(&control);
-    let genesis_operation_id = builder.sign(0, draft, true);
-    builder.memberships.insert(OWNER, genesis_operation_id);
+    builder.sign(0, draft);
     for step in 1..=MIXED_STEPS {
         builder.step = step;
         builder.random_step();
@@ -2120,10 +2165,10 @@ fn assert_folds_order_independently_and_extends_exactly(
     full
 }
 
-/// The property kicks, bans, unbans, leaves and channel cutoff records rest
-/// on (ADR 0055 plan slice S31a, owner decision 28), over random histories
-/// that mix them into every other governance and content kind (see
-/// [`assert_folds_order_independently_and_extends_exactly`]).
+/// The property kicks, bans, unbans, leaves and their records in channels
+/// rest on (ADR 0055 plan slice S31a, owner decisions 28 and 33), over
+/// random histories that mix them into every other governance and content
+/// kind (see [`assert_folds_order_independently_and_extends_exactly`]).
 #[test]
 fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let cast = cast();
@@ -2163,27 +2208,37 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     assert!(saw_pending_content, "no seed left content pending");
 }
 
-/// The property roles and the Admin class rest on (ADR 0055 plan slice
-/// S33a, owner decision 30), over random histories that also define,
-/// update, delete, assign and unassign roles and appoint and remove Admins
-/// beside every denial, governance and content kind (see
+/// Whether `operation` revokes a role or the Admin class (ADR 0055 plan
+/// slice S34a): an unassignment, a role update or deletion, or an Admin
+/// removal.
+fn is_role_revocation(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::RoleUnassigned(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::RoleDeleted(_)
+            | DecodedRoomScopedControlAction::AdminRemoved(_))
+    )
+}
+
+/// The property roles and the Admin class rest on (ADR 0055 plan slices
+/// S33a and S34a, owner decisions 30 and 33), over random histories that
+/// also define, update, delete, assign and unassign roles and appoint and
+/// remove Admins beside every denial, governance and content kind (see
 /// [`assert_folds_order_independently_and_extends_exactly`]): members use
 /// what their roles give them concurrently with those roles' revocations,
-/// and a role change never re-judges content.
-///
-/// Few of these histories keep a role assignment standing to the end: the
-/// builder treats every governance operation a member authors as
-/// unprivileged, while members hold `invite` and `kick` by default here, so
-/// a cancellation or kick it expects to fail takes effect and what it
-/// builds on the invite or membership after it stays pending. The
-/// integration tests cover role semantics case by case; this one only
-/// asks that some seed admits an assignment with effect.
+/// which reach channels through records, and a role change never re-judges
+/// content. Some seed must end with a member holding a role, and some seed
+/// must record in a channel a role or Admin revocation that took something
+/// from its subject.
 #[test]
 fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let cast = cast();
     let mut saw_role = false;
     let mut saw_effective_assignment = false;
+    let mut saw_member_role = false;
     let mut saw_admin = false;
+    let mut saw_recorded_role_loss = false;
     for seed in 1..=ROLE_SEEDS {
         let (room, history) = random_mixed_history(&cast, seed, true, true);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
@@ -2196,13 +2251,32 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
             ) && state.is_effective(operation.unsigned.operation_id)
         });
         for account in [MEMBER, THIRD] {
+            saw_member_role |= !state.member_roles(account).is_empty();
             saw_admin |= state.is_admin(account);
         }
+        saw_recorded_role_loss |= history.iter().any(|operation| {
+            let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
+                decode_room_scoped_control_action(operation)
+            else {
+                return false;
+            };
+            let revocation = state.admitted.get(&record.revocation_id);
+            state.is_effective(operation.unsigned.operation_id)
+                && revocation.is_some_and(|revocation| is_role_revocation(revocation))
+                && !state
+                    .loss_incarnations(record.revocation_id, record.subject_account_id)
+                    .is_empty()
+        });
     }
     assert!(saw_role, "no seed left a role standing");
     assert!(
         saw_effective_assignment,
         "no seed admitted a role assignment with effect"
     );
+    assert!(saw_member_role, "no seed left a member holding a role");
     assert!(saw_admin, "no seed left an Admin");
+    assert!(
+        saw_recorded_role_loss,
+        "no seed recorded a role loss in a channel"
+    );
 }

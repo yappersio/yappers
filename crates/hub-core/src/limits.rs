@@ -134,9 +134,9 @@ pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// ban ids = 1 + 32 + 2 + 128 * 32 = 4,131.
 pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBSERVED_BANS * 32;
 /// ADR 0055 owner decision 28: bound on the chain cutoffs one denial or one
-/// channel cutoff record lists -- two chains for every active device of the
-/// subject: its chain in the enclosing scope and, in a channel, its writer
-/// lane under one access grant.
+/// channel's revocation cutoff record lists -- two chains for every active
+/// device of the subject: its chain in the enclosing scope and, in a channel,
+/// its writer lane under one access grant.
 pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
 /// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
 /// 28): Option tag byte + 32-byte access grant id + 32-byte device id +
@@ -150,11 +150,12 @@ pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10;
 /// 5,188.
 pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
     1 + 1 + 32 + 33 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
-/// Exact maximum canonical `PUBLIC_DENIAL_CUTOFF` body, a channel's cutoff
-/// record for one Space denial (ADR 0055 owner decision 28): V1 byte +
-/// 32-byte denial id + 32-byte subject + one-byte length prefix + that many
-/// maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 * 80 = 5,186.
-pub const ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES: usize =
+/// Exact maximum canonical `REVOCATION_CUTOFF` body, a channel's cutoff
+/// record of one Space revocation for one subject (ADR 0055 owner decisions
+/// 28 and 33): V1 byte + 32-byte revocation id + 32-byte subject + one-byte
+/// length prefix + that many maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 * 80
+/// = 5,186.
+pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
     1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
 const _: () = assert!(
     ROOM_SCOPED_CHAIN_CUTOFFS < 128,
@@ -165,8 +166,8 @@ const _: () = assert!(
     "denial action must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "channel cutoff record must fit the scoped control body budget"
+    ROOM_REVOCATION_CUTOFF_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "revocation cutoff record must fit the scoped control body budget"
 );
 const _: () = assert!(
     ROOM_OBSERVED_UNBAN_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,

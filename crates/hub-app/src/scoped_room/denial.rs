@@ -1,67 +1,85 @@
-//! Kick, ban, unban and leave (ADR 0055 plan slice S31b, owner decision 28):
-//! the app half of the Space denials plan slice S31a's reducer folds.
+//! Kick, ban, unban and leave (ADR 0055 plan slice S31b, owner decision 28),
+//! and the loss batches every revocation of a permission is authored in
+//! (plan slice S34a, owner decision 33): the app half of the Space denials
+//! and channel records plan slices S31a and S34a's reducer folds.
 //!
 //! [`ScopedRoomUseCases::kick_member`], [`ScopedRoomUseCases::ban_member`]
 //! and [`ScopedRoomUseCases::leave_space`] each author one Space-scope
 //! denial -- `GRANT_REVOKED` ending the subject's current membership
-//! incarnation, `ACCOUNT_BANNED`, or the member's own `MEMBER_LEFT` -- and,
-//! in the same atomic batch, one channel cutoff record
-//! (`PUBLIC_DENIAL_CUTOFF`) in every channel this device can see where the
-//! subject holds a writer lane the denial cuts or has authored in the
-//! channel's own authority scope. The reducer admits a record by the
-//! denial's own author (ADR 0055 plan slice S33b), so a moderator whose
-//! roles give it `kick` or `ban` without `manage_channels` records exactly
-//! as the owner does, and a leaver states its own chains. Each record is the
-//! first operation of the batch in its channel's scope, so it takes this
-//! device's next step there and the scope's current heads like any other
-//! authored operation, and it is checked against a state that already holds
-//! the denial ([`authoring::fetch_state_with`]), the way
-//! [`authoring::author_channel_key_epoch_sealed_operations`] checks the
-//! sealed keys it chains. A kick or a ban by a `manage_channels` holder
-//! also rotates the key of every channel whose current epoch the denial
-//! leaves with a device that lost access, each rotation chained after that
-//! channel's record when it has one (ADR 0055 plan slice S32; see
-//! `super::epoch_rotation`), so nothing written there from then on is
-//! readable to the subject. Any other kick or ban leaves the rotation to a
-//! `manage_channels` holder's send path, as a leave does.
-//! Everything commits in one batch, so this device never holds a denial
-//! without the records and rotations it wrote for it -- until a channel's
-//! record arrives, every other device keeps the subject's content there
-//! pending rather than accepting it.
+//! incarnation, `ACCOUNT_BANNED`, or the member's own `MEMBER_LEFT` -- as a
+//! loss batch ([`ScopedRoomUseCases::author_loss_batch`]), as the role and
+//! Admin revocations of `super::roles` are.
 //! [`ScopedRoomUseCases::unban_member`] authors one `OBSERVED_UNBAN` naming
 //! every effective ban of its subject this device has admitted. It restores
 //! no membership: the account comes back only through a fresh invite,
 //! which founds a new incarnation with new grants and new lanes.
 //!
+//! # Loss batches
+//!
+//! A loss is a revocation, one subject and what the revocation takes from
+//! it: a denial its subject's membership, an unassignment its subject's
+//! role, an Admin removal its subject's Admin class, a role deletion the
+//! role's bits and a mask reduction the dropped ones from every holder. A
+//! channel's operation cannot show whether a Space revocation had seen it,
+//! so every loss reaches a channel through a record there
+//! (`REVOCATION_CUTOFF`) stating the subject's chains in that channel as its
+//! author had admitted them; until that record arrives, every device keeps
+//! whatever the subject did there with what the loss took pending rather
+//! than accepting it. [`ScopedRoomUseCases::author_loss_batch`] therefore
+//! authors, in one atomic batch, the revocations and a record of each of
+//! their losses in every channel this device can see -- one its account
+//! holds access to -- where the subject holds a chain: a writer lane under
+//! an access grant of an incarnation the loss takes from, or its chain in
+//! the channel's own authority scope
+//! ([`hub_room::ScopedSpaceState::unrecorded_losses`]). The reducer admits a
+//! record by the revocation's own author without `manage_channels` (ADR
+//! 0055 plan slice S33b), so a moderator whose roles give it `kick`, `ban`
+//! or `manage_roles` records exactly as the owner does, and a leaver states
+//! its own chains. Each record takes this device's next step in its
+//! channel's scope, naming that scope's heads alone -- a channel's operation
+//! never names one of the Space's -- and a channel's records are checked
+//! together, in one fold that holds the revocations too
+//! ([`authoring::fetch_state_with`]), so a loss with many subjects costs each
+//! channel two folds, not one per subject. A kick or a ban by a
+//! `manage_channels` holder also rotates the key of every channel whose
+//! current epoch the denial leaves with a device that lost access, each
+//! rotation chained after that channel's records (ADR 0055 plan slice S32;
+//! see `super::epoch_rotation`), so nothing written there from then on is
+//! readable to the subject. Any other kick or ban leaves the rotation to a
+//! `manage_channels` holder's send path, as a leave does, and a role or
+//! Admin loss changes no one's access. Everything commits in one batch, so
+//! this device never holds a revocation without the records and rotations it
+//! wrote for it.
+//!
 //! # Channels the author cannot see
 //!
 //! A device sees a channel only while its account holds access to it, so a
-//! denial's author can miss a channel where the subject holds a lane, and
-//! the subject's content there would wait for a record for good. The device
+//! loss's author can miss a channel where the subject holds a chain, and
+//! what the subject did there would wait for a record for good. The device
 //! of a `manage_channels` holder with access to the channel completes such a
-//! denial (ADR 0055 plan slice S33b): before it next encrypts anything
-//! there, in the send path right before the rotation hook
+//! loss (ADR 0055 plan slices S33b and S34a): before it next encrypts
+//! anything there, in the send path right before the rotation hook
 //! (`super::epoch_rotation`), it authors from its own store the record of
-//! every denial with effect that cuts one of its subject's chains there and
-//! has none yet ([`hub_room::ScopedSpaceState::unrecorded_denials`]), all in
-//! one batch ([`ScopedRoomUseCases::complete_denial_records`]). Like the
-//! rotation, the record waits for the next such holder who writes in the
-//! channel.
+//! every loss with effect the channel waits on and has none of yet
+//! ([`hub_room::ScopedSpaceState::unrecorded_losses`]), all in one batch
+//! ([`ScopedRoomUseCases::complete_loss_records`]). Like the rotation, the
+//! record waits for the next such holder who writes in the channel.
 //!
 //! # Cutoffs
 //!
-//! A denial states what its author had admitted, chain by chain: each
-//! chain's cutoff is the highest `author_seq` of that chain in this
-//! device's durable store. The Space denial lists the subject's Space-scope
-//! chains; a channel's record lists the subject's chains in that channel's
-//! authority scope and every writer lane under its access grant there of a
-//! membership incarnation the denial ends -- an earlier incarnation's lanes
-//! stay under the denial that ended them, and leaving them out keeps a
-//! record within [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`], two chains
-//! per device. A chain nothing admitted here is not listed, which cuts it at
-//! 0: whatever the subject wrote that this device had not seen loses its
-//! permission, and a message stays shown iff it is at or below its lane's
-//! cutoff.
+//! A revocation states what its author had admitted, chain by chain: each
+//! chain's cutoff is the highest `author_seq` of that chain in this device's
+//! durable store or in the batch before it. A denial lists the subject's
+//! Space-scope chains; a channel's record lists the subject's chains in that
+//! channel's authority scope and every writer lane under its access grant
+//! there of a membership incarnation the loss takes from
+//! ([`hub_room::ScopedSpaceState::loss_incarnations`]) -- an earlier
+//! incarnation's lanes stay under the denial that ended them, and leaving
+//! them out keeps a record within
+//! [`hub_core::limits::ROOM_SCOPED_CHAIN_CUTOFFS`], two chains per device. A
+//! chain nothing admitted here is not listed, which cuts it at 0: whatever
+//! the subject did there that this device had not seen loses what the loss
+//! took, and a message stays shown iff it is at or below its lane's cutoff.
 //!
 //! # Refusals
 //!
@@ -77,7 +95,10 @@
 //! account already banned ([`ScopedRoomError::AccountBanned`]); and an unban
 //! of an account with no effective ban ([`ScopedRoomError::NotBanned`]).
 
-use std::{collections::BTreeMap, sync::PoisonError};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::PoisonError,
+};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -87,7 +108,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomObservedUnbanAction, RoomPublicDenialCutoffAction,
+        DecodedRoomScopedControlAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
         RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
         RoomScopedDenialAction, RoomScopedDenialKind, decode_room_scoped_control_action,
     },
@@ -112,11 +133,11 @@ type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>;
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
-    /// incarnation), with a cutoff record in every channel where it holds a
-    /// lane and a new key epoch in every channel it could read -- see the
-    /// module doc. Needs `kick`; the owner can never be kicked, nor can an
-    /// account that is not currently a member. Returns the kick's own
-    /// operation id.
+    /// incarnation), with a cutoff record in every channel this device sees
+    /// where it holds a chain and a new key epoch in every channel it could
+    /// read -- see the module doc. Needs `kick`; the owner can never be
+    /// kicked, nor can an account that is not currently a member. Returns
+    /// the kick's own operation id.
     pub fn kick_member(
         &self,
         device: &DeviceKeyBundle,
@@ -135,8 +156,8 @@ impl ScopedRoomUseCases {
 
     /// Bans `subject_account_id` (`ACCOUNT_BANNED`): ends its current
     /// membership incarnation, if it has one, with a cutoff record in every
-    /// channel where it holds a lane and a new key epoch in every channel it
-    /// could read, and refuses it every join -- invite,
+    /// channel this device sees where it holds a chain and a new key epoch in
+    /// every channel it could read, and refuses it every join -- invite,
     /// join link or approved request -- until an unban observes this ban.
     /// Needs `ban`; the account need not be a member, but the owner can
     /// never be banned and an account already banned is refused
@@ -160,14 +181,14 @@ impl ScopedRoomUseCases {
 
     /// Leaves `room_id`'s Space: the local account's own `MEMBER_LEFT`,
     /// ending its current membership incarnation with a cutoff of its own
-    /// chains, plus its own record in every channel where it holds a lane --
-    /// see the module doc. Needs no permission bit, only a membership to
-    /// leave; the owner cannot leave. A leave is not a ban: the account can
-    /// join again through a fresh invite. It rotates no key, which the
-    /// leaver cannot do: a `manage_channels` holder's device rotates each
-    /// channel the leaver could read before it next writes there (ADR 0055
-    /// plan slice S32, `super::epoch_rotation`). Returns the leave's own
-    /// operation id.
+    /// chains, plus its own record in every channel it could see where it
+    /// holds a chain -- see the module doc. Needs no permission bit, only a
+    /// membership to leave; the owner cannot leave. A leave is not a ban:
+    /// the account can join again through a fresh invite. It rotates no
+    /// key, which the leaver cannot do: a `manage_channels` holder's device
+    /// rotates each channel the leaver could read before it next writes
+    /// there (ADR 0055 plan slice S32, `super::epoch_rotation`). Returns the
+    /// leave's own operation id.
     pub fn leave_space(
         &self,
         device: &DeviceKeyBundle,
@@ -261,10 +282,10 @@ impl ScopedRoomUseCases {
 
     /// The shared body of [`Self::kick_member`], [`Self::ban_member`] and
     /// [`Self::leave_space`]: refuses per [`denial_incarnation`], authors the
-    /// Space denial, every channel's record for it
-    /// ([`Self::author_denial_record`]) and, for a kick or a ban by a
-    /// `manage_channels` holder, every rotation it needs
-    /// ([`Self::rotate_exposed_channel`]), and commits them in one batch.
+    /// Space denial and commits it as a loss batch
+    /// ([`Self::author_loss_batch`]) that, for a kick or a ban by a
+    /// `manage_channels` holder, also rotates every channel it leaves
+    /// exposed.
     fn author_denial(
         &self,
         device: &DeviceKeyBundle,
@@ -314,8 +335,8 @@ impl ScopedRoomUseCases {
         require_admit(&state, &denial)?;
 
         // ADR 0055 plan slice S18: the denial changes this Space's own
-        // member list, and each record changes what its channel shows; a
-        // leave also takes the Space off the leaver's own Space list.
+        // member list; a leave also takes the Space off the leaver's own
+        // Space list.
         let mut invalidations = Vec::new();
         if kind == RoomScopedDenialKind::MEMBER_LEFT {
             invalidations.push(StateInvalidationScope::SpaceList);
@@ -329,78 +350,117 @@ impl ScopedRoomUseCases {
         let manages_channels = state
             .permission_of(account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-        let rotates_channels = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
+        let rotate = kind != RoomScopedDenialKind::MEMBER_LEFT && manages_channels;
+        self.author_loss_batch(
+            device,
+            local_authority,
+            vec![denial],
+            rotate,
+            invalidations,
+            now_ms,
+        )?;
+
+        Ok(denial_operation_id)
+    }
+
+    /// Commits `revocations` -- Space-scope operations `author`'s `device`
+    /// signed and checked, each after the one before it -- as one loss batch
+    /// (see the module doc): with, in every channel this device can see, a
+    /// record of each of their losses that the channel waits on
+    /// ([`Self::author_loss_records`]) and then, with `rotate`, the rotation
+    /// of every channel whose current epoch they leave with a device that
+    /// lost access ([`Self::rotate_exposed_channel`]). Whether a channel is
+    /// seen is read from before the batch, so a leaver records the channels
+    /// it held. `invalidations` are the revocations' own; each channel a
+    /// record changes is woken beside them.
+    pub(super) fn author_loss_batch(
+        &self,
+        device: &DeviceKeyBundle,
+        author: AcceptedRoomAccountAuthority,
+        revocations: Vec<SignedRoomScopedOperation>,
+        rotate: bool,
+        mut invalidations: Vec<StateInvalidationScope>,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let room_id = author.room_id();
+        let account_id = author.account_id();
+        let store = self.app.store();
+        let space = authoring::space_scope(room_id);
+        let revocation_ids: BTreeSet<RoomOperationId> = revocations
+            .iter()
+            .map(|revocation| revocation.unsigned.operation_id)
+            .collect();
         let mut channel_operations = Vec::new();
         let mut rotated_keys = Vec::new();
         for channel_id in projection::known_channel_ids(store, room_id)? {
-            let mut context = vec![denial.clone()];
-            if let Some(record) = self.author_denial_record(
-                device,
-                &local_authority,
-                denial_operation_id,
-                channel_id,
-                &context,
-                now_ms,
-            )? {
-                context.push(record);
-                invalidations.push(StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                });
-            }
-            if rotates_channels
-                && let Some(epoch) = self.rotate_exposed_channel(
+            let channel = authoring::channel_scope(room_id, channel_id);
+            let mut context = revocations.clone();
+            let sees_channel = authoring::fetch_state(&self.app, room_id, &[space, channel])?
+                .channel_access_grant(channel_id, account_id)
+                .is_some();
+            if sees_channel {
+                let records = self.author_loss_records(
                     device,
-                    &local_authority,
-                    room_id,
+                    &author,
                     channel_id,
+                    Some(&revocation_ids),
                     &context,
                     now_ms,
+                )?;
+                if !records.is_empty() {
+                    context.extend(records);
+                    invalidations.push(StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    });
+                }
+            }
+            if rotate
+                && let Some(epoch) = self.rotate_exposed_channel(
+                    device, &author, room_id, channel_id, &context, now_ms,
                 )?
             {
                 context.extend(epoch.operations);
                 rotated_keys.push((epoch.epoch_id, epoch.epoch_key));
             }
-            // Everything but the denial itself, which leads the batch.
-            channel_operations.extend(context.into_iter().skip(1));
+            // Everything but the revocations, which lead the batch.
+            channel_operations.extend(context.into_iter().skip(revocations.len()));
         }
 
-        let mut operations = Vec::with_capacity(1 + channel_operations.len());
-        operations.push(denial);
+        let mut operations = revocations;
         operations.extend(channel_operations);
-
         let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, account_id), local_authority);
+        authorities.insert((room_id, account_id), author);
         self.commit_operations(room_id, operations, Vec::new(), &authorities, invalidations)?;
         for (epoch_id, epoch_key) in rotated_keys {
             self.app
                 .scoped_room_runtime
                 .cache_channel_epoch_key(epoch_id, epoch_key);
         }
-
-        Ok(denial_operation_id)
+        Ok(())
     }
 
-    /// Completes, in `channel_id`, every denial whose author could not record
+    /// Completes, in `channel_id`, every loss whose author could not record
     /// it there (see the module doc's "Channels the author cannot see"): the
     /// send path's hook, which [`Self::refresh_channel_epoch`] runs on a
     /// `manage_channels` holder's device before it rotates. `state` is the
-    /// Space and channel fold; the record of each denial it reports
-    /// unrecorded there is authored from this device's own store, each after
-    /// the one before it, and all are committed in one batch. Records nothing
-    /// on a device whose account holds no access to the channel: it syncs
-    /// none of the channel's lanes, so its record would cut each of them at
-    /// nothing. Returns whether it committed any; for the common channel
-    /// with nothing unrecorded it costs one pass over the fold's denials.
-    pub(super) fn complete_denial_records(
+    /// Space and channel fold; the record of each loss it reports unrecorded
+    /// there is authored from this device's own store, each after the one
+    /// before it, and all are committed in one batch -- leaving out any this
+    /// device's account does not stand in the channel to author with effect.
+    /// Records nothing on a device whose account holds no access to the
+    /// channel: it syncs none of the channel's lanes, so its record would cut
+    /// each of them at nothing. Returns whether it committed any; for the
+    /// common channel with nothing unrecorded it costs one pass over the
+    /// fold's losses.
+    pub(super) fn complete_loss_records(
         &self,
         device: &DeviceKeyBundle,
         state: &ScopedSpaceState,
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
-        let unrecorded = state.unrecorded_denials(channel_id);
-        if unrecorded.is_empty() {
+        if state.unrecorded_losses(channel_id).is_empty() {
             return Ok(false);
         }
         let local_account_id = self.local_account_id()?;
@@ -412,26 +472,14 @@ impl ScopedRoomUseCases {
         }
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
-        let mut records = Vec::new();
-        for denial_operation_id in unrecorded {
-            if let Some(record) = self.author_denial_record(
-                device,
-                &author,
-                denial_operation_id,
-                channel_id,
-                &records,
-                now_ms,
-            )? {
-                records.push(record);
-            }
-        }
+        let records = self.author_loss_records(device, &author, channel_id, None, &[], now_ms)?;
         if records.is_empty() {
             return Ok(false);
         }
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author.account_id()), author);
-        // ADR 0055 plan slice S18: each record decides what its subject's
-        // content held back in this channel shows, and so its unread count.
+        // ADR 0055 plan slice S18: each record decides what its subject did
+        // in this channel that was held back, and so its unread count.
         self.commit_operations(
             room_id,
             records,
@@ -448,87 +496,71 @@ impl ScopedRoomUseCases {
         Ok(true)
     }
 
-    /// `channel_id`'s cutoff record, as `author`'s `device`, for the denial
-    /// `denial_operation_id`: its subject's chains in the channel's own
-    /// authority scope, then every writer lane under its access grant there
-    /// of a membership incarnation the denial ends (see the module doc's
-    /// "Cutoffs"). `batch` holds the uncommitted operations of the same
-    /// batch it follows, in dependency order -- the denial itself, or earlier
-    /// records in this channel -- and the record comes after this device's
-    /// last one of them there. `None` when the denial has no effect, the
-    /// subject holds no such grant and never authored in the channel's scope
-    /// -- nothing of its that the denial cuts lives there -- or the channel's
-    /// founding operation is not admitted here.
-    fn author_denial_record(
+    /// Every record `channel_id` waits on of a loss one of `revocations`
+    /// brings -- of every loss for `None` -- as `author`'s `device`, each
+    /// chained after the one before it: one for each (revocation, subject)
+    /// pair [`hub_room::ScopedSpaceState::unrecorded_losses`] reports there
+    /// once `batch`, the uncommitted operations they follow in dependency
+    /// order, is folded in, stating the subject's chains as [`loss_cutoffs`]
+    /// reads them. However many subjects a loss has, this folds the channel
+    /// twice: once to find the losses, once more to check every record
+    /// against the ones before it. Only the records up to the first one
+    /// without effect are kept: a device whose account does not stand in the
+    /// channel as a record needs leaves the rest to another.
+    fn author_loss_records(
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        denial_operation_id: RoomOperationId,
         channel_id: RoomChannelId,
+        revocations: Option<&BTreeSet<RoomOperationId>>,
         batch: &[SignedRoomScopedOperation],
         now_ms: u64,
-    ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], batch)?;
-        let Some(denial) = state.denial(denial_operation_id) else {
-            return Ok(None);
-        };
         if state.channel(channel_id).is_none() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let subject_account_id = denial.subject_account_id;
-        let ended = &denial.ended;
-
         let channel_operations = authoring::fetch_scope_operations(store, channel)?;
-        let mut heads = ChainHeads::new();
-        record_chain_heads(&mut heads, &channel_operations, subject_account_id, None);
-        let mut holds_lane = false;
-        for operation in &channel_operations {
-            let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(grant)) =
-                decode_room_scoped_control_action(operation)
-            else {
-                continue;
-            };
-            let grant_operation_id = operation.unsigned.operation_id;
-            // Only the lanes this denial cuts: an earlier incarnation's lane
-            // stays under the cutoff of the denial that ended it.
-            if grant.subject_account_id != subject_account_id
-                || !ended.contains(&grant.subject_membership_operation_id)
-                || !state.is_effective(grant_operation_id)
-            {
+        let mut context = batch.to_vec();
+        let mut records = Vec::new();
+        for (revocation_id, subject_account_id) in state.unrecorded_losses(channel_id) {
+            if revocations.is_some_and(|revocations| !revocations.contains(&revocation_id)) {
                 continue;
             }
-            holds_lane = true;
-            let lane = authoring::writer_scope(
-                room_id,
-                channel_id,
+            let action = RoomRevocationCutoffAction {
+                version: WireVersion::new(),
+                revocation_id,
                 subject_account_id,
-                grant_operation_id,
-            );
-            record_chain_heads(
-                &mut heads,
-                &authoring::fetch_scope_operations(store, lane)?,
-                subject_account_id,
-                Some(grant_operation_id),
-            );
+                cutoffs: loss_cutoffs(
+                    store,
+                    &state,
+                    &channel_operations,
+                    &context,
+                    channel_id,
+                    revocation_id,
+                    subject_account_id,
+                )?,
+            };
+            let control = RoomScopedControlAction::revocation_cutoff(&action)?;
+            let record =
+                sign_next_governance(store, device, channel, author, &control, &context, now_ms)?;
+            context.push(record.clone());
+            records.push(record);
         }
-        if !holds_lane && heads.is_empty() {
-            return Ok(None);
+        if records.is_empty() {
+            return Ok(records);
         }
-
-        let action = RoomPublicDenialCutoffAction {
-            version: WireVersion::new(),
-            public_denial_id: denial_operation_id,
-            subject_account_id,
-            cutoffs: chain_cutoffs(heads)?,
-        };
-        let control = RoomScopedControlAction::public_denial_cutoff(&action)?;
-        let record = sign_next_governance(store, device, channel, author, &control, batch, now_ms)?;
-        require_admit(&state, &record)?;
-        Ok(Some(record))
+        let checked = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &context)?;
+        let kept = records
+            .iter()
+            .take_while(|record| checked.is_effective(record.unsigned.operation_id))
+            .count();
+        records.truncate(kept);
+        Ok(records)
     }
 }
 
@@ -632,13 +664,71 @@ fn require_unprivileged(
     Ok(())
 }
 
+/// The cutoffs `channel_id`'s record of the loss `revocation_id` of
+/// `subject_account_id` states (see the module doc's "Cutoffs"): the
+/// subject's chains in the channel's own authority scope among
+/// `channel_operations` -- that scope's admitted operations -- and among the
+/// operations of `batch` there, since a subject recording its own loss
+/// follows its earlier records, then every writer lane under its access grant
+/// there of a membership incarnation the loss takes from, as `state`, the
+/// Space and channel fold with the batch, reads it.
+fn loss_cutoffs(
+    store: &Store,
+    state: &ScopedSpaceState,
+    channel_operations: &[SignedRoomScopedOperation],
+    batch: &[SignedRoomScopedOperation],
+    channel_id: RoomChannelId,
+    revocation_id: RoomOperationId,
+    subject_account_id: AccountId,
+) -> Result<RoomScopedChainCutoffs, ScopedRoomError> {
+    let room_id = state.room_id();
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let taken = state.loss_incarnations(revocation_id, subject_account_id);
+    let batched = batch
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.scope == channel);
+    let mut heads = ChainHeads::new();
+    record_chain_heads(
+        &mut heads,
+        channel_operations.iter().chain(batched),
+        subject_account_id,
+        None,
+    );
+    for operation in channel_operations {
+        let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(grant)) =
+            decode_room_scoped_control_action(operation)
+        else {
+            continue;
+        };
+        let grant_operation_id = operation.unsigned.operation_id;
+        // Only the lanes this loss takes from: an earlier incarnation's lane
+        // stays under the cutoff of the denial that ended it.
+        if grant.subject_account_id != subject_account_id
+            || !taken.contains(&grant.subject_membership_operation_id)
+            || !state.is_effective(grant_operation_id)
+        {
+            continue;
+        }
+        let lane =
+            authoring::writer_scope(room_id, channel_id, subject_account_id, grant_operation_id);
+        record_chain_heads(
+            &mut heads,
+            &authoring::fetch_scope_operations(store, lane)?,
+            subject_account_id,
+            Some(grant_operation_id),
+        );
+    }
+    chain_cutoffs(heads)
+}
+
 /// Records in `heads` the highest `author_seq` of every chain
 /// `subject_account_id` authored among `operations` -- one scope's admitted
-/// operations -- filed under `writer_grant_operation_id`: `None` for the
-/// enclosing scope's own chains, a lane's access grant for a writer lane.
-fn record_chain_heads(
+/// operations, and any of the same batch in it -- filed under
+/// `writer_grant_operation_id`: `None` for the enclosing scope's own chains,
+/// a lane's access grant for a writer lane.
+fn record_chain_heads<'a>(
     heads: &mut ChainHeads,
-    operations: &[SignedRoomScopedOperation],
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
     subject_account_id: AccountId,
     writer_grant_operation_id: Option<RoomOperationId>,
 ) {

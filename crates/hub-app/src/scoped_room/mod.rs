@@ -47,8 +47,9 @@ mod b1_measurement_tests;
 // ADR 0055 plan slice S7b1a: opening a new channel to every current member,
 // which `create_channel` itself leaves to its caller.
 mod channel_members;
-// ADR 0055 plan slice S31b, owner decision 28: kick, ban, unban and leave --
-// a Space denial and its channel cutoff records authored as one batch.
+// ADR 0055 plan slices S31b and S34a, owner decisions 28 and 33: kick, ban,
+// unban and leave, and the loss batches every revocation is authored in --
+// a Space revocation and its channel cutoff records as one batch.
 mod denial;
 #[cfg(test)]
 mod denial_tests;
@@ -3258,8 +3259,9 @@ impl ScopedRoomUseCases {
         // scoped-path counterpart of what every legacy room write already
         // does (see this method's own doc comment above). One event holds
         // at most `MAX_STATE_INVALIDATION_SCOPES`, so a batch touching more
-        // -- a denial's records across many channels (ADR 0055 plan slice
-        // S31b) -- publishes several rather than failing the publish.
+        // -- a revocation's records across many channels (ADR 0055 plan
+        // slices S31b and S34a) -- publishes several rather than failing the
+        // publish.
         for scopes in invalidation_scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
             let _ = self
                 .app

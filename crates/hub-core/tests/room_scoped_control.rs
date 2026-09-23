@@ -14,7 +14,7 @@ use hub_core::{
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
         ROOM_CHANNEL_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
         ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
         ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
         ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
@@ -83,9 +83,11 @@ fn scoped_control_matches_independently_assembled_canonical_vectors() {
             RoomScopedControlAction::observed_unban(&unban()).unwrap(),
             false,
         ),
+        // The revocation cutoff record keeps the byte layout of the denial
+        // cutoff record it generalizes, so its vectors stand unchanged.
         (
             "cutoff",
-            RoomScopedControlAction::public_denial_cutoff(&inherited()).unwrap(),
+            RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap(),
             true,
         ),
     ] {
@@ -152,13 +154,13 @@ fn unban() -> RoomObservedUnbanAction {
     }
 }
 
-/// One channel's cutoff record for denial `[13; 32]`: the subject's
+/// One channel's cutoff record of revocation `[13; 32]`: the subject's
 /// channel-authority chain up to 2 and its writer lane under access grant
 /// `[14; 32]` up to 7, both on device `[10; 32]`.
-fn inherited() -> RoomPublicDenialCutoffAction {
-    RoomPublicDenialCutoffAction {
+fn inherited() -> RoomRevocationCutoffAction {
+    RoomRevocationCutoffAction {
         version: WireVersion::new(),
-        public_denial_id: RoomOperationId::from_bytes([13; 32]),
+        revocation_id: RoomOperationId::from_bytes([13; 32]),
         subject_account_id: AccountId::from_bytes([8; 32]),
         cutoffs: cutoffs(vec![chain(None, 10, 2), chain(Some(14), 10, 7)]),
     }
@@ -693,7 +695,7 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
         vec![chain(None, 11, 1), chain(None, 10, 1)],
         vec![chain(None, 10, 1), chain(None, 10, 2)],
     ] {
-        let record = RoomPublicDenialCutoffAction {
+        let record = RoomRevocationCutoffAction {
             cutoffs: cutoffs(entries.clone()),
             ..inherited()
         };
@@ -735,7 +737,7 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
     invalid.subject_account_id = AccountId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&invalid).is_err());
     let mut invalid = inherited();
-    invalid.public_denial_id = RoomOperationId::from_bytes([0; 32]);
+    invalid.revocation_id = RoomOperationId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&invalid).is_err());
     let mut invalid = inherited();
     invalid.subject_account_id = AccountId::from_bytes([0; 32]);
@@ -769,18 +771,18 @@ fn chain_cutoff_carriers_hit_their_exact_bounds() {
         denial
     );
 
-    let record = RoomPublicDenialCutoffAction {
+    let record = RoomRevocationCutoffAction {
         cutoffs: cutoffs(entries.clone()),
         ..inherited()
     };
     let bytes = encode_canonical_body(&record).unwrap();
-    assert_eq!(bytes.len(), ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES);
+    assert_eq!(bytes.len(), ROOM_REVOCATION_CUTOFF_ACTION_BYTES);
     assert_eq!(
-        decode_canonical_body::<RoomPublicDenialCutoffAction>(&bytes).unwrap(),
+        decode_canonical_body::<RoomRevocationCutoffAction>(&bytes).unwrap(),
         record
     );
     // Each maximal entry costs exactly its own bound.
-    let shorter = RoomPublicDenialCutoffAction {
+    let shorter = RoomRevocationCutoffAction {
         cutoffs: cutoffs(entries[1..].to_vec()),
         ..record
     };
@@ -864,23 +866,28 @@ fn move_to_room(operation: &mut SignedRoomScopedOperation, room: RoomId) {
         derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
 }
 
-#[test]
-fn public_denial_cutoff_context_binds_a_record_to_its_space_denial() {
-    let subject = AccountId::from_bytes([8; 32]);
-    let record_for = |public_denial_id: RoomOperationId, subject_account_id: AccountId| {
-        let record = RoomPublicDenialCutoffAction {
-            public_denial_id,
-            subject_account_id,
-            ..inherited()
-        };
-        envelope(
-            &RoomScopedControlAction::public_denial_cutoff(&record).unwrap(),
-            true,
-        )
+/// A channel's revocation cutoff record for `revocation_id` of `subject`.
+fn record_for(
+    revocation_id: RoomOperationId,
+    subject_account_id: AccountId,
+) -> SignedRoomScopedOperation {
+    let record = RoomRevocationCutoffAction {
+        revocation_id,
+        subject_account_id,
+        ..inherited()
     };
+    envelope(
+        &RoomScopedControlAction::revocation_cutoff(&record).unwrap(),
+        true,
+    )
+}
+
+#[test]
+fn revocation_cutoff_context_binds_a_record_to_its_space_denial() {
+    let subject = AccountId::from_bytes([8; 32]);
     let denial = envelope(&RoomScopedControlAction::denial(&ban()).unwrap(), false);
     let record = record_for(denial.unsigned.operation_id, subject);
-    validate_public_denial_cutoff_context(&denial, &record).unwrap();
+    validate_revocation_cutoff_context(&denial, &record).unwrap();
 
     let mut foreign_room = record.clone();
     move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
@@ -902,14 +909,71 @@ fn public_denial_cutoff_context_binds_a_record_to_its_space_denial() {
         ),
     ] {
         assert!(matches!(
-            validate_public_denial_cutoff_context(denial, &record),
+            validate_revocation_cutoff_context(denial, &record),
             Err(RoomScopedDenialContextError::BindingMismatch)
         ));
     }
     assert!(matches!(
-        validate_public_denial_cutoff_context(&record, &denial),
+        validate_revocation_cutoff_context(&record, &denial),
         Err(RoomScopedDenialContextError::WrongAction)
     ));
+}
+
+/// A record binds a role or Admin revocation too (ADR 0055 owner decision
+/// 33): an unassignment, an update, a deletion or an Admin removal of the same
+/// room, naming any subject, since only a reducer knows whose grants it took.
+/// A role definition, an assignment, an appointment or an invite takes
+/// nothing and binds no record.
+#[test]
+fn revocation_cutoff_context_binds_a_record_to_a_role_or_admin_revocation() {
+    let subject = AccountId::from_bytes([9; 32]);
+    for revocation in [
+        RoomScopedControlAction::role_unassigned(&role_unassigned()),
+        RoomScopedControlAction::role_updated(&role_updated()),
+        RoomScopedControlAction::role_deleted(&role_deleted()),
+        RoomScopedControlAction::admin_removed(&admin_removed()),
+    ] {
+        let revocation = envelope(&revocation.unwrap(), false);
+        let record = record_for(revocation.unsigned.operation_id, subject);
+        validate_revocation_cutoff_context(&revocation, &record).unwrap();
+        let mut foreign_room = record.clone();
+        move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
+        let stray = record_for(RoomOperationId::from_bytes([13; 32]), subject);
+        for record in [&foreign_room, &stray] {
+            assert!(matches!(
+                validate_revocation_cutoff_context(&revocation, record),
+                Err(RoomScopedDenialContextError::BindingMismatch)
+            ));
+        }
+    }
+    for grant in [
+        RoomScopedControlAction::role_defined(&role_defined()),
+        RoomScopedControlAction::role_assigned(&role_assigned()),
+        RoomScopedControlAction::admin_appointed(&admin_appointed()),
+        RoomScopedControlAction::target_invite_created(&target_invite()),
+    ] {
+        let grant = envelope(&grant.unwrap(), false);
+        let record = record_for(grant.unsigned.operation_id, subject);
+        assert!(matches!(
+            validate_revocation_cutoff_context(&grant, &record),
+            Err(RoomScopedDenialContextError::WrongAction)
+        ));
+    }
+}
+
+#[test]
+fn revocation_cutoff_kind_code_is_three() {
+    assert_eq!(RoomScopedControlKind::REVOCATION_CUTOFF.code(), 3);
+    assert_eq!(
+        RoomScopedControlKind::from_code(3).unwrap(),
+        RoomScopedControlKind::REVOCATION_CUTOFF
+    );
+    let action = RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::REVOCATION_CUTOFF);
+    assert_eq!(
+        decode_room_scoped_control_action(&envelope(&action, true)).unwrap(),
+        DecodedRoomScopedControlAction::RevocationCutoff(inherited())
+    );
 }
 
 #[test]
@@ -952,7 +1016,7 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
     let ban_action = RoomScopedControlAction::denial(&ban()).unwrap();
     let leave_action = RoomScopedControlAction::denial(&leave()).unwrap();
     let unban = RoomScopedControlAction::observed_unban(&unban()).unwrap();
-    let inherited = RoomScopedControlAction::public_denial_cutoff(&inherited()).unwrap();
+    let inherited = RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap();
     for action in [&ban_action, &leave_action, &unban] {
         assert!(decode_room_scoped_control_action(&envelope(action, false)).is_ok());
         assert!(matches!(

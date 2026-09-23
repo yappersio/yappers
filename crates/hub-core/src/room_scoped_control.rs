@@ -26,7 +26,7 @@ use crate::{
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES,
+        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
@@ -75,7 +75,11 @@ closed_kind!(
     RoomScopedControlKind,
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
-    PUBLIC_DENIAL_CUTOFF = 3,
+    // ADR 0055 owner decisions 28 and 33: one channel's record of one Space
+    // revocation -- a denial, a role or Admin removal, a role deletion or a
+    // mask reduction -- for one of its subjects, in that channel's own
+    // CHANNEL_AUTHORITY scope.
+    REVOCATION_CUTOFF = 3,
     CHANNEL_ACCESS_GRANTED = 4,
     TARGET_INVITE_CREATED = 5,
     TARGET_INVITE_ACCEPTED = 6,
@@ -162,16 +166,17 @@ closed_kind!(
     ROTATED = 3
 );
 
-/// The last accepted position of one author chain of a denial's subject
-/// (ADR 0055 owner decision 28): a denial's author states exactly what it had
-/// admitted, chain by chain, instead of committing to a map a receiver would
-/// have to reconstruct. `writer_grant_operation_id` absent names the
-/// subject's chain in the enclosing operation's own scope -- its Space-scope
-/// chain in a denial, its channel-authority chain in a channel cutoff record;
-/// present, it names the subject's writer lane under that channel access
-/// grant in the record's own channel. A chain a list leaves out has cutoff 0
-/// (nothing of it is accepted), so a listed chain always keeps at least its
-/// first operation and one set of cutoffs has exactly one encoding.
+/// The last accepted position of one author chain of a denial's or a
+/// revocation cutoff record's subject (ADR 0055 owner decisions 28 and 33):
+/// its author states exactly what it had admitted, chain by chain, instead of
+/// committing to a map a receiver would have to reconstruct.
+/// `writer_grant_operation_id` absent names the subject's chain in the
+/// enclosing operation's own scope -- its Space-scope chain in a denial, its
+/// channel-authority chain in a channel's cutoff record; present, it names the
+/// subject's writer lane under that channel access grant in the record's own
+/// channel. A chain a list leaves out has cutoff 0 (nothing of it is
+/// accepted), so a listed chain always keeps at least its first operation and
+/// one set of cutoffs has exactly one encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedChainCutoff {
     pub writer_grant_operation_id: Option<RoomOperationId>,
@@ -208,7 +213,7 @@ impl RoomScopedChainCutoff {
     }
 }
 
-/// A denial's or a channel cutoff record's chain cutoffs: at most
+/// A denial's or a revocation cutoff record's chain cutoffs: at most
 /// [`ROOM_SCOPED_CHAIN_CUTOFFS`] entries, strictly ascending by
 /// [`RoomScopedChainCutoff::chain`].
 pub type RoomScopedChainCutoffs = BoundedVec<RoomScopedChainCutoff, ROOM_SCOPED_CHAIN_CUTOFFS>;
@@ -234,7 +239,7 @@ fn validate_chain_cutoffs(
 /// incarnation it names, a ban (`ACCOUNT_BANNED`) names none and holds until
 /// an unban observes it. In the Space scope `cutoffs` lists only the
 /// subject's own Space-scope chains -- no channel id, lane or count, which
-/// only the channel's own [`RoomPublicDenialCutoffAction`] carries.
+/// only the channel's own [`RoomRevocationCutoffAction`] carries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedDenialAction {
     pub version: WireVersion,
@@ -253,14 +258,17 @@ pub struct RoomObservedUnbanAction {
     pub observed_ban_ids: BoundedVec<RoomOperationId, ROOM_SCOPED_OBSERVED_BANS>,
 }
 
-/// One channel's cutoff record for a Space denial (ADR 0055 owner decision
-/// 28), in that channel's own scope so only its members ever see it: the
-/// subject's channel-authority chains and writer lanes in this channel, as
-/// the record's author had admitted them.
+/// One channel's cutoff record of a Space revocation for one of its subjects
+/// (ADR 0055 owner decisions 28 and 33), in that channel's own scope so only
+/// its members ever see it: the subject's channel-authority chains and writer
+/// lanes in this channel, as the record's author had admitted them. The
+/// revocation is a denial of the subject, or a loss of permission the subject
+/// held: an unassignment or Admin removal of one of its grants, or a deletion
+/// or mask reduction of a role it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomPublicDenialCutoffAction {
+pub struct RoomRevocationCutoffAction {
     pub version: WireVersion,
-    pub public_denial_id: RoomOperationId,
+    pub revocation_id: RoomOperationId,
     pub subject_account_id: AccountId,
     pub cutoffs: RoomScopedChainCutoffs,
 }
@@ -954,7 +962,7 @@ pub struct RoomScopedControlAction {
 pub enum DecodedRoomScopedControlAction {
     Denial(RoomScopedDenialAction),
     ObservedUnban(RoomObservedUnbanAction),
-    PublicDenialCutoff(RoomPublicDenialCutoffAction),
+    RevocationCutoff(RoomRevocationCutoffAction),
     ChannelAccessGranted(RoomChannelAccessGrantedAction),
     TargetInviteCreated(RoomTargetInviteAction),
     TargetInviteAccepted(RoomTargetInviteAcceptanceAction),
@@ -1031,9 +1039,9 @@ impl RoomObservedUnbanAction {
     }
 }
 
-impl RoomPublicDenialCutoffAction {
+impl RoomRevocationCutoffAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.public_denial_id.as_bytes() == &[0; 32]
+        if self.revocation_id.as_bytes() == &[0; 32]
             || self.subject_account_id.as_bytes() == &[0; 32]
         {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
@@ -1069,10 +1077,10 @@ impl RoomScopedControlAction {
     pub fn observed_unban(body: &RoomObservedUnbanAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::OBSERVED_UNBAN, body)
     }
-    pub fn public_denial_cutoff(
-        body: &RoomPublicDenialCutoffAction,
+    pub fn revocation_cutoff(
+        body: &RoomRevocationCutoffAction,
     ) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::PUBLIC_DENIAL_CUTOFF, body)
+        Self::encode(RoomScopedControlKind::REVOCATION_CUTOFF, body)
     }
     pub fn space_created(body: &RoomSpaceCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_CREATED, body)
@@ -1159,10 +1167,8 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::Denial),
             RoomScopedControlKind::OBSERVED_UNBAN => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ObservedUnban),
-            RoomScopedControlKind::PUBLIC_DENIAL_CUTOFF => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::PublicDenialCutoff)
-            }
+            RoomScopedControlKind::REVOCATION_CUTOFF => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::RevocationCutoff),
             RoomScopedControlKind::CHANNEL_ACCESS_GRANTED => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
@@ -1258,7 +1264,7 @@ pub fn decode_room_scoped_control_action(
                 || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
         }
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
-        DecodedRoomScopedControlAction::PublicDenialCutoff(_) => channel,
+        DecodedRoomScopedControlAction::RevocationCutoff(_) => channel,
         DecodedRoomScopedControlAction::ChannelAccessGranted(_) => channel,
         DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
         DecodedRoomScopedControlAction::TargetInviteAccepted(_)
@@ -1556,28 +1562,38 @@ pub fn validate_scoped_denial_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 owner decision 28): `record` is a channel cutoff
-/// record for exactly `denial`, a Space-scope denial of the same subject in
-/// the same room. Does not verify either signature, the record author's
-/// permission, or its cutoffs against any history.
-pub fn validate_public_denial_cutoff_context(
-    denial: &SignedRoomScopedOperation,
+/// Binding only (ADR 0055 owner decisions 28 and 33): `record` is a channel's
+/// cutoff record of exactly `revocation`, a Space-scope revocation in the same
+/// room -- a denial, whose own subject the record must name, or a role
+/// unassignment, a role update, a role deletion or an Admin removal, whose
+/// subjects (the grant's subject, the role's holders) only a reducer knows.
+/// Does not verify either signature, the record author's permission, that an
+/// update reduces its role's mask, that the subject lost anything, or the
+/// cutoffs against any history.
+pub fn validate_revocation_cutoff_context(
+    revocation: &SignedRoomScopedOperation,
     record: &SignedRoomScopedOperation,
 ) -> Result<(), RoomScopedDenialContextError> {
-    let DecodedRoomScopedControlAction::Denial(denied) = decode_room_scoped_control_action(denial)?
-    else {
-        return Err(RoomScopedDenialContextError::WrongAction);
-    };
-    let DecodedRoomScopedControlAction::PublicDenialCutoff(cutoff) =
+    let DecodedRoomScopedControlAction::RevocationCutoff(cutoff) =
         decode_room_scoped_control_action(record)?
     else {
         return Err(RoomScopedDenialContextError::WrongAction);
     };
-    let denial_body = &denial.unsigned.id_body;
-    if denial_body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE
-        || denial_body.scope.room_id != record.unsigned.id_body.scope.room_id
-        || cutoff.public_denial_id != denial.unsigned.operation_id
-        || cutoff.subject_account_id != denied.subject_account_id
+    let subject_bound = match decode_room_scoped_control_action(revocation)? {
+        DecodedRoomScopedControlAction::Denial(denied) => {
+            denied.subject_account_id == cutoff.subject_account_id
+        }
+        DecodedRoomScopedControlAction::RoleUnassigned(_)
+        | DecodedRoomScopedControlAction::RoleUpdated(_)
+        | DecodedRoomScopedControlAction::RoleDeleted(_)
+        | DecodedRoomScopedControlAction::AdminRemoved(_) => true,
+        _ => return Err(RoomScopedDenialContextError::WrongAction),
+    };
+    let revocation_body = &revocation.unsigned.id_body;
+    if revocation_body.scope.kind != RoomScopeKind::SPACE_GOVERNANCE
+        || revocation_body.scope.room_id != record.unsigned.id_body.scope.room_id
+        || cutoff.revocation_id != revocation.unsigned.operation_id
+        || !subject_bound
     {
         return Err(RoomScopedDenialContextError::BindingMismatch);
     }
@@ -1727,9 +1743,9 @@ impl CanonicalBody for RoomChannelAccessGrantedAction {
     }
 }
 canonical!(
-    RoomPublicDenialCutoffAction,
-    "room-public-denial-cutoff-action-v1",
-    ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES
+    RoomRevocationCutoffAction,
+    "room-revocation-cutoff-action-v1",
+    ROOM_REVOCATION_CUTOFF_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedGenesisIdBody {}
 impl CanonicalBody for RoomScopedGenesisIdBody {
@@ -2019,9 +2035,9 @@ pub enum ChannelKeyEpochSealedContextError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedDenialContextError {
-    #[error("denial context has the wrong control action")]
+    #[error("denial or revocation cutoff context has the wrong control action")]
     WrongAction,
-    #[error("denial author, subject or cutoff record binding does not match")]
+    #[error("denial author, subject or revocation cutoff record binding does not match")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

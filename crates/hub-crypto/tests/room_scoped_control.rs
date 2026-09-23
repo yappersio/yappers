@@ -315,13 +315,13 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                     }
                     RoomScopedControlAction::observed_unban(&body).unwrap()
                 }
-                DecodedRoomScopedControlAction::PublicDenialCutoff(mut body) => {
+                DecodedRoomScopedControlAction::RevocationCutoff(mut body) => {
                     if change_subject {
                         body.subject_account_id = AccountId::from_bytes([20; 32]);
                     } else {
-                        body.public_denial_id = RoomOperationId::from_bytes([20; 32]);
+                        body.revocation_id = RoomOperationId::from_bytes([20; 32]);
                     }
-                    RoomScopedControlAction::public_denial_cutoff(&body).unwrap()
+                    RoomScopedControlAction::revocation_cutoff(&body).unwrap()
                 }
                 DecodedRoomScopedControlAction::ChannelAccessGranted(_) => {
                     unreachable!("this regression selects only denial vectors")

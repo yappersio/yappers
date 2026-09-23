@@ -724,7 +724,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFFS, 64);
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 80);
     assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 5_188);
-    assert_eq!(limits::ROOM_PUBLIC_DENIAL_CUTOFF_ACTION_BYTES, 5_186);
+    assert_eq!(limits::ROOM_REVOCATION_CUTOFF_ACTION_BYTES, 5_186);
     assert_eq!(limits::ROOM_OBSERVED_UNBAN_ACTION_BYTES, 4_131);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,

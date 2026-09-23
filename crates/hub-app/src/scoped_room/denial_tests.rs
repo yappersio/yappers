@@ -540,7 +540,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         "the kick keeps bob's acceptance, the one Space operation of his the owner admitted"
     );
     let record = content_state(&owner, room_id, channel_id)
-        .denial_record(kick_id, channel_id)
+        .revocation_record(kick_id, channel_id, bob_account)
         .cloned()
         .expect("the kick's batch carries the channel's cutoff record");
     assert_eq!(
@@ -550,7 +550,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
     );
     assert!(
         content_state(&owner, room_id, staff_channel_id)
-            .denial_record(kick_id, staff_channel_id)
+            .revocation_record(kick_id, staff_channel_id, bob_account)
             .is_none(),
         "no record where bob holds no lane"
     );
@@ -834,7 +834,7 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         Some(RoomScopedDenialKind::MEMBER_LEFT)
     );
     let record = content_state(&owner, room_id, channel_id)
-        .denial_record(leave_id, channel_id)
+        .revocation_record(leave_id, channel_id, bob_account)
         .cloned()
         .expect("the leaver recorded its own lane");
     assert_eq!(

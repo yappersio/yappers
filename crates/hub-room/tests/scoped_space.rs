@@ -46,7 +46,7 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomObservedUnbanAction, RoomPublicDenialCutoffAction,
+        RoomChannelPlacementSetAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
         RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
         RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
         RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
@@ -1375,17 +1375,19 @@ fn unban_operation(
     )
 }
 
-/// One channel's cutoff record for the Space denial `denial` of `subject`
-/// (ADR 0055 owner decision 28), in that channel's own scope: the subject's
-/// channel-authority chains and writer lanes there, cut at `cutoffs`.
+/// One channel's cutoff record of the Space revocation `revocation` for
+/// `subject` (ADR 0055 owner decisions 28 and 33), in that channel's own
+/// scope: the subject's channel-authority chains and writer lanes there, cut
+/// at `cutoffs`. Its causal parents are the channel scope's own: a channel's
+/// operation names no Space-scope one.
 #[allow(clippy::too_many_arguments)]
-fn denial_record_operation(
+fn revocation_record_operation(
     author_key: &DeviceKeyBundle,
     author_account: AccountId,
     author_manifest: ManifestId,
     room: RoomId,
     channel: RoomChannelId,
-    denial: RoomOperationId,
+    revocation: RoomOperationId,
     subject: AccountId,
     cutoffs: Vec<RoomScopedChainCutoff>,
     author_seq: u64,
@@ -1393,13 +1395,13 @@ fn denial_record_operation(
     causal_parents: Vec<RoomOperationId>,
     created_at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    let action = RoomPublicDenialCutoffAction {
+    let action = RoomRevocationCutoffAction {
         version: WireVersion::new(),
-        public_denial_id: denial,
+        revocation_id: revocation,
         subject_account_id: subject,
         cutoffs: sorted_cutoffs(cutoffs),
     };
-    let control = RoomScopedControlAction::public_denial_cutoff(&action).unwrap();
+    let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
     build_operation(
         channel_scope(room, channel),
         author_key,
@@ -1443,9 +1445,16 @@ struct World {
 }
 
 fn build_world() -> World {
+    build_world_with(member_permissions(0))
+}
+
+/// [`build_world`] with `default_member_permissions` as the Space's default
+/// member mask: ADR 0055 plan slice S34a judges content against it.
+fn build_world_with(default_member_permissions: RoomPermissions) -> World {
     let owner_key = device(1);
     let member_key = device(2);
-    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (genesis_op, room) =
+        genesis_operation_with_member_permissions(&owner_key, [9; 32], default_member_permissions);
     let (channel_op, channel) =
         channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
     let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
@@ -6207,37 +6216,38 @@ impl World {
         )
     }
 
-    /// OWNER's cutoff record for `denial` in the world's channel, after
-    /// `placement_op` in OWNER's channel chain and naming the denial,
-    /// keeping MEMBER's writer lane there up to `lane_cutoff`.
+    /// OWNER's cutoff record of `revocation` for MEMBER in the world's
+    /// channel, after `placement_op` in OWNER's channel chain, keeping
+    /// MEMBER's writer lane there up to `lane_cutoff`.
     fn member_lane_record(
         &self,
-        denial: &SignedRoomScopedOperation,
+        revocation: &SignedRoomScopedOperation,
         lane_cutoff: u64,
     ) -> SignedRoomScopedOperation {
         let member_grant_id = self.member_grant_op.unsigned.operation_id;
         let lane = chain_cutoff(Some(member_grant_id), &self.member_key, lane_cutoff);
-        let denial_id = denial.unsigned.operation_id;
-        denial_record_operation(
+        revocation_record_operation(
             &self.owner_key,
             OWNER,
             OWNER_MANIFEST,
             self.room,
             self.channel,
-            denial_id,
+            revocation.unsigned.operation_id,
             MEMBER,
             vec![lane],
             6,
             Some(self.placement_op.unsigned.operation_id),
-            vec![denial_id],
-            denial.unsigned.id_body.created_at_ms + 5,
+            vec![],
+            revocation.unsigned.id_body.created_at_ms + 5,
         )
     }
 
     /// MEMBER's writer-lane cutoff in the world's channel for `denial_id`:
     /// what that channel's intersected cutoff records keep of the lane.
     fn member_lane_cutoff(&self, state: &ScopedSpaceState, denial_id: RoomOperationId) -> u64 {
-        let record = state.denial_record(denial_id, self.channel).unwrap();
+        let record = state
+            .revocation_record(denial_id, self.channel, MEMBER)
+            .unwrap();
         record.cutoffs.cutoff(
             Some(self.member_grant_op.unsigned.operation_id),
             self.member_key.device_id(),
@@ -6886,7 +6896,7 @@ fn leave_ends_the_leavers_own_incarnation_and_is_no_ban() {
     );
     let leave_id = leave.unsigned.operation_id;
     // The leaver's own record is its first operation in the channel's scope.
-    let own_record = denial_record_operation(
+    let own_record = revocation_record_operation(
         &world.member_key,
         MEMBER,
         MEMBER_MANIFEST,
@@ -6897,7 +6907,7 @@ fn leave_ends_the_leavers_own_incarnation_and_is_no_ban() {
         vec![chain_cutoff(Some(member_grant_id), &world.member_key, 2)],
         1,
         None,
-        vec![leave_id, world.placement_op.unsigned.operation_id],
+        vec![world.placement_op.unsigned.operation_id],
         1_105,
     );
     let late = world.member_message_after(&world.member_message, 63, 1_110);
@@ -6944,7 +6954,7 @@ fn concurrent_cutoffs_intersect() {
     let first_record = world.member_lane_record(&first_kick, 4);
     // OWNER's second device, concurrently: another record for the first
     // kick, then a kick of its own, with its own record.
-    let second_record = denial_record_operation(
+    let second_record = revocation_record_operation(
         &owner_second_device,
         OWNER,
         OWNER_MANIFEST,
@@ -6955,7 +6965,7 @@ fn concurrent_cutoffs_intersect() {
         vec![lane(3)],
         1,
         None,
-        vec![first_kick_id, placement_id],
+        vec![placement_id],
         1_105,
     );
     let second_kick = denial_operation(
@@ -6973,7 +6983,7 @@ fn concurrent_cutoffs_intersect() {
         1_100,
     );
     let second_kick_id = second_kick.unsigned.operation_id;
-    let second_kick_record = denial_record_operation(
+    let second_kick_record = revocation_record_operation(
         &owner_second_device,
         OWNER,
         OWNER_MANIFEST,
@@ -6984,7 +6994,7 @@ fn concurrent_cutoffs_intersect() {
         vec![lane(5)],
         2,
         Some(second_record.unsigned.operation_id),
-        vec![second_kick_id],
+        vec![],
         1_110,
     );
     let third = world.member_message_after(&world.member_message, 63, 1_120);
@@ -7000,7 +7010,9 @@ fn concurrent_cutoffs_intersect() {
         &fourth,
     ];
     let state = reduce_scoped_space(world.room, &world.with(&extra)).unwrap();
-    let first = state.denial_record(first_kick_id, world.channel).unwrap();
+    let first = state
+        .revocation_record(first_kick_id, world.channel, MEMBER)
+        .unwrap();
     assert_eq!(first.record_operation_ids.len(), 2);
     assert_eq!(world.member_lane_cutoff(&state, first_kick_id), 3);
     assert_eq!(world.member_lane_cutoff(&state, second_kick_id), 5);
@@ -7011,7 +7023,7 @@ fn concurrent_cutoffs_intersect() {
     );
 
     // A later record for the first kick that lists no lane at all.
-    let blank_record = denial_record_operation(
+    let blank_record = revocation_record_operation(
         &world.owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -7207,7 +7219,7 @@ fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
     );
     let kick_id = kick.unsigned.operation_id;
     // Cuts MEMBER's channel-authority chain after its first placement.
-    let record = denial_record_operation(
+    let record = revocation_record_operation(
         &space.owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -7218,12 +7230,25 @@ fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
         vec![chain_cutoff(None, &space.member_key, 1)],
         2,
         Some(channel_op.unsigned.operation_id),
-        vec![kick_id, first_placement_id],
+        vec![first_placement_id],
         1_065,
     );
     let mut ops = space.operations();
-    ops.extend([channel_op, first_placement, second_placement]);
-    ops.extend([kick, record]);
+    ops.extend([channel_op, first_placement, second_placement, kick]);
+    // Until the record arrives, nothing tells the channel which of MEMBER's
+    // placements the kick had seen: both wait for it (ADR 0055 plan slice
+    // S34a), never skipped as if the kick had not reached the channel.
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    for placement_id in [first_placement_id, second_placement_id] {
+        assert!(!state.is_admitted(placement_id));
+        assert_eq!(state.rejection_reason(placement_id), None);
+    }
+    assert_eq!(
+        state.unrecorded_losses(channel),
+        BTreeSet::from([(kick_id, MEMBER)])
+    );
+
+    ops.push(record);
     let state = reduce_scoped_space(space.room, &ops).unwrap();
     assert!(state.is_effective(first_placement_id));
     assert_eq!(
@@ -7232,6 +7257,7 @@ fn a_kicked_members_channel_governance_after_its_record_has_no_effect() {
     );
     let placement = state.channel_placement(channel).unwrap();
     assert_eq!(placement.category_id, None);
+    assert!(state.unrecorded_losses(channel).is_empty());
 }
 
 /// A kick by a member whom a concurrent kick removed has no effect (ADR
@@ -7345,7 +7371,7 @@ fn a_grant_concurrent_with_a_kick_gives_no_access() {
         ScopedAuthorization::Pending { missing: vec![] }
     );
 
-    let record = denial_record_operation(
+    let record = revocation_record_operation(
         &world.owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -7356,7 +7382,7 @@ fn a_grant_concurrent_with_a_kick_gives_no_access() {
         vec![],
         3,
         Some(concurrent_grant_id),
-        vec![kick_id],
+        vec![],
         1_105,
     );
     ops.push(record);
@@ -7498,25 +7524,34 @@ fn denials_and_records_bind_their_subject_membership_and_causal_past() {
     );
 
     // Records in the world's channel: OWNER's next operation there.
-    let wrong_subject = denial_record_operation(
-        &world.owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        world.room,
-        world.channel,
-        kick_id,
-        THIRD,
-        vec![],
-        6,
-        Some(world.placement_op.unsigned.operation_id),
-        vec![kick_id],
-        1_110,
-    );
-    assert_eq!(
-        authorize_scoped_operation(&state, &wrong_subject),
-        ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialCutoffContext)
-    );
-    let waiting_record = denial_record_operation(
+    let owner_record = |revocation, subject| {
+        revocation_record_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            world.channel,
+            revocation,
+            subject,
+            vec![],
+            6,
+            Some(world.placement_op.unsigned.operation_id),
+            vec![],
+            1_110,
+        )
+    };
+    // Another account than the kick's subject, or an operation that takes
+    // nothing from anyone.
+    for wrong in [
+        owner_record(kick_id, THIRD),
+        owner_record(third_invite_id, THIRD),
+    ] {
+        assert_eq!(
+            authorize_scoped_operation(&state, &wrong),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext)
+        );
+    }
+    let waiting_record = revocation_record_operation(
         &world.owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -7702,7 +7737,7 @@ fn kick_ban_unban_and_cutoff_records_need_their_permission_bits() {
         authorize_scoped_operation(&state, &unban),
         ScopedAuthorization::Reject(ScopedRejectReason::UnbanPermissionDenied)
     );
-    let record = denial_record_operation(
+    let record = revocation_record_operation(
         &world.member_key,
         MEMBER,
         MEMBER_MANIFEST,
@@ -7713,12 +7748,12 @@ fn kick_ban_unban_and_cutoff_records_need_their_permission_bits() {
         vec![],
         1,
         None,
-        vec![third_ban_id, world.placement_op.unsigned.operation_id],
+        vec![world.placement_op.unsigned.operation_id],
         1_110,
     );
     assert_eq!(
         authorize_scoped_operation(&state, &record),
-        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffPermissionDenied)
+        ScopedAuthorization::Reject(ScopedRejectReason::RevocationCutoffPermissionDenied)
     );
 }
 
@@ -8702,104 +8737,386 @@ fn role_operations_bind_the_role_assignment_or_appointment_they_name() {
     }
 }
 
-/// In a channel's scope, which no Space-scope operation can see, a member
-/// uses the bits its roles give it, and a revocation takes them away only
-/// from the channel operations that follow it (ADR 0055 plan slice S33a):
-/// like a denial with no cutoff record in that channel, it never reaches
-/// back into the channel's history.
-#[test]
-fn channel_operations_use_role_bits_until_they_follow_a_revocation() {
-    let world = build_world();
-    let accept_id = world.accept_op.unsigned.operation_id;
-    let define = space_control_operation(
-        &world.owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        world.room,
-        &role_defined_control("Channel crew", RoomPermissions::MANAGE_CHANNELS),
-        Some(&world.category_op),
-        vec![accept_id],
-        1_090,
-    );
-    let assign = space_control_operation(
-        &world.owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        world.room,
-        &role_assigned_control(define.unsigned.operation_id, MEMBER, accept_id),
-        Some(&define),
-        vec![],
-        1_095,
-    );
-    // MEMBER's first operation in the channel's scope.
-    let placement = channel_placement_set_operation(
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        world.room,
-        world.channel,
-        None,
-        OrderKey::first(),
-        1,
-        None,
-        1_100,
-    );
-    let placement_id = placement.unsigned.operation_id;
-    let base = reduce_scoped_space(world.room, &world.operations()).unwrap();
-    assert_eq!(
-        authorize_scoped_operation(&base, &placement),
-        ScopedAuthorization::Reject(ScopedRejectReason::ChannelPlacementPermissionDenied)
-    );
-    let unassign = space_control_operation(
-        &world.owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        world.room,
-        &role_unassigned_control(assign.unsigned.operation_id),
-        Some(&assign),
-        vec![],
-        1_105,
-    );
+// ADR 0055 plan slice S34a, owner decision 33: every loss reaches a channel
+// through a record there, and content checks the bits it needs.
 
-    let ops = world.with(&[&define, &assign, &placement, &unassign]);
-    let state = reduce_scoped_space(world.room, &ops).unwrap();
-    assert!(state.member_roles(MEMBER).is_empty());
-    assert!(state.is_effective(placement_id));
+/// An access grant in `channel` of `subject`'s incarnation `membership`, by
+/// `key`'s device of `account`, right after `previous` in that device's
+/// channel chain -- its first operation there for `None` -- naming
+/// `causal_parents`: [`grant_operation`] by any member.
+#[allow(clippy::too_many_arguments)]
+fn grant_operation_by(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    subject: AccountId,
+    membership: RoomOperationId,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        subject_membership_operation_id: membership,
+        history: RoomHistoryEntitlement::ALL_RETAINED,
+    };
+    let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
+    build_operation(
+        channel_scope(room, channel),
+        key,
+        account,
+        manifest,
+        previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+        previous.map(|previous| previous.unsigned.operation_id),
+        causal_parents,
+        channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
+/// A channel placement by `key`'s device of `account`, right after
+/// `previous` in its channel chain, naming `causal_parents`.
+#[allow(clippy::too_many_arguments)]
+fn placement_operation_by(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
     let control = RoomScopedControlAction::channel_placement_set(&RoomChannelPlacementSetAction {
         version: WireVersion::new(),
         category_id: None,
         order_key: OrderKey::first(),
     })
     .unwrap();
-    let followed = build_operation(
-        channel_scope(world.room, world.channel),
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        2,
-        Some(placement_id),
-        vec![unassign.unsigned.operation_id],
-        channel_grant_authority(world.room, world.channel),
-        1_110,
+    build_operation(
+        channel_scope(room, channel),
+        key,
+        account,
+        manifest,
+        previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+        previous.map(|previous| previous.unsigned.operation_id),
+        causal_parents,
+        channel_grant_authority(room, channel),
+        created_at_ms,
         RoomOperationKind::GOVERNANCE,
         encode_canonical_body(&control).unwrap(),
+    )
+}
+
+/// The small Space with a channel of OWNER's, and a `Channel crew` role --
+/// `manage_channels` -- OWNER assigned to MEMBER: MEMBER, a moderator of
+/// channels only through that role.
+struct CrewSpace {
+    space: SmallSpace,
+    channel: RoomChannelId,
+    channel_op: SignedRoomScopedOperation,
+    define: SignedRoomScopedOperation,
+    assign: SignedRoomScopedOperation,
+}
+
+impl CrewSpace {
+    fn operations(&self) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.space.operations();
+        operations.extend([
+            self.channel_op.clone(),
+            self.define.clone(),
+            self.assign.clone(),
+        ]);
+        operations
+    }
+
+    /// The fixture's operations followed by `extra`.
+    fn with(&self, extra: &[&SignedRoomScopedOperation]) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.operations();
+        operations.extend(extra.iter().copied().cloned());
+        operations
+    }
+
+    /// OWNER's record, in the channel, of `revocation` for MEMBER keeping
+    /// MEMBER's channel-authority chain up to `cutoff` (nothing for 0), right
+    /// after `previous` in the channel chain of OWNER's device `key`.
+    fn member_record(
+        &self,
+        key: &DeviceKeyBundle,
+        revocation: RoomOperationId,
+        cutoff: u64,
+        previous: Option<&SignedRoomScopedOperation>,
+        causal_parents: Vec<RoomOperationId>,
+    ) -> SignedRoomScopedOperation {
+        let cutoffs = if cutoff == 0 {
+            vec![]
+        } else {
+            vec![chain_cutoff(None, &self.space.member_key, cutoff)]
+        };
+        revocation_record_operation(
+            key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.space.room,
+            self.channel,
+            revocation,
+            MEMBER,
+            cutoffs,
+            previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+            previous.map(|previous| previous.unsigned.operation_id),
+            causal_parents,
+            1_100,
+        )
+    }
+}
+
+fn build_crew_space() -> CrewSpace {
+    let space = build_small_space(member_permissions(0));
+    let (channel_op, channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [4; 32],
+        1_010,
+    );
+    let define = space.define_role("Channel crew", RoomPermissions::MANAGE_CHANNELS);
+    let assign = space.owner_control(
+        &role_assigned_control(
+            define.unsigned.operation_id,
+            MEMBER,
+            space.member_accept_op.unsigned.operation_id,
+        ),
+        &define,
+        vec![],
+        1_065,
+    );
+    CrewSpace {
+        space,
+        channel,
+        channel_op,
+        define,
+        assign,
+    }
+}
+
+/// A role taken from a moderator reaches a channel through the
+/// unassignment's record there (ADR 0055 plan slice S34a, owner decision
+/// 33): MEMBER grants THIRD the channel through its role, then acts in the
+/// channel again concurrently with the unassignment. With no record the
+/// channel cannot tell which of the two the unassignment had seen, so both
+/// wait; a record keeping the first gives it back its effect and leaves the
+/// second without one; one keeping neither takes both; and concurrent
+/// records intersect.
+#[test]
+fn a_demoted_moderators_channel_actions_stand_as_the_unassignments_record_says() {
+    let crew = build_crew_space();
+    let space = &crew.space;
+    let channel_op_id = crew.channel_op.unsigned.operation_id;
+    let owner_second_device = device(9);
+    // MEMBER's first two operations in the channel's scope.
+    let grant = grant_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        crew.channel,
+        THIRD,
+        space.third_accept_op.unsigned.operation_id,
+        None,
+        vec![channel_op_id],
+        1_070,
+    );
+    let grant_id = grant.unsigned.operation_id;
+    let placement = placement_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        crew.channel,
+        Some(&grant),
+        vec![],
+        1_080,
+    );
+    let placement_id = placement.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &crew.with(&[&grant, &placement])).unwrap();
+    assert_eq!(
+        state.channel_access_grant(crew.channel, THIRD),
+        Some(grant_id)
+    );
+    assert!(state.is_effective(placement_id));
+
+    let unassign = space.owner_control(
+        &role_unassigned_control(crew.assign.unsigned.operation_id),
+        &crew.assign,
+        vec![],
+        1_075,
+    );
+    let unassign_id = unassign.unsigned.operation_id;
+    let demoted = crew.with(&[&grant, &placement, &unassign]);
+    let state = reduce_scoped_space(space.room, &demoted).unwrap();
+    assert!(state.member_roles(MEMBER).is_empty());
+    for operation_id in [grant_id, placement_id] {
+        assert!(!state.is_admitted(operation_id));
+        assert_eq!(state.rejection_reason(operation_id), None);
+    }
+    assert_eq!(state.channel_access_grant(crew.channel, THIRD), None);
+    assert_eq!(
+        state.unrecorded_losses(crew.channel),
+        BTreeSet::from([(unassign_id, MEMBER)])
+    );
+    assert_eq!(state.loss_subjects(unassign_id), BTreeSet::from([MEMBER]));
+
+    // The unassignment's author had admitted the grant, not the placement.
+    let keeping_grant = crew.member_record(
+        &space.owner_key,
+        unassign_id,
+        1,
+        Some(&crew.channel_op),
+        vec![grant_id],
+    );
+    let mut recorded = demoted.clone();
+    recorded.push(keeping_grant.clone());
+    let state = reduce_scoped_space(space.room, &recorded).unwrap();
+    assert!(state.is_effective(grant_id));
+    assert_eq!(
+        state.channel_access_grant(crew.channel, THIRD),
+        Some(grant_id)
     );
     assert_eq!(
-        authorize_scoped_operation(&state, &followed),
-        ScopedAuthorization::NoEffect(ScopedRejectReason::PermissionRevoked)
+        state.ineffective_reason(placement_id),
+        Some(&ScopedRejectReason::PermissionRevoked)
+    );
+    assert!(state.unrecorded_losses(crew.channel).is_empty());
+    let mut reversed = recorded;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    // A record keeping nothing of MEMBER's chain takes both.
+    let keeping_nothing = crew.member_record(
+        &space.owner_key,
+        unassign_id,
+        0,
+        Some(&crew.channel_op),
+        vec![],
+    );
+    let mut cut = demoted.clone();
+    cut.push(keeping_nothing);
+    let state = reduce_scoped_space(space.room, &cut).unwrap();
+    for operation_id in [grant_id, placement_id] {
+        assert_eq!(
+            state.ineffective_reason(operation_id),
+            Some(&ScopedRejectReason::PermissionRevoked)
+        );
+    }
+    assert_eq!(state.channel_access_grant(crew.channel, THIRD), None);
+
+    // Concurrent records of one loss intersect: one keeping both of MEMBER's
+    // operations and one keeping only the grant keep only the grant.
+    let keeping_both = crew.member_record(
+        &owner_second_device,
+        unassign_id,
+        2,
+        None,
+        vec![channel_op_id, placement_id],
+    );
+    let mut both = demoted.clone();
+    both.push(keeping_both.clone());
+    let state = reduce_scoped_space(space.room, &both).unwrap();
+    assert!(state.is_effective(placement_id));
+    both.push(keeping_grant);
+    let state = reduce_scoped_space(space.room, &both).unwrap();
+    let record = state
+        .revocation_record(unassign_id, crew.channel, MEMBER)
+        .unwrap();
+    assert_eq!(record.record_operation_ids.len(), 2);
+    assert!(state.is_effective(grant_id));
+    assert_eq!(
+        state.ineffective_reason(placement_id),
+        Some(&ScopedRejectReason::PermissionRevoked)
     );
 }
 
-/// A role changes no content verdict in this slice (ADR 0055 plan slice
-/// S33a): content is judged with the owner's or the default member mask, so
-/// no role change re-judges a message and extending a reduction stays exact.
-/// MEMBER's role grants delete_others_messages, which its permission shows,
-/// yet its tombstone of OWNER's message is refused as before; private
-/// channels give roles their say over content (plan slice S34).
+/// A kick reaches a channel only through its record there, even for a
+/// member acting through a role (ADR 0055 plan slice S34a, owner decision
+/// 33): MEMBER's placement, concurrent with its kick, waits while the
+/// channel holds no record of the kick -- the kick is never skipped as if it
+/// had not reached the channel -- and has no effect once a record that had
+/// not admitted it arrives.
 #[test]
-fn roles_do_not_judge_content_in_this_slice() {
+fn a_kicked_role_holder_cannot_act_in_a_channel_without_the_kicks_record() {
+    let crew = build_crew_space();
+    let space = &crew.space;
+    let channel_op_id = crew.channel_op.unsigned.operation_id;
+    let kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(space.member_accept_op.unsigned.operation_id),
+        vec![chain_cutoff(None, &space.member_key, 1)],
+        6,
+        Some(crew.assign.unsigned.operation_id),
+        vec![],
+        1_070,
+    );
+    let kick_id = kick.unsigned.operation_id;
+    let placement = placement_operation_by(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        crew.channel,
+        None,
+        vec![channel_op_id],
+        1_080,
+    );
+    let placement_id = placement.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &crew.with(&[&placement])).unwrap();
+    assert!(state.is_effective(placement_id));
+
+    let kicked = crew.with(&[&kick, &placement]);
+    let state = reduce_scoped_space(space.room, &kicked).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(!state.is_admitted(placement_id));
+    assert_eq!(state.rejection_reason(placement_id), None);
+    assert_eq!(
+        authorize_scoped_operation(&state, &placement),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+    assert_eq!(
+        state.unrecorded_losses(crew.channel),
+        BTreeSet::from([(kick_id, MEMBER)])
+    );
+
+    let record = crew.member_record(&space.owner_key, kick_id, 0, Some(&crew.channel_op), vec![]);
+    let mut recorded = kicked;
+    recorded.push(record);
+    let state = reduce_scoped_space(space.room, &recorded).unwrap();
+    assert_eq!(
+        state.ineffective_reason(placement_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert!(state.unrecorded_losses(crew.channel).is_empty());
+}
+
+/// A role's `delete_others_messages` reaches content (ADR 0055 plan slice
+/// S34a): MEMBER, a janitor through its role, deletes OWNER's message from
+/// its own lane. Once the role is taken away, the channel's record of the
+/// unassignment decides: the tombstone it keeps stands, and a later one of
+/// another message of OWNER's has no effect; with no record both wait.
+#[test]
+fn a_roles_delete_others_messages_admits_a_tombstone_until_the_unassignments_record() {
     let world = build_world();
     let accept_id = world.accept_op.unsigned.operation_id;
+    let member_grant_id = world.member_grant_op.unsigned.operation_id;
     let define = space_control_operation(
         &world.owner_key,
         OWNER,
@@ -8820,36 +9137,215 @@ fn roles_do_not_judge_content_in_this_slice() {
         vec![],
         1_095,
     );
-    let state = reduce_scoped_space(world.room, &world.with(&[&define, &assign])).unwrap();
-    assert!(
-        state
-            .permission_of(MEMBER)
-            .unwrap()
-            .contains(RoomPermissions::DELETE_OTHERS_MESSAGES)
-    );
-    let owner_message_identity = RoomScopedMessageIdBody {
+    let owner_identity = |nonce| RoomScopedMessageIdBody {
         version: WireVersion::new(),
         room_id: world.room,
         channel_id: world.channel,
         author_account_id: OWNER,
-        nonce: [61; 32],
+        nonce,
     };
-    let member_delete = tombstone_operation(
+    let second_owner_message = message_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        [65; 32],
+        1_096,
+        world.epoch_id,
+    );
+    let first_delete = tombstone_operation(
         &world.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         world.room,
         world.channel,
-        world.member_grant_op.unsigned.operation_id,
+        member_grant_id,
         3,
         Some(world.member_message.unsigned.operation_id),
-        owner_message_identity,
+        owner_identity([61; 32]),
         world.owner_message.unsigned.operation_id,
         1_100,
     );
+    let second_delete = tombstone_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        4,
+        Some(first_delete.unsigned.operation_id),
+        owner_identity([65; 32]),
+        second_owner_message.unsigned.operation_id,
+        1_110,
+    );
+    let assigned = world.with(&[&define, &assign, &second_owner_message, &first_delete]);
+    let state = reduce_scoped_space(world.room, &assigned).unwrap();
+    assert!(state.is_effective(first_delete.unsigned.operation_id));
+    assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
+
+    let unassign = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_unassigned_control(assign.unsigned.operation_id),
+        Some(&assign),
+        vec![],
+        1_105,
+    );
+    let unassign_id = unassign.unsigned.operation_id;
+    let extra = [
+        &define,
+        &assign,
+        &second_owner_message,
+        &first_delete,
+        &second_delete,
+        &unassign,
+    ];
+    let state = reduce_scoped_space(world.room, &world.with(&extra)).unwrap();
+    assert!(state.is_effective(unassign_id));
+    for tombstone in [&first_delete, &second_delete] {
+        let tombstone_id = tombstone.unsigned.operation_id;
+        assert!(!state.is_admitted(tombstone_id));
+        assert_eq!(state.rejection_reason(tombstone_id), None);
+    }
+    assert!(!state.is_message_deleted(world.owner_message.unsigned.operation_id));
+
+    // The unassignment's record keeps MEMBER's lane up to its first delete.
+    let record = world.member_lane_record(&unassign, 3);
+    let mut recorded = world.with(&extra);
+    recorded.push(record);
+    let state = reduce_scoped_space(world.room, &recorded).unwrap();
+    assert!(state.is_effective(first_delete.unsigned.operation_id));
+    assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
     assert_eq!(
-        authorize_scoped_operation(&state, &member_delete),
-        ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied)
+        state.ineffective_reason(second_delete.unsigned.operation_id),
+        Some(&ScopedRejectReason::PermissionRevoked)
+    );
+    assert!(!state.is_message_deleted(second_owner_message.unsigned.operation_id));
+    // MEMBER's own messages need no role: `send_message` is the default's.
+    assert!(state.is_effective(world.member_message.unsigned.operation_id));
+    let mut reversed = recorded;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+}
+
+/// A publication needs `send_message` at its lane position (ADR 0055 plan
+/// slice S34a): in a Space whose members may only view, MEMBER may open its
+/// lane but its message is rejected, while OWNER's stands; a role giving
+/// `send_message` lets the very same message in.
+#[test]
+fn a_publication_needs_send_message() {
+    let world = build_world_with(RoomPermissions::VIEW_CHANNEL);
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let member_message_id = world.member_message.unsigned.operation_id;
+    let state = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    assert!(state.is_effective(world.member_open.unsigned.operation_id));
+    assert!(state.is_effective(world.owner_message.unsigned.operation_id));
+    assert!(!state.is_admitted(member_message_id));
+    assert_eq!(
+        state.rejection_reason(member_message_id),
+        Some(&ScopedRejectReason::SendMessagePermissionDenied)
+    );
+
+    let define = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_defined_control("Speakers", RoomPermissions::SEND_MESSAGE),
+        Some(&world.category_op),
+        vec![accept_id],
+        1_090,
+    );
+    let assign = space_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        &role_assigned_control(define.unsigned.operation_id, MEMBER, accept_id),
+        Some(&define),
+        vec![],
+        1_095,
+    );
+    let state = reduce_scoped_space(world.room, &world.with(&[&define, &assign])).unwrap();
+    assert!(state.is_effective(member_message_id));
+}
+
+/// A governance operation naming an operation of another scope as a direct
+/// dependency is rejected, as content already is (ADR 0055 plan slice
+/// S34a): a channel's placement naming a Space-scope operation, a Space-scope
+/// invite naming a channel's operation, and a record naming its own
+/// revocation, which it binds by its id alone. Each waits while that
+/// dependency is missing.
+#[test]
+fn governance_with_a_cross_scope_causal_parent_is_rejected() {
+    let world = build_world();
+    let category_id = world.category_op.unsigned.operation_id;
+    let placement_id = world.placement_op.unsigned.operation_id;
+    let kick = world.kick_member(&world.category_op, 1_100);
+    let kick_id = kick.unsigned.operation_id;
+    let placement = placement_operation_by(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        Some(&world.placement_op),
+        vec![category_id],
+        1_100,
+    );
+    let invite = invite_operation_by(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        5,
+        Some(kick_id),
+        vec![placement_id],
+        [26; 32],
+        1_110,
+    );
+    let record = revocation_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        kick_id,
+        MEMBER,
+        vec![],
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        vec![kick_id],
+        1_110,
+    );
+    let ops = world.with(&[&kick, &placement, &invite, &record]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    for operation in [&placement, &invite, &record] {
+        let operation_id = operation.unsigned.operation_id;
+        assert!(!state.is_admitted(operation_id));
+        assert_eq!(
+            state.rejection_reason(operation_id),
+            Some(&ScopedRejectReason::CrossScopeDependency)
+        );
+    }
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+
+    let without_kick = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&without_kick, &record),
+        ScopedAuthorization::Pending {
+            missing: vec![(channel_scope(world.room, world.channel), kick_id)],
+        }
     );
 }
 
@@ -8857,12 +9353,14 @@ fn roles_do_not_judge_content_in_this_slice() {
 // unassignment or an Admin removal names.
 
 /// A denial's own author records it in a channel's scope without
-/// manage_channels (ADR 0055 plan slice S33b): MEMBER, whose role gives it
-/// kick alone, kicks THIRD, and its record of the kick in a channel where
-/// THIRD holds access stands, so the channel no longer waits on the kick --
-/// while a kick of MEMBER, whose record is its own chain in that channel,
-/// then does. Its record of OWNER's kick of THIRD is refused as before:
-/// anyone but the denial's own author still needs manage_channels.
+/// manage_channels (ADR 0055 plan slices S33b and S34a): MEMBER, whose role
+/// gives it kick alone, kicks THIRD, and its record of the kick in a channel
+/// where THIRD holds access stands, so the channel no longer waits on the
+/// kick. The record is MEMBER's own chain in that channel, though it holds no
+/// lane there, so once OWNER kicks MEMBER that chain waits on a record of
+/// MEMBER's kick there, and the record with it. Its record of OWNER's kick of
+/// THIRD is refused as before: anyone but the denial's own author still
+/// needs manage_channels.
 #[test]
 fn a_denials_own_author_records_it_without_manage_channels() {
     let space = build_small_space(member_permissions(0));
@@ -8918,40 +9416,48 @@ fn a_denials_own_author_records_it_without_manage_channels() {
     assert!(state.is_effective(member_kick_id));
     assert!(!state.is_member(THIRD));
     assert_eq!(
-        state.unrecorded_denials(channel),
-        BTreeSet::from([member_kick_id])
+        state.unrecorded_losses(channel),
+        BTreeSet::from([(member_kick_id, THIRD)])
     );
 
     // MEMBER's first operation in the channel's scope: THIRD wrote nothing
-    // there, so the record lists nothing of its.
-    let member_record = |denial_id| {
-        denial_record_operation(
+    // there, so the record lists nothing of its. It names only the channel's
+    // head, never the kick in the Space's scope.
+    let member_record = |revocation_id| {
+        revocation_record_operation(
             &space.member_key,
             MEMBER,
             MEMBER_MANIFEST,
             space.room,
             channel,
-            denial_id,
+            revocation_id,
             THIRD,
             vec![],
             1,
             None,
-            vec![denial_id, third_grant_id],
+            vec![third_grant_id],
             1_075,
         )
     };
     let record = member_record(member_kick_id);
+    let record_id = record.unsigned.operation_id;
     assert_eq!(
         authorize_scoped_operation(&state, &record),
         ScopedAuthorization::Admit
     );
     kicked.push(&record);
     let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
-    assert!(state.denial_record(member_kick_id, channel).is_some());
-    assert!(state.unrecorded_denials(channel).is_empty());
+    assert!(state.is_effective(record_id));
+    assert!(
+        state
+            .revocation_record(member_kick_id, channel, THIRD)
+            .is_some()
+    );
+    assert!(state.unrecorded_losses(channel).is_empty());
 
     // The record is MEMBER's own chain in the channel's scope, though it
-    // holds no lane there: OWNER's kick of MEMBER waits on a record there.
+    // holds no lane there: once OWNER kicks MEMBER, that chain -- the record
+    // with it -- waits on a record of MEMBER's kick there.
     let member_kicked = denial_operation(
         &space.owner_key,
         OWNER,
@@ -8966,12 +9472,15 @@ fn a_denials_own_author_records_it_without_manage_channels() {
         vec![member_kick_id],
         1_080,
     );
+    let member_kicked_id = member_kicked.unsigned.operation_id;
     kicked.push(&member_kicked);
     let state = reduce_scoped_space(space.room, &space.with(&kicked)).unwrap();
-    assert!(state.is_effective(record.unsigned.operation_id));
+    assert!(state.is_effective(member_kicked_id));
+    assert!(!state.is_admitted(record_id));
+    assert_eq!(state.rejection_reason(record_id), None);
     assert_eq!(
-        state.unrecorded_denials(channel),
-        BTreeSet::from([member_kicked.unsigned.operation_id])
+        state.unrecorded_losses(channel),
+        BTreeSet::from([(member_kick_id, THIRD), (member_kicked_id, MEMBER)])
     );
 
     let owner_kick = denial_operation(
@@ -8993,12 +9502,12 @@ fn a_denials_own_author_records_it_without_manage_channels() {
     owner_kicked.push(&owner_kick);
     let state = reduce_scoped_space(space.room, &space.with(&owner_kicked)).unwrap();
     assert_eq!(
-        state.unrecorded_denials(channel),
-        BTreeSet::from([owner_kick_id])
+        state.unrecorded_losses(channel),
+        BTreeSet::from([(owner_kick_id, THIRD)])
     );
     assert_eq!(
         authorize_scoped_operation(&state, &member_record(owner_kick_id)),
-        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffPermissionDenied)
+        ScopedAuthorization::Reject(ScopedRejectReason::RevocationCutoffPermissionDenied)
     );
 }
 

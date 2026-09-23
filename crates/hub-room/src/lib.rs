@@ -254,7 +254,7 @@ pub use scoped_log_staging::{
 };
 pub use scoped_space::{
     MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedAuthorization, ScopedChainCutoffs,
-    ScopedChannelKeyEpoch, ScopedDenialRecord, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedRevocationRecord, ScopedSpaceAvatarState,
     ScopedSpaceChannel, ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite,
     ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
     authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
