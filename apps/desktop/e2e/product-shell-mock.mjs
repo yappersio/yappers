@@ -485,6 +485,11 @@ export function installTauriMock(initial) {
           return {
             revision: snapshot.revision,
             snapshot: null,
+            // The composer only adopts a response bound to the account and
+            // peer it sent for (`ownsMessageSendResponse`), as the real
+            // command's response is.
+            accountId: snapshot.account.accountId,
+            peerAccountId: args.peerAccountId,
             deliveryId: outcome.deliveryId ?? "mock-send-delivery",
             packetId: outcome.packetId ?? "mock-send-packet",
             deliveryPath: outcome.deliveryPath ?? "deferred",
