@@ -1,21 +1,10 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::sync::Mutex;
 
-use hub_core::ids::{
-    AccountId, DeliveryId, DeviceId, IrohEndpointId, RoomChannelId, RoomDocumentId, RoomId,
-};
+use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomDocumentId, RoomId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
 pub(crate) const STATE_INVALIDATION_BROADCAST_CAPACITY: usize = 64;
-pub(crate) const ROOM_LIVE_HEAD_REANNOUNCE_BROADCAST_CAPACITY: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RoomLiveHeadReannounceWake {
-    pub(crate) local_account_id: AccountId,
-    pub(crate) room_id: RoomId,
-    pub(crate) document_id: RoomDocumentId,
-    pub(crate) origin_endpoint_id: IrohEndpointId,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StateInvalidationScope {
@@ -42,17 +31,6 @@ pub enum StateInvalidationScope {
     },
     SpaceJoinRequests {
         room_id: RoomId,
-    },
-    SpaceAntiEntropy {
-        room_id: RoomId,
-    },
-    SpaceDocumentAntiEntropy {
-        room_id: RoomId,
-        document_id: RoomDocumentId,
-        provider_account_id: AccountId,
-        provider_device_id: DeviceId,
-        provider_device_generation: u32,
-        provider_endpoint_id: IrohEndpointId,
     },
     SpaceDocumentContent {
         room_id: RoomId,
@@ -135,55 +113,24 @@ pub enum StateInvalidationPublishError {
 pub(crate) struct StateInvalidationPublisher {
     state: Mutex<StateInvalidationPublisherState>,
     sender: broadcast::Sender<StateInvalidation>,
-    room_live_head_reannounce_sender: broadcast::Sender<RoomLiveHeadReannounceWake>,
 }
 
 #[derive(Default)]
 struct StateInvalidationPublisherState {
     sequence: u64,
-    room_authority_generations: BTreeMap<RoomId, u64>,
 }
 
 impl StateInvalidationPublisher {
     pub(crate) fn new() -> Self {
         let (sender, _) = broadcast::channel(STATE_INVALIDATION_BROADCAST_CAPACITY);
-        let (room_live_head_reannounce_sender, _) =
-            broadcast::channel(ROOM_LIVE_HEAD_REANNOUNCE_BROADCAST_CAPACITY);
         Self {
             state: Mutex::new(StateInvalidationPublisherState::default()),
             sender,
-            room_live_head_reannounce_sender,
         }
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<StateInvalidation> {
         self.sender.subscribe()
-    }
-
-    pub(crate) fn subscribe_room_live_head_reannouncements(
-        &self,
-    ) -> broadcast::Receiver<RoomLiveHeadReannounceWake> {
-        self.room_live_head_reannounce_sender.subscribe()
-    }
-
-    pub(crate) fn publish_room_live_head_reannouncement(&self, wake: RoomLiveHeadReannounceWake) {
-        let _ = self.room_live_head_reannounce_sender.send(wake);
-    }
-
-    pub(crate) fn current_room_authority_generation(
-        &self,
-        room_id: RoomId,
-    ) -> Result<u64, StateInvalidationPublishError> {
-        self.state
-            .lock()
-            .map(|state| {
-                state
-                    .room_authority_generations
-                    .get(&room_id)
-                    .copied()
-                    .unwrap_or(0)
-            })
-            .map_err(|_| StateInvalidationPublishError::Unavailable)
     }
 
     pub(crate) fn publish(
@@ -200,60 +147,14 @@ impl StateInvalidationPublisher {
             .sequence
             .checked_add(1)
             .ok_or(StateInvalidationPublishError::SequenceExhausted)?;
-        let authority_generations = scopes
-            .as_slice()
-            .iter()
-            .filter_map(|scope| match scope {
-                StateInvalidationScope::SpaceAuthority { room_id } => Some(*room_id),
-                _ => None,
-            })
-            .map(|room_id| {
-                state
-                    .room_authority_generations
-                    .get(&room_id)
-                    .copied()
-                    .unwrap_or(0)
-                    .checked_add(1)
-                    .map(|generation| (room_id, generation))
-                    .ok_or(StateInvalidationPublishError::SequenceExhausted)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let event = StateInvalidation {
             sequence,
             account_id,
             scopes,
         };
         state.sequence = sequence;
-        for (room_id, generation) in authority_generations {
-            state.room_authority_generations.insert(room_id, generation);
-        }
         let _ = self.sender.send(event.clone());
         Ok(event)
-    }
-}
-
-impl crate::HubApp {
-    pub(crate) fn subscribe_room_live_head_reannouncements(
-        &self,
-    ) -> broadcast::Receiver<RoomLiveHeadReannounceWake> {
-        self.state_invalidations
-            .subscribe_room_live_head_reannouncements()
-    }
-
-    pub(crate) fn publish_room_live_head_reannouncement(
-        &self,
-        local_account_id: AccountId,
-        room_id: RoomId,
-        document_id: RoomDocumentId,
-        origin_endpoint_id: IrohEndpointId,
-    ) {
-        self.state_invalidations
-            .publish_room_live_head_reannouncement(RoomLiveHeadReannounceWake {
-                local_account_id,
-                room_id,
-                document_id,
-                origin_endpoint_id,
-            });
     }
 }
 
@@ -352,66 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn head_reannouncement_wake_preserves_exact_authenticated_origin() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_room_live_head_reannouncements();
-        let local_account_id = account(21);
-        let room_id = RoomId::from_bytes([22; RoomId::BYTE_LEN]);
-        let document_id = RoomDocumentId::from_bytes([23; RoomDocumentId::BYTE_LEN]);
-        let origin_endpoint_id = IrohEndpointId::from_bytes([24; IrohEndpointId::BYTE_LEN]);
-
-        app.publish_room_live_head_reannouncement(
-            local_account_id,
-            room_id,
-            document_id,
-            origin_endpoint_id,
-        );
-
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            RoomLiveHeadReannounceWake {
-                local_account_id,
-                room_id,
-                document_id,
-                origin_endpoint_id,
-            }
-        );
-    }
-
-    #[test]
-    fn room_authority_generation_tracks_only_exact_room_mutations() {
-        let publisher = StateInvalidationPublisher::new();
-        let room_id = RoomId::from_bytes([4; RoomId::BYTE_LEN]);
-        let other_room_id = RoomId::from_bytes([5; RoomId::BYTE_LEN]);
-        assert_eq!(publisher.current_room_authority_generation(room_id), Ok(0));
-
-        publisher
-            .publish(account(3), [StateInvalidationScope::Activity])
-            .unwrap();
-        assert_eq!(publisher.current_room_authority_generation(room_id), Ok(0));
-        publisher
-            .publish(
-                account(3),
-                [StateInvalidationScope::SpaceAntiEntropy { room_id }],
-            )
-            .unwrap();
-        assert_eq!(publisher.current_room_authority_generation(room_id), Ok(0));
-        publisher
-            .publish(
-                account(3),
-                [StateInvalidationScope::SpaceAuthority { room_id }],
-            )
-            .unwrap();
-
-        assert_eq!(publisher.current_room_authority_generation(room_id), Ok(1));
-        assert_eq!(
-            publisher.current_room_authority_generation(other_room_id),
-            Ok(0)
-        );
-    }
-
-    #[test]
     fn join_request_change_has_one_exact_scope() {
         let directory = tempfile::tempdir().unwrap();
         let app = crate::HubApp::open(Some(directory.path())).unwrap();
@@ -460,46 +301,6 @@ mod tests {
         }
 
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Lagged(1))));
-    }
-
-    #[test]
-    fn room_core_recovery_includes_lifecycle_with_bounded_channel_chunks() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = crate::HubApp::open(Some(directory.path())).unwrap();
-        let mut receiver = app.subscribe_state_invalidations();
-        let account_id = account(4);
-        let room_id = RoomId::from_bytes([5; RoomId::BYTE_LEN]);
-        let channels = (0_u8..14)
-            .map(|marker| RoomChannelId::from_bytes([marker; RoomChannelId::BYTE_LEN]))
-            .collect::<Vec<_>>();
-
-        app.publish_room_recovery_invalidations(account_id, room_id, true, true, channels);
-
-        let first = receiver.try_recv().unwrap();
-        assert_eq!(first.scopes.len(), MAX_STATE_INVALIDATION_SCOPES);
-        assert!(
-            first
-                .scopes
-                .as_slice()
-                .contains(&StateInvalidationScope::SpaceLifecycle { room_id },)
-        );
-        let second = receiver.try_recv().unwrap();
-        assert_eq!(
-            second.scopes.as_slice(),
-            [
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id: RoomChannelId::from_bytes([12; RoomChannelId::BYTE_LEN]),
-                },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id: RoomChannelId::from_bytes([13; RoomChannelId::BYTE_LEN]),
-                },
-                StateInvalidationScope::SpaceAuthority { room_id },
-            ],
-        );
-        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]

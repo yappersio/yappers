@@ -15,9 +15,7 @@ use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
-    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
-    RoomJoinHandler, RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
-    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler, ScopedLink,
+    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, ScopedLink,
     SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
@@ -32,17 +30,7 @@ use crate::{
     PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
-    sync::{
-        DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomBootstrapDriverResponder,
-        RoomBootstrapNetworkResponder, RoomLiveIngressHandler, RoomLiveNetworkAuth,
-        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomOpenJoinNetwork,
-        RoomOpenJoinNetworkError, RoomSiblingAuthError, RoomSiblingDriverResponder,
-        RoomSiblingNetworkAuth, RoomSiblingNetworkResponder, RoomSyncDriverResponder,
-        RoomSyncNetworkAuth, RoomSyncNetworkError, RoomSyncNetworkResponder,
-        RoomTerminalGovernanceAcceptanceDriverResponder,
-        RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverResponder,
-        RoomTerminalGovernanceNetworkResponder, SpaceBlobPreflightAuthorityService,
-    },
+    sync::{DeviceSyncHandler, DeviceSyncRuntimeConfig, SpaceBlobPreflightAuthorityService},
 };
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
@@ -60,8 +48,6 @@ pub struct AccountProtocolServer {
     // `scoped_session_accept`/the join exchange itself; taken at most once,
     // the same "take" shape `incoming_audio` right above already uses.
     scoped_room_inbound: Mutex<Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>>,
-    room_live_sessions: crate::room_live_session_runtime::RoomLiveSessionRuntime,
-    room_live_client: hub_net::RoomLiveClient,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
 }
@@ -131,7 +117,6 @@ impl AccountProtocolServer {
             };
         }
         let now_ms = try_with_node_shutdown!(system_now_ms());
-        let room_live_client = hub_net::RoomLiveClient::new();
         let prepared_card = match mailbox {
             // Card preparation installs its transport binding and route atomically.
             Some(mailbox) => Some(try_with_node_shutdown!(
@@ -184,61 +169,6 @@ impl AccountProtocolServer {
         }
         let pairing_recovery =
             PairingRecoveryIngress::new(Arc::clone(&app), Arc::clone(&device), local_endpoint_id);
-        let room_live = RoomLiveNetworkResponder::new(
-            try_with_node_shutdown!(RoomLiveNetworkAuth::new(
-                Arc::clone(&app),
-                identity,
-                Arc::clone(&device)
-            )),
-            RoomLiveIngressHandler,
-        );
-        let room_sync = RoomSyncNetworkResponder::new(
-            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
-                Arc::clone(&app),
-                identity,
-                Arc::clone(&device)
-            )),
-            RoomSyncDriverResponder,
-        );
-        let room_terminal_governance = RoomTerminalGovernanceNetworkResponder::new(
-            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
-                Arc::clone(&app),
-                identity,
-                Arc::clone(&device)
-            )),
-            RoomTerminalGovernanceDriverResponder::default(),
-        );
-        let room_terminal_governance_acceptance =
-            RoomTerminalGovernanceAcceptanceNetworkResponder::new(
-                try_with_node_shutdown!(RoomSyncNetworkAuth::new(
-                    Arc::clone(&app),
-                    identity,
-                    Arc::clone(&device)
-                )),
-                RoomTerminalGovernanceAcceptanceDriverResponder,
-            );
-        let room_bootstrap = RoomBootstrapNetworkResponder::new(
-            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
-                Arc::clone(&app),
-                identity,
-                Arc::clone(&device)
-            )),
-            RoomBootstrapDriverResponder::default()
-                .require_explicit_provider_route(mode == EndpointMode::LocalOnly),
-        );
-        let room_join = try_with_node_shutdown!(RoomOpenJoinNetwork::new(
-            Arc::clone(&app),
-            identity,
-            Arc::clone(&device),
-        ));
-        let room_sibling = RoomSiblingNetworkResponder::new(
-            try_with_node_shutdown!(RoomSiblingNetworkAuth::new(
-                Arc::clone(&app),
-                identity,
-                Arc::clone(&device)
-            )),
-            RoomSiblingDriverResponder::default(),
-        );
         let (audio_responder, incoming_audio) =
             incoming_audio_responder(AudioSessionResponderAuthService::new(
                 Arc::clone(&app),
@@ -292,34 +222,6 @@ impl AccountProtocolServer {
                 .accept_handler(
                     HubProtocol::PeerGovernance,
                     PeerGovernanceHandler::new(peer_governance),
-                )?
-                .accept_handler(HubProtocol::RoomLive, RoomLiveHandler::new(room_live))?
-                .accept_handler(
-                    HubProtocol::RoomSync,
-                    RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
-                )?
-                .accept_handler(
-                    HubProtocol::RoomTerminalGovernance,
-                    RoomTerminalGovernanceHandler::new(
-                        identity.iroh_endpoint_id(),
-                        room_terminal_governance,
-                    ),
-                )?
-                .accept_handler(
-                    HubProtocol::RoomTerminalGovernanceAcceptance,
-                    RoomTerminalGovernanceAcceptanceHandler::new(
-                        identity.iroh_endpoint_id(),
-                        room_terminal_governance_acceptance,
-                    ),
-                )?
-                .accept_handler(HubProtocol::RoomJoin, RoomJoinHandler::new(room_join))?
-                .accept_handler(
-                    HubProtocol::RoomBootstrap,
-                    RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
-                )?
-                .accept_handler(
-                    HubProtocol::RoomSiblingBootstrap,
-                    RoomSiblingBootstrapHandler::new(identity.iroh_endpoint_id(), room_sibling),
                 )?
                 .accept_handler(
                     HubProtocol::LiveAudio,
@@ -430,24 +332,6 @@ impl AccountProtocolServer {
                 return Err(error.into());
             }
         };
-        let room_live_sessions =
-            match crate::room_live_session_runtime::RoomLiveSessionRuntime::spawn(
-                Arc::clone(&app),
-                router.endpoint().clone(),
-                identity,
-                Arc::clone(&device),
-                room_live_client.clone(),
-            ) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    room_live_client.shutdown().await;
-                    let _ = router.shutdown().await;
-                    if let Some(runtime) = content_runtime {
-                        runtime.shutdown().await;
-                    }
-                    return Err(error.into());
-                }
-            };
         Ok((
             Self {
                 identity,
@@ -455,8 +339,6 @@ impl AccountProtocolServer {
                 device,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
                 scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
-                room_live_sessions,
-                room_live_client,
                 router,
                 recovery,
             },
@@ -486,12 +368,6 @@ impl AccountProtocolServer {
 
     pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
         Arc::clone(&self.device)
-    }
-
-    pub(crate) fn room_live_sessions(
-        &self,
-    ) -> crate::room_live_session_runtime::RoomLiveSessionHandle {
-        self.room_live_sessions.handle()
     }
 
     pub(crate) fn recovery_context(&self) -> Option<AccountRecoveryContext> {
@@ -535,16 +411,10 @@ impl AccountProtocolServer {
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
-        let sessions_failed = self.room_live_sessions.shutdown().await.is_err();
-        self.room_live_client.shutdown().await;
         self.router
             .shutdown()
             .await
-            .map_err(|_| AccountProtocolServerError::RouterShutdown)?;
-        if sessions_failed {
-            return Err(AccountProtocolServerError::RoomLiveSessionShutdown);
-        }
-        Ok(())
+            .map_err(|_| AccountProtocolServerError::RouterShutdown)
     }
 }
 
@@ -570,8 +440,6 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 pub enum AccountProtocolServerError {
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
-    #[error("room-live authorized sessions failed to shut down")]
-    RoomLiveSessionShutdown,
     #[error("bound endpoint does not match local identity")]
     EndpointIdentityMismatch,
     #[error("incoming live-audio session state is unavailable")]
@@ -618,21 +486,7 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     PeerGovernance(#[from] PeerGovernanceError),
     #[error(transparent)]
-    RoomLive(Box<RoomLiveNetworkError>),
-    #[error(transparent)]
-    RoomSync(Box<RoomSyncNetworkError>),
-    #[error("room open-join network initialization failed")]
-    RoomOpenJoin,
-    #[error(transparent)]
-    RoomSibling(Box<RoomSiblingAuthError>),
-    #[error(transparent)]
     RouterBuild(#[from] hub_net::HubRouterBuildError),
-}
-
-impl From<RoomSiblingAuthError> for AccountProtocolServerError {
-    fn from(error: RoomSiblingAuthError) -> Self {
-        Self::RoomSibling(Box::new(error))
-    }
 }
 
 #[cfg(test)]
@@ -679,14 +533,13 @@ fn run_protocol_bind_hook(
 }
 
 #[cfg(test)]
-mod sibling_protocol_tests {
+mod tests {
     use std::{
         sync::Arc,
         time::{Duration, SystemTime},
     };
 
-    use hub_net::{EndpointConfig, EndpointMode, HubProtocol, IrohScopedDialer, ScopedDialer};
-    use iroh::SecretKey;
+    use hub_net::{EndpointMode, IrohScopedDialer, ScopedDialer};
     use tokio::time::timeout;
 
     use super::AccountProtocolServer;
@@ -697,46 +550,6 @@ mod sibling_protocol_tests {
             test_support::space_scope_operations_for_tests,
         },
     };
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn account_server_registers_room_extension_alpns() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        app.create_account(InitialVaultProtector::WindowsUser)
-            .unwrap();
-        let server = AccountProtocolServer::start(Arc::clone(&app), EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-        assert!(server.transport_is_active());
-        let client =
-            EndpointConfig::new(SecretKey::from_bytes(&[0xd3; 32]), EndpointMode::LocalOnly)
-                .bind()
-                .await
-                .unwrap();
-
-        for protocol in [
-            HubProtocol::RoomJoin,
-            HubProtocol::RoomSiblingBootstrap,
-            HubProtocol::RoomTerminalGovernance,
-            HubProtocol::RoomTerminalGovernanceAcceptance,
-        ] {
-            let connection = timeout(
-                Duration::from_secs(10),
-                client.connect(server.endpoint_addr(), protocol.alpn()),
-            )
-            .await
-            .expect("room extension ALPN connect timeout")
-            .expect("room extension ALPN registered");
-            connection.close(0_u32.into(), b"registration proven");
-        }
-
-        let router = server.router.clone();
-        router.shutdown().await.unwrap();
-        assert!(!server.transport_is_active());
-        server.shutdown().await.unwrap();
-        client.close().await;
-    }
 
     /// ADR 0055 plan slice S11c: proves the scoped room session ALPN is
     /// registered on the *shared* production router (via `accept_raw`, next
@@ -869,24 +682,6 @@ fn run_protocol_bind_hook(
     _account_id: AccountId,
 ) -> Result<(), AccountProtocolServerError> {
     Ok(())
-}
-
-impl From<RoomLiveNetworkError> for AccountProtocolServerError {
-    fn from(error: RoomLiveNetworkError) -> Self {
-        Self::RoomLive(Box::new(error))
-    }
-}
-
-impl From<RoomSyncNetworkError> for AccountProtocolServerError {
-    fn from(error: RoomSyncNetworkError) -> Self {
-        Self::RoomSync(Box::new(error))
-    }
-}
-
-impl From<RoomOpenJoinNetworkError> for AccountProtocolServerError {
-    fn from(_error: RoomOpenJoinNetworkError) -> Self {
-        Self::RoomOpenJoin
-    }
 }
 
 impl From<FriendIngressError> for AccountProtocolServerError {

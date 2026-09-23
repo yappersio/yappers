@@ -446,7 +446,6 @@ pub(crate) struct ValidatedManifestAuthority {
     pub(crate) manifest: DeviceManifest,
     pub(crate) governance: CompleteGovernance,
     pub(crate) catalog: ManifestCatalog,
-    pub(crate) operations: Vec<hub_core::governance::RootGovernanceEnvelope>,
 }
 
 pub(crate) fn validate_manifest_proof(
@@ -507,7 +506,6 @@ pub(crate) fn validate_manifest_authority(
         manifest,
         governance,
         catalog,
-        operations: assembled.envelopes,
     })
 }
 
@@ -521,85 +519,14 @@ pub(crate) fn validate_local_manifest_authority(
                 manifest: validated.manifest,
                 governance: validated.governance,
                 catalog: validated.catalog,
-                operations: validated.proof.governance_operations.into_inner(),
             })
         }
         crate::LocalManifestAuthority::Current(authority) => Ok(ValidatedManifestAuthority {
             manifest: authority.manifest().clone(),
             governance: authority.governance().clone(),
             catalog: authority.catalog().clone(),
-            operations: authority.operations().to_vec(),
         }),
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn require_current_peer_manifest_authority(
-    store: &hub_store::Store,
-    local_account: hub_core::ids::AccountId,
-    peer_account: hub_core::ids::AccountId,
-    proved: &ValidatedManifestAuthority,
-    peer_device_id: hub_core::ids::DeviceId,
-    peer_device_generation: u32,
-    authenticated_peer: Option<hub_core::ids::IrohEndpointId>,
-    unknown_authority: UnknownPeerAuthority,
-) -> Result<hub_store::PeerGovernanceFrontierGuard, FriendIngressError> {
-    let proved_entry = proved
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
-        })
-        .ok_or(FriendIngressError::SenderDeviceInactive)?;
-    let (current, authority_guard) = store
-        .peer_governance()
-        .snapshot_with_guard(local_account, peer_account)?;
-    let current_entry = match current {
-        Some(snapshot) => {
-            if snapshot.frontier.refresh_required {
-                return Err(FriendIngressError::PeerAuthorityRefreshRequired);
-            }
-            let governance = validate_complete_governance(peer_account, &snapshot.operations)
-                .map_err(|_| FriendIngressError::PeerAuthorityInvalid)?;
-            let current_authority = governance
-                .authority_snapshot()
-                .map_err(|_| FriendIngressError::PeerAuthorityInvalid)?;
-            let manifest = current_authority.manifest();
-            if manifest != &proved.manifest {
-                return Err(FriendIngressError::PeerManifestNotCurrent);
-            }
-            let current_entry = manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|entry| {
-                    entry.device_id == peer_device_id
-                        && entry.device_generation == peer_device_generation
-                })
-                .cloned()
-                .ok_or(FriendIngressError::CurrentPeerDeviceInactive)?;
-            if current_entry != *proved_entry {
-                return Err(FriendIngressError::PeerDeviceAuthorityMismatch);
-            }
-            current_entry
-        }
-        None => match unknown_authority {
-            UnknownPeerAuthority::Permit => proved_entry.clone(),
-        },
-    };
-    if authenticated_peer.is_some_and(|endpoint_id| current_entry.iroh_endpoint_id != endpoint_id) {
-        return Err(FriendIngressError::DeviceRouteMismatch);
-    }
-    Ok(authority_guard)
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum UnknownPeerAuthority {
-    Permit,
 }
 
 #[derive(Clone, Copy)]
@@ -825,16 +752,6 @@ pub enum FriendIngressError {
     SenderDeviceInactive,
     #[error("locally trusted peer authority is unavailable")]
     PeerAuthorityUnavailable,
-    #[error("locally trusted peer authority requires refresh")]
-    PeerAuthorityRefreshRequired,
-    #[error("locally trusted peer authority does not reduce to a valid current manifest")]
-    PeerAuthorityInvalid,
-    #[error("proved peer manifest is not locally trusted current authority")]
-    PeerManifestNotCurrent,
-    #[error("peer device is not active in locally trusted current manifest")]
-    CurrentPeerDeviceInactive,
-    #[error("proved peer device entry does not match locally trusted current authority")]
-    PeerDeviceAuthorityMismatch,
     #[error("authenticated Iroh peer does not match sender device route")]
     DeviceRouteMismatch,
     #[error("relationship proof has no valid selected lane")]

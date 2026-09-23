@@ -13,10 +13,6 @@ mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
 mod account_room_branding;
-mod account_room_join;
-#[cfg(test)]
-mod account_room_join_tests;
-mod account_room_share_link;
 mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;
@@ -33,7 +29,6 @@ mod content_prepare;
 mod content_provider;
 mod content_provider_lifecycle;
 mod content_provider_lifecycle_runtime;
-mod content_provider_live_runtime;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
@@ -43,8 +38,6 @@ mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
 mod device_management;
-#[cfg(debug_assertions)]
-mod first_message_correlation;
 mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -55,7 +48,6 @@ mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
-mod joined_space_lifecycle_runtime;
 mod local_device;
 mod local_hub_card;
 mod mailbox_inbox;
@@ -64,7 +56,6 @@ mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_history;
-mod metadata_session_correlation;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -86,27 +77,15 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
+mod retry_schedule;
 mod room_avatar_asset;
 mod room_branding_fetch;
 #[cfg(test)]
-mod room_branding_fetch_acceptance_tests;
-#[cfg(test)]
 mod room_branding_fetch_tests;
-mod room_branding_provider_lifecycle;
-mod room_branding_provider_lifecycle_runtime;
-mod room_branding_provider_live_runtime;
-mod room_branding_recovery_runtime;
-mod room_durability_repair_runtime;
-mod room_join_bootstrap_runtime;
 mod room_join_link;
-mod room_lifecycle_health_runtime;
-mod room_live_delivery_runtime;
-mod room_live_prewarm_runtime;
-mod room_live_session_runtime;
 mod room_membership_authoring;
 mod room_runtime;
 mod room_sibling_recovery;
-mod room_terminal_governance_retry_runtime;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
@@ -118,21 +97,13 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_room;
 mod search;
-#[cfg(test)]
-mod space_attachment_acceptance_tests;
 mod space_attachment_fetch;
-#[cfg(test)]
-mod space_attachment_fetch_tests;
 mod space_attachment_open;
-#[cfg(test)]
-mod space_attachment_open_tests;
 mod space_attachment_reconcile;
 #[cfg(test)]
 mod space_attachment_reconcile_tests;
 mod space_attachment_reconciliation_runtime;
 mod space_attachment_state;
-#[cfg(test)]
-mod space_attachment_state_tests;
 mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
@@ -181,13 +152,6 @@ pub use account_projection::{
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
 pub use account_room_branding::AccountRoomBrandingError;
-pub use account_room_join::{
-    RoomApprovalJoinClosure, RoomApprovalJoinProgress, RoomJoinClient, RoomJoinError,
-    RoomJoinOutcome, RoomOpenJoinProgress,
-};
-pub use account_room_share_link::{
-    RoomShareLinkClient, RoomShareLinkError, RoomShareLinkRevokeOutcome, RoomShareLinkWriteOutcome,
-};
 pub use account_space_attachment::AccountSpaceAttachmentError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
@@ -293,19 +257,6 @@ pub use device_management::{
     AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
     DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
 };
-#[cfg(debug_assertions)]
-pub(crate) use first_message_correlation::FirstMessageCorrelationObservation;
-#[cfg(debug_assertions)]
-pub use first_message_correlation::{
-    FIRST_MESSAGE_OPERATION_CAPACITY, FIRST_MESSAGE_PARTICIPANT_CAPACITY,
-    FIRST_MESSAGE_REQUIRED_HEAD_CAPACITY, FIRST_MESSAGE_TOPOLOGY_DOCUMENT_CAPACITY,
-    FirstMessageCorrelationEventSnapshot, FirstMessageCorrelationFailure,
-    FirstMessageCorrelationScope, FirstMessageCorrelationSnapshot, FirstMessageCorrelationStage,
-    FirstMessageCorrelationStatus, FirstMessageCorrelationTerminal, FirstMessageDocumentSnapshot,
-    FirstMessageDurableCaptureError, FirstMessageDurableOperationSnapshot,
-    FirstMessageDurableOutboxState, FirstMessageDurableSnapshot, FirstMessageOperationSnapshot,
-    FirstMessageOperationToken, FirstMessageParticipant, FirstMessageProviderRole,
-};
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
@@ -333,14 +284,6 @@ use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, St
 pub use inbox_processing_runtime::{
     InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
     InboxProcessingRuntimeSnapshot,
-};
-pub use joined_space_lifecycle_runtime::{
-    JoinedSpaceLifecycleRuntimeError, RoomLifecycleCommandHandle,
-    RoomLifecycleIncompleteSyncCompletion, RoomLifecycleRecoveryAvailability,
-    RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,
-    RoomLifecycleRecoveryLifecycle, RoomLifecycleRecoveryOutcome, RoomLifecycleSyncDiagnostic,
-    RoomLifecycleSyncDiagnosticOutcome, RoomLifecycleSyncDiagnosticSnapshot,
-    RoomLifecycleSyncFailureCode,
 };
 pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError,
@@ -378,11 +321,6 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationHistoryPage, ConversationMessage, MessageHistoryError, MessageHistoryUseCases,
-};
-pub use metadata_session_correlation::{
-    METADATA_SESSION_CORRELATION_CAPACITY, MetadataCorrelationPseudonym,
-    MetadataSessionCorrelationEvent, MetadataSessionCorrelationObservation,
-    MetadataSessionCorrelationSnapshot, canonical_route_digest_prefix,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -453,34 +391,7 @@ pub use room_avatar_asset::{
 pub use room_branding_fetch::{
     RoomBrandingFetchError, RoomBrandingFetchOutcome, fetch_room_branding,
 };
-pub use room_branding_provider_lifecycle::{
-    MAX_ROOM_BRANDING_PROVIDER_LIFECYCLE_ROOMS, RoomBrandingProviderLifecycleFailure,
-    RoomBrandingProviderLifecycleFailureKind, RoomBrandingProviderLifecycleFailureStage,
-    RoomBrandingProviderLifecycleReconcileError, RoomBrandingProviderLifecycleReport,
-    reconcile_room_branding_provider_lifecycle,
-};
-pub use room_branding_provider_lifecycle_runtime::{
-    RoomBrandingProviderLifecycleRuntime, RoomBrandingProviderLifecycleRuntimeConfig,
-    RoomBrandingProviderLifecycleRuntimeError, RoomBrandingProviderLifecycleRuntimeFailure,
-    RoomBrandingProviderLifecycleRuntimeOutcome, RoomBrandingProviderLifecycleRuntimeSnapshot,
-    RoomBrandingProviderLifecycleRuntimeTrigger,
-};
-pub use room_branding_recovery_runtime::{
-    RoomBrandingContentReconciliation, RoomBrandingRecoveryFailure,
-    RoomBrandingRecoveryFailureKind, RoomBrandingRecoveryReport, RoomBrandingRecoveryRuntime,
-    RoomBrandingRecoveryRuntimeConfig, RoomBrandingRecoveryRuntimeError,
-    RoomBrandingRecoveryRuntimeSnapshot, RoomBrandingRecoveryRuntimeTrigger,
-};
-pub use room_durability_repair_runtime::{
-    RoomDurabilityRepairRuntimeError, RoomDurabilityRepairRuntimeFailure,
-    RoomDurabilityRepairRuntimeOutcome, RoomDurabilityRepairRuntimeReport,
-    RoomDurabilityRepairRuntimeSnapshot, RoomDurabilityRepairRuntimeTrigger,
-};
-pub use room_join_bootstrap_runtime::{
-    RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
-};
 pub use room_join_link::{RoomJoinLink, RoomJoinLinkError};
-pub use room_live_session_runtime::RoomLiveDiagnosticSnapshot;
 pub use room_membership_authoring::{
     CreatedRoomWriteOutcome, RoomMembershipAuthoring, RoomMembershipAuthoringError,
     RoomMembershipWrite, RoomMembershipWriteOutcome,
@@ -494,14 +405,6 @@ pub use room_runtime::{
 pub use room_sibling_recovery::{
     RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,
     RoomSiblingRecoverySourcePlan,
-};
-pub use room_terminal_governance_retry_runtime::{
-    RoomTerminalGovernanceRetainedFailure, RoomTerminalGovernanceRetryBackoff,
-    RoomTerminalGovernanceRetryDeadlineBucket, RoomTerminalGovernanceRetryFailure,
-    RoomTerminalGovernanceRetryFailureStage, RoomTerminalGovernanceRetryLane,
-    RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
-    RoomTerminalGovernanceRetryRuntimeError, RoomTerminalGovernanceRetryRuntimeReport,
-    RoomTerminalGovernanceRetryRuntimeSnapshot, RoomTerminalGovernanceRetryTrigger,
 };
 #[cfg(feature = "internal-test-hooks")]
 #[doc(hidden)]
@@ -533,33 +436,31 @@ pub use rooms::{
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
     RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
     RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
-    RoomDeliveryRetryReport, RoomDeliveryUseCases, RoomDetail, RoomDetailCategory,
-    RoomDetailChannel, RoomDisplayNameUpdate, RoomGovernanceAuthoringError, RoomGovernanceChange,
-    RoomGovernanceUpdate, RoomGovernanceWrite, RoomGovernanceWriteOutcome, RoomHistoryCursor,
-    RoomInviteAuthorityState, RoomInvitePlanningError, RoomJoinAcceptanceDeliveryState,
-    RoomJoinAcceptanceError, RoomJoinAcceptanceOutcome, RoomJoinAcceptanceWrite,
-    RoomJoinApprovalError, RoomJoinApprovalOutcome, RoomJoinApprovalWrite,
-    RoomJoinGrantPlanningError, RoomJoinRequestAction, RoomJoinRequestQueryCursor,
-    RoomJoinRequestQueryPage, RoomJoinRequestQueryRecord, RoomJoinRequestQueryState,
-    RoomLifecycleQueryError, RoomList, RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole,
-    RoomMemberAction, RoomMemberCursor, RoomMemberPage, RoomMemberProfile, RoomMemberProfileError,
-    RoomMemberRecord, RoomMemberRole, RoomMembershipState, RoomMessageActionOutcome,
-    RoomMessageActionRequest, RoomMessageActionUpdate, RoomMessageActionWrite,
-    RoomMessageAllowedAction, RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord,
-    RoomMessageSearchCursor, RoomMessageSearchError, RoomMessageSearchPage, RoomMessageWrite,
-    RoomMessageWriteOutcome, RoomMetadataAuthoringError, RoomMetadataAvatarUpdate,
-    RoomMetadataNameUpdate, RoomMetadataUpdate, RoomMetadataWrite, RoomMetadataWriteOutcome,
-    RoomQueryError, RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome,
-    RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite,
-    RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary, RoomUnreadReason,
-    RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation, RoomWriteOperationWait,
-    StagedAttachmentMessage, StagedRoomAvatarUpdate,
+    RoomDeliveryUseCases, RoomDetail, RoomDetailCategory, RoomDetailChannel, RoomDisplayNameUpdate,
+    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceUpdate, RoomGovernanceWrite,
+    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomInviteAuthorityState,
+    RoomInvitePlanningError, RoomJoinAcceptanceDeliveryState, RoomJoinAcceptanceError,
+    RoomJoinAcceptanceOutcome, RoomJoinAcceptanceWrite, RoomJoinApprovalError,
+    RoomJoinApprovalOutcome, RoomJoinApprovalWrite, RoomJoinGrantPlanningError,
+    RoomJoinRequestAction, RoomJoinRequestQueryCursor, RoomJoinRequestQueryPage,
+    RoomJoinRequestQueryRecord, RoomJoinRequestQueryState, RoomLifecycleQueryError, RoomList,
+    RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole, RoomMemberAction, RoomMemberCursor,
+    RoomMemberPage, RoomMemberProfile, RoomMemberProfileError, RoomMemberRecord, RoomMemberRole,
+    RoomMembershipState, RoomMessageActionOutcome, RoomMessageActionRequest,
+    RoomMessageActionUpdate, RoomMessageActionWrite, RoomMessageAllowedAction,
+    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord, RoomMessageSearchCursor,
+    RoomMessageSearchError, RoomMessageSearchPage, RoomMessageWrite, RoomMessageWriteOutcome,
+    RoomMetadataAuthoringError, RoomMetadataAvatarUpdate, RoomMetadataNameUpdate,
+    RoomMetadataUpdate, RoomMetadataWrite, RoomMetadataWriteOutcome, RoomQueryError,
+    RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome, RoomRetentionWrite,
+    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
+    RoomSummary, RoomUnreadReason, RoomUnreadState, RoomUnreadSummary, RoomUseCases,
+    RoomWriteOperation, RoomWriteOperationWait, StagedAttachmentMessage, StagedRoomAvatarUpdate,
 };
 pub use route_publication_runtime::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
-    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
-    MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP, ROUTE_PUBLICATION_DEBOUNCE,
-    ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
+    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP,
+    ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
@@ -596,8 +497,6 @@ pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileS
 pub use space_attachment_fetch::{
     SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
 };
-#[cfg(test)]
-pub(crate) use space_attachment_open::open_space_attachment;
 pub use space_attachment_open::{
     AuthorizedSpaceAttachmentOpen, SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome,
     authorize_space_attachment_open, export_authorized_space_attachment,
@@ -704,18 +603,13 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     room_authority: sync::RoomAuthorityRegistry,
     room_runtime: room_runtime::RoomRuntimeRegistry,
-    room_lifecycle_health: room_lifecycle_health_runtime::RoomLifecycleHealthRuntime,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
-    room_join_bootstrap_owners: room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry,
-    room_join_bootstrap_wakes: room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
-    room_terminal_governance_retry_wakes:
-        room_terminal_governance_retry_runtime::RoomTerminalGovernanceRetryWakeRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
@@ -726,9 +620,6 @@ pub struct HubApp {
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry,
-    metadata_session_correlation: metadata_session_correlation::MetadataSessionCorrelationTrace,
-    #[cfg(debug_assertions)]
-    first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
 }
 
@@ -906,9 +797,6 @@ pub(crate) enum RoomInvalidation {
     Room {
         room_id: hub_core::ids::RoomId,
     },
-    AntiEntropy {
-        room_id: hub_core::ids::RoomId,
-    },
     Core {
         room_id: hub_core::ids::RoomId,
         lifecycle: bool,
@@ -1039,7 +927,6 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             room_authority: sync::RoomAuthorityRegistry::new(physical_blob_operations.operation()),
             room_runtime: room_runtime::RoomRuntimeRegistry::default(),
-            room_lifecycle_health: room_lifecycle_health_runtime::RoomLifecycleHealthRuntime::new(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
@@ -1047,14 +934,7 @@ impl HubApp {
             relationship_publication_wakes: Arc::new(
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
-            room_join_bootstrap_owners:
-                room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry::default(),
-            room_join_bootstrap_wakes:
-                room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
-            room_terminal_governance_retry_wakes:
-                room_terminal_governance_retry_runtime::RoomTerminalGovernanceRetryWakeRegistry::new(
-                ),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
@@ -1064,77 +944,8 @@ impl HubApp {
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry::default(),
-            metadata_session_correlation:
-                metadata_session_correlation::MetadataSessionCorrelationTrace::new(),
-            #[cfg(debug_assertions)]
-            first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace::new(
-            ),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
         }
-    }
-
-    pub(crate) fn metadata_session_correlation(
-        &self,
-    ) -> &metadata_session_correlation::MetadataSessionCorrelationTrace {
-        &self.metadata_session_correlation
-    }
-
-    #[must_use]
-    pub fn metadata_session_correlation_snapshot(&self) -> MetadataSessionCorrelationSnapshot {
-        self.metadata_session_correlation.snapshot()
-    }
-
-    #[cfg(debug_assertions)]
-    pub(crate) fn first_message_correlation(
-        &self,
-    ) -> &first_message_correlation::FirstMessageCorrelationTrace {
-        &self.first_message_correlation
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn begin_first_message_correlation(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        participant: FirstMessageParticipant,
-    ) -> Result<u64, FirstMessageCorrelationTerminal> {
-        self.first_message_correlation.begin(room_id, participant)
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn bind_first_message_operations(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        operation_ids: &[hub_core::ids::RoomOperationId],
-    ) -> Result<(), FirstMessageCorrelationTerminal> {
-        self.first_message_correlation
-            .bind_expected_operations(room_id, operation_ids)
-    }
-
-    #[cfg(debug_assertions)]
-    #[must_use]
-    pub fn first_message_correlation_snapshot(&self) -> FirstMessageCorrelationSnapshot {
-        self.first_message_correlation.snapshot()
-    }
-
-    #[cfg(debug_assertions)]
-    #[must_use]
-    pub fn seal_first_message_correlation(&self) -> FirstMessageCorrelationSnapshot {
-        self.first_message_correlation.seal()
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn capture_first_message_durable(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        channel_id: hub_core::ids::RoomChannelId,
-        operation_ids: &[hub_core::ids::RoomOperationId],
-    ) -> Result<FirstMessageDurableSnapshot, FirstMessageDurableCaptureError> {
-        self.first_message_correlation.capture_durable(
-            self.store(),
-            room_id,
-            channel_id,
-            operation_ids,
-        )
     }
 
     pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
@@ -1222,21 +1033,6 @@ impl HubApp {
         }
     }
 
-    #[cfg(test)]
-    fn try_acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
-        let coordinator = Arc::clone(&self.physical_blob_operations);
-        PhysicalBlobOperationPermit {
-            guard: Some(
-                coordinator
-                    .operation()
-                    .try_lock_owned()
-                    .expect("test physical blob operation must be uncontended"),
-            ),
-            coordinator,
-            _lifetime: std::marker::PhantomData,
-        }
-    }
-
     #[must_use]
     pub fn subscribe_state_invalidations(
         &self,
@@ -1277,14 +1073,6 @@ impl HubApp {
         }
     }
 
-    pub(crate) fn current_room_authority_generation(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<u64, StateInvalidationPublishError> {
-        self.state_invalidations
-            .current_room_authority_generation(room_id)
-    }
-
     #[must_use]
     pub fn subscribe_account_state_changes(
         &self,
@@ -1321,7 +1109,6 @@ impl HubApp {
     ) {
         let invalidated_room_id = match effect {
             RoomInvalidation::Room { room_id }
-            | RoomInvalidation::AntiEntropy { room_id }
             | RoomInvalidation::Core { room_id, .. }
             | RoomInvalidation::Authority { room_id }
             | RoomInvalidation::JoinRequests { room_id }
@@ -1340,10 +1127,6 @@ impl HubApp {
             RoomInvalidation::Room { room_id } => {
                 vec![StateInvalidationScope::Space { room_id }]
             }
-            RoomInvalidation::AntiEntropy { room_id } => vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceAntiEntropy { room_id },
-            ],
             RoomInvalidation::Core { room_id, lifecycle } => {
                 let mut scopes = vec![
                     StateInvalidationScope::SpaceList,
@@ -1434,51 +1217,6 @@ impl HubApp {
         let _ = self.publish_state_invalidation(account_id, scopes);
     }
 
-    pub(crate) fn publish_room_recovery_invalidations(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        core_changed: bool,
-        lifecycle_changed: bool,
-        channel_ids: impl IntoIterator<Item = hub_core::ids::RoomChannelId>,
-    ) {
-        self.room_avatar_assets.clear_room(room_id);
-        let mut channel_ids = channel_ids.into_iter().collect::<Vec<_>>();
-        channel_ids.sort_unstable();
-        channel_ids.dedup();
-        if channel_ids.is_empty() {
-            if core_changed {
-                self.publish_room_invalidation(
-                    account_id,
-                    RoomInvalidation::Core {
-                        room_id,
-                        lifecycle: lifecycle_changed,
-                    },
-                );
-            }
-            return;
-        }
-        for (index, chunk) in channel_ids.chunks(12).enumerate() {
-            let mut scopes = vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceAuthority { room_id },
-            ];
-            if core_changed && index == 0 {
-                scopes.push(StateInvalidationScope::SpaceList);
-            }
-            if lifecycle_changed && index == 0 {
-                scopes.push(StateInvalidationScope::SpaceLifecycle { room_id });
-            }
-            scopes.extend(chunk.iter().copied().map(|channel_id| {
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                }
-            }));
-            let _ = self.publish_state_invalidation(account_id, scopes);
-        }
-    }
-
     pub fn room_runtime_projection(&self) -> Result<RoomRuntimeProjection, RoomRuntimeError> {
         self.room_runtime.snapshot()
     }
@@ -1511,77 +1249,6 @@ impl HubApp {
             room_runtime::RoomRuntimeSource::Sync,
             Some(state),
         )
-    }
-
-    pub(crate) fn transition_room_bootstrap_runtime(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        state: RoomRuntimeState,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.transition_room_runtime_source(
-            account_id,
-            room_id,
-            room_runtime::RoomRuntimeSource::Bootstrap,
-            Some(state),
-        )
-    }
-
-    pub(crate) fn clear_room_bootstrap_runtime(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.transition_room_runtime_source(
-            account_id,
-            room_id,
-            room_runtime::RoomRuntimeSource::Bootstrap,
-            None,
-        )
-    }
-
-    pub(crate) fn transition_joined_space_lifecycle(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        state: JoinedSpaceLifecycleState,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.set_joined_space_lifecycle(account_id, room_id, Some(state))
-    }
-
-    pub(crate) fn clear_joined_space_lifecycle(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<bool, RoomRuntimeError> {
-        self.set_joined_space_lifecycle(account_id, room_id, None)
-    }
-
-    fn set_joined_space_lifecycle(
-        &self,
-        account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        state: Option<JoinedSpaceLifecycleState>,
-    ) -> Result<bool, RoomRuntimeError> {
-        let current = self
-            .store()
-            .local_identity()
-            .map_err(|_| RoomRuntimeError::Unavailable)?
-            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
-        if current.account_id() != account_id {
-            return Err(RoomRuntimeError::AccountScopeMismatch);
-        }
-        let changed = self.room_runtime.transition_joined_space(room_id, state)?;
-        if changed {
-            let _ = self.publish_state_invalidation(
-                account_id,
-                [
-                    StateInvalidationScope::SpaceLifecycle { room_id },
-                    StateInvalidationScope::SpaceRuntime { room_id },
-                ],
-            );
-        }
-        Ok(changed)
     }
 
     pub(crate) fn transition_room_delivery_runtime(
@@ -1776,223 +1443,6 @@ impl HubApp {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn commit_room_document_for_test(
-        &self,
-        local_account_id: hub_core::ids::AccountId,
-        room_id: hub_core::ids::RoomId,
-        expected_revision: Option<u64>,
-        candidate: sync::AcceptedRoomDocument,
-    ) -> Result<u64, sync::RoomDocumentAdmissionError> {
-        if candidate.selector().room_id != room_id {
-            return Err(sync::RoomDocumentAdmissionError::SnapshotScopeMismatch);
-        }
-        let physical_blob_operation = matches!(&candidate, sync::AcceptedRoomDocument::Core(_))
-            .then(|| self.try_acquire_physical_blob_operation());
-        let authority_guards = match &candidate {
-            sync::AcceptedRoomDocument::Core(candidate) => candidate.authority_bindings(),
-            sync::AcceptedRoomDocument::ChannelIndex(candidate) => candidate.authority_bindings(),
-            sync::AcceptedRoomDocument::Segment(candidate) => candidate.authority_bindings(),
-        }
-        .iter()
-        .map(|binding| {
-            self.load_room_account_governance_guard(local_account_id, room_id, binding.account_id())
-                .map(|(_, _, guard)| guard)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-        let metadata_authority_guard = match &candidate {
-            sync::AcceptedRoomDocument::Core(candidate)
-                if candidate.metadata_acceptance_receipt().is_some() =>
-            {
-                Some(
-                    self.load_room_account_governance_guard(
-                        local_account_id,
-                        room_id,
-                        local_account_id,
-                    )?
-                    .2,
-                )
-            }
-            _ => None,
-        };
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let _guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        self.room_authority
-            .commit_local(
-                self.store(),
-                local_account_id,
-                room_id,
-                expected_revision,
-                candidate,
-                physical_blob_operation.as_ref(),
-                &authority_guards,
-                metadata_authority_guard.as_ref(),
-            )
-            .map_err(Into::into)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_joined_room(
-        &self,
-        admitted: sync::AdmittedJoinedRoomClosure,
-    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
-        let (
-            local_account_id,
-            closure,
-            prepared_authorities,
-            authority_guards,
-            metadata_authority_guard,
-            provider_account_id,
-            _provider_governance,
-            provider_authority_guard,
-            freezes,
-            genesis_freezes,
-        ) = admitted.into_parts();
-        let room_id = closure.recovery().room_core().room_id();
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let _guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let prepared = self.room_authority.prepare_joined_room_install(closure)?;
-        let revision = self.room_authority.install_prepared_joined_room(
-            self.store(),
-            prepared,
-            local_account_id,
-            &prepared_authorities,
-            &authority_guards,
-            metadata_authority_guard.as_ref(),
-            provider_account_id,
-            &provider_authority_guard,
-            &freezes,
-            &genesis_freezes,
-        )?;
-        drop(_guard);
-        self.publish_room_invalidation(
-            local_account_id,
-            RoomInvalidation::Core {
-                room_id,
-                lifecycle: true,
-            },
-        );
-        Ok(revision)
-    }
-
-    pub(crate) fn install_joined_room_with_provider_hint(
-        &self,
-        admitted: sync::AdmittedJoinedRoomClosure,
-        provider_hint: hub_core::room_live::SignedRoomProviderHint,
-        now_ms: u64,
-    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
-        let (
-            local_account_id,
-            closure,
-            prepared_authorities,
-            authority_guards,
-            metadata_authority_guard,
-            provider_account_id,
-            provider_governance,
-            provider_authority_guard,
-            freezes,
-            genesis_freezes,
-        ) = admitted.into_parts();
-        let room_id = closure.recovery().room_core().room_id();
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let _guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let prepared = self.room_authority.prepare_joined_room_install(closure)?;
-        let revision = self
-            .room_authority
-            .install_prepared_joined_room_with_provider_hint(
-                self.store(),
-                prepared,
-                local_account_id,
-                &prepared_authorities,
-                &authority_guards,
-                metadata_authority_guard.as_ref(),
-                provider_account_id,
-                &provider_governance,
-                &provider_authority_guard,
-                &provider_hint,
-                now_ms,
-                &freezes,
-                &genesis_freezes,
-            )?;
-        drop(_guard);
-        self.publish_room_invalidation(
-            local_account_id,
-            RoomInvalidation::Core {
-                room_id,
-                lifecycle: true,
-            },
-        );
-        Ok(revision)
-    }
-
-    pub(crate) fn install_sibling_room(
-        &self,
-        admitted: sync::AdmittedSiblingRoomClosure,
-        installed_at_ms: u64,
-    ) -> Result<
-        hub_core::room_sibling_completion::RoomSiblingBootstrapCompletion,
-        sync::RoomAuthorityRegistryError,
-    > {
-        let (
-            local_account_id,
-            authority_reference,
-            prepared_intent,
-            closure,
-            prepared_authorities,
-            authority_guards,
-            metadata_authority_guard,
-            session_authority_guard,
-            freezes,
-            genesis_freezes,
-        ) = admitted.into_parts();
-        let room_id = closure.closure().recovery().room_core().room_id();
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let completion = self.room_authority.install_sibling_room(
-            self.store(),
-            closure,
-            local_account_id,
-            &authority_reference,
-            &prepared_intent,
-            &session_authority_guard,
-            &prepared_authorities,
-            &authority_guards,
-            metadata_authority_guard.as_ref(),
-            &freezes,
-            &genesis_freezes,
-            installed_at_ms,
-        )?;
-        drop(guard);
-        self.publish_room_invalidation(
-            local_account_id,
-            RoomInvalidation::Core {
-                room_id,
-                lifecycle: true,
-            },
-        );
-        Ok(completion)
-    }
-
     pub fn rebind_local_room_authority(
         &self,
         room_id: hub_core::ids::RoomId,
@@ -2061,16 +1511,6 @@ impl HubApp {
             });
         }
         Ok(document)
-    }
-
-    pub(crate) fn current_room_sync_target(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        document_id: hub_core::ids::RoomDocumentId,
-        expected_revision: u64,
-    ) -> Result<Option<sync::CurrentRoomSyncTarget>, sync::RoomAuthorityRegistryError> {
-        self.room_authority
-            .current_sync_target(room_id, document_id, expected_revision)
     }
 
     #[must_use]
@@ -2354,14 +1794,6 @@ impl HubApp {
         issued_at_ms: u64,
     ) -> Result<hub_core::room_live::SignedRoomProviderHint, sync::RoomProviderLifecycleError> {
         sync::author_room_provider_hint(self, device, room_id, available, issued_at_ms)
-    }
-
-    pub fn room_provider_routes(
-        &self,
-        room_id: hub_core::ids::RoomId,
-        now_ms: u64,
-    ) -> Result<Vec<sync::RoomProviderRoute>, sync::RoomProviderLifecycleError> {
-        sync::room_provider_routes(self, room_id, now_ms)
     }
 
     pub fn authorize_sync_peer(

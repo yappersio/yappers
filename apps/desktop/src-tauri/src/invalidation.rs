@@ -229,14 +229,6 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
         StateInvalidationScope::SpaceAuthority { room_id } => InvalidationScope::Space {
             space_id: encode_id(room_id.as_bytes()),
         },
-        StateInvalidationScope::SpaceAntiEntropy { room_id } => InvalidationScope::Space {
-            space_id: encode_id(room_id.as_bytes()),
-        },
-        StateInvalidationScope::SpaceDocumentAntiEntropy { room_id, .. } => {
-            InvalidationScope::Space {
-                space_id: encode_id(room_id.as_bytes()),
-            }
-        }
         StateInvalidationScope::SpaceDocumentContent { room_id, .. } => InvalidationScope::Space {
             space_id: encode_id(room_id.as_bytes()),
         },
@@ -260,9 +252,7 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
 #[cfg(test)]
 mod tests {
     use hub_app::BoundedInvalidationScopes;
-    use hub_core::ids::{
-        DeliveryId, DeviceId, IrohEndpointId, RoomChannelId, RoomDocumentId, RoomId,
-    };
+    use hub_core::ids::{DeliveryId, RoomChannelId, RoomId};
 
     use super::*;
 
@@ -355,24 +345,6 @@ mod tests {
         let prepared = batch.prepare_for(account_id).unwrap();
         assert!(!prepared.refresh_network);
         assert_eq!(prepared.scopes, [InvalidationScope::Account]);
-    }
-
-    #[test]
-    fn exact_document_anti_entropy_invalidates_only_its_space_projection() {
-        let room_id = RoomId::from_bytes([12; RoomId::BYTE_LEN]);
-        assert_eq!(
-            map_scope(StateInvalidationScope::SpaceDocumentAntiEntropy {
-                room_id,
-                document_id: RoomDocumentId::from_bytes([13; RoomDocumentId::BYTE_LEN]),
-                provider_account_id: account(14),
-                provider_device_id: DeviceId::from_bytes([15; DeviceId::BYTE_LEN]),
-                provider_device_generation: 1,
-                provider_endpoint_id: IrohEndpointId::from_bytes([16; IrohEndpointId::BYTE_LEN]),
-            }),
-            InvalidationScope::Space {
-                space_id: encode_id(room_id.as_bytes()),
-            }
-        );
     }
 
     #[test]

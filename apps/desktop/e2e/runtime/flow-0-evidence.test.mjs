@@ -100,7 +100,6 @@ try {
     "unwind",
     "route_publication_runtime_closed",
     "route_publication_device_route",
-    "route_publication_room_live",
     "route_publication_target_checkpoint_synced_relationship_descriptor_mismatch",
     "route_publication_target_checkpoint_synced_relationship_governance_mismatch",
     "route_publication_target_checkpoint_synced_relationship_peer_authority_missing",

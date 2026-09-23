@@ -44,23 +44,16 @@ pub enum AccountNetworkFailureClass {
     DeviceRouteEnvelope,
     EndpointHints,
     DeliveryRetry,
-    RoomJoinBootstrap,
     MailboxInbox,
     LocalMailboxRoute,
     MailboxPoll,
     ManifestRefresh,
     RoutePublication,
     AccountSync,
-    JoinedSpaceLifecycleRuntimeClosed,
-    JoinedSpaceLifecycle,
-    RoomDurabilityRepair,
     InboxProcessing,
     AccountRecoveryDiscovery,
     RelationshipPublication,
-    RoomTerminalGovernanceRetry,
     ContentProviderLifecycle,
-    BrandingProviderLifecycle,
-    RoomLive,
     PairingRuntime,
     LocalAccountActivation,
 }
@@ -104,23 +97,16 @@ impl AccountNetworkFailureClass {
             Self::DeviceRouteEnvelope => "device_route",
             Self::EndpointHints => "endpoint_hints",
             Self::DeliveryRetry => "delivery_retry",
-            Self::RoomJoinBootstrap => "room_join_bootstrap",
             Self::MailboxInbox => "mailbox_inbox",
             Self::LocalMailboxRoute => "local_mailbox_route",
             Self::MailboxPoll => "mailbox_poll",
             Self::ManifestRefresh => "manifest_refresh",
             Self::RoutePublication => "route_publication",
             Self::AccountSync => "account_sync",
-            Self::JoinedSpaceLifecycleRuntimeClosed => "joined_space_lifecycle_runtime_closed",
-            Self::JoinedSpaceLifecycle => "joined_space_lifecycle",
-            Self::RoomDurabilityRepair => "room_durability_repair",
             Self::InboxProcessing => "inbox_processing",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::RelationshipPublication => "relationship_publication",
-            Self::RoomTerminalGovernanceRetry => "room_terminal_governance_retry",
             Self::ContentProviderLifecycle => "content_provider_lifecycle",
-            Self::BrandingProviderLifecycle => "branding_provider_lifecycle",
-            Self::RoomLive => "room_live",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
         }
@@ -170,20 +156,6 @@ pub struct AccountNetworkSupervisor {
 }
 
 impl AccountNetworkSupervisor {
-    pub fn room_share_link_client(
-        &mut self,
-    ) -> Result<crate::RoomShareLinkClient<'_>, crate::RoomShareLinkError> {
-        self.active_runtime()
-            .map_err(|_| crate::RoomShareLinkError::SupervisorStopped)?;
-        Ok(crate::RoomShareLinkClient::new(self))
-    }
-
-    pub fn room_join_client(&mut self) -> Result<crate::RoomJoinClient<'_>, crate::RoomJoinError> {
-        self.active_runtime()
-            .map_err(|_| crate::RoomJoinError::SupervisorStopped)?;
-        Ok(crate::RoomJoinClient::new(self))
-    }
-
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -302,13 +274,6 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
-    pub fn room_live_diagnostic_snapshot(&self) -> Option<crate::RoomLiveDiagnosticSnapshot> {
-        self.active_runtime()
-            .ok()
-            .map(AccountNetworkRuntime::room_live_diagnostic_snapshot)
-    }
-
-    #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
         self.active_runtime()
             .ok()
@@ -323,60 +288,10 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
-    pub fn room_terminal_governance_retry_snapshot(
-        &self,
-    ) -> Option<crate::RoomTerminalGovernanceRetryRuntimeSnapshot> {
-        self.active_runtime()
-            .ok()
-            .and_then(AccountNetworkRuntime::room_terminal_governance_retry_snapshot)
-    }
-
-    #[must_use]
-    pub fn room_branding_recovery_snapshot(
-        &self,
-    ) -> Option<crate::RoomBrandingRecoveryRuntimeSnapshot> {
-        self.active_runtime()
-            .ok()
-            .and_then(AccountNetworkRuntime::room_branding_recovery_snapshot)
-    }
-
-    #[must_use]
     pub fn inbox_processing_snapshot(&self) -> Option<crate::InboxProcessingRuntimeSnapshot> {
         self.runtime
             .as_ref()
             .map(AccountNetworkRuntime::inbox_processing_snapshot)
-    }
-
-    pub async fn inspect_joined_space_lifecycle(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<crate::RoomLifecycleRecoveryDiagnostic, crate::RoomLifecycleRecoveryCommandError>
-    {
-        let runtime = self
-            .active_runtime()
-            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
-        runtime.inspect_joined_space_lifecycle(room_id).await
-    }
-
-    pub fn joined_space_lifecycle_commands(
-        &self,
-    ) -> Result<
-        crate::joined_space_lifecycle_runtime::RoomLifecycleCommandHandle,
-        crate::RoomLifecycleRecoveryCommandError,
-    > {
-        self.active_runtime()
-            .map(|runtime| runtime.joined_space_lifecycle_commands())
-            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)
-    }
-
-    pub async fn retry_joined_space_lifecycle(
-        &self,
-        room_id: hub_core::ids::RoomId,
-    ) -> Result<crate::RoomLifecycleRecoveryOutcome, crate::RoomLifecycleRecoveryCommandError> {
-        let runtime = self
-            .active_runtime()
-            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
-        runtime.retry_joined_space_lifecycle(room_id).await
     }
 
     #[must_use]
@@ -775,9 +690,6 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         }
         AccountNetworkRuntimeError::EndpointHints(_) => AccountNetworkFailureClass::EndpointHints,
         AccountNetworkRuntimeError::DeliveryRetry(_) => AccountNetworkFailureClass::DeliveryRetry,
-        AccountNetworkRuntimeError::RoomJoinBootstrap(_) => {
-            AccountNetworkFailureClass::RoomJoinBootstrap
-        }
         AccountNetworkRuntimeError::MailboxInbox(_) => AccountNetworkFailureClass::MailboxInbox,
         AccountNetworkRuntimeError::LocalMailboxRoute(_) => {
             AccountNetworkFailureClass::LocalMailboxRoute
@@ -790,19 +702,6 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
             AccountNetworkFailureClass::RoutePublication
         }
         AccountNetworkRuntimeError::AccountSync(_) => AccountNetworkFailureClass::AccountSync,
-        AccountNetworkRuntimeError::JoinedSpaceLifecycle(
-            crate::JoinedSpaceLifecycleRuntimeError::RuntimeClosed,
-        ) => AccountNetworkFailureClass::JoinedSpaceLifecycleRuntimeClosed,
-        AccountNetworkRuntimeError::JoinedSpaceLifecycle(
-            crate::JoinedSpaceLifecycleRuntimeError::OwnerAlreadyActive
-            | crate::JoinedSpaceLifecycleRuntimeError::OwnerRegistryUnavailable
-            | crate::JoinedSpaceLifecycleRuntimeError::RuntimeJoin
-            | crate::JoinedSpaceLifecycleRuntimeError::Projection(_)
-            | crate::JoinedSpaceLifecycleRuntimeError::ScheduledSync,
-        ) => AccountNetworkFailureClass::JoinedSpaceLifecycle,
-        AccountNetworkRuntimeError::RoomDurabilityRepair(_) => {
-            AccountNetworkFailureClass::RoomDurabilityRepair
-        }
         AccountNetworkRuntimeError::InboxProcessing(_) => {
             AccountNetworkFailureClass::InboxProcessing
         }
@@ -812,16 +711,9 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::RelationshipPublication(_) => {
             AccountNetworkFailureClass::RelationshipPublication
         }
-        AccountNetworkRuntimeError::RoomTerminalGovernanceRetry(_) => {
-            AccountNetworkFailureClass::RoomTerminalGovernanceRetry
-        }
         AccountNetworkRuntimeError::ContentProviderLifecycle(_) => {
             AccountNetworkFailureClass::ContentProviderLifecycle
         }
-        AccountNetworkRuntimeError::BrandingProviderLifecycle(_) => {
-            AccountNetworkFailureClass::BrandingProviderLifecycle
-        }
-        AccountNetworkRuntimeError::RoomLive(_) => AccountNetworkFailureClass::RoomLive,
         AccountNetworkRuntimeError::PairingRuntime(_) => AccountNetworkFailureClass::PairingRuntime,
         AccountNetworkRuntimeError::LocalAccountActivation(_) => {
             AccountNetworkFailureClass::LocalAccountActivation
@@ -1367,10 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_runtime_and_rebuild_families_have_stable_codes() {
-        let runtime_closed = AccountNetworkRuntimeError::JoinedSpaceLifecycle(
-            crate::JoinedSpaceLifecycleRuntimeError::RuntimeClosed,
-        );
+    fn nested_rebuild_families_have_stable_codes() {
         let rebuild_candidate =
             AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
                 hub_store::AccountViewCheckpointStoreError::CandidateChanged,
@@ -1381,10 +1270,6 @@ mod tests {
             )),
         );
 
-        assert_eq!(
-            classify_runtime_failure(&runtime_closed).as_code(),
-            "joined_space_lifecycle_runtime_closed"
-        );
         assert_eq!(
             classify_runtime_failure(&rebuild_candidate).as_code(),
             "rebuild_candidate_changed"

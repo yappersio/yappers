@@ -11,11 +11,11 @@ use tokio::time::Instant;
 
 use super::{
     CarrierKind, LogicalWorkKey, MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
-    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
-    ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
-    ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationRuntime, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError, RoutePublicationStartupTargets, RoutePublicationTrigger,
-    RuntimeCommand, StableTargetSelector, TargetScope,
+    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, ROUTE_PUBLICATION_DEBOUNCE,
+    ROUTE_PUBLICATION_REFRESH_HORIZON_MS, ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
+    RoutePublicationRuntime, RoutePublicationRuntimeConfig, RoutePublicationRuntimeError,
+    RoutePublicationStartupTargets, RoutePublicationTrigger, RuntimeCommand, StableTargetSelector,
+    TargetScope,
     scheduler::{
         StartupReplyGate, accepted_accounts_for_work, accepted_contact_carrier, derive_work,
         earliest_retry_deadline, has_due_work_now, prune_stale_resolver_terminal_entries,
@@ -33,20 +33,12 @@ fn digest(marker: u8) -> DeviceRouteEnvelopeDigest {
     DeviceRouteEnvelopeDigest::from_bytes([marker; 32])
 }
 
-fn work(marker: u8, room: bool) -> LogicalWorkKey {
+fn work(marker: u8) -> LogicalWorkKey {
     let account_id = hub_core::ids::AccountId::from_bytes([marker; 32]);
     LogicalWorkKey {
         inner_route_digest: digest(1),
-        carrier_kind: if room {
-            CarrierKind::RoomProviderHint
-        } else {
-            CarrierKind::AcceptedContactResolver
-        },
-        target_scope: if room {
-            TargetScope::Room(hub_core::ids::RoomId::from_bytes([marker; 32]))
-        } else {
-            TargetScope::Contact(account_id)
-        },
+        carrier_kind: CarrierKind::AcceptedContactResolver,
+        target_scope: TargetScope::Contact(account_id),
         stable_target_selector: StableTargetSelector {
             account_id,
             device_id: hub_core::ids::DeviceId::from_bytes([marker; 32]),
@@ -57,7 +49,7 @@ fn work(marker: u8, room: bool) -> LogicalWorkKey {
 
 #[test]
 fn accepted_contact_resolver_targets_active_selector_without_signer_card() {
-    let selector = work(3, false).stable_target_selector;
+    let selector = work(3).stable_target_selector;
     assert_eq!(
         accepted_contact_carrier(&[], selector),
         CarrierKind::AcceptedContactResolver
@@ -66,8 +58,8 @@ fn accepted_contact_resolver_targets_active_selector_without_signer_card() {
 
 #[test]
 fn startup_success_requires_local_mailbox_resolver_enqueue() {
-    let contact = work(4, false);
-    let room = work(5, true);
+    let contact = work(4);
+    let other_contact = work(5);
     let local = LogicalWorkKey {
         carrier_kind: CarrierKind::MailboxResolver,
         target_scope: TargetScope::Local(contact.stable_target_selector.account_id),
@@ -75,7 +67,7 @@ fn startup_success_requires_local_mailbox_resolver_enqueue() {
     };
     assert!(!startup_enqueued_local_resolver(
         RoutePublicationTrigger::Startup,
-        &[contact, room],
+        &[contact, other_contact],
     ));
     assert!(startup_enqueued_local_resolver(
         RoutePublicationTrigger::Startup,
@@ -101,7 +93,7 @@ async fn startup_reply_survives_mixed_target_concurrency_truncation() {
         },
     };
     let mixed = std::iter::once(local)
-        .chain((2_u8..=8).map(|marker| work(marker, marker % 2 == 0)))
+        .chain((2_u8..=8).map(work))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -311,8 +303,8 @@ fn resolver_terminal_requires_fresh_exact_or_strict_retained_higher_relation() {
 
 #[test]
 fn stale_cached_resolver_proof_is_removed_before_terminal_selection() {
-    let current = work(4, false);
-    let stale = work(5, false);
+    let current = work(4);
+    let stale = work(5);
     let mut terminal = BTreeSet::from([current, stale]);
     let mut resolver_terminals = BTreeMap::from([(current, true), (stale, false)]);
 
@@ -455,7 +447,7 @@ fn publication_retry_schedule_respects_route_age_and_jitter() {
     assert!(delays.iter().all(|delay| (800..=300_000).contains(delay)));
     assert!(delays.windows(2).all(|pair| pair[0] <= pair[1]));
 
-    let key = work(6, false);
+    let key = work(6);
     let terminal = BTreeSet::new();
     let in_flight = BTreeSet::new();
     let attempts = BTreeMap::from([(key, 1)]);
@@ -483,7 +475,7 @@ fn publication_retry_schedule_respects_route_age_and_jitter() {
 
 #[test]
 fn publication_target_singleflight_rejects_duplicate_inflight_key() {
-    let key = work(7, false);
+    let key = work(7);
     let terminal = BTreeSet::new();
     let mut in_flight = BTreeSet::from([key]);
     let attempts = BTreeMap::new();
@@ -502,20 +494,13 @@ fn publication_account_concurrency_never_exceeds_four() {
 }
 
 #[test]
-fn publication_room_concurrency_never_exceeds_four() {
-    assert_eq!(MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM, 4);
-}
-
-#[test]
 fn publication_global_concurrency_never_exceeds_four() {
     assert_eq!(MAX_ROUTE_PUBLICATION_CONCURRENCY, 4);
 }
 
 #[test]
-fn publication_fairness_survives_saturated_contact_and_room_sets() {
-    let work = (1..=64)
-        .map(|marker| work(marker, marker % 2 == 0))
-        .collect::<Vec<_>>();
+fn publication_fairness_survives_saturated_contact_sets() {
+    let work = (1..=64).map(work).collect::<Vec<_>>();
     let terminal = BTreeSet::new();
     let in_flight = BTreeSet::new();
     let attempts = BTreeMap::new();
@@ -536,8 +521,8 @@ fn publication_fairness_survives_saturated_contact_and_room_sets() {
 
 #[test]
 fn unchanged_digest_new_target_is_not_hidden_by_terminal_cache() {
-    let existing = work(1, false);
-    let added = work(2, true);
+    let existing = work(1);
+    let added = work(2);
     let terminal = BTreeSet::from([existing]);
     let in_flight = BTreeSet::new();
     let attempts = BTreeMap::new();

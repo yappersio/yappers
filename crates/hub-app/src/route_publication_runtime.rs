@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use hub_core::ids::{AccountId, DeviceId, RoomId};
+use hub_core::ids::{AccountId, DeviceId};
 use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::DeviceRouteEnvelope};
 use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpoint;
@@ -10,10 +10,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{
-    DefaultMailboxRoute, HubApp, LocalHubCardError, PreparedLocalHubCard,
-    room_live_session_runtime::RoomLiveSessionHandle,
-};
+use crate::{DefaultMailboxRoute, HubApp, LocalHubCardError, PreparedLocalHubCard};
 
 mod scheduler;
 #[cfg(test)]
@@ -27,7 +24,6 @@ pub const MAX_ROUTE_PUBLICATION_ATTEMPTS: u8 = 9;
 pub const MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP: usize = 32;
 pub const MAX_ROUTE_PUBLICATION_CONCURRENCY: usize = 4;
 pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT: usize = 4;
-pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM: usize = 4;
 
 const COMMAND_CAPACITY: usize = 1;
 
@@ -112,7 +108,6 @@ pub enum RoutePublicationTrigger {
 pub struct RoutePublicationReport {
     pub route_generation: u64,
     pub resolver_accepted: bool,
-    pub provider_hint_wake_accepted: bool,
     pub already_current: bool,
     pub attempts: u8,
 }
@@ -141,7 +136,6 @@ impl RoutePublicationRuntime {
         identity: LocalIdentity,
         device: Arc<DeviceKeyBundle>,
         mailbox: DefaultMailboxRoute,
-        sessions: RoomLiveSessionHandle,
         startup_targets: RoutePublicationStartupTargets,
         config: RoutePublicationRuntimeConfig,
     ) -> Result<Self, RoutePublicationRuntimeError> {
@@ -155,7 +149,6 @@ impl RoutePublicationRuntime {
             identity,
             device,
             mailbox,
-            sessions,
             startup_targets,
             config,
             command_rx,
@@ -245,14 +238,12 @@ pub(super) enum CarrierKind {
     MailboxResolver,
     AcceptedContactManifestRefresh,
     AcceptedContactResolver,
-    RoomProviderHint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TargetScope {
     Local(AccountId),
     Contact(AccountId),
-    Room(RoomId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -328,8 +319,6 @@ pub enum RoutePublicationRuntimeError {
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error("accepted-contact resolver reconciliation failed")]
     AcceptedContactResolver,
-    #[error("route publication room-live wake failed")]
-    RoomLive,
 }
 
 impl RoutePublicationRuntimeError {
@@ -435,7 +424,6 @@ impl RoutePublicationRuntimeError {
             Self::ManifestRefresh(_) => "route_publication_manifest_refresh",
             Self::EndpointHints(_) => "route_publication_endpoint_hints",
             Self::AcceptedContactResolver => "route_publication_accepted_contact_resolver",
-            Self::RoomLive => "route_publication_room_live",
         }
     }
 }

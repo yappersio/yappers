@@ -179,32 +179,23 @@ pub struct AccountSyncDiagnostic {
 #[serde(rename_all = "camelCase")]
 pub struct NetworkRouteDiagnostic {
     delivery_routes: u16,
-    room_join_bootstrap_routes: u16,
     direct_only_peers: u16,
     unresolved_delivery_peers: u16,
     manifest_refresh_routes: u16,
     unresolved_manifest_devices: u16,
     account_sync_routes: u16,
     unresolved_account_sync_devices: u16,
-    joined_space_peer_routes: u16,
-    static_contact_route_candidates: u16,
-    static_same_account_device_route_candidates: u16,
 }
 
 fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> NetworkRouteDiagnostic {
     NetworkRouteDiagnostic {
         delivery_routes: routes.delivery_routes,
-        room_join_bootstrap_routes: routes.room_join_bootstrap_routes,
         direct_only_peers: routes.direct_only_peers,
         unresolved_delivery_peers: routes.unresolved_delivery_peers,
         manifest_refresh_routes: routes.manifest_refresh_routes,
         unresolved_manifest_devices: routes.unresolved_manifest_devices,
         account_sync_routes: routes.account_sync_routes,
         unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
-        joined_space_peer_routes: routes.joined_space_peer_routes,
-        static_contact_route_candidates: routes.static_contact_route_candidates,
-        static_same_account_device_route_candidates: routes
-            .static_same_account_device_route_candidates,
     }
 }
 
@@ -1277,8 +1268,6 @@ mod tests {
             routes: Some(network_route_diagnostic(
                 hub_app::AccountNetworkRouteReport {
                     delivery_routes: 1,
-                    static_contact_route_candidates: 3,
-                    static_same_account_device_route_candidates: 2,
                     ..hub_app::AccountNetworkRouteReport::default()
                 },
             )),
@@ -1339,8 +1328,6 @@ mod tests {
         assert_eq!(value["networkState"], "ready");
         assert_eq!(value["networkOwner"], "full");
         assert_eq!(value["routes"]["deliveryRoutes"], 1);
-        assert_eq!(value["routes"]["staticContactRouteCandidates"], 3);
-        assert_eq!(value["routes"]["staticSameAccountDeviceRouteCandidates"], 2);
         assert!(value["routes"].get("roomLiveContactRoutes").is_none());
         assert!(
             value["routes"]

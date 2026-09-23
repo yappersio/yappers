@@ -22,10 +22,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 
-use crate::{
-    DefaultMailboxRoute, HubApp, room_live_delivery_runtime::current_room_ids,
-    room_live_session_runtime::RoomLiveSessionHandle,
-};
+use crate::{DefaultMailboxRoute, HubApp};
 
 use super::{
     CarrierKind, LogicalWorkKey, MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
@@ -41,7 +38,6 @@ struct RuntimeInputs {
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
-    sessions: RoomLiveSessionHandle,
     startup_targets: RoutePublicationStartupTargets,
     config: RoutePublicationRuntimeConfig,
 }
@@ -106,7 +102,6 @@ pub(super) fn spawn_runtime(
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
-    sessions: RoomLiveSessionHandle,
     startup_targets: RoutePublicationStartupTargets,
     config: RoutePublicationRuntimeConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
@@ -120,7 +115,6 @@ pub(super) fn spawn_runtime(
             identity,
             device,
             mailbox,
-            sessions,
             startup_targets,
             config,
         },
@@ -511,14 +505,6 @@ pub(super) fn derive_work(
             });
         }
     }
-    for room_id in current_room_ids(app, identity) {
-        work.insert(LogicalWorkKey {
-            inner_route_digest: digest,
-            carrier_kind: CarrierKind::RoomProviderHint,
-            target_scope: TargetScope::Room(room_id),
-            stable_target_selector: local_selector,
-        });
-    }
     Ok(work.into_iter().collect())
 }
 
@@ -676,7 +662,6 @@ fn spawn_carriers(
         let identity = inputs.identity;
         let device = Arc::clone(&inputs.device);
         let mailbox = inputs.mailbox.clone();
-        let sessions = inputs.sessions.clone();
         let prepared = prepared.clone();
         let attempt = attempts
             .get(&key)
@@ -686,7 +671,7 @@ fn spawn_carriers(
         jobs.spawn(async move {
             let digest = prepared.digest;
             let result = run_carrier(
-                &app, &endpoint, identity, &device, &mailbox, &sessions, &prepared, key, attempt,
+                &app, &endpoint, identity, &device, &mailbox, &prepared, key, attempt,
             )
             .await;
             CarrierCompletion {
@@ -707,7 +692,6 @@ async fn run_carrier(
     identity: LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
     mailbox: &DefaultMailboxRoute,
-    sessions: &RoomLiveSessionHandle,
     prepared: &PreparedPublication,
     key: LogicalWorkKey,
     attempt: u8,
@@ -738,16 +722,6 @@ async fn run_carrier(
             resolver_terminal =
                 Some(refresh_accepted_contact_resolver(app, endpoint, identity, key).await?);
             report.resolver_accepted = true;
-        }
-        CarrierKind::RoomProviderHint => {
-            let TargetScope::Room(room_id) = key.target_scope else {
-                return Err(RoutePublicationRuntimeError::TargetDerivation);
-            };
-            sessions
-                .renew_provider_hints_for_room(room_id)
-                .await
-                .map_err(|_| RoutePublicationRuntimeError::RoomLive)?;
-            report.provider_hint_wake_accepted = true;
         }
     }
     require_current_digest(app, identity, prepared.digest)?;

@@ -212,7 +212,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{HubApp, ScopedJoinLink, sync::RoomRecoveryRetrySchedule};
+use crate::{HubApp, ScopedJoinLink, retry_schedule::RoomRecoveryRetrySchedule};
 
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,

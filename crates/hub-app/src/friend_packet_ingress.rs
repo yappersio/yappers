@@ -553,17 +553,13 @@ impl FriendPacketIngress {
                 }],
             );
         }
-        if outcome.kind == InboxReceiveKind::NewDelivery {
-            if content == SupportedFriendPacketContent::RoomJoinGranted {
-                self.app
-                    .signal_room_join_bootstrap(envelope.to_account, envelope.from_account);
-            }
-            if let Some(room_id) = room_lifecycle_id {
-                self.app.publish_room_invalidation(
-                    envelope.to_account,
-                    crate::RoomInvalidation::Lifecycle { room_id },
-                );
-            }
+        if outcome.kind == InboxReceiveKind::NewDelivery
+            && let Some(room_id) = room_lifecycle_id
+        {
+            self.app.publish_room_invalidation(
+                envelope.to_account,
+                crate::RoomInvalidation::Lifecycle { room_id },
+            );
         }
         self.prepare_durable_receipt(outcome.receipt)
     }
@@ -869,12 +865,7 @@ const fn friend_ingress_diagnostic_failure(
         | crate::FriendIngressError::ArtifactAuthority(_)
         | crate::FriendIngressError::ArtifactGovernance(_)
         | crate::FriendIngressError::HistoricalArtifactGovernance(_)
-        | crate::FriendIngressError::PeerAuthorityUnavailable
-        | crate::FriendIngressError::PeerAuthorityRefreshRequired
-        | crate::FriendIngressError::PeerAuthorityInvalid
-        | crate::FriendIngressError::PeerManifestNotCurrent
-        | crate::FriendIngressError::CurrentPeerDeviceInactive
-        | crate::FriendIngressError::PeerDeviceAuthorityMismatch => {
+        | crate::FriendIngressError::PeerAuthorityUnavailable => {
             LocalDiagnosticFriendPacketFailure::SenderAuthority
         }
         crate::FriendIngressError::DeviceRouteMismatch => {
