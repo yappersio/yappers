@@ -14,6 +14,7 @@ pub mod live_audio;
 pub mod protocols;
 pub mod resources;
 mod room_branding;
+mod room_gossip;
 pub mod router;
 mod scoped_attachment_permit;
 pub mod scoped_link;
@@ -145,6 +146,10 @@ pub use resources::{
     HubTransportPath, wait_for_endpoint_addr_change,
 };
 pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
+pub use room_gossip::{
+    ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
+    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
+};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 pub use scoped_attachment_permit::{
     SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT, SCOPED_ATTACHMENT_PERMIT_TTL_MS,

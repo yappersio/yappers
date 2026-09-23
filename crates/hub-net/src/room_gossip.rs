@@ -1,0 +1,874 @@
+//! Pure PlumTree core for live fan-out in scoped Spaces (plan M11a).
+//!
+//! [`RoomGossipCore`] keeps one broadcast tree per topic -- a Space's
+//! governance scope, or one channel with its writer lanes, named by that
+//! scope's [`RoomScopeId`] -- over the sessions decision 24's runtime already
+//! chose, with peers named by their [`AccountId`]. It does no IO, reads no
+//! clock and draws no randomness it was not seeded with: the caller feeds it
+//! events and performs the [`RoomGossipAction`]s it returns, and the driver
+//! (M11c) owns sessions, frames and time.
+//!
+//! # Validate before forward
+//!
+//! ADR 0021 rejected stock `iroh-gossip` because its engine caches and
+//! forwards a payload before the application can authorize it. This core
+//! never sees an operation body: a tree carries only the 32-byte id of an
+//! operation this device has already admitted, and no input takes received
+//! content. An id enters a tree only through [`RoomGossipCore::broadcast`]
+//! (authored here, or admitted through a join exchange) or
+//! [`RoomGossipCore::admitted_push`] (admitted after arriving by eager push),
+//! so every [`RoomGossipAction::Push`] names an operation the caller admitted.
+//!
+//! # Caller contract
+//!
+//! - A topic's neighbours are the live sessions whose peer may read it:
+//!   [`RoomGossipCore::neighbour_up`] when one starts, and
+//!   [`RoomGossipCore::neighbour_down`] or [`RoomGossipCore::peer_down`] when
+//!   it ends or the peer loses read access. Frames from a peer that is not a
+//!   neighbour of their topic are ignored, nothing is sent to a peer after its
+//!   removal, and a topic's state is dropped with its last neighbour.
+//! - Operations pulled through anti-entropy never enter a tree.
+//! - A push of an operation the device already holds is reported with
+//!   [`RoomGossipCore::duplicate_push`]. The core prunes the sender only while
+//!   it remembers the operation, for [`ROOM_GOSSIP_DUPLICATE_WINDOW`] (90 s)
+//!   after it was first fed: the proto forgets ids after the same time and
+//!   would take a later copy for a new operation and forward it again, so
+//!   later duplicates are ignored. Replies to grafts come from the proto's
+//!   30 s message cache, inside that window.
+//! - [`RoomGossipCore::ihave`] takes only announcements of operations the
+//!   device does not hold: the proto grafts every id it has not seen.
+//! - Every [`RoomGossipAction::ScheduleTimer`] is answered once, with
+//!   [`RoomGossipCore::timer_fired`] after its instant; tokens of a dropped
+//!   topic are ignored.
+//! - `now` is the current instant; the core never lets time run backwards.
+//! - Rounds above [`ROOM_GOSSIP_MAX_ROUND`] are clamped, in and out.
+//!
+//! # Pinned proto surface
+//!
+//! Built against `iroh-gossip =0.101.0` with default features off; recheck
+//! all of this on a version bump.
+//!
+//! - `proto::topic::State::<AccountId, R>::{with_rng, handle, endpoint}`, with
+//!   `R: rand::Rng` (rand 0.10, which is the `rand_core` 0.10 trait).
+//! - `topic::InEvent::{RecvMessage, Command, TimerExpired, PeerDisconnected}`
+//!   and `topic::Command::Broadcast(Bytes, proto::Scope::Swarm)`.
+//! - `topic::OutEvent::{SendMessage, EmitEvent, ScheduleTimer, DisconnectPeer,
+//!   PeerData}`, `topic::Message::{Swarm, Gossip}`, `topic::Event::{NeighborUp,
+//!   NeighborDown, Received}` with the public `content`, `delivered_from` and
+//!   `scope` fields of its payload, `proto::DeliveryScope::{Swarm, Neighbors}`,
+//!   and `topic::Timer::{Swarm, Gossip}`, whose payloads stay opaque.
+//! - `topic::Config { membership: proto::HyparviewConfig, broadcast:
+//!   proto::PlumtreeConfig, .. }`: `active_view_capacity` and
+//!   `message_id_retention` are set here; the PlumTree timeouts (graft after
+//!   80 ms, retry after 40 ms, lazy dispatch after 5 ms, 30 s message cache,
+//!   eviction every second) and the 4 KiB message size are the defaults.
+//! - A message id is `blake3::hash(content)`, checked on every received push.
+//! - Postcard layouts, because the message fields are private:
+//!   `plumtree::Message` variant 0 is `Gossip { id: [u8; 32], content: bytes,
+//!   scope: DeliveryScope }` with scope variant 0 `Swarm(round: u16)`, 1 is
+//!   `Prune`, 2 is `Graft { id: Option<[u8; 32]>, round: u16 }` and 3 is
+//!   `IHave(Vec<{ id: [u8; 32], round: u16 }>)`; `hyparview::Message` variant
+//!   4 is `Neighbor { priority: Priority, data: Option<PeerData> }` with
+//!   priority variant 0 `High`.
+//!
+//! # Bridged gaps
+//!
+//! - `plumtree::State` sits in a private module, so each topic drives the
+//!   whole `topic::State` with HyParView inert: its active view never fills
+//!   (capacity `usize::MAX`), a neighbour is added by feeding HyParView an
+//!   unsolicited high-priority `Neighbor` message and removed with
+//!   `PeerDisconnected`, its passive view is never fed, and its own messages,
+//!   timers, disconnects and neighbour events are dropped.
+//! - Message fields are private, so messages are built from and read through
+//!   their postcard encoding, with plain tuples as mirror types.
+//! - HyParView still takes an RNG: each topic gets a SplitMix64 seeded from
+//!   the caller's seed and the topic id. With an empty passive view it is
+//!   never drawn from.
+//! - PlumTree keeps a removed peer's queued announcements, so every send is
+//!   checked against the topic's current neighbours.
+//! - PlumTree keeps an announced id whose announcers were all grafted in vain
+//!   until a neighbour goes down, so when an id that was only announced ages
+//!   out, the core reports its own id as disconnected, which sweeps exactly
+//!   those entries.
+//! - `Round::next` overflows at `u16::MAX`, so rounds are clamped.
+//! - Proto message ids are hashes, so each topic maps them back to operation
+//!   ids for [`ROOM_GOSSIP_DUPLICATE_WINDOW`], tracking at most
+//!   `MAX_ANNOUNCED_OPERATIONS` ids that were only announced.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque, btree_map, hash_map},
+    convert::Infallible,
+    time::{Duration, Instant},
+};
+
+use hub_core::ids::{AccountId, RoomOperationId, RoomScopeId};
+use iroh_gossip::proto::{
+    DeliveryScope, HyparviewConfig, PlumtreeConfig, Scope,
+    topic::{
+        Command as ProtoCommand, Config as ProtoConfig, Event as ProtoEvent, InEvent as ProtoIn,
+        Message as ProtoMessage, OutEvent as ProtoOut, State as ProtoState, Timer as ProtoTimer,
+    },
+};
+
+/// Highest delivery round a push, announcement or graft carries; rounds above
+/// it are clamped on the way in and out.
+pub const ROOM_GOSSIP_MAX_ROUND: u16 = 1_024;
+
+/// How long the core remembers an operation it was fed or announced. A
+/// duplicate push within it prunes its sender; see the module docs.
+pub const ROOM_GOSSIP_DUPLICATE_WINDOW: Duration = Duration::from_secs(90);
+
+/// Ids a topic tracks that were announced but never admitted; further
+/// announcements are dropped until older ones age out.
+const MAX_ANNOUNCED_OPERATIONS: usize = 4_096;
+
+const PINNED_LAYOUT: &str = "iroh-gossip 0.101.0 message layout";
+const ENCODABLE: &str = "fixed-shape postcard values always encode";
+
+// Postcard variant indices of the pinned proto messages (see the module docs).
+const GOSSIP_VARIANT: u32 = 0;
+const PRUNE_VARIANT: u32 = 1;
+const GRAFT_VARIANT: u32 = 2;
+const IHAVE_VARIANT: u32 = 3;
+const SWARM_SCOPE_VARIANT: u32 = 0;
+const NEIGHBOR_VARIANT: u32 = 4;
+const HIGH_PRIORITY_VARIANT: u32 = 0;
+
+/// One lazily announced operation and the round its announcer would push it at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomGossipAnnouncement {
+    pub operation: RoomOperationId,
+    pub round: u16,
+}
+
+/// Opaque handle of a timer the core asked for; hand it back to
+/// [`RoomGossipCore::timer_fired`] once its instant has passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomGossipTimer {
+    topic: RoomScopeId,
+    incarnation: u64,
+    sequence: u64,
+}
+
+/// Work the caller performs for the core, in the order returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomGossipAction {
+    /// Send the operation in full (an eager push) at delivery round `round`.
+    Push {
+        topic: RoomScopeId,
+        to: AccountId,
+        operation: RoomOperationId,
+        round: u16,
+    },
+    /// Announce operations without their bodies (a lazy push). Sorted by
+    /// operation id; at most 116 at the proto's 4 KiB message size.
+    IHave {
+        topic: RoomScopeId,
+        to: AccountId,
+        announcements: Vec<RoomGossipAnnouncement>,
+    },
+    /// Ask `to` to push eagerly from now on and, naming an operation, to
+    /// send it.
+    Graft {
+        topic: RoomScopeId,
+        to: AccountId,
+        operation: Option<RoomOperationId>,
+        round: u16,
+    },
+    /// Ask `to` to only announce from now on.
+    Prune { topic: RoomScopeId, to: AccountId },
+    /// Call [`RoomGossipCore::timer_fired`] with `timer` once `at` has passed.
+    ScheduleTimer { at: Instant, timer: RoomGossipTimer },
+    /// An admitted push was new to the tree: `from` delivered it at `round`.
+    Delivered {
+        topic: RoomScopeId,
+        operation: RoomOperationId,
+        from: AccountId,
+        round: u16,
+    },
+}
+
+/// Size of one topic's state, for diagnostics and bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomGossipTopicStats {
+    pub neighbours: usize,
+    pub tracked_operations: usize,
+    pub pending_timers: usize,
+}
+
+/// One device's gossip state for every topic it has neighbours in; see the
+/// module docs.
+#[derive(Debug)]
+pub struct RoomGossipCore {
+    me: AccountId,
+    seed: u64,
+    topics: BTreeMap<RoomScopeId, TopicGossip>,
+    incarnations: u64,
+    now: Option<Instant>,
+}
+
+impl RoomGossipCore {
+    /// Creates an empty core for this device's account. `seed` feeds the only
+    /// randomness the proto asks for, so one seed replays one run.
+    #[must_use]
+    pub fn new(me: AccountId, seed: u64) -> Self {
+        Self {
+            me,
+            seed,
+            topics: BTreeMap::new(),
+            incarnations: 0,
+            now: None,
+        }
+    }
+
+    /// A session with `peer`, who may read `topic`, is live.
+    #[must_use = "the caller performs every returned action"]
+    pub fn neighbour_up(
+        &mut self,
+        topic: RoomScopeId,
+        peer: AccountId,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if peer == self.me {
+            return actions;
+        }
+        let state = match self.topics.entry(topic) {
+            btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            btree_map::Entry::Vacant(entry) => {
+                self.incarnations += 1;
+                entry.insert(TopicGossip::new(
+                    topic,
+                    self.incarnations,
+                    self.me,
+                    self.seed,
+                ))
+            }
+        };
+        state.expire(now, &mut actions);
+        if state.neighbours.insert(peer) {
+            state.feed(
+                ProtoIn::RecvMessage(peer, neighbour_message()),
+                now,
+                &mut actions,
+            );
+        }
+        actions
+    }
+
+    /// The session with `peer` ended, or `peer` may no longer read `topic`.
+    #[must_use = "the caller performs every returned action"]
+    pub fn neighbour_down(
+        &mut self,
+        topic: RoomScopeId,
+        peer: AccountId,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        let Some(state) = self.topics.get_mut(&topic) else {
+            return actions;
+        };
+        if !state.neighbours.remove(&peer) {
+            return actions;
+        }
+        if state.neighbours.is_empty() {
+            // Nothing reaches a topic without neighbours: drop it with its
+            // timers, whose tokens are ignored from now on.
+            self.topics.remove(&topic);
+            return actions;
+        }
+        state.expire(now, &mut actions);
+        state.feed(ProtoIn::PeerDisconnected(peer), now, &mut actions);
+        actions
+    }
+
+    /// Every session with `peer` ended: it leaves every topic.
+    #[must_use = "the caller performs every returned action"]
+    pub fn peer_down(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
+        let topics: Vec<RoomScopeId> = self
+            .topics
+            .iter()
+            .filter(|(_, state)| state.neighbours.contains(&peer))
+            .map(|(topic, _)| *topic)
+            .collect();
+        topics
+            .into_iter()
+            .flat_map(|topic| self.neighbour_down(topic, peer, now))
+            .collect()
+    }
+
+    /// This device admitted `operation`, authored here or admitted through a
+    /// join exchange: start a broadcast. Without neighbours there is nobody
+    /// to tell, and anti-entropy carries it later.
+    #[must_use = "the caller performs every returned action"]
+    pub fn broadcast(
+        &mut self,
+        topic: RoomScopeId,
+        operation: RoomOperationId,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        let Some(state) = self.topics.get_mut(&topic) else {
+            return actions;
+        };
+        state.expire(now, &mut actions);
+        if state.operations.admit(operation, now) {
+            let content = operation.as_bytes().to_vec().into();
+            state.feed(
+                ProtoIn::Command(ProtoCommand::Broadcast(content, Scope::Swarm)),
+                now,
+                &mut actions,
+            );
+        }
+        actions
+    }
+
+    /// This device admitted `operation`, which arrived from `from` by eager
+    /// push at `round`: forward it along the tree.
+    #[must_use = "the caller performs every returned action"]
+    pub fn admitted_push(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        operation: RoomOperationId,
+        round: u16,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            // Fed again once admitted, the proto takes it for a duplicate and
+            // prunes the sender instead of forwarding it.
+            state.operations.admit(operation, now);
+            let message = push_message(&operation, clamp_round(round));
+            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+        }
+        actions
+    }
+
+    /// `from` pushed `operation`, which this device already held. The sender
+    /// is pruned only within [`ROOM_GOSSIP_DUPLICATE_WINDOW`] of the core
+    /// first being fed the operation; see the module docs.
+    #[must_use = "the caller performs every returned action"]
+    pub fn duplicate_push(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        operation: RoomOperationId,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topic_from(topic, from, now, &mut actions)
+            && state.operations.is_admitted(&operation)
+        {
+            // The proto ignores a duplicate's round.
+            let message = push_message(&operation, 0);
+            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+        }
+        actions
+    }
+
+    /// `from` announced operations this device does not hold.
+    #[must_use = "the caller performs every returned action"]
+    pub fn ihave(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        announcements: &[RoomGossipAnnouncement],
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            let entries: Vec<([u8; 32], u16)> = announcements
+                .iter()
+                .filter(|announcement| state.operations.announce(announcement.operation, now))
+                .map(|announcement| {
+                    (
+                        message_id(&announcement.operation),
+                        clamp_round(announcement.round),
+                    )
+                })
+                .collect();
+            if !entries.is_empty() {
+                let message = ihave_message(&entries);
+                state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+            }
+        }
+        actions
+    }
+
+    /// `from` asks for eager pushes and, naming an operation, for that
+    /// operation, which is sent only if it was admitted here.
+    #[must_use = "the caller performs every returned action"]
+    pub fn graft(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        operation: Option<RoomOperationId>,
+        round: u16,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            let message = graft_message(operation.as_ref(), clamp_round(round));
+            state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
+        }
+        actions
+    }
+
+    /// `from` asks for announcements only.
+    #[must_use = "the caller performs every returned action"]
+    pub fn prune(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            state.feed(
+                ProtoIn::RecvMessage(from, prune_message()),
+                now,
+                &mut actions,
+            );
+        }
+        actions
+    }
+
+    /// A timer from a [`RoomGossipAction::ScheduleTimer`] is due.
+    #[must_use = "the caller performs every returned action"]
+    pub fn timer_fired(&mut self, timer: RoomGossipTimer, now: Instant) -> Vec<RoomGossipAction> {
+        let now = self.advance(now);
+        let mut actions = Vec::new();
+        if let Some(state) = self.topics.get_mut(&timer.topic)
+            && state.incarnation == timer.incarnation
+            && let Some(proto_timer) = state.timers.remove(&timer.sequence)
+        {
+            state.expire(now, &mut actions);
+            state.feed(ProtoIn::TimerExpired(proto_timer), now, &mut actions);
+        }
+        actions
+    }
+
+    /// The size of `topic`'s state, or `None` once it has no neighbours.
+    #[must_use]
+    pub fn topic_stats(&self, topic: &RoomScopeId) -> Option<RoomGossipTopicStats> {
+        self.topics.get(topic).map(|state| RoomGossipTopicStats {
+            neighbours: state.neighbours.len(),
+            tracked_operations: state.operations.len(),
+            pending_timers: state.timers.len(),
+        })
+    }
+
+    /// The later of `now` and every instant seen so far.
+    fn advance(&mut self, now: Instant) -> Instant {
+        let now = self.now.map_or(now, |seen| seen.max(now));
+        self.now = Some(now);
+        now
+    }
+
+    /// `topic`'s state, with expired ids forgotten, if `peer` is one of its
+    /// neighbours.
+    fn topic_from(
+        &mut self,
+        topic: RoomScopeId,
+        peer: AccountId,
+        now: Instant,
+        actions: &mut Vec<RoomGossipAction>,
+    ) -> Option<&mut TopicGossip> {
+        let state = self.topics.get_mut(&topic)?;
+        state.expire(now, actions);
+        state.neighbours.contains(&peer).then_some(state)
+    }
+}
+
+/// One topic's proto state and what the core keeps beside it.
+#[derive(Debug)]
+struct TopicGossip {
+    topic: RoomScopeId,
+    /// Tells this topic's timer tokens apart from those of an earlier state
+    /// for the same topic.
+    incarnation: u64,
+    proto: ProtoState<AccountId, TopicRng>,
+    neighbours: BTreeSet<AccountId>,
+    operations: TrackedOperations,
+    timers: BTreeMap<u64, ProtoTimer<AccountId>>,
+    next_timer: u64,
+}
+
+impl TopicGossip {
+    fn new(topic: RoomScopeId, incarnation: u64, me: AccountId, seed: u64) -> Self {
+        Self {
+            topic,
+            incarnation,
+            proto: ProtoState::with_rng(me, None, proto_config(), TopicRng::new(seed, &topic)),
+            neighbours: BTreeSet::new(),
+            operations: TrackedOperations::default(),
+            timers: BTreeMap::new(),
+            next_timer: 0,
+        }
+    }
+
+    /// Forgets ids whose window has ended. When one of them had only been
+    /// announced, PlumTree may still hold it as missing with no announcer
+    /// left; reporting this device's own id as disconnected sweeps exactly
+    /// those entries and changes nothing else.
+    fn expire(&mut self, now: Instant, actions: &mut Vec<RoomGossipAction>) {
+        if self.operations.expire(now) {
+            let me = *self.proto.endpoint();
+            self.feed(ProtoIn::PeerDisconnected(me), now, actions);
+        }
+    }
+
+    /// Hands `event` to the proto and translates what it asks for.
+    fn feed(
+        &mut self,
+        event: ProtoIn<AccountId>,
+        now: Instant,
+        actions: &mut Vec<RoomGossipAction>,
+    ) {
+        let outputs: Vec<_> = self
+            .proto
+            .handle(event, n0_future::time::Instant::from_std(now))
+            .collect();
+        for output in outputs {
+            match output {
+                ProtoOut::SendMessage(to, ProtoMessage::Gossip(message)) => {
+                    // A removed neighbour gets nothing, not even an
+                    // announcement queued for it before its removal.
+                    if self.neighbours.contains(&to) {
+                        let encoded = postcard::to_allocvec(&message).expect(ENCODABLE);
+                        actions.extend(self.send_action(to, &encoded));
+                    }
+                }
+                ProtoOut::EmitEvent(ProtoEvent::Received(event)) => {
+                    let DeliveryScope::Swarm(round) = event.scope else {
+                        continue;
+                    };
+                    let round = postcard::to_allocvec(&round).expect(ENCODABLE);
+                    let round: u16 = postcard::from_bytes(&round).expect(PINNED_LAYOUT);
+                    actions.push(RoomGossipAction::Delivered {
+                        topic: self.topic,
+                        operation: operation_from_content(&event.content),
+                        from: event.delivered_from,
+                        round,
+                    });
+                }
+                ProtoOut::ScheduleTimer(delay, timer @ ProtoTimer::Gossip(_)) => {
+                    let sequence = self.next_timer;
+                    self.next_timer += 1;
+                    self.timers.insert(sequence, timer);
+                    actions.push(RoomGossipAction::ScheduleTimer {
+                        at: now + delay,
+                        timer: RoomGossipTimer {
+                            topic: self.topic,
+                            incarnation: self.incarnation,
+                            sequence,
+                        },
+                    });
+                }
+                // HyParView is inert: its messages, timers, neighbour events,
+                // disconnects and peer data never leave the core.
+                ProtoOut::SendMessage(_, ProtoMessage::Swarm(_))
+                | ProtoOut::EmitEvent(ProtoEvent::NeighborUp(_) | ProtoEvent::NeighborDown(_))
+                | ProtoOut::ScheduleTimer(_, ProtoTimer::Swarm(_))
+                | ProtoOut::DisconnectPeer(_)
+                | ProtoOut::PeerData(..) => {}
+            }
+        }
+    }
+
+    /// Translates one encoded PlumTree message addressed to `to`.
+    fn send_action(&self, to: AccountId, encoded: &[u8]) -> Option<RoomGossipAction> {
+        let topic = self.topic;
+        let (variant, fields) = postcard::take_from_bytes::<u32>(encoded).expect(PINNED_LAYOUT);
+        match variant {
+            GOSSIP_VARIANT => {
+                let ((_, content, scope), rest) =
+                    postcard::take_from_bytes::<([u8; 32], &[u8], u32)>(fields)
+                        .expect(PINNED_LAYOUT);
+                assert_eq!(
+                    scope, SWARM_SCOPE_VARIANT,
+                    "the core only broadcasts to the swarm"
+                );
+                let round: u16 = postcard::from_bytes(rest).expect(PINNED_LAYOUT);
+                let operation = operation_from_content(content);
+                // The proto caches and forwards only what the core fed it as
+                // admitted; checked here all the same.
+                self.operations
+                    .is_admitted(&operation)
+                    .then_some(RoomGossipAction::Push {
+                        topic,
+                        to,
+                        operation,
+                        round: clamp_round(round),
+                    })
+            }
+            PRUNE_VARIANT => Some(RoomGossipAction::Prune { topic, to }),
+            GRAFT_VARIANT => {
+                let (id, round): (Option<[u8; 32]>, u16) =
+                    postcard::from_bytes(fields).expect(PINNED_LAYOUT);
+                let operation = match id {
+                    Some(id) => Some(self.operations.operation(&id)?),
+                    None => None,
+                };
+                Some(RoomGossipAction::Graft {
+                    topic,
+                    to,
+                    operation,
+                    round: clamp_round(round),
+                })
+            }
+            IHAVE_VARIANT => {
+                let entries: Vec<([u8; 32], u16)> =
+                    postcard::from_bytes(fields).expect(PINNED_LAYOUT);
+                let mut announcements: Vec<RoomGossipAnnouncement> = entries
+                    .iter()
+                    .filter_map(|(id, round)| {
+                        Some(RoomGossipAnnouncement {
+                            operation: self.operations.operation(id)?,
+                            round: clamp_round(*round),
+                        })
+                    })
+                    .collect();
+                announcements.sort_unstable();
+                (!announcements.is_empty()).then_some(RoomGossipAction::IHave {
+                    topic,
+                    to,
+                    announcements,
+                })
+            }
+            _ => unreachable!("{PINNED_LAYOUT}: PlumTree has no message variant {variant}"),
+        }
+    }
+}
+
+/// Operation ids a topic knows, keyed by proto message id, each forgotten
+/// [`ROOM_GOSSIP_DUPLICATE_WINDOW`] after it was first admitted or, if never
+/// admitted, first announced.
+#[derive(Debug, Default)]
+struct TrackedOperations {
+    by_message: HashMap<[u8; 32], TrackedOperation>,
+    expiry: VecDeque<(Instant, [u8; 32])>,
+    announced: usize,
+}
+
+#[derive(Debug)]
+struct TrackedOperation {
+    operation: RoomOperationId,
+    admitted: bool,
+    expires_at: Instant,
+}
+
+impl TrackedOperations {
+    fn len(&self) -> usize {
+        self.by_message.len()
+    }
+
+    fn is_admitted(&self, operation: &RoomOperationId) -> bool {
+        self.by_message
+            .get(&message_id(operation))
+            .is_some_and(|tracked| tracked.admitted)
+    }
+
+    fn operation(&self, message_id: &[u8; 32]) -> Option<RoomOperationId> {
+        self.by_message
+            .get(message_id)
+            .map(|tracked| tracked.operation)
+    }
+
+    /// Records an operation fed as admitted; false if it already was.
+    fn admit(&mut self, operation: RoomOperationId, now: Instant) -> bool {
+        let id = message_id(&operation);
+        let expires_at = now + ROOM_GOSSIP_DUPLICATE_WINDOW;
+        match self.by_message.get_mut(&id) {
+            Some(tracked) if tracked.admitted => return false,
+            Some(tracked) => {
+                // Admitted after an announcement: its window restarts with
+                // the proto's own.
+                tracked.admitted = true;
+                tracked.expires_at = expires_at;
+                self.announced -= 1;
+            }
+            None => {
+                self.by_message.insert(
+                    id,
+                    TrackedOperation {
+                        operation,
+                        admitted: true,
+                        expires_at,
+                    },
+                );
+            }
+        }
+        self.expiry.push_back((expires_at, id));
+        true
+    }
+
+    /// Records an announcement; false if the proto must not see it, because
+    /// the operation was admitted or too many ids are only announced.
+    fn announce(&mut self, operation: RoomOperationId, now: Instant) -> bool {
+        let id = message_id(&operation);
+        if let Some(tracked) = self.by_message.get(&id) {
+            // A repeated announcement keeps the first one's expiry, so each
+            // id has at most two expiry entries.
+            return !tracked.admitted;
+        }
+        if self.announced >= MAX_ANNOUNCED_OPERATIONS {
+            return false;
+        }
+        let expires_at = now + ROOM_GOSSIP_DUPLICATE_WINDOW;
+        self.by_message.insert(
+            id,
+            TrackedOperation {
+                operation,
+                admitted: false,
+                expires_at,
+            },
+        );
+        self.expiry.push_back((expires_at, id));
+        self.announced += 1;
+        true
+    }
+
+    /// Forgets ids whose window has ended; true if one of them had only been
+    /// announced.
+    fn expire(&mut self, now: Instant) -> bool {
+        let mut announced_expired = false;
+        while let Some(&(expires_at, id)) = self.expiry.front()
+            && expires_at <= now
+        {
+            self.expiry.pop_front();
+            // Otherwise the entry is stale: the id was admitted after it was
+            // announced and expires later.
+            if let hash_map::Entry::Occupied(entry) = self.by_message.entry(id)
+                && entry.get().expires_at == expires_at
+            {
+                let tracked = entry.remove();
+                if !tracked.admitted {
+                    self.announced -= 1;
+                    announced_expired = true;
+                }
+            }
+        }
+        announced_expired
+    }
+}
+
+/// SplitMix64 for HyParView, the only proto part that takes an RNG.
+#[derive(Debug)]
+struct TopicRng(u64);
+
+impl TopicRng {
+    fn new(seed: u64, topic: &RoomScopeId) -> Self {
+        let [a, b, c, d, e, f, g, h, ..] = *topic.as_bytes();
+        Self(seed ^ u64::from_le_bytes([a, b, c, d, e, f, g, h]))
+    }
+
+    fn step(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl rand_core::TryRng for TopicRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok((self.step() >> 32) as u32)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        Ok(self.step())
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        rand_core::utils::fill_bytes_via_next_word(dst, || Ok(self.step()))
+    }
+}
+
+fn proto_config() -> ProtoConfig {
+    ProtoConfig {
+        membership: HyparviewConfig {
+            // Never full, so HyParView never evicts a neighbour the session
+            // runtime chose.
+            active_view_capacity: usize::MAX,
+            ..HyparviewConfig::default()
+        },
+        broadcast: PlumtreeConfig {
+            // The duplicate window holds only while the proto remembers ids
+            // at least as long.
+            message_id_retention: ROOM_GOSSIP_DUPLICATE_WINDOW,
+            ..PlumtreeConfig::default()
+        },
+        ..ProtoConfig::default()
+    }
+}
+
+fn clamp_round(round: u16) -> u16 {
+    round.min(ROOM_GOSSIP_MAX_ROUND)
+}
+
+/// PlumTree's id for an operation: the blake3 hash of the pushed content,
+/// which is the operation id.
+fn message_id(operation: &RoomOperationId) -> [u8; 32] {
+    *blake3::hash(operation.as_bytes()).as_bytes()
+}
+
+fn operation_from_content(content: &[u8]) -> RoomOperationId {
+    RoomOperationId::from_bytes(
+        content
+            .try_into()
+            .expect("the core only broadcasts 32-byte operation ids"),
+    )
+}
+
+/// A PlumTree message decoded from its postcard encoding.
+fn plumtree_message(encoded: &[u8]) -> ProtoMessage<AccountId> {
+    ProtoMessage::Gossip(postcard::from_bytes(encoded).expect(PINNED_LAYOUT))
+}
+
+fn push_message(operation: &RoomOperationId, round: u16) -> ProtoMessage<AccountId> {
+    let content: &[u8] = operation.as_bytes();
+    let encoded = postcard::to_allocvec(&(
+        GOSSIP_VARIANT,
+        message_id(operation),
+        content,
+        SWARM_SCOPE_VARIANT,
+        round,
+    ))
+    .expect(ENCODABLE);
+    plumtree_message(&encoded)
+}
+
+fn prune_message() -> ProtoMessage<AccountId> {
+    plumtree_message(&postcard::to_allocvec(&PRUNE_VARIANT).expect(ENCODABLE))
+}
+
+fn graft_message(operation: Option<&RoomOperationId>, round: u16) -> ProtoMessage<AccountId> {
+    let encoded =
+        postcard::to_allocvec(&(GRAFT_VARIANT, operation.map(message_id), round)).expect(ENCODABLE);
+    plumtree_message(&encoded)
+}
+
+fn ihave_message(entries: &[([u8; 32], u16)]) -> ProtoMessage<AccountId> {
+    plumtree_message(&postcard::to_allocvec(&(IHAVE_VARIANT, entries)).expect(ENCODABLE))
+}
+
+/// HyParView's unsolicited high-priority `Neighbor` without peer data: it puts
+/// the sender in the active view, which tells PlumTree a neighbour is up.
+fn neighbour_message() -> ProtoMessage<AccountId> {
+    let encoded = postcard::to_allocvec(&(NEIGHBOR_VARIANT, HIGH_PRIORITY_VARIANT, None::<()>))
+        .expect(ENCODABLE);
+    ProtoMessage::Swarm(postcard::from_bytes(&encoded).expect(PINNED_LAYOUT))
+}

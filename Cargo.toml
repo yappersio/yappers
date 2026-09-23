@@ -38,6 +38,7 @@ hkdf = { version = "=0.13.0", default-features = false }
 hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "chacha", "x25519"] }
 iroh = "=1.1.0"
 iroh-blobs = { version = "=0.103.0", default-features = false, features = ["fs-store"] }
+iroh-gossip = { version = "=0.101.0", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 libc = "=0.2.186"
 n0-future = "=0.3.2"
