@@ -80,14 +80,14 @@ async function proveOnlineRequestAcceptRestart() {
   const receiverAccount = await createReadyAccount(receiver.page, "Bob");
   await waitForNetworkReady(sender.page, "online sender");
   await waitForNetworkReady(receiver.page, "online receiver");
-  let receiverCode = await publishFriendCode(receiver.page);
+  let receiverInvite = await publishFriendInvite(receiver.page);
 
   const onlineOutcome = await sendFriendRequest(
     sender.page,
-    receiverCode,
+    receiverInvite,
     ["direct_verified", "mailbox_submitted"],
   );
-  receiverCode = "";
+  receiverInvite = "";
   await waitForContactState(
     receiver.page,
     senderAccount.accountId,
@@ -171,7 +171,7 @@ async function proveOfflineDeferredRestart() {
   const receiver = await startApp(receiverDataDir, "offline-receiver");
   const receiverAccount = await createReadyAccount(receiver.page, "Dora");
   await waitForNetworkReady(receiver.page, "offline receiver");
-  let receiverCode = await publishFriendCode(receiver.page);
+  let receiverInvite = await publishFriendInvite(receiver.page);
   await receiver.page.screenshot({
     path: path.join(artifacts, "receiver-before-offline.png"),
   });
@@ -186,11 +186,11 @@ async function proveOfflineDeferredRestart() {
   await waitForNetworkReady(sender.page, "offline sender");
   const requestOutcome = await sendFriendRequest(
     sender.page,
-    receiverCode,
+    receiverInvite,
     ["deferred", "degraded"],
     offlineOutcomeTimeoutMs,
   );
-  receiverCode = "";
+  receiverInvite = "";
   assert.equal(
     requestOutcome.deliveryPath,
     "deferred",
@@ -309,37 +309,37 @@ async function createReadyAccount(page, displayName) {
   return current.account;
 }
 
-async function publishFriendCode(page) {
+async function publishFriendInvite(page) {
   const existing = await snapshot(page);
-  if (existing.account.state === "ready" && existing.account.friendCode !== null) {
-    return existing.account.friendCode;
+  if (existing.account.state === "ready" && existing.account.friendInvite !== null) {
+    return existing.account.friendInvite;
   }
   await page
-    .getByRole("button", { name: "Publish friend code", exact: true })
+    .getByRole("button", { name: "Retry friend invite", exact: true })
     .click();
-  let code = null;
+  let invite = null;
   await waitFor(async () => {
     const current = await snapshot(page);
-    if (current.account.state === "ready" && current.account.friendCode !== null) {
-      code = current.account.friendCode;
+    if (current.account.state === "ready" && current.account.friendInvite !== null) {
+      invite = current.account.friendInvite;
       return true;
     }
     return false;
-  }, workflowTimeoutMs, "friend code was not published");
-  return code;
+  }, workflowTimeoutMs, "friend invite was not prepared");
+  return invite;
 }
 
 async function sendFriendRequest(
   page,
-  friendCode,
+  friendInvite,
   expectedOutcomes,
   timeoutMs = workflowTimeoutMs,
 ) {
   await page.getByRole("button", { name: "Add person", exact: true }).click();
   await page.getByRole("dialog", { name: "Add person", exact: true }).waitFor();
   await page
-    .getByRole("textbox", { name: "Friend code", exact: true })
-    .fill(friendCode);
+    .getByRole("textbox", { name: "Friend invite", exact: true })
+    .fill(friendInvite);
   await page.getByRole("button", { name: "Send request", exact: true }).click();
   const selector = expectedOutcomes
     .map((outcome) => `[data-outcome="${outcome}"]`)

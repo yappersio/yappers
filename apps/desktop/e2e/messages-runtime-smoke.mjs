@@ -83,19 +83,19 @@ try {
   receiver = await startApp(receiverDataDir, "receiver");
   const receiverAccount = await createReadyAccount(receiver.page, "Bob");
   await waitForNetworkReady(receiver.page, "receiver");
-  const receiverCode = await publishFriendCode(receiver.page);
+  const receiverInvite = await publishFriendInvite(receiver.page);
 
   third = await startApp(thirdDataDir, "third");
   const thirdAccount = await createReadyAccount(third.page, "Carol");
   await waitForNetworkReady(third.page, "third");
-  const thirdCode = await publishFriendCode(third.page);
+  const thirdInvite = await publishFriendInvite(third.page);
 
   sender = await startApp(senderDataDir, "sender");
   const senderAccount = await createReadyAccount(sender.page, "Alice");
   await waitForNetworkReady(sender.page, "sender");
 
   const request = await invoke(sender.page, "request_friend", {
-    friendCode: receiverCode,
+    friendInvite: receiverInvite,
     displayName: "Alice",
   });
   assert.ok(request.requestId, "friend request omitted request id");
@@ -141,7 +141,7 @@ try {
   };
 
   const thirdRequest = await invoke(sender.page, "request_friend", {
-    friendCode: thirdCode,
+    friendInvite: thirdInvite,
     displayName: "Alice",
   });
   await waitForContact(
@@ -364,7 +364,9 @@ try {
     activityPayloads: true,
   };
 
-  await receiver.page.locator(".message-profile-trigger").click();
+  await receiver.page
+    .locator('[data-focus-origin="conversation-profile-trigger"]')
+    .click();
   await receiver.page
     .getByRole("button", {
       name: "Clear history on this device",
@@ -686,15 +688,15 @@ async function createReadyAccount(page, displayName) {
   return readyAccount(await snapshot(page));
 }
 
-async function publishFriendCode(page) {
+async function publishFriendInvite(page) {
   let account = readyAccount(await snapshot(page));
-  if (account.friendCode !== null) return account.friendCode;
-  await invoke(page, "publish_friend_code");
+  if (account.friendInvite !== null) return account.friendInvite;
+  await invoke(page, "prepare_friend_invite");
   await waitFor(async () => {
     account = readyAccount(await snapshot(page));
-    return account.friendCode !== null;
-  }, workflowTimeoutMs, "friend code did not publish");
-  return account.friendCode;
+    return account.friendInvite !== null;
+  }, workflowTimeoutMs, "friend invite did not prepare");
+  return account.friendInvite;
 }
 
 async function openConversation(page, peerAccountId) {
