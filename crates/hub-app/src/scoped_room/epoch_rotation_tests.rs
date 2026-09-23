@@ -1,0 +1,748 @@
+//! In-process tests for ADR 0055 plan slice S32: a channel's key epoch
+//! rotates when a member loses access -- in the same batch as a kick or a
+//! ban, and after a leave before a `manage_channels` holder next writes
+//! there -- and every message stays readable under the epoch it binds to
+//! every device that holds that epoch, and to no other. Accounts exchange
+//! operations with [`super::ScopedRoomUseCases::import_operations`], exactly
+//! like `tests.rs` and `denial_tests.rs`, so every admission step is
+//! explicit; no session or runtime runs, so every test authors against small
+//! constants. `TestAccount`, `import_scope`, `room_with_members` and the
+//! message listing helpers are trimmed copies of those modules' own, per
+//! their doc comments about copying rather than sharing helpers across
+//! sibling test modules.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{
+        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction,
+        decode_room_scoped_control_action,
+    },
+};
+use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, VaultPassword};
+use hub_room::{ScopedChannelKeyEpoch, ScopedSpaceState};
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
+    authoring,
+    epoch_rotation::{EpochRefresh, epoch_refresh},
+};
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`. `restart` closes and reopens it from the same directory to
+/// simulate a process restart.
+struct TestAccount {
+    dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+    password: String,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            dir,
+            app,
+            identity,
+            unlocked,
+            password: password.to_string(),
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+
+    /// Closes this account's `HubApp` and reopens it from the same
+    /// directory, exactly like a process restart: every peer authority the
+    /// old process had registered, and every epoch key it had opened, is
+    /// gone.
+    fn restart(self, now_ms: u64) -> Self {
+        let TestAccount {
+            dir,
+            password,
+            app,
+            unlocked,
+            ..
+        } = self;
+        // Release the data directory lock exactly like a process exit before
+        // reopening; unbound fields would otherwise live until this function
+        // returns.
+        drop(unlocked);
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen app"));
+        let identity = app
+            .store()
+            .local_identity()
+            .expect("read local identity")
+            .expect("local identity survives restart");
+        let vault_password = VaultPassword::new(&password);
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, now_ms)
+            .expect("unlock device after restart");
+        Self {
+            dir,
+            app,
+            identity,
+            unlocked,
+            password,
+        }
+    }
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel object of
+/// every message in it, and requires nothing to be rejected.
+fn import_scope(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+) -> ScopedImportReport {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    report
+}
+
+/// Creates a Space and one channel as `owner`, then admits every account in
+/// `members` as a member holding access to that channel -- each importing
+/// only what its own join needs -- and, once everyone has joined, imports
+/// the owner's whole Space and channel scopes into every member, so each
+/// starts from the owner's own view. Every pair registers the other's
+/// account authority first: a join imports the Space scope, which already
+/// holds the earlier members' acceptances. Consumes
+/// `base_ms ..= base_ms + 20 + 40 * members.len()`.
+fn room_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", base_ms + 10)
+        .expect("create channel");
+
+    let mut step_ms = base_ms + 20;
+    for member in members {
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(owner.device(), room_id, member.account_id(), step_ms)
+            .expect("invite member");
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(member.device(), &ticket, step_ms + 10)
+            .expect("build join request");
+        let acceptance = member
+            .app
+            .scoped_rooms()
+            .accept_join(member.device(), &ticket, request, step_ms + 20)
+            .expect("member accepts the invite");
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .expect("owner imports the acceptance");
+        assert!(
+            report.admitted.contains(&acceptance.unsigned.operation_id),
+            "{report:?}"
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                owner.device(),
+                room_id,
+                channel_id,
+                member.account_id(),
+                acceptance.unsigned.operation_id,
+                step_ms + 30,
+            )
+            .expect("grant channel access");
+        step_ms += 40;
+    }
+    let channel = authoring::channel_scope(room_id, channel_id);
+    for member in members {
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        import_scope(owner, member, room_id, channel);
+    }
+    (room_id, channel_id)
+}
+
+/// `account`'s fold of the Space scope and `channel_id`'s scope.
+fn channel_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Arc<ScopedSpaceState> {
+    authoring::fetch_state(
+        &account.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold the Space and channel scopes")
+}
+
+fn content_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Arc<ScopedSpaceState> {
+    authoring::fetch_channel_content_state(&account.app, room_id, channel_id)
+        .expect("fold the channel's content")
+}
+
+/// `channel_id`'s current epoch, as `account` sees it.
+fn current_epoch(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> ScopedChannelKeyEpoch {
+    *channel_state(account, room_id, channel_id)
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+}
+
+/// Asserts that `account`'s current epoch of `channel_id` rotated
+/// `replaced` away for a membership change -- one number higher, announced
+/// as `MEMBERSHIP_CHANGED` naming `replaced` as its previous epoch, which
+/// stays resolvable -- and returns it.
+fn rotated_epoch(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    replaced: &ScopedChannelKeyEpoch,
+) -> ScopedChannelKeyEpoch {
+    let state = channel_state(account, room_id, channel_id);
+    let rotated = *state
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch");
+    assert_eq!(rotated.epoch, replaced.epoch + 1);
+    assert_eq!(
+        state.channel_key_epoch_by_id(channel_id, replaced.epoch_id),
+        Some(replaced),
+        "the replaced epoch stays resolvable"
+    );
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let store = account.app.store();
+    let operation = authoring::find_scope_operation(store, channel, rotated.operation_id)
+        .expect("read the channel scope")
+        .expect("the channel scope holds the new epoch's announcement");
+    let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+        decode_room_scoped_control_action(&operation)
+    else {
+        panic!("an epoch is announced by a CHANNEL_KEY_EPOCH operation");
+    };
+    assert_eq!(action.reason, ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED);
+    assert_eq!(action.previous_epoch_id, Some(replaced.epoch_id));
+    rotated
+}
+
+/// The accounts the admitted sealed keys of `epoch_id` reach in `state`.
+fn sealed_accounts(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
+    state
+        .channel_epoch_key_grants(epoch_id)
+        .map(|grant| grant.unsigned.aad.target_account_id)
+        .collect()
+}
+
+/// `author`'s writer lane in `channel_id`, under its current access grant
+/// as `holder` sees it.
+fn writer_lane(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: &TestAccount,
+) -> RoomScopeIdBody {
+    let grant_id = channel_state(holder, room_id, channel_id)
+        .channel_access_grant(channel_id, author.account_id())
+        .expect("the author holds channel access");
+    authoring::writer_scope(room_id, channel_id, author.account_id(), grant_id)
+}
+
+/// Sends `text` in `channel_id` as `author`, opening its writer lane first
+/// if it has none, and returns the message's operation id.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    now_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, now_ms)
+        .expect("open the author's writer lane");
+    scoped
+        .send_text(author.device(), room_id, channel_id, text, now_ms)
+        .expect("send a message")
+        .operation_id
+}
+
+/// The epoch message `operation_id`'s publication binds (ADR 0055 plan
+/// slice S32), read back out of its author's own writer lane.
+fn bound_epoch(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    operation_id: RoomOperationId,
+) -> ChannelKeyEpochId {
+    let lane = writer_lane(author, room_id, channel_id, author);
+    let operation = authoring::find_scope_operation(author.app.store(), lane, operation_id)
+        .expect("read the writer lane")
+        .expect("the message is in its author's writer lane");
+    decode_scoped_channel_publication(&operation)
+        .expect("decode publication")
+        .epoch_id
+}
+
+/// Whether `key` opens the ciphertext of message `operation_id` in `lane`,
+/// both as `holder` stores them.
+fn opens(
+    holder: &TestAccount,
+    lane: RoomScopeIdBody,
+    operation_id: RoomOperationId,
+    key: &ChannelEpochKey,
+) -> bool {
+    let operation = authoring::find_scope_operation(holder.app.store(), lane, operation_id)
+        .expect("read the writer lane")
+        .expect("the message is in the writer lane");
+    let publication = decode_scoped_channel_publication(&operation).expect("decode publication");
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+        .expect("derive channel object id");
+    let object = holder
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read channel object")
+        .expect("the message's ciphertext is stored");
+    hub_crypto::open_channel_object_with_epoch(key, &publication.commitment, &object.ciphertext)
+        .is_ok()
+}
+
+/// Every message `account` lists in `channel_id`, oldest first.
+fn channel_messages(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<ScopedMessageView> {
+    let mut page = account
+        .app
+        .scoped_rooms()
+        .messages(
+            account.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .expect("read the channel's messages")
+        .messages;
+    page.reverse();
+    page
+}
+
+fn text_of(view: &ScopedMessageView) -> Option<&str> {
+    match &view.content {
+        ScopedMessageContent::Available { text, .. } => text.as_deref(),
+        _ => None,
+    }
+}
+
+/// The text of every message `account` lists in `channel_id`, oldest
+/// first, each of which it must be able to read.
+fn readable_texts(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<String> {
+    channel_messages(account, room_id, channel_id)
+        .iter()
+        .map(|view| text_of(view).expect("a readable message").to_owned())
+        .collect()
+}
+
+/// A kick by the owner rotates, in the kick's own batch, every channel whose
+/// current epoch reached the kicked member -- the one it was granted when it
+/// joined and one granted to every member later -- and leaves alone the one
+/// it never held: each new epoch succeeds the replaced one, which stays
+/// resolvable, and is sealed to exactly the remaining members with access.
+#[test]
+fn kick_rotates_every_channel_the_kicked_member_could_read() {
+    let owner = TestAccount::create("s32-kick-owner");
+    let bob = TestAccount::create("s32-kick-bob");
+    let carol = TestAccount::create("s32-kick-carol");
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let random = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "random", 1_500)
+        .expect("create a channel every member is granted later");
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access_to_members(owner.device(), room_id, random, 1_510)
+        .expect("grant the members the new channel");
+    let staff = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "staff", 1_520)
+        .expect("create a channel only the owner holds");
+    let general_before = current_epoch(&owner, room_id, general);
+    let random_before = current_epoch(&owner, room_id, random);
+    let staff_before = current_epoch(&owner, room_id, staff);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+
+    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
+    for (channel_id, replaced) in [(general, general_before), (random, random_before)] {
+        let rotated = rotated_epoch(&owner, room_id, channel_id, &replaced);
+        let state = channel_state(&owner, room_id, channel_id);
+        assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
+        assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+    }
+    assert_eq!(
+        current_epoch(&owner, room_id, staff),
+        staff_before,
+        "bob never held the staff channel's key"
+    );
+}
+
+/// Every remaining member reads what was written before a kick's rotation,
+/// under the epoch it replaced, next to what was written after it, under
+/// the new one: each message binds the epoch its author's device encrypted
+/// it under. A member that receives a message before its epoch holds it
+/// pending until the epoch arrives.
+#[test]
+fn remaining_members_read_messages_from_before_and_after_a_rotation() {
+    let owner = TestAccount::create("s32-read-owner");
+    let bob = TestAccount::create("s32-read-bob");
+    let carol = TestAccount::create("s32-read-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let bound = |author: &TestAccount, message| bound_epoch(author, room_id, channel_id, message);
+    let replaced = current_epoch(&owner, room_id, channel_id).epoch_id;
+    let owner_before = send(&owner, room_id, channel_id, "owner before", 2_000);
+    let carol_before = send(&carol, room_id, channel_id, "carol before", 2_010);
+    let carol_lane = writer_lane(&carol, room_id, channel_id, &carol);
+    import_scope(&carol, &owner, room_id, carol_lane);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
+        .expect("owner kicks bob");
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    assert_ne!(rotated, replaced);
+    let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
+
+    // Carol receives the owner's lane before the kick and its rotation: the
+    // message written after it waits for its epoch.
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    let report = import_scope(&owner, &carol, room_id, owner_lane);
+    assert!(report.admitted.contains(&owner_before), "{report:?}");
+    assert!(report.pending.contains(&owner_after), "{report:?}");
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, channel);
+    let carol_after = send(&carol, room_id, channel_id, "carol after", 3_020);
+    import_scope(&carol, &owner, room_id, carol_lane);
+
+    assert_eq!(bound(&owner, owner_before), replaced);
+    assert_eq!(bound(&carol, carol_before), replaced);
+    assert_eq!(bound(&owner, owner_after), rotated);
+    assert_eq!(bound(&carol, carol_after), rotated);
+    let expected = ["owner before", "carol before", "owner after", "carol after"];
+    assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
+    assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// A kicked member's device that obtains everything the owner holds of the
+/// channel -- its kick, the rotation and a message written after it, with
+/// its ciphertext -- knows the new epoch but holds no key for it: the key of
+/// the epoch it does hold opens what was written before the rotation and
+/// not that ciphertext, which the new epoch's key does.
+#[test]
+fn kicked_device_cannot_open_a_message_written_after_the_rotation() {
+    let owner = TestAccount::create("s32-leak-owner");
+    let bob = TestAccount::create("s32-leak-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let replaced = current_epoch(&owner, room_id, channel_id).epoch_id;
+    let before = send(&owner, room_id, channel_id, "before the kick", 2_000);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 3_000)
+        .expect("owner kicks bob");
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    let after = send(&owner, room_id, channel_id, "after the kick", 3_010);
+    assert_eq!(bound_epoch(&owner, room_id, channel_id, after), rotated);
+
+    import_scope(&owner, &bob, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &bob, room_id, channel);
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    import_scope(&owner, &bob, room_id, owner_lane);
+    assert_eq!(current_epoch(&bob, room_id, channel_id).epoch_id, rotated);
+
+    let bob_rooms = bob.app.scoped_rooms();
+    assert!(
+        bob_rooms
+            .resolve_channel_epoch_key(room_id, channel_id, bob.device(), rotated)
+            .expect("resolve bob's key for the new epoch")
+            .is_none(),
+        "no key of the new epoch was ever sealed to bob"
+    );
+    let replaced_key = bob_rooms
+        .resolve_channel_epoch_key(room_id, channel_id, bob.device(), replaced)
+        .expect("resolve bob's key for the replaced epoch")
+        .expect("bob keeps the replaced epoch's key");
+    assert!(opens(&bob, owner_lane, before, &replaced_key));
+    assert!(
+        !opens(&bob, owner_lane, after, &replaced_key),
+        "the replaced epoch's key cannot open what the new epoch encrypted"
+    );
+    let rotated_key = owner
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, channel_id, owner.device(), rotated)
+        .expect("resolve the owner's key for the new epoch")
+        .expect("the owner holds the new epoch's key");
+    assert!(opens(&bob, owner_lane, after, &rotated_key));
+}
+
+/// A leave rotates nothing by itself: the leaver holds no
+/// `manage_channels`, nor does a member that admitted the leave and writes
+/// on under the old epoch. The owner's device, once it admitted the leave,
+/// rotates the channel the next time it writes there, before encrypting
+/// anything, and only that once.
+#[test]
+fn leave_is_rotated_by_the_owners_next_send() {
+    let owner = TestAccount::create("s32-leave-owner");
+    let bob = TestAccount::create("s32-leave-bob");
+    let carol = TestAccount::create("s32-leave-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let bound = |author: &TestAccount, message| bound_epoch(author, room_id, channel_id, message);
+    let replaced = current_epoch(&owner, room_id, channel_id);
+
+    bob.app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_000)
+        .expect("bob leaves");
+    let channel = authoring::channel_scope(room_id, channel_id);
+    for member in [&owner, &carol] {
+        import_scope(&bob, member, room_id, authoring::space_scope(room_id));
+        import_scope(&bob, member, room_id, channel);
+    }
+    let state = channel_state(&owner, room_id, channel_id);
+    assert_eq!(state.channel_key_epoch(channel_id), Some(&replaced));
+    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Rotate);
+
+    let carol_first = send(&carol, room_id, channel_id, "carol first", 2_010);
+    assert_eq!(bound(&carol, carol_first), replaced.epoch_id);
+    assert_eq!(current_epoch(&carol, room_id, channel_id), replaced);
+
+    let owner_first = send(&owner, room_id, channel_id, "owner first", 2_020);
+    let rotated = rotated_epoch(&owner, room_id, channel_id, &replaced);
+    let state = channel_state(&owner, room_id, channel_id);
+    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
+    assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
+    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+    assert_eq!(bound(&owner, owner_first), rotated.epoch_id);
+    let owner_second = send(&owner, room_id, channel_id, "owner second", 2_030);
+    assert_eq!(current_epoch(&owner, room_id, channel_id), rotated);
+    assert_eq!(bound(&owner, owner_second), rotated.epoch_id);
+
+    import_scope(&owner, &carol, room_id, channel);
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    import_scope(&owner, &carol, room_id, owner_lane);
+    let carol_lane = writer_lane(&carol, room_id, channel_id, &carol);
+    import_scope(&carol, &owner, room_id, carol_lane);
+    let expected = ["carol first", "owner first", "owner second"];
+    assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
+    assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}
+
+/// A message a member writes under the old epoch before it hears of a
+/// rotation -- concurrently with it -- is admitted with effect after it and
+/// stays readable to every remaining member, next to what was written under
+/// the new epoch; once the member admits the rotation, it writes under the
+/// new epoch too.
+#[test]
+fn message_written_under_the_old_epoch_during_a_rotation_stays_readable() {
+    let owner = TestAccount::create("s32-race-owner");
+    let bob = TestAccount::create("s32-race-bob");
+    let carol = TestAccount::create("s32-race-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let bound = |author: &TestAccount, message| bound_epoch(author, room_id, channel_id, message);
+    let replaced = current_epoch(&owner, room_id, channel_id).epoch_id;
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    let rotated = current_epoch(&owner, room_id, channel_id).epoch_id;
+    // Written before carol hears of the kick or its rotation.
+    let concurrent = send(&carol, room_id, channel_id, "carol concurrent", 2_005);
+    let after = send(&owner, room_id, channel_id, "owner after", 2_010);
+    assert_eq!(bound(&carol, concurrent), replaced);
+    assert_eq!(bound(&owner, after), rotated);
+
+    let carol_lane = writer_lane(&carol, room_id, channel_id, &carol);
+    let report = import_scope(&carol, &owner, room_id, carol_lane);
+    assert!(report.admitted.contains(&concurrent), "{report:?}");
+    let owner_content = content_state(&owner, room_id, channel_id);
+    assert!(owner_content.is_effective(concurrent));
+
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, channel);
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    import_scope(&owner, &carol, room_id, owner_lane);
+    let expected = ["carol concurrent", "owner after"];
+    assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
+    assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+
+    let caught_up = send(&carol, room_id, channel_id, "carol caught up", 2_020);
+    assert_eq!(bound(&carol, caught_up), rotated);
+}
+
+/// A rotation seals the new epoch only to the members whose authority its
+/// device can resolve. One it could not -- here, after a restart dropped
+/// every peer authority the owner's process had registered -- holds access
+/// but no key for the current epoch and sees what is written under it as
+/// waiting for a key, until a send by the owner, once it can resolve that
+/// member again, seals it the key without another rotation.
+#[test]
+fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
+    let owner = TestAccount::create("s32-reseal-owner");
+    let bob = TestAccount::create("s32-reseal-bob");
+    let carol = TestAccount::create("s32-reseal-carol");
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let owner = owner.restart(1_500);
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    let rotated = current_epoch(&owner, room_id, channel_id);
+    let unreachable = send(&owner, room_id, channel_id, "unreachable", 2_010);
+    let state = channel_state(&owner, room_id, channel_id);
+    let owner_only = BTreeSet::from([owner.account_id()]);
+    assert_eq!(sealed_accounts(&state, rotated.epoch_id), owner_only);
+    let carol_grant = state
+        .channel_access_grant(channel_id, carol.account_id())
+        .expect("carol holds channel access");
+    let reseal = EpochRefresh::Reseal(vec![(carol.account_id(), carol_grant)]);
+    assert_eq!(epoch_refresh(&state, channel_id), reseal);
+
+    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &carol, room_id, channel);
+    let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
+    import_scope(&owner, &carol, room_id, owner_lane);
+    let shown = channel_messages(&carol, room_id, channel_id);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].create_operation_id, unreachable);
+    assert_eq!(shown[0].content, ScopedMessageContent::KeyPending);
+
+    owner.app.scoped_rooms().register_account_authority(
+        carol
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("carol's local authority"),
+    );
+    let resealed = send(&owner, room_id, channel_id, "resealed", 2_020);
+    let state = channel_state(&owner, room_id, channel_id);
+    assert_eq!(state.channel_key_epoch(channel_id), Some(&rotated));
+    let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
+    assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
+    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+    let resealed_epoch = bound_epoch(&owner, room_id, channel_id, resealed);
+    assert_eq!(resealed_epoch, rotated.epoch_id);
+
+    import_scope(&owner, &carol, room_id, channel);
+    import_scope(&owner, &carol, room_id, owner_lane);
+    let expected = ["unreachable", "resealed"];
+    assert_eq!(readable_texts(&carol, room_id, channel_id), expected);
+}

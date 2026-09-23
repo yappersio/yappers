@@ -722,8 +722,8 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     // Space membership alone grants no channel visibility -- the owner
     // must separately grant the member access to `channel_id` (ADR 0055
     // owner decision 20 also seals the channel's current epoch key to the
-    // member's device in this same call, `include_history: true` so it
-    // covers the message already sent above), or neither real sync nor
+    // member's device in this same call, which covers the message already
+    // sent above: the channel never rotated), or neither real sync nor
     // `messages()` would ever show the member anything in this channel.
     owner
         .app
@@ -734,7 +734,6 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
             channel_id,
             member.account_id,
             accept_op.unsigned.operation_id,
-            true,
             base_ms + 60,
         )
         .unwrap();
@@ -1107,7 +1106,6 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
             channel_id,
             relay.account_id,
             relay_accept_op.unsigned.operation_id,
-            true,
             base_ms + 260,
         )
         .unwrap();
@@ -1120,7 +1118,6 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
             channel_id,
             fetcher.account_id,
             fetcher_accept_op.unsigned.operation_id,
-            true,
             base_ms + 270,
         )
         .unwrap();

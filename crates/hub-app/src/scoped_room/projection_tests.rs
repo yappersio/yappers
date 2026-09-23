@@ -188,7 +188,6 @@ fn setup_shared_channel_with_sealed_keys(
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             base_ms + 50,
         )
         .unwrap();
@@ -1889,7 +1888,9 @@ fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
 /// tombstone. Author step computed fresh, as for
 /// [`build_message_with_raw_plaintext`]; the object is sealed with a plain,
 /// freshly drawn key, as for [`build_attachment_origin`], since a deleted
-/// message's content is never opened.
+/// message's content is never opened, but the publication still binds the
+/// channel's current epoch, as admission requires (ADR 0055 plan slice
+/// S32).
 fn build_edit_bypassing_edit_text(
     owner: &TestAccount,
     room_id: RoomId,
@@ -1911,6 +1912,12 @@ fn build_edit_bypassing_edit_text(
         .channel_message_identity(room_id, channel_id, create_operation_id)
         .unwrap()
         .expect("the create is admitted");
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
 
     let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
     let (author_seq, previous) = authoring::next_author_step(
@@ -1942,6 +1949,7 @@ fn build_edit_bypassing_edit_text(
         kind: ChannelPublicationKind::MESSAGE_EDITED,
         commitment: encrypted.commitment.clone(),
         original_create_operation_id: Some(create_operation_id),
+        epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
     let id_body = RoomScopedOperationIdBody {
@@ -2075,6 +2083,7 @@ fn build_message_with_raw_plaintext(
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment: encrypted.commitment.clone(),
         original_create_operation_id: None,
+        epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
     let id_body = RoomScopedOperationIdBody {
@@ -2176,6 +2185,8 @@ fn message_with_malformed_payload_is_shown_as_malformed() {
 /// tests -- an attachment origin is never itself a message to read (see
 /// [`super::projection::ScopedRoomUseCases::channel_message_operations`]'s
 /// own "Creates only" doc) -- so which key sealed it is irrelevant here.
+/// Its publication still binds the channel's current epoch, as admission
+/// requires (ADR 0055 plan slice S32).
 fn build_attachment_origin(
     owner: &TestAccount,
     room_id: RoomId,
@@ -2190,6 +2201,12 @@ fn build_attachment_origin(
     let account_id = local_authority.account_id();
     let manifest_id = local_authority.current_manifest().manifest_id;
     let grant_id = channel_grant_id(owner, room_id, channel_id, account_id);
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
 
     let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
     let (author_seq, previous) = authoring::next_author_step(
@@ -2222,6 +2239,7 @@ fn build_attachment_origin(
         kind: ChannelPublicationKind::ATTACHMENT,
         commitment: encrypted.commitment.clone(),
         original_create_operation_id: None,
+        epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
     let id_body = RoomScopedOperationIdBody {

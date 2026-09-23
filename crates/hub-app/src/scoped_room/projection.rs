@@ -96,7 +96,6 @@
 //! history just to paint a badge.
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_message_payload::{ChannelMessageAttachmentReference, ChannelMessagePayload},
     channel_object::{
         RoomScopedMessageIdBody, derive_channel_object_commitment_digest,
@@ -1357,14 +1356,11 @@ impl ScopedRoomUseCases {
     /// ADR 0055 owner decision 20: a message's content key is derived from
     /// its channel's epoch key plus its own identity
     /// ([`hub_crypto::open_channel_object_with_epoch`]), never sealed per
-    /// message. A message carries no explicit epoch id of its own (see the
-    /// K2b report's protocol-visible decision on this): this slice resolves
-    /// a message's epoch as its channel's *current* one, which is exactly
-    /// correct as long as nothing ever rotates a channel's epoch -- true
-    /// for every path this slice's own authoring builds. A future slice
-    /// that adds rotation must bind the epoch id into the message's own
-    /// identity or publication first, or an older message would resolve
-    /// against the wrong (newer) epoch key here.
+    /// message. The key is the one of the epoch the publication binds (ADR
+    /// 0055 plan slice S32), the channel's current epoch or one a rotation
+    /// has since replaced, so a message written before a rotation stays
+    /// readable to every device that holds its epoch, and one written after
+    /// it stays `KeyPending` on a device that lost access.
     ///
     /// ADR 0055 plan slice S21: `body`/`publication` name whichever
     /// operation's own object this call should resolve -- the message's
@@ -1413,22 +1409,16 @@ impl ScopedRoomUseCases {
             // scope always carries one), kept total rather than panicking.
             return Ok(ScopedMessageContent::KeyPending);
         };
-        // `state` is the caller's own broader fold (`Self::messages` folds
-        // every current writer lane alongside Space/channel, ADR 0055 plan
-        // slice S21's own requirement so `is_message_deleted`/`message_edit`
-        // answer for real) -- reused here rather than re-fetched narrower,
-        // both because it already has everything `channel_key_epoch` below
-        // needs (folding more scopes cannot change a channel's own current
-        // epoch) and because ADR 0055 plan slice S23b2's own attachment
-        // resolution needs this exact fold's `attachment_origin`/`is_admitted`
-        // accessors, which a Space+channel-only fold would not carry.
-        let Some(epoch) = state.channel_key_epoch(channel_id) else {
-            return Ok(ScopedMessageContent::KeyPending);
-        };
-        let epoch_id =
-            derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
+        // The epoch this object binds, whatever the channel's current one is
+        // now (ADR 0055 plan slice S32). `state` is the caller's own broader
+        // fold (`Self::messages` folds every current writer lane alongside
+        // Space/channel, ADR 0055 plan slice S21's own requirement so
+        // `is_message_deleted`/`message_edit` answer for real), reused below
+        // because ADR 0055 plan slice S23b2's own attachment resolution needs
+        // this exact fold's `attachment_origin`/`is_admitted` accessors,
+        // which a Space+channel-only fold would not carry.
         let Some(epoch_key) =
-            self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
+            self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
         else {
             return Ok(ScopedMessageContent::KeyPending);
         };
@@ -1664,11 +1654,8 @@ impl ScopedRoomUseCases {
             else {
                 continue;
             };
-            let Some(epoch) = state.channel_key_epoch(channel_id) else {
-                continue;
-            };
-            let epoch_id =
-                derive_channel_key_epoch_id(&epoch.epoch_id_body).map_err(ScopedRoomError::from)?;
+            // ADR 0055 plan slice S32: the epoch this object binds.
+            let epoch_id = publication.epoch_id;
             // ADR 0055 plan slice S23c2a: with a device, resolve exactly the
             // way an ordinary read does (durable fallback on a cold cache);
             // without one, stay cache-only -- see this method's own "Key

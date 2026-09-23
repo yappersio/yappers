@@ -23,7 +23,9 @@ use hub_core::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
         derive_channel_object_id,
     },
-    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+    },
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
     content::{
@@ -308,8 +310,9 @@ fn writer_authority(
     }
 }
 
-/// A channel object publication in `writer`'s lane: a message create or
-/// revision when `message` names its identity, else an attachment.
+/// A channel object publication in `writer`'s lane, bound to `epoch_id`: a
+/// message create or revision when `message` names its identity, else an
+/// attachment.
 fn publication_payload(
     writer: RoomScopeIdBody,
     author: &Author,
@@ -317,6 +320,7 @@ fn publication_payload(
     object_nonce: [u8; 32],
     message: Option<RoomScopedMessageIdBody>,
     original_create_operation_id: Option<RoomOperationId>,
+    epoch_id: ChannelKeyEpochId,
 ) -> Vec<u8> {
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
@@ -356,6 +360,7 @@ fn publication_payload(
         kind,
         commitment,
         original_create_operation_id,
+        epoch_id,
     })
     .unwrap()
 }
@@ -476,11 +481,12 @@ struct ModelInvite {
 }
 
 /// One channel a history created to be admitted: the access grant it issued
-/// each account there and the channel's current epoch.
+/// each account there and every epoch it announced there to be admitted,
+/// the channel's current one last (ADR 0055 plan slice S32).
 struct ModelChannel {
     channel_id: RoomChannelId,
     grants: BTreeMap<AccountId, RoomOperationId>,
-    epoch: Option<ChannelKeyEpochIdBody>,
+    epochs: Vec<ChannelKeyEpochIdBody>,
 }
 
 /// One category a history created to be admitted.
@@ -797,10 +803,13 @@ impl HistoryBuilder<'_> {
         };
         self.sign(author, draft, admissible);
         if admissible {
+            // Authoring announces a channel's first epoch right after
+            // creating it.
+            let epoch = self.sign_epoch(author, channel_id, None, true);
             self.channels.push(ModelChannel {
                 channel_id,
                 grants: BTreeMap::new(),
-                epoch: None,
+                epochs: vec![epoch],
             });
         }
     }
@@ -835,9 +844,8 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// Announces a channel's next epoch, naming its current one; a quarter of
-    /// the announcements made once an epoch exists claim the first epoch
-    /// again instead, which is refused.
+    /// Rotates a channel's epoch, naming its current one; a quarter of the
+    /// announcements claim the first epoch again instead, which is refused.
     fn announce_epoch(&mut self) {
         if self.channels.is_empty() {
             self.create_channel();
@@ -846,11 +854,32 @@ impl HistoryBuilder<'_> {
         let index = self.rng.below(self.channels.len());
         let (author, privileged) = self.governor();
         let channel_id = self.channels[index].channel_id;
-        let current = self.channels[index].epoch;
-        let stale = current.is_some() && self.rng.below(4) == 0;
-        let (reason, previous) = match current {
-            Some(current) if !stale => (ChannelKeyEpochReasonKind::ROTATED, Some(current)),
-            _ => (ChannelKeyEpochReasonKind::INITIAL, None),
+        let stale = self.rng.below(4) == 0;
+        let previous = self.channels[index]
+            .epochs
+            .last()
+            .copied()
+            .filter(|_| !stale);
+        let admissible = privileged && !stale;
+        let epoch = self.sign_epoch(author, channel_id, previous, admissible);
+        if admissible {
+            self.channels[index].epochs.push(epoch);
+        }
+    }
+
+    /// Signs `author`'s announcement of `channel_id`'s epoch after
+    /// `previous`, or of its first one, and returns the epoch's body.
+    fn sign_epoch(
+        &mut self,
+        author: usize,
+        channel_id: RoomChannelId,
+        previous: Option<ChannelKeyEpochIdBody>,
+        admissible: bool,
+    ) -> ChannelKeyEpochIdBody {
+        let reason = if previous.is_some() {
+            ChannelKeyEpochReasonKind::ROTATED
+        } else {
+            ChannelKeyEpochReasonKind::INITIAL
         };
         let cast = self.cast;
         let issuer = &cast[author];
@@ -872,21 +901,19 @@ impl HistoryBuilder<'_> {
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
-        let admissible = privileged && !stale;
         self.sign(author, draft, admissible);
-        if admissible {
-            self.channels[index].epoch = Some(epoch);
-        }
+        epoch
     }
 
-    /// Seals a channel's current epoch key to a random nonempty subset of
-    /// the devices whose account the history granted access there.
+    /// Seals one of a channel's epoch keys -- its current one or, since ADR
+    /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
+    /// subset of the devices whose account the history granted access there.
     fn seal_epoch_keys(&mut self) {
         let sealable: Vec<usize> = self
             .channels
             .iter()
             .enumerate()
-            .filter(|(_, channel)| channel.epoch.is_some() && !channel.grants.is_empty())
+            .filter(|(_, channel)| !channel.grants.is_empty())
             .map(|(index, _)| index)
             .collect();
         if sealable.is_empty() {
@@ -897,7 +924,8 @@ impl HistoryBuilder<'_> {
         let (author, admissible) = self.governor();
         let cast = self.cast;
         let channel_id = self.channels[index].channel_id;
-        let epoch = self.channels[index].epoch.unwrap();
+        let epochs = &self.channels[index].epochs;
+        let epoch = epochs[self.rng.below(epochs.len())];
         let epoch_id = derive_channel_key_epoch_id(&epoch).unwrap();
         let access_grants = &self.channels[index].grants;
         let mut grants = Vec::new();
@@ -1047,6 +1075,40 @@ impl HistoryBuilder<'_> {
         self.sign(author, draft, admissible);
     }
 
+    /// The epoch a content step's publication binds, and whether the history
+    /// takes it as admissible (ADR 0055 plan slice S32): mostly its
+    /// channel's current epoch, one time in eight any epoch the channel
+    /// keeps, and one time in eight each another channel's current epoch or
+    /// one no step announced, which are rejected or left pending.
+    fn bound_epoch(&mut self, channel_id: RoomChannelId) -> (ChannelKeyEpochId, bool) {
+        let never_announced = (ChannelKeyEpochId::from_bytes(self.nonce()), false);
+        let Some(channel) = self
+            .channels
+            .iter()
+            .find(|channel| channel.channel_id == channel_id)
+        else {
+            return never_announced;
+        };
+        let epochs = &channel.epochs;
+        let epoch = match self.rng.below(8) {
+            0 => return never_announced,
+            1 => {
+                let foreign = self
+                    .channels
+                    .iter()
+                    .find(|other| other.channel_id != channel_id)
+                    .and_then(|other| other.epochs.last());
+                return match foreign {
+                    Some(epoch) => (derive_channel_key_epoch_id(epoch).unwrap(), false),
+                    None => never_announced,
+                };
+            }
+            2 => epochs[self.rng.below(epochs.len())],
+            _ => epochs[epochs.len() - 1],
+        };
+        (derive_channel_key_epoch_id(&epoch).unwrap(), true)
+    }
+
     /// One content operation by a device of an account the history granted
     /// access to a channel, in that account's writer lane there: a lane
     /// open, a message, an attachment, an edit of one of the account's own
@@ -1054,7 +1116,8 @@ impl HistoryBuilder<'_> {
     /// the account wrote it or is OWNER), or an edit claiming the editing
     /// account as the message's author (refused unless it is). Once a
     /// denial retired an access grant, a third of these steps write under
-    /// one of those instead, however the denial's records cut its lanes.
+    /// one of those instead, however the denial's records cut its lanes. A
+    /// publication binds the epoch [`HistoryBuilder::bound_epoch`] picks.
     fn write_content(&mut self) {
         let lanes: Vec<(RoomChannelId, AccountId, RoomOperationId)> = self
             .channels
@@ -1092,6 +1155,7 @@ impl HistoryBuilder<'_> {
         let cast = self.cast;
         let writer = writer_scope(self.room, channel_id, account, grant);
         let nonce = self.nonce();
+        let (epoch_id, bound) = self.bound_epoch(channel_id);
         let mut created = None;
         let (kind, payload, admissible) = match self.rng.below(8) {
             0 => (
@@ -1108,8 +1172,9 @@ impl HistoryBuilder<'_> {
                     nonce,
                     None,
                     None,
+                    epoch_id,
                 ),
-                true,
+                bound,
             ),
             2 | 3 if !own.is_empty() => {
                 let target = own[self.rng.below(own.len())];
@@ -1122,8 +1187,9 @@ impl HistoryBuilder<'_> {
                         nonce,
                         Some(target.identity),
                         Some(target.create_operation_id),
+                        epoch_id,
                     ),
-                    true,
+                    bound,
                 )
             }
             4 | 5 if !in_channel.is_empty() => {
@@ -1149,8 +1215,9 @@ impl HistoryBuilder<'_> {
                         nonce,
                         Some(identity),
                         Some(target.create_operation_id),
+                        epoch_id,
                     ),
-                    target.identity.author_account_id == account,
+                    bound && target.identity.author_account_id == account,
                 )
             }
             _ => {
@@ -1161,7 +1228,9 @@ impl HistoryBuilder<'_> {
                     author_account_id: account,
                     nonce,
                 };
-                created = Some(identity);
+                // Only a create the history takes as admissible is one a
+                // later step edits or deletes.
+                created = bound.then_some(identity);
                 (
                     RoomOperationKind::MESSAGE,
                     publication_payload(
@@ -1171,8 +1240,9 @@ impl HistoryBuilder<'_> {
                         nonce,
                         Some(identity),
                         None,
+                        epoch_id,
                     ),
-                    true,
+                    bound,
                 )
             }
         };
@@ -1601,6 +1671,7 @@ fn random_mixed_history(
 fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let cast = cast();
     let mut saw_content_before_its_grant = false;
+    let mut saw_content_bound_to_a_replaced_epoch = false;
     let mut saw_rejected_governance = false;
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
@@ -1660,6 +1731,16 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
                 && state.is_admitted(operation_id)
                 && grant.and_then(|grant| position.get(&grant)) > position.get(&operation_id)
         });
+        // ADR 0055 plan slice S32: what was written under an epoch a
+        // rotation replaced stays admitted.
+        saw_content_bound_to_a_replaced_epoch |= history.iter().any(|operation| {
+            let channel = operation.unsigned.id_body.scope.channel_id;
+            let current = channel.and_then(|channel_id| state.channel_key_epoch(channel_id));
+            state.is_admitted(operation.unsigned.operation_id)
+                && decode_scoped_channel_publication(operation).is_ok_and(|publication| {
+                    current.is_some_and(|current| current.epoch_id != publication.epoch_id)
+                })
+        });
 
         let (content, governance): (Vec<_>, Vec<_>) =
             history.iter().cloned().partition(is_message_kind);
@@ -1699,6 +1780,10 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     assert!(
         saw_content_before_its_grant,
         "no seed admitted content sorted before its access grant"
+    );
+    assert!(
+        saw_content_bound_to_a_replaced_epoch,
+        "no seed admitted content bound to an epoch a rotation replaced"
     );
     assert!(saw_rejected_governance, "no seed rejected governance");
     assert!(saw_rejected_content, "no seed rejected content");

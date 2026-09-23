@@ -119,6 +119,26 @@
 //! denial is admitted, never silently accepted, and is then judged against
 //! its lane's cutoff. That depends on nothing but final governance and the
 //! operation itself, which keeps [`extend_scoped_space`] exact.
+//!
+//! # Channel key epochs
+//!
+//! A channel's key rotates when a member loses access (ADR 0055 owner
+//! decision 20, plan slice S32), and every admitted epoch of it stays
+//! resolvable by id ([`ScopedSpaceState::channel_key_epoch_by_id`]), current
+//! or not: a channel object publication binds the epoch whose key encrypted
+//! it, so what was written before a rotation is still opened with the key
+//! it was written under. A successor announcement may name any admitted
+//! epoch of its channel with a smaller number, not only the current one, so
+//! of two concurrent rotations both are admitted; the channel's current
+//! epoch is the admitted one with the highest number, and among equal
+//! numbers the first one canonical order admits, which is the one a
+//! rotation concurrent with it used to lose to. Sealed keys admit for any
+//! admitted epoch of their channel. An operation naming an epoch waits
+//! (`Pending`) while no announcement of it is admitted, is rejected when it
+//! names another channel's epoch, and has no effect when only an
+//! announcement without effect announced it. Epochs are governance, so a
+//! publication is judged against the final epochs like every other piece of
+//! governance it reads, which keeps [`extend_scoped_space`] exact.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -212,12 +232,16 @@ pub struct ScopedAttachmentOrigin {
     pub writer_grant_operation_id: RoomOperationId,
 }
 
-/// A channel's current epoch key metadata (ADR 0055 owner decision 20): no
-/// key material, just enough for a caller to know which epoch to encrypt
-/// with and to detect a rotation. Superseded once a later, admitted
-/// announcement replaces it in [`ScopedSpaceState`].
+/// One admitted channel key epoch (ADR 0055 owner decision 20): no key
+/// material, just its identity, number and announcement -- enough for a
+/// caller to know which epoch to encrypt with, which one an object was
+/// encrypted under, and to detect a rotation. A channel keeps every epoch it
+/// admits (plan slice S32; see "Channel key epochs" in the module
+/// documentation), and [`ScopedSpaceState::channel_key_epoch`] names its
+/// current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedChannelKeyEpoch {
+    pub epoch_id: ChannelKeyEpochId,
     pub epoch_id_body: ChannelKeyEpochIdBody,
     pub epoch: u32,
     pub operation_id: RoomOperationId,
@@ -429,8 +453,13 @@ pub struct ScopedSpaceState {
     /// (channel, account, access-grant operation ID) to the set of that
     /// grant's device lanes that have an admitted `OPENED`.
     writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
-    /// Each channel's current epoch key metadata.
-    channel_key_epochs: BTreeMap<RoomChannelId, ScopedChannelKeyEpoch>,
+    /// Every admitted channel key epoch of every channel, keyed by its id
+    /// (ADR 0055 plan slice S32): an epoch stays once admitted, current or
+    /// not, so an object bound to it resolves its epoch.
+    channel_key_epochs: BTreeMap<ChannelKeyEpochId, ScopedChannelKeyEpoch>,
+    /// Each channel's current epoch: of its admitted epochs, the one with the
+    /// highest number, the first one admitted among equal numbers.
+    current_channel_key_epochs: BTreeMap<RoomChannelId, ChannelKeyEpochId>,
     /// Every admitted category, active or archived (ADR 0055 plan slice S20).
     categories: BTreeMap<RoomCategoryId, ScopedSpaceCategory>,
     /// Every channel's current placement, once at least one
@@ -520,6 +549,7 @@ impl ScopedSpaceState {
             channel_access_grants: BTreeMap::new(),
             writer_lanes: BTreeMap::new(),
             channel_key_epochs: BTreeMap::new(),
+            current_channel_key_epochs: BTreeMap::new(),
             categories: BTreeMap::new(),
             channel_placements: BTreeMap::new(),
             space_avatar: None,
@@ -763,12 +793,30 @@ impl ScopedSpaceState {
             .get(&(channel_id, account_id, grant_operation_id))
     }
 
-    /// The channel's current epoch key metadata, if one has been announced
-    /// and admitted yet. Slice K2 uses this to know which epoch to encrypt
-    /// with and to detect a rotation.
+    /// The channel's current epoch, if one has been announced and admitted
+    /// yet: of its admitted epochs, the one with the highest number, and
+    /// among equal numbers the first one admitted (ADR 0055 plan slice S32;
+    /// see "Channel key epochs" in the module documentation). Every new
+    /// object is encrypted under it.
     #[must_use]
     pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
-        self.channel_key_epochs.get(&channel_id)
+        let epoch_id = self.current_channel_key_epochs.get(&channel_id)?;
+        self.channel_key_epochs.get(epoch_id)
+    }
+
+    /// One admitted epoch of `channel_id` by its id, current or not (ADR
+    /// 0055 plan slice S32): the epoch an object bound to `epoch_id` was
+    /// encrypted under. `None` for an epoch not admitted (yet), and for one
+    /// of another channel.
+    #[must_use]
+    pub fn channel_key_epoch_by_id(
+        &self,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<&ScopedChannelKeyEpoch> {
+        self.channel_key_epochs
+            .get(&epoch_id)
+            .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
     }
 
     /// One category's current record, active or archived. `None` covers
@@ -853,6 +901,22 @@ impl ScopedSpaceState {
         self.channel_epoch_key_grants
             .get(&(epoch_id, device_id))
             .map(|(_, grant)| grant)
+    }
+
+    /// Every admitted sealed grant for `epoch_id`, one per target device, in
+    /// ascending device order (ADR 0055 plan slice S32): exactly the devices
+    /// that can hold that epoch's key, and the accounts they belong to, which
+    /// is what tells a caller whether an epoch reached an account that has
+    /// since lost access to its channel.
+    pub fn channel_epoch_key_grants(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+    ) -> impl Iterator<Item = &ChannelEpochKeyGrant> + '_ {
+        let first = (epoch_id, DeviceId::from_bytes([0; 32]));
+        let last = (epoch_id, DeviceId::from_bytes([u8::MAX; 32]));
+        self.channel_epoch_key_grants
+            .range(first..=last)
+            .map(|(_, (_, grant))| grant)
     }
 
     /// Whether the message this create founded has an admitted tombstone
@@ -1004,9 +1068,9 @@ pub enum ScopedRejectReason {
     CrossScopeDependency,
     #[error("writer lane operation's predecessor or causal sequence is invalid")]
     InvalidWriterLanePredecessor,
-    #[error("a channel key epoch has already been initialized for this channel")]
+    #[error("the channel already has its first key epoch, or this epoch is already announced")]
     ChannelKeyEpochAlreadyInitialized,
-    #[error("announcement's named previous epoch does not match the channel's current epoch")]
+    #[error("the named channel key epoch belongs to another channel")]
     ChannelKeyEpochMismatch,
     #[error("channel key epoch announcement context is invalid")]
     InvalidChannelKeyEpochContext,
@@ -1824,35 +1888,33 @@ fn authorize_channel_access_granted(
     )
 }
 
-/// Announces the channel's current epoch key (ADR 0055 owner decision 20).
+/// Announces a channel key epoch (ADR 0055 owner decision 20).
 ///
 /// The channel must exist, else `Reject(UnknownChannel)`: like channel
 /// access grants, an epoch id names no operation a `Pending` could point
 /// to, so an unknown channel is a hard rejection within this closed
 /// reduction rather than a named gap.
 ///
-/// The announcement's own `previous_epoch_id` (an opaque
-/// [`hub_core::ids::ChannelKeyEpochId`] hash, not an operation ID) is
-/// resolved against the channel's currently recorded epoch, never a
-/// broader history: only the current epoch's full body is retained, so
-/// only it can be supplied to [`validate_channel_key_epoch_context`].
-/// - No current epoch and no previous named: this is the first epoch;
+/// A channel keeps every epoch it admits (plan slice S32; see "Channel key
+/// epochs" in the module documentation), so the announcement's own
+/// `previous_epoch_id` (an opaque [`hub_core::ids::ChannelKeyEpochId`]
+/// hash, not an operation ID) resolves against all of them, not only the
+/// current one:
+/// - No previous named: the channel's first epoch --
 ///   `ChannelKeyEpochAnnouncementAction::validate_shape` already forces
-///   `INITIAL` whenever `previous_epoch_id` is absent, so nothing further
-///   to check here.
-/// - No current epoch but a previous is named: this reduction has not
-///   admitted a current epoch for this channel yet -- genuinely missing
-///   evidence, not evidence that contradicts a claim, so `Pending`. There
-///   is no operation ID to name (a `ChannelKeyEpochId` is not one), so the
-///   missing list is deliberately empty; see the accompanying report.
-/// - A current epoch exists but the announcement names no previous (or a
-///   different one): the current epoch is definite, known evidence that
-///   contradicts the claim, so `Reject`, never `Pending`. The same branch
-///   also rejects the loser of two concurrent same-number announcements
-///   once the winner has been admitted (see [`apply_admitted_governance`]).
-/// - A current epoch exists and the announcement names exactly it: defer
-///   to [`validate_channel_key_epoch_context`] for the strictly-increasing
-///   epoch-number check and issuer/scope binding.
+///   `INITIAL` whenever `previous_epoch_id` is absent -- which a channel that
+///   already has an epoch refuses (`ChannelKeyEpochAlreadyInitialized`).
+/// - A previous named: it must stand for this channel as
+///   [`channel_key_epoch_standing`] decides -- `Pending` until an
+///   announcement of it is admitted, rejected when it is another channel's
+///   -- and then [`validate_channel_key_epoch_context`] checks the strictly
+///   increasing epoch number and the issuer/scope binding against its body.
+///   It need not be the current epoch: of two rotations concurrent with each
+///   other, both name the same predecessor and both are admitted, and
+///   [`apply_admitted_governance`] keeps the first one admitted current.
+///
+/// An epoch id already admitted is refused too
+/// (`ChannelKeyEpochAlreadyInitialized`): an epoch is announced once.
 fn authorize_channel_key_epoch(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1865,31 +1927,26 @@ fn authorize_channel_key_epoch(
     if !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
-    let current = state.channel_key_epochs.get(&channel_id);
-    let context_previous = match (action.previous_epoch_id, current) {
-        (None, None) => None,
-        (None, Some(_)) => {
+    let context_previous = match action.previous_epoch_id {
+        None if state.current_channel_key_epochs.contains_key(&channel_id) => {
             return ScopedAuthorization::Reject(
                 ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
             );
         }
-        (Some(_), None) => {
-            return ScopedAuthorization::Pending {
-                missing: Vec::new(),
-            };
-        }
-        (Some(claimed), Some(current)) => {
-            let Ok(current_id) = derive_channel_key_epoch_id(&current.epoch_id_body) else {
-                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
-            };
-            if claimed != current_id {
-                return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch);
-            }
-            Some(&current.epoch_id_body)
-        }
+        None => None,
+        Some(previous_id) => match channel_key_epoch_standing(state, channel_id, previous_id) {
+            Ok(previous) => Some(&previous.epoch_id_body),
+            Err(verdict) => return verdict,
+        },
     };
     if validate_channel_key_epoch_context(operation, context_previous).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
+    }
+    let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if state.channel_key_epochs.contains_key(&epoch_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
     }
     require_permission(
         state,
@@ -1897,6 +1954,47 @@ fn authorize_channel_key_epoch(
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelKeyEpochPermissionDenied,
     )
+}
+
+/// How `epoch_id` stands for an operation of `channel_id` naming it (ADR
+/// 0055 plan slice S32): the admitted epoch when it is one of this
+/// channel's, current or not; `Reject(ChannelKeyEpochMismatch)` when it is
+/// another channel's; `NoEffect(IneffectiveReference)` when only an
+/// announcement without effect announced it; and `Pending` while no
+/// announcement of it is admitted at all -- with an empty missing list,
+/// since an epoch id names no operation.
+fn channel_key_epoch_standing(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<&ScopedChannelKeyEpoch, ScopedAuthorization> {
+    if let Some(epoch) = state.channel_key_epochs.get(&epoch_id) {
+        return if epoch.epoch_id_body.channel_id == channel_id {
+            Ok(epoch)
+        } else {
+            Err(ScopedAuthorization::Reject(
+                ScopedRejectReason::ChannelKeyEpochMismatch,
+            ))
+        };
+    }
+    let announced_without_effect = state.ineffective.keys().find_map(|operation_id| {
+        let operation = state.admitted.get(operation_id)?;
+        let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+            decode_room_scoped_control_action(operation)
+        else {
+            return None;
+        };
+        (derive_channel_key_epoch_id(&action.epoch).ok()? == epoch_id).then_some(action.epoch)
+    });
+    Err(match announced_without_effect {
+        Some(epoch) if epoch.channel_id != channel_id => {
+            ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch)
+        }
+        Some(_) => ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference),
+        None => ScopedAuthorization::Pending {
+            missing: Vec::new(),
+        },
+    })
 }
 
 /// Admits sealed channel epoch key grants for one epoch (ADR 0055 plan slice
@@ -1912,18 +2010,18 @@ fn authorize_channel_key_epoch(
 /// [`authorize_channel_access_granted`]'s own `ChannelAccessAlreadyGranted`
 /// guard -- so once a referenced grant is admitted, whether it actually
 /// matches its claimed target account can never later flip); like the
-/// latter, `epoch_id` is resolved against the channel's own recorded current
-/// epoch, never a broader history.
+/// latter, `epoch_id` resolves against every admitted epoch of the channel,
+/// current or not (plan slice S32; see [`channel_key_epoch_standing`]), so
+/// an epoch a rotation has since replaced can still be sealed to a device
+/// that lacks it, such as the history a new member is entitled to (plan
+/// slice S35).
 ///
 /// The channel must exist, else `Reject(UnknownChannel)` -- the same rule
 /// [`authorize_channel_key_epoch`] itself uses. Unlike that announcement,
-/// this action never *establishes* a channel's epoch, so there is no "no
-/// current epoch yet, and none named" case to treat as a fresh genesis: with
-/// no current epoch admitted at all, every sealed grant here is necessarily
-/// evidence this reduction has not admitted yet, so the whole operation is
-/// simply `Pending` with an empty missing list -- the same shape
-/// [`authorize_channel_key_epoch`] itself already uses for "genuinely
-/// missing evidence with no operation id to name".
+/// this action never *establishes* an epoch, so an epoch no admitted
+/// announcement names makes the whole operation `Pending` with an empty
+/// missing list, an epoch of another channel rejects it, and one only an
+/// announcement without effect named leaves it without effect.
 fn authorize_channel_key_epoch_sealed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1941,16 +2039,8 @@ fn authorize_channel_key_epoch_sealed(
             ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
         );
     }
-    let Some(current) = state.channel_key_epochs.get(&channel_id) else {
-        return ScopedAuthorization::Pending {
-            missing: Vec::new(),
-        };
-    };
-    let Ok(current_id) = derive_channel_key_epoch_id(&current.epoch_id_body) else {
-        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
-    };
-    if current_id != action.epoch_id {
-        return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch);
+    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, action.epoch_id) {
+        return verdict;
     }
     let mut missing = Vec::new();
     for grant in action.grants.as_slice() {
@@ -2696,6 +2786,25 @@ fn content_standing(
     lane_standing(state, operation, channel_id, grant_id)
 }
 
+/// [`content_standing`] for a channel object publication, then the epoch it
+/// binds (ADR 0055 plan slice S32): an admitted epoch of the publication's
+/// own channel, current or not, as [`channel_key_epoch_standing`] decides --
+/// `Pending` until an announcement of it is admitted, rejected when it is
+/// another channel's. Lane standing comes first, so what a denial left
+/// without effect has none whatever it binds. Returns the permission the
+/// author held at the publication's position, like [`content_standing`].
+fn publication_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> Result<Option<RoomPermissions>, ScopedAuthorization> {
+    let (channel_id, _, grant_id) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    let permission = lane_standing(state, operation, channel_id, grant_id)?;
+    channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    Ok(permission)
+}
+
 /// Direct-dependency resolution for one writer-lane operation, generalising
 /// the same structural rule `author_lane::scoped::validate_scoped_support_dependency`
 /// checks against a signature-verified operation pair: same-lane
@@ -2786,14 +2895,16 @@ fn authorize_message(
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
     match publication.kind {
-        ChannelPublicationKind::MESSAGE_CREATED => authorize_message_created(state, operation),
+        ChannelPublicationKind::MESSAGE_CREATED => {
+            authorize_message_created(state, operation, &publication)
+        }
         ChannelPublicationKind::MESSAGE_EDITED => {
             authorize_message_edited(state, operation, &publication)
         }
         // Attachments ride this same MESSAGE operation kind as a distinct
         // publication kind (ADR 0055 plan slice S23, owner decision 21): see
         // `authorize_attachment`.
-        ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation),
+        ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
         // `decode_scoped_channel_publication` already rejects a METADATA
         // publication carried by a MESSAGE-kind envelope -- the only way
         // this function is ever reached -- so every publication kind this
@@ -2805,14 +2916,16 @@ fn authorize_message(
     }
 }
 
-/// Admits a `MESSAGE_CREATED`: its writer lane context, direct dependencies
-/// and lane standing (see [`content_standing`]). A message its author wrote
-/// after a denial's cutoff for its lane is admitted without effect.
+/// Admits a `MESSAGE_CREATED`: its writer lane context, direct dependencies,
+/// lane standing and bound epoch (see [`publication_standing`]). A message
+/// its author wrote after a denial's cutoff for its lane is admitted without
+/// effect.
 fn authorize_message_created(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
 ) -> ScopedAuthorization {
-    match content_standing(state, operation) {
+    match publication_standing(state, operation, publication) {
         Ok(_) => ScopedAuthorization::Admit,
         Err(verdict) => verdict,
     }
@@ -2821,8 +2934,9 @@ fn authorize_message_created(
 /// Admits an `ATTACHMENT` publication (ADR 0055 plan slice S23, owner
 /// decision 21): an attachment's own immutable channel-object publication in
 /// its creator's writer scope. Exactly [`authorize_message_created`]'s own
-/// checks -- the same [`content_standing`] a `MESSAGE_CREATED` passes -- and
-/// nothing more, because `decode_scoped_channel_publication` (already run by the
+/// checks -- the same [`publication_standing`] a `MESSAGE_CREATED` passes,
+/// bound epoch included -- and nothing more, because
+/// `decode_scoped_channel_publication` (already run by the
 /// caller, `authorize_message`) and `ChannelObjectPublication::validate_shape`
 /// (via `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT` branch) have
 /// already forced this operation into the author's own `WRITER_LANE` scope
@@ -2856,8 +2970,9 @@ fn authorize_message_created(
 fn authorize_attachment(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
 ) -> ScopedAuthorization {
-    match content_standing(state, operation) {
+    match publication_standing(state, operation, publication) {
         Ok(_) => ScopedAuthorization::Admit,
         Err(verdict) => verdict,
     }
@@ -2871,13 +2986,15 @@ fn authorize_attachment(
 ///
 /// Checks run in this order, each for its own reason:
 ///
-/// 1. **The editor's own writer lane, direct dependencies and lane
-///    standing**, exactly as [`authorize_message_created`] checks them for a
-///    create: structurally an edit is just another operation in its author's
-///    own `WRITER_LANE` chain, and needs the same evidence a create does
-///    before anything about *which* message it edits is even considered. An
-///    edit after a denial's cutoff for its lane has no effect, whatever it
-///    edits.
+/// 1. **The editor's own writer lane, direct dependencies, lane standing
+///    and bound epoch** ([`publication_standing`]), exactly as
+///    [`authorize_message_created`] checks them for a create: structurally
+///    an edit is just another operation in its author's own `WRITER_LANE`
+///    chain, and needs the same evidence a create does before anything
+///    about *which* message it edits is even considered. An edit after a
+///    denial's cutoff for its lane has no effect, whatever it edits. Its
+///    epoch need not be its create's: an edit is encrypted under whatever
+///    epoch is current when it is written (plan slice S32).
 /// 2. **The referenced create is admitted.** `original_create_operation_id`
 ///    is a [`RoomOperationId`] reference, the same shape of evidence
 ///    `authorize_target_invite_accepted`'s `invite_operation_id` and
@@ -2941,7 +3058,7 @@ fn authorize_message_edited(
     operation: &SignedRoomScopedOperation,
     publication: &ChannelObjectPublication,
 ) -> ScopedAuthorization {
-    if let Err(verdict) = content_standing(state, operation) {
+    if let Err(verdict) = publication_standing(state, operation, publication) {
         return verdict;
     }
     let body = &operation.unsigned.id_body;
@@ -3273,16 +3390,31 @@ fn apply_admitted_governance(
                     .insert(operation_id);
             }
         }
+        // Every admitted epoch stays (ADR 0055 plan slice S32). The current
+        // one moves only to a strictly higher number, so of two concurrent
+        // rotations naming the same predecessor, the first one canonical
+        // order admits stays current and the other stays resolvable.
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
-            if let Some(channel_id) = body.scope.channel_id {
+            if let Some(channel_id) = body.scope.channel_id
+                && let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch)
+            {
+                let supersedes = state
+                    .channel_key_epoch(channel_id)
+                    .is_none_or(|current| action.epoch.epoch > current.epoch);
                 state.channel_key_epochs.insert(
-                    channel_id,
+                    epoch_id,
                     ScopedChannelKeyEpoch {
+                        epoch_id,
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,
                         operation_id,
                     },
                 );
+                if supersedes {
+                    state
+                        .current_channel_key_epochs
+                        .insert(channel_id, epoch_id);
+                }
             }
         }
         // `authorize_category_created` already rejected a colliding id, so

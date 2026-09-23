@@ -350,7 +350,6 @@ fn setup_pending_channel(
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             base_ms + 50,
         )
         .expect("grant member channel access");
@@ -420,7 +419,6 @@ fn join_space_with_members(
                 channel_id,
                 member.account_id(),
                 accept_operation_id,
-                true,
                 step_ms + 40,
             )
             .expect("grant member channel access");
@@ -1280,7 +1278,6 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             2_100,
         )
         .expect("grant member channel access on the live session");

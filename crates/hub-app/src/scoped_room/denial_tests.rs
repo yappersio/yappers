@@ -202,7 +202,6 @@ fn room_with_members(
                 channel_id,
                 member.account_id(),
                 acceptance.unsigned.operation_id,
-                true,
                 step_ms + 30,
             )
             .expect("grant channel access");
@@ -714,7 +713,6 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
             channel_id,
             bob_account,
             rejoin.unsigned.operation_id,
-            true,
             3_070,
         )
         .expect("owner grants bob's new membership the channel");

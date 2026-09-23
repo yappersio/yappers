@@ -373,7 +373,6 @@ async fn both_accounts_exchange_messages_and_converge() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             1_050,
         )
         .expect("grant member channel access");
@@ -676,7 +675,6 @@ async fn partitioned_authors_converge_after_heal() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             1_050,
         )
         .expect("grant member channel access");
@@ -870,7 +868,6 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             1_050,
         )
         .expect("grant member channel access");
@@ -1111,7 +1108,6 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             2_100,
         )
         .expect("grant member channel access, sealing the channel's current epoch key to it too");

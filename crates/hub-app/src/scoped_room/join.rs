@@ -64,8 +64,9 @@
 //!    every channel of the Space ([`super::ScopedRoomUseCases::grant_channel_access`]
 //!    -- this slice has no private/restricted channels yet, so that is
 //!    every channel [`super::projection::known_channel_ids`] names),
-//!    including (K2b, `include_history: true`) sealing that channel's
-//!    retained epoch key(s) to the new member's own devices.
+//!    including sealing that channel's current epoch key to the new
+//!    member's own devices (earlier epochs wait for history entitlement,
+//!    ADR 0055 plan slice S35).
 //! 5. **Issuer -> invitee:** [`RoomScopedFrameKind::JoinAccepted`] again,
 //!    echoing the now-admitted operation back as the success
 //!    acknowledgement -- no new frame kind is needed for this: the same
@@ -473,18 +474,16 @@ async fn finish_ticket_join(
     }
 
     for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
-        // ADR 0055 owner decision 20: `grant_channel_access` itself now
-        // seals the channel's retained epoch keys to the new member
-        // (`include_history: true`), replacing the separate
-        // `regrant_channel_history` call this join exchange used to make
-        // right after it.
+        // ADR 0055 owner decision 20: `grant_channel_access` itself seals
+        // the channel's current epoch key to the new member, replacing the
+        // separate `regrant_channel_history` call this join exchange used to
+        // make right after it.
         use_cases.grant_channel_access(
             device,
             room_id,
             channel_id,
             peer_account_id,
             operation_id,
-            true,
             now_ms,
         )?;
     }

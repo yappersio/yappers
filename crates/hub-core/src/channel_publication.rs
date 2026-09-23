@@ -7,13 +7,27 @@ use crate::{
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body, private,
     },
-    ids::RoomOperationId,
+    ids::{ChannelKeyEpochId, RoomOperationId},
+    limits::{CHANNEL_OBJECT_COMMITMENT_BYTES, ROOM_OPERATION_BODY_BYTES},
     room_operation::RoomOperationKind,
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
 };
 
-pub const CHANNEL_OBJECT_PUBLICATION_BYTES: usize = 481;
+/// Exact maximum canonical [`ChannelObjectPublication`]: V1 byte + closed
+/// kind byte + a maximal [`ChannelObjectCommitment`] + Option tag and 32-byte
+/// original-create operation id + 32-byte channel key epoch id (ADR 0055
+/// plan slice S32) = 1 + 1 + 446 + 33 + 32 = 513.
+pub const CHANNEL_OBJECT_PUBLICATION_BYTES: usize =
+    1 + 1 + CHANNEL_OBJECT_COMMITMENT_BYTES + 33 + 32;
+const _: () = assert!(
+    CHANNEL_OBJECT_PUBLICATION_BYTES == 513,
+    "channel object publication bound must stay the 513 bytes its vectors freeze"
+);
+const _: () = assert!(
+    CHANNEL_OBJECT_PUBLICATION_BYTES <= ROOM_OPERATION_BODY_BYTES,
+    "a channel object publication must fit one scoped operation body"
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelPublicationKind(u16);
@@ -49,12 +63,23 @@ pub struct ChannelObjectPublication {
     pub kind: ChannelPublicationKind,
     pub commitment: ChannelObjectCommitment,
     pub original_create_operation_id: Option<RoomOperationId>,
+    /// The channel key epoch whose key encrypted the committed object (ADR
+    /// 0055 plan slice S32): a reader derives the object's content key from
+    /// that epoch's key, so the object stays readable to every device that
+    /// holds that epoch after the channel rotates to a newer one. Signed with
+    /// the rest of the publication, so nobody can rebind an object to another
+    /// epoch; whether it names an admitted epoch of the object's own channel
+    /// is the reducer's to decide.
+    pub epoch_id: ChannelKeyEpochId,
 }
 impl ChannelObjectPublication {
     pub fn validate_shape(&self) -> Result<(), ChannelPublicationError> {
         self.commitment
             .validate_shape()
             .map_err(|_| ChannelPublicationError::InvalidShape)?;
+        if self.epoch_id.as_bytes() == &[0; 32] {
+            return Err(ChannelPublicationError::InvalidShape);
+        }
         let expected = match self.kind {
             ChannelPublicationKind::METADATA => ChannelObjectKind::CHANNEL_METADATA,
             ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED => {
@@ -89,7 +114,8 @@ impl CanonicalBody for ChannelObjectPublication {
     }
 }
 
-/// Binds the payload to its envelope. Does not verify signatures or permission.
+/// Binds the payload to its envelope. Does not verify signatures or permission,
+/// nor that the bound epoch is an admitted epoch of the object's own channel.
 pub fn decode_scoped_channel_publication(
     operation: &SignedRoomScopedOperation,
 ) -> Result<ChannelObjectPublication, ChannelPublicationError> {

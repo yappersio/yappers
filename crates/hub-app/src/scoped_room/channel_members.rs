@@ -18,12 +18,12 @@ use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
 
 impl ScopedRoomUseCases {
     /// Grants `channel_id` to every current Space member who holds no
-    /// `CHANNEL_ACCESS_GRANTED` for it yet, sealing the channel's epoch keys
-    /// to each one's devices exactly as [`Self::grant_channel_access`] does
-    /// (`include_history: true`), and returns the grants it authored --
-    /// empty when everyone already had access. Needs `manage_channels`,
-    /// like every channel grant, so in this slice only the owner's devices
-    /// can call it.
+    /// `CHANNEL_ACCESS_GRANTED` for it yet, sealing the channel's current
+    /// epoch key to each one's devices exactly as
+    /// [`Self::grant_channel_access`] does, and returns the grants it
+    /// authored -- empty when everyone already had access. Needs
+    /// `manage_channels`, like every channel grant, so in this slice only
+    /// the owner's devices can call it.
     ///
     /// A member granted concurrently -- a join whose own grant loop landed
     /// between this call's read and its write -- is skipped rather than
@@ -57,7 +57,6 @@ impl ScopedRoomUseCases {
                 channel_id,
                 account_id,
                 membership_operation_id,
-                true,
                 now_ms,
             ) {
                 Ok(operation_id) => granted.push(operation_id),

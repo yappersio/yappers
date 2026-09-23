@@ -19,10 +19,10 @@
 //! [`super::ScopedRoomUseCases::stage_attachments`] and
 //! [`super::ScopedRoomUseCases::commit_staged_attachments`] separately,
 //! with other work between the two. Of the two changes a commit must
-//! refuse, only an epoch rotation is reachable yet: this slice's reducer
-//! never revokes or replaces a channel access grant (S31/S34), but it
-//! already admits a rotation's announcement, which [`rotate_channel_epoch`]
-//! builds by hand -- nothing authors one before S32.
+//! refuse, the one this file's single-account setup reaches is an epoch
+//! rotation, which [`rotate_channel_epoch`] builds by hand: the app itself
+//! rotates a channel only once a member lost access to it (ADR 0055 plan
+//! slice S32).
 
 use std::sync::Arc;
 
@@ -823,6 +823,7 @@ fn build_message_with_attachment_reference(
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment: encrypted.commitment.clone(),
         original_create_operation_id: None,
+        epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
     let id_body = RoomScopedOperationIdBody {
@@ -881,9 +882,9 @@ fn owner_writer_scope(
 /// Announces a new epoch for `channel_id` as `owner` -- a
 /// `CHANNEL_KEY_EPOCH` with reason `ROTATED`, naming the current epoch as
 /// its previous one -- and admits it through the ordinary import path.
-/// Hand-built, since nothing authors a rotation before ADR 0055 plan slice
-/// S32, and seals no key for the new epoch: the stale-stage refusal under
-/// test never needs one.
+/// Hand-built, since the app rotates a channel only once a member lost
+/// access to it (ADR 0055 plan slice S32), and seals no key for the new
+/// epoch: the stale-stage refusal under test never needs one.
 fn rotate_channel_epoch(
     owner: &TestAccount,
     room_id: RoomId,

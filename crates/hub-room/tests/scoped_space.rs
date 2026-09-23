@@ -79,6 +79,10 @@ const OWNER_MANIFEST: ManifestId = ManifestId::from_bytes([11; 32]);
 const MEMBER_MANIFEST: ManifestId = ManifestId::from_bytes([21; 32]);
 const OUTSIDER_MANIFEST: ManifestId = ManifestId::from_bytes([31; 32]);
 const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
+/// A channel key epoch id no operation in these tests announces (ADR 0055
+/// plan slice S32): what a publication binds when its epoch is beside the
+/// point, or is meant never to arrive.
+const UNANNOUNCED_EPOCH: ChannelKeyEpochId = ChannelKeyEpochId::from_bytes([250; 32]);
 
 struct Entropy(u8);
 
@@ -1003,6 +1007,9 @@ fn opened_operation(
     )
 }
 
+/// A `MESSAGE_CREATED` in `account`'s writer lane, bound to the channel key
+/// epoch `epoch_id` (ADR 0055 plan slice S32).
+#[allow(clippy::too_many_arguments)]
 fn message_operation(
     key: &DeviceKeyBundle,
     account: AccountId,
@@ -1014,6 +1021,7 @@ fn message_operation(
     previous: Option<RoomOperationId>,
     nonce: [u8; 32],
     created_at_ms: u64,
+    epoch_id: ChannelKeyEpochId,
 ) -> SignedRoomScopedOperation {
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
@@ -1055,6 +1063,7 @@ fn message_operation(
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment,
         original_create_operation_id: None,
+        epoch_id,
     };
     build_operation(
         writer_scope(room, channel, account, grant_operation_id),
@@ -1078,6 +1087,7 @@ fn message_operation(
 /// `message: None` -- an attachment carries no logical message identity of
 /// its own (see `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT`
 /// branch, which requires exactly that).
+#[allow(clippy::too_many_arguments)]
 fn attachment_operation(
     key: &DeviceKeyBundle,
     account: AccountId,
@@ -1089,6 +1099,7 @@ fn attachment_operation(
     previous: Option<RoomOperationId>,
     nonce: [u8; 32],
     created_at_ms: u64,
+    epoch_id: ChannelKeyEpochId,
 ) -> SignedRoomScopedOperation {
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
@@ -1124,6 +1135,7 @@ fn attachment_operation(
         kind: ChannelPublicationKind::ATTACHMENT,
         commitment,
         original_create_operation_id: None,
+        epoch_id,
     };
     build_operation(
         writer_scope(room, channel, account, grant_operation_id),
@@ -1149,7 +1161,8 @@ fn attachment_operation(
 /// different content id" check requires. `key`/`account`/`manifest` are the
 /// editor's; for a same-account, different-device edit (sibling devices may
 /// author revisions in the same message identity) pass a key other than the
-/// one that authored the create.
+/// one that authored the create. The revision binds `epoch_id`, which need
+/// not be its create's (ADR 0055 plan slice S32).
 #[allow(clippy::too_many_arguments)]
 fn message_edit_operation(
     key: &DeviceKeyBundle,
@@ -1164,6 +1177,7 @@ fn message_edit_operation(
     original_create_operation_id: RoomOperationId,
     object_nonce: [u8; 32],
     created_at_ms: u64,
+    epoch_id: ChannelKeyEpochId,
 ) -> SignedRoomScopedOperation {
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
@@ -1199,6 +1213,7 @@ fn message_edit_operation(
         kind: ChannelPublicationKind::MESSAGE_EDITED,
         commitment,
         original_create_operation_id: Some(original_create_operation_id),
+        epoch_id,
     };
     build_operation(
         writer_scope(room, channel, account, grant_operation_id),
@@ -1396,9 +1411,10 @@ fn denial_record_operation(
     )
 }
 
-/// One full, self-consistent world: genesis, a channel, an invite accepted
-/// by a second account, channel access grants for both accounts, one opened
-/// writer lane per account and one message from each.
+/// One full, self-consistent world: genesis, a channel and its first key
+/// epoch, an invite accepted by a second account, channel access grants for
+/// both accounts, one opened writer lane per account and one message from
+/// each, bound to that epoch.
 struct World {
     room: RoomId,
     channel: RoomChannelId,
@@ -1408,6 +1424,7 @@ struct World {
     channel_op: SignedRoomScopedOperation,
     epoch_op: SignedRoomScopedOperation,
     epoch_body: ChannelKeyEpochIdBody,
+    epoch_id: ChannelKeyEpochId,
     owner_grant_op: SignedRoomScopedOperation,
     invite_op: SignedRoomScopedOperation,
     accept_op: SignedRoomScopedOperation,
@@ -1428,6 +1445,7 @@ fn build_world() -> World {
     let (channel_op, channel) =
         channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
     let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
     let epoch_op = channel_key_epoch_operation(
         &owner_key,
         OWNER,
@@ -1518,6 +1536,7 @@ fn build_world() -> World {
         Some(owner_open.unsigned.operation_id),
         [61; 32],
         1_070,
+        epoch_id,
     );
     let member_message = message_operation(
         &member_key,
@@ -1530,6 +1549,7 @@ fn build_world() -> World {
         Some(member_open.unsigned.operation_id),
         [62; 32],
         1_075,
+        epoch_id,
     );
     // Owner's own SPACE_GOVERNANCE chain continues past invite_op (its
     // last operation there); owner's own CHANNEL_AUTHORITY chain continues
@@ -1568,6 +1588,7 @@ fn build_world() -> World {
         channel_op,
         epoch_op,
         epoch_body,
+        epoch_id,
         owner_grant_op,
         invite_op,
         accept_op,
@@ -1728,6 +1749,7 @@ fn reduce_is_permutation_invariant() {
         world.owner_message.unsigned.operation_id,
         [71; 32],
         1_090,
+        world.epoch_id,
     );
     let owner_delete_op = tombstone_operation(
         &world.owner_key,
@@ -1797,6 +1819,7 @@ fn reduce_is_permutation_invariant() {
         world.owner_message.unsigned.operation_id,
         [72; 32],
         1_100,
+        world.epoch_id,
     );
     assert_eq!(
         authorize_scoped_operation(&expected_with_race, &late_edit_op),
@@ -1840,6 +1863,7 @@ fn reduce_is_permutation_invariant() {
         Some(world.member_message.unsigned.operation_id),
         [66; 32],
         1_078,
+        world.epoch_id,
     );
     let expected_attachment_origin = ScopedAttachmentOrigin {
         channel_id: world.channel,
@@ -1946,6 +1970,7 @@ fn non_member_message_rejected() {
         None,
         [55; 32],
         1_030,
+        UNANNOUNCED_EPOCH,
     );
     assert_eq!(
         authorize_scoped_operation(&state, &forged),
@@ -1972,6 +1997,7 @@ fn attachment_publication_is_admitted_and_recorded_as_an_origin() {
         Some(world.owner_message.unsigned.operation_id),
         [65; 32],
         1_072,
+        world.epoch_id,
     );
     let mut ops = world.operations();
     ops.push(attachment_op.clone());
@@ -2030,6 +2056,7 @@ fn attachment_in_anothers_writer_lane_is_refused() {
         None,
         [56; 32],
         1_030,
+        UNANNOUNCED_EPOCH,
     );
     assert_eq!(
         authorize_scoped_operation(&state, &forged),
@@ -2070,6 +2097,7 @@ fn attachment_with_unarrived_direct_dependency_is_pending() {
         Some(world.owner_message.unsigned.operation_id),
         [65; 32],
         1_072,
+        world.epoch_id,
     );
     let expected_scope = writer_scope(
         world.room,
@@ -2670,11 +2698,23 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
         Some(first_op.unsigned.operation_id),
         1_020,
     );
-    let (winner, winner_body, loser) =
+    // Both become ready at once, so canonical order admits the smaller
+    // operation id first: the winner.
+    let (winner, winner_body, loser, loser_body) =
         if candidate_a.unsigned.operation_id < candidate_b.unsigned.operation_id {
-            (&candidate_a, candidate_a_body, &candidate_b)
+            (
+                &candidate_a,
+                candidate_a_body,
+                &candidate_b,
+                candidate_b_body,
+            )
         } else {
-            (&candidate_b, candidate_b_body, &candidate_a)
+            (
+                &candidate_b,
+                candidate_b_body,
+                &candidate_a,
+                candidate_a_body,
+            )
         };
 
     let base = [genesis_op.clone(), channel_op.clone(), first_op.clone()];
@@ -2692,10 +2732,486 @@ fn concurrent_same_number_epochs_resolve_deterministically() {
     let current = state_forward.channel_key_epoch(channel).unwrap();
     assert_eq!(current.epoch_id_body, winner_body);
     assert_eq!(current.operation_id, winner.unsigned.operation_id);
+    // ADR 0055 plan slice S32: the loser is admitted too and stays
+    // resolvable, so what its issuer wrote under it stays readable.
+    assert!(state_forward.is_effective(loser.unsigned.operation_id));
+    let loser_id = derive_channel_key_epoch_id(&loser_body).unwrap();
+    let kept = state_forward
+        .channel_key_epoch_by_id(channel, loser_id)
+        .unwrap();
+    assert_eq!(kept.epoch_id, loser_id);
+    assert_eq!(kept.epoch, 2);
+    assert_eq!(kept.operation_id, loser.unsigned.operation_id);
+
+    // A rotation that follows the loser still wins on a higher number.
+    let successor_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 3, [94; 32]);
+    let successor = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        successor_body,
+        ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        Some(loser_body),
+        4,
+        Some(loser.unsigned.operation_id),
+        1_025,
+    );
+    ops_forward.push(successor.clone());
+    let state = reduce_scoped_space(room, &ops_forward).unwrap();
+    let current = state.channel_key_epoch(channel).unwrap();
+    assert_eq!(current.epoch_id_body, successor_body);
+    assert_eq!(current.epoch, 3);
+    assert!(state.channel_key_epoch_by_id(channel, loser_id).is_some());
+    ops_forward.reverse();
+    assert_eq!(reduce_scoped_space(room, &ops_forward).unwrap(), state);
+}
+
+/// ADR 0055 plan slice S32: a channel keeps every epoch it admits, each
+/// resolvable by id, and its current one is the highest-numbered; an epoch
+/// never resolves under another channel.
+#[test]
+fn every_admitted_epoch_stays_resolvable_and_the_highest_is_current() {
+    let world = build_world();
+    let (other_channel_op, other_channel) = channel_created_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        [5; 32],
+        1_090,
+    );
+    let second_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        world.channel,
+        2,
+        [92; 32],
+    );
+    let second = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        second_body,
+        ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        Some(world.epoch_body),
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        1_100,
+    );
+    let third_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        world.channel,
+        3,
+        [93; 32],
+    );
+    let third = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        third_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(second_body),
+        7,
+        Some(second.unsigned.operation_id),
+        1_110,
+    );
+    let ops = world.with(&[&other_channel_op, &second, &third]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+
+    let current = state.channel_key_epoch(world.channel).unwrap();
+    assert_eq!(current.epoch_id_body, third_body);
+    assert_eq!(current.epoch, 3);
+    for (body, operation) in [
+        (world.epoch_body, &world.epoch_op),
+        (second_body, &second),
+        (third_body, &third),
+    ] {
+        let epoch_id = derive_channel_key_epoch_id(&body).unwrap();
+        let epoch = state
+            .channel_key_epoch_by_id(world.channel, epoch_id)
+            .unwrap();
+        assert_eq!(epoch.epoch_id, epoch_id);
+        assert_eq!(epoch.epoch_id_body, body);
+        assert_eq!(epoch.operation_id, operation.unsigned.operation_id);
+        assert!(
+            state
+                .channel_key_epoch_by_id(other_channel, epoch_id)
+                .is_none()
+        );
+    }
+    assert!(state.channel_key_epoch(other_channel).is_none());
+
+    // A second announcement of an epoch already admitted is refused.
+    let replay = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        third_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(second_body),
+        8,
+        Some(third.unsigned.operation_id),
+        1_120,
+    );
     assert_eq!(
-        state_forward.rejection_reason(loser.unsigned.operation_id),
+        authorize_scoped_operation(&state, &replay),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+    );
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+}
+
+/// ADR 0055 plan slice S32: a channel object publication binds an admitted
+/// epoch of its own channel. Bound to one no admitted announcement names, it
+/// waits; bound to another channel's, it is rejected, whatever its kind;
+/// bound to an epoch a rotation replaced -- written concurrently with the
+/// rotation -- it is admitted like one bound to the current epoch. Content
+/// extends a reduction exactly around all of it, while the announcement
+/// that releases a waiting publication takes the full fold.
+#[test]
+fn publications_bind_an_admitted_epoch_of_their_own_channel() {
+    let world = build_world();
+    let member_grant_id = world.member_grant_op.unsigned.operation_id;
+    let (other_channel_op, other_channel) = channel_created_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        [5; 32],
+        1_090,
+    );
+    let other_epoch_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        other_channel,
+        1,
+        [95; 32],
+    );
+    let other_epoch_op = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        other_channel,
+        other_epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(other_channel_op.unsigned.operation_id),
+        1_095,
+    );
+    let other_epoch_id = derive_channel_key_epoch_id(&other_epoch_body).unwrap();
+    let second_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        world.channel,
+        2,
+        [92; 32],
+    );
+    let second_id = derive_channel_key_epoch_id(&second_body).unwrap();
+    let second = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        second_body,
+        ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        Some(world.epoch_body),
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        1_100,
+    );
+
+    // MEMBER's lane after its first message, under the first epoch --
+    // written without having seen the rotation -- and under the second.
+    let concurrent = world.member_message_after(&world.member_message, 63, 1_105);
+    let rotated = message_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        4,
+        Some(concurrent.unsigned.operation_id),
+        [64; 32],
+        1_110,
+        second_id,
+    );
+    let base = world.with(&[&other_channel_op, &other_epoch_op]);
+    let before_rotation = reduce_scoped_space_extensible(world.room, &base).unwrap();
+    let waiting = extend_scoped_space(&before_rotation, &[concurrent.clone(), rotated.clone()])
+        .unwrap()
+        .unwrap();
+    let waiting_state = waiting.state();
+    assert!(waiting_state.is_effective(concurrent.unsigned.operation_id));
+    assert!(!waiting_state.is_admitted(rotated.unsigned.operation_id));
+    assert_eq!(
+        waiting_state.rejection_reason(rotated.unsigned.operation_id),
+        None
+    );
+    assert_eq!(
+        authorize_scoped_operation(waiting_state, &rotated),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+    assert_eq!(
+        extend_scoped_space(&waiting, std::slice::from_ref(&second)).unwrap(),
+        None
+    );
+
+    let mut with_rotation = base.clone();
+    with_rotation.push(second.clone());
+    let rotated_base = reduce_scoped_space_extensible(world.room, &with_rotation).unwrap();
+    let mut all = with_rotation.clone();
+    all.extend([concurrent.clone(), rotated.clone()]);
+    let extended = extend_scoped_space(&rotated_base, &[concurrent.clone(), rotated.clone()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        extended,
+        reduce_scoped_space_extensible(world.room, &all).unwrap()
+    );
+    let state = reduce_scoped_space(world.room, &all).unwrap();
+    assert!(state.is_effective(concurrent.unsigned.operation_id));
+    assert!(state.is_effective(rotated.unsigned.operation_id));
+    assert_eq!(state.channel_key_epoch(world.channel).unwrap().epoch, 2);
+
+    // Bound to another channel's epoch, or to one never announced.
+    let foreign_message = message_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        5,
+        Some(rotated.unsigned.operation_id),
+        [65; 32],
+        1_115,
+        other_epoch_id,
+    );
+    let foreign_attachment = attachment_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        5,
+        Some(rotated.unsigned.operation_id),
+        [66; 32],
+        1_115,
+        other_epoch_id,
+    );
+    let foreign_edit = message_edit_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        5,
+        Some(rotated.unsigned.operation_id),
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: world.room,
+            channel_id: world.channel,
+            author_account_id: MEMBER,
+            nonce: [62; 32],
+        },
+        world.member_message.unsigned.operation_id,
+        [67; 32],
+        1_115,
+        other_epoch_id,
+    );
+    for foreign in [&foreign_message, &foreign_attachment, &foreign_edit] {
+        assert_eq!(
+            authorize_scoped_operation(&state, foreign),
+            ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch)
+        );
+    }
+    let unannounced = message_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        world.channel,
+        member_grant_id,
+        5,
+        Some(rotated.unsigned.operation_id),
+        [68; 32],
+        1_115,
+        UNANNOUNCED_EPOCH,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &unannounced),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+
+    let mut with_foreign = all.clone();
+    with_foreign.push(foreign_message.clone());
+    let folded = reduce_scoped_space(world.room, &with_foreign).unwrap();
+    assert_eq!(
+        folded.rejection_reason(foreign_message.unsigned.operation_id),
         Some(&ScopedRejectReason::ChannelKeyEpochMismatch)
     );
+    with_foreign.reverse();
+    assert_eq!(
+        reduce_scoped_space(world.room, &with_foreign).unwrap(),
+        folded
+    );
+}
+
+/// ADR 0055 plan slice S32: sealed keys admit for any admitted epoch of
+/// their channel, not only its current one -- so an epoch a rotation
+/// replaced can still reach a device that lacks it -- while an epoch of
+/// another channel is rejected and one no admitted announcement names
+/// leaves the operation pending.
+#[test]
+fn sealed_keys_admit_for_an_epoch_a_rotation_replaced() {
+    let world = build_world();
+    let member_grant_id = world.member_grant_op.unsigned.operation_id;
+    let second_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        world.channel,
+        2,
+        [92; 32],
+    );
+    let second = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        second_body,
+        ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED,
+        Some(world.epoch_body),
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        1_100,
+    );
+    let sealed_first = channel_key_epoch_sealed_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.epoch_id,
+        vec![sealed_grant(
+            world.epoch_id,
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            MEMBER,
+            &world.member_key,
+            MEMBER_MANIFEST,
+            member_grant_id,
+            1,
+        )],
+        7,
+        Some(second.unsigned.operation_id),
+        1_110,
+    );
+    let ops = world.with(&[&second, &sealed_first]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert_eq!(state.channel_key_epoch(world.channel).unwrap().epoch, 2);
+    assert!(state.is_effective(sealed_first.unsigned.operation_id));
+    let grant = state
+        .channel_epoch_key_grant(world.epoch_id, world.member_key.device_id())
+        .unwrap();
+    assert_eq!(grant.unsigned.aad.target_account_id, MEMBER);
+    let sealed: Vec<_> = state.channel_epoch_key_grants(world.epoch_id).collect();
+    assert_eq!(sealed, vec![grant]);
+    let second_id = derive_channel_key_epoch_id(&second_body).unwrap();
+    assert_eq!(state.channel_epoch_key_grants(second_id).count(), 0);
+
+    let (other_channel_op, other_channel) = channel_created_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        [5; 32],
+        1_120,
+    );
+    let other_epoch_body = channel_key_epoch_body(
+        &world.owner_key,
+        OWNER,
+        world.room,
+        other_channel,
+        1,
+        [95; 32],
+    );
+    let other_epoch_op = channel_key_epoch_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        other_channel,
+        other_epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(other_channel_op.unsigned.operation_id),
+        1_125,
+    );
+    let other_epoch_id = derive_channel_key_epoch_id(&other_epoch_body).unwrap();
+    let with_other = {
+        let mut operations = ops.clone();
+        operations.extend([other_channel_op, other_epoch_op]);
+        operations
+    };
+    let state = reduce_scoped_space(world.room, &with_other).unwrap();
+    for (epoch_id, expected) in [
+        (
+            other_epoch_id,
+            ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch),
+        ),
+        (
+            UNANNOUNCED_EPOCH,
+            ScopedAuthorization::Pending { missing: vec![] },
+        ),
+    ] {
+        let sealed = channel_key_epoch_sealed_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            world.channel,
+            epoch_id,
+            vec![sealed_grant(
+                epoch_id,
+                &world.owner_key,
+                OWNER,
+                OWNER_MANIFEST,
+                MEMBER,
+                &world.member_key,
+                MEMBER_MANIFEST,
+                member_grant_id,
+                2,
+            )],
+            8,
+            Some(sealed_first.unsigned.operation_id),
+            1_130,
+        );
+        assert_eq!(authorize_scoped_operation(&state, &sealed), expected);
+    }
 }
 
 // ADR 0055 plan slice S20: categories and channel ordering.
@@ -3453,6 +3969,7 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
         world.owner_message.unsigned.operation_id,
         [71; 32],
         1_090,
+        world.epoch_id,
     );
     let mut ops_after_first = world.operations();
     ops_after_first.push(first_edit.clone());
@@ -3479,6 +3996,7 @@ fn author_edits_own_message_and_second_edit_supersedes_first() {
         world.owner_message.unsigned.operation_id,
         [72; 32],
         1_095,
+        world.epoch_id,
     );
     let mut ops_after_second = ops_after_first;
     ops_after_second.push(second_edit.clone());
@@ -3547,6 +4065,21 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         Some(owner_grant_op.unsigned.operation_id),
         1_050,
     );
+    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
+    let epoch_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        4,
+        Some(member_grant_op.unsigned.operation_id),
+        1_055,
+    );
     let owner_message = message_operation(
         &owner_key,
         OWNER,
@@ -3558,6 +4091,7 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         None,
         [61; 32],
         1_060,
+        epoch_id,
     );
     let state = reduce_scoped_space(
         room,
@@ -3568,6 +4102,7 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
             invite_op,
             accept_op,
             member_grant_op.clone(),
+            epoch_op,
             owner_message.clone(),
         ],
     )
@@ -3607,6 +4142,7 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         owner_message.unsigned.operation_id,
         [97; 32],
         1_070,
+        epoch_id,
     );
     assert_eq!(
         authorize_scoped_operation(&state, &member_edit_attempt),
@@ -3643,6 +4179,7 @@ fn edit_of_unarrived_create_is_pending_then_admitted() {
         world.owner_message.unsigned.operation_id,
         [71; 32],
         1_090,
+        world.epoch_id,
     );
 
     let mut ops_without_create = world.operations();
@@ -4322,12 +4859,40 @@ fn channel_key_epoch_sealed_rejects_epoch_mismatch() {
         1_015,
     );
     let epoch_op_id = epoch_op.unsigned.operation_id;
-    let state = reduce_scoped_space(room, &[genesis_op, channel_op, epoch_op]).unwrap();
+    let (other_channel_op, other_channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [5; 32], 1_011);
+    let other_epoch_body =
+        channel_key_epoch_body(&owner_key, OWNER, room, other_channel, 1, [95; 32]);
+    let other_epoch_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        other_channel,
+        other_epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(other_channel_op.unsigned.operation_id),
+        1_016,
+    );
+    let state = reduce_scoped_space(
+        room,
+        &[
+            genesis_op,
+            channel_op,
+            epoch_op,
+            other_channel_op,
+            other_epoch_op,
+        ],
+    )
+    .unwrap();
 
-    // Every grant is internally consistent with `wrong_epoch_id`, so only
-    // the reducer's own comparison against the channel's actually recorded
-    // current epoch (derived from `epoch_body`) catches the mismatch.
-    let wrong_epoch_id = ChannelKeyEpochId::from_bytes([250; 32]);
+    // Every grant is internally consistent with `wrong_epoch_id`, an epoch
+    // this reduction admitted -- for the other channel. Only the reducer's
+    // own comparison against the epoch's channel (ADR 0055 plan slice S32)
+    // catches the mismatch.
+    let wrong_epoch_id = derive_channel_key_epoch_id(&other_epoch_body).unwrap();
     let grant = sealed_grant(
         wrong_epoch_id,
         &owner_key,
@@ -4879,6 +5444,7 @@ fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
             owner_message_id,
             [71; 32],
             first_at_ms,
+            world.epoch_id,
         );
         let second_edit = message_edit_operation(
             &owner_second_device,
@@ -4893,6 +5459,7 @@ fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
             owner_message_id,
             [72; 32],
             second_at_ms,
+            world.epoch_id,
         );
         let winner = [&first_edit, &second_edit]
             .into_iter()
@@ -4995,6 +5562,7 @@ fn extension_declines_what_it_cannot_fold_exactly() {
         world.owner_message.unsigned.operation_id,
         [71; 32],
         1_090,
+        world.epoch_id,
     );
 
     let full = reduce_scoped_space_extensible(world.room, &all).unwrap();
@@ -5074,13 +5642,14 @@ struct PropertyDevice {
 }
 
 /// The property test's fixed governance: OWNER's Space with MEMBER and
-/// THIRD accepted, one channel all three can access, and one opened writer
-/// lane per account. OWNER and MEMBER each have a second device with no
-/// operation yet, whose first `OPENED`, if any, arrives with the random
-/// history instead.
+/// THIRD accepted, one channel all three can access, its first key epoch,
+/// which every publication binds, and one opened writer lane per account.
+/// OWNER and MEMBER each have a second device with no operation yet, whose
+/// first `OPENED`, if any, arrives with the random history instead.
 struct PropertySpace {
     room: RoomId,
     channel: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
     governance: Vec<SignedRoomScopedOperation>,
     devices: Vec<PropertyDevice>,
 }
@@ -5166,6 +5735,20 @@ fn build_property_space() -> PropertySpace {
         Some(member_grant_op.unsigned.operation_id),
         1_060,
     );
+    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let epoch_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        5,
+        Some(third_grant_op.unsigned.operation_id),
+        1_065,
+    );
     let owner_grant = owner_grant_op.unsigned.operation_id;
     let member_grant = member_grant_op.unsigned.operation_id;
     let third_grant = third_grant_op.unsigned.operation_id;
@@ -5179,6 +5762,7 @@ fn build_property_space() -> PropertySpace {
         third_accept_op,
         member_grant_op,
         third_grant_op,
+        epoch_op,
     ];
 
     let mut devices = Vec::new();
@@ -5227,6 +5811,7 @@ fn build_property_space() -> PropertySpace {
     PropertySpace {
         room,
         channel,
+        epoch_id: derive_channel_key_epoch_id(&epoch_body).unwrap(),
         governance,
         devices,
     }
@@ -5339,6 +5924,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
                     previous,
                     nonce,
                     created_at_ms,
+                    space.epoch_id,
                 );
                 messages.push(PropertyMessage {
                     create_operation_id: operation.unsigned.operation_id,
@@ -5363,6 +5949,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
                 previous,
                 nonce,
                 created_at_ms,
+                space.epoch_id,
             ),
             PropertyAction::Edit(target) => message_edit_operation(
                 &lane.key,
@@ -5377,6 +5964,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
                 messages[target].create_operation_id,
                 nonce,
                 created_at_ms,
+                space.epoch_id,
             ),
             PropertyAction::Delete(target) => tombstone_operation(
                 &lane.key,
@@ -5407,6 +5995,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
                 messages[target].create_operation_id,
                 nonce,
                 created_at_ms,
+                space.epoch_id,
             ),
         };
         if !refused || rng.below(2) == 0 {
@@ -5671,6 +6260,7 @@ impl World {
             Some(previous.unsigned.operation_id),
             [nonce; 32],
             created_at_ms,
+            self.epoch_id,
         )
     }
 
@@ -6143,6 +6733,7 @@ fn rejoin_founds_a_new_incarnation_whose_new_lanes_are_unaffected() {
         Some(new_open.unsigned.operation_id),
         [64; 32],
         1_135,
+        world.epoch_id,
     );
     let old_lane_late = world.member_message_after(&world.member_message, 63, 1_140);
 

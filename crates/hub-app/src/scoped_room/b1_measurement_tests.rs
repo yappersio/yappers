@@ -448,7 +448,6 @@ fn b1_admission_and_read_cost_by_channel_depth() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             1_050,
         )
         .expect("grant member channel access");

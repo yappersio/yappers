@@ -304,7 +304,6 @@ fn join_space_with_members(
                 channel_id,
                 member_account,
                 accept_op.unsigned.operation_id,
-                true,
                 step_ms,
             )
             .expect("grant member channel access");
@@ -706,7 +705,6 @@ async fn two_runtimes_converge_a_message_end_to_end() {
             channel_id,
             member_account,
             accept_operation_id,
-            true,
             1_050,
         )
         .expect("grant member channel access");

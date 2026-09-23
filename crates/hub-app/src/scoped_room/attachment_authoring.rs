@@ -27,12 +27,16 @@
 //! The stage encrypts, hashes, imports and pins every attachment's
 //! ciphertext and durably owns it in `hub_store`'s physical-blob ledger
 //! (`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`), signing nothing
-//! and never taking the room lock. The commit then takes the room lock,
-//! re-checks that the channel access grant and the channel epoch the stage
-//! used are still current, and authors and commits every attachment's own
-//! `ATTACHMENT` origin publication *before* the `MESSAGE_CREATED` that
-//! references it, one at a time, each committed operation's own id feeding
-//! the next attachment's causal predecessor. If any later step fails --
+//! of its own and taking the room lock only for the send path's rotation
+//! hook (ADR 0055 plan slice S32: `super::epoch_rotation`), which may give
+//! the channel a new epoch before anything is encrypted. The commit then
+//! takes the room lock, runs that hook again, re-checks that the channel
+//! access grant and the channel epoch the stage used are still current,
+//! and authors and commits every attachment's own `ATTACHMENT` origin
+//! publication -- bound to that epoch, like the message -- *before* the
+//! `MESSAGE_CREATED` that references it, one at a time, each committed
+//! operation's own id feeding the next attachment's causal predecessor.
+//! If any later step fails --
 //! another attachment's encryption, the commit's re-check, an origin's own
 //! admission, or the final message's admission -- every ciphertext already
 //! staged stays pinned and owned, and every origin already committed stays
@@ -84,7 +88,6 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_message_payload::{
         CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessagePayload,
         ChannelMessageText,
@@ -233,11 +236,15 @@ impl ScopedRoomUseCases {
     /// each attachment under that key off the async executor and imports,
     /// pins and durably owns its ciphertext in `blobs`, one at a time (see
     /// this module's own "Blocking work off the executor" and "Custody key"
-    /// docs). Takes no room lock and signs nothing, so a caller need not
-    /// hold any lock of its own while it runs. `device` only opens the
-    /// epoch key and names the author device in each attachment's own
-    /// object identity; the commit must sign with that same device, since
-    /// admission refuses an origin whose identity names another.
+    /// docs). Signs nothing of its own and holds the room lock only for the
+    /// send path's rotation hook (ADR 0055 plan slice S32,
+    /// [`Self::refresh_channel_epoch`]), which runs first so nothing is
+    /// encrypted under an epoch a member who lost access still holds; a
+    /// caller need not hold any lock of its own while it runs. `device`
+    /// only opens the epoch key and names the author device in each
+    /// attachment's own object identity; the commit must sign with that
+    /// same device, since admission refuses an origin whose identity names
+    /// another.
     ///
     /// `staging_directory` holds each attachment's ciphertext only for the
     /// short window between encrypting it and handing it to `blobs` for
@@ -277,10 +284,13 @@ impl ScopedRoomUseCases {
             }
         }
 
-        // Read-only resolution: channel access, the channel's current
-        // epoch and this device's own opened key for it. No room lock --
-        // matches every other read in this module; the commit re-checks the
-        // grant and the epoch under the room lock before it signs anything.
+        // The send path's rotation hook, the one step here under the room
+        // lock (ADR 0055 plan slice S32). Then read-only resolution: channel
+        // access, the channel's current epoch and this device's own opened
+        // key for it, with no room lock -- matches every other read in this
+        // module; the commit re-checks the grant and the epoch under the
+        // room lock before it signs anything.
+        self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
         let account_id = self.local_account_authority(room_id)?.account_id();
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
@@ -299,7 +309,7 @@ impl ScopedRoomUseCases {
                 channel_id,
             },
         )?;
-        let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
+        let epoch_id = epoch.epoch_id;
         let epoch_key = self
             .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {
@@ -405,13 +415,17 @@ impl ScopedRoomUseCases {
     /// sending attachments a caller needs to serialize with its own other
     /// writes.
     ///
-    /// Reads the channel again under the room lock before it signs
-    /// anything. Refuses with [`ScopedRoomError::NoChannelAccess`] if the
-    /// local account holds no channel access grant any more, and with
+    /// Runs the send path's rotation hook again under the room lock (ADR
+    /// 0055 plan slice S32, [`Self::refresh_channel_epoch`]), then reads the
+    /// channel again before it signs anything. Refuses with
+    /// [`ScopedRoomError::NoChannelAccess`] if the local account holds no
+    /// channel access grant any more, and with
     /// [`ScopedRoomError::StagedAttachmentsStale`] if its grant or the
     /// channel's current epoch is no longer the one `staged` was built
-    /// against. Either way the staged ciphertexts stay pinned and owned
-    /// (this module's own "Order and failure" doc); stage again to send.
+    /// against -- as it is once a member who lost access since the stage
+    /// made that hook rotate it. Either way the staged ciphertexts stay
+    /// pinned and owned (this module's own "Order and failure" doc); stage
+    /// again to send. Every publication binds the staged epoch.
     ///
     /// Each operation chains after whatever this device's writer lane holds
     /// when the commit runs, not when `staged` was built, so a message this
@@ -442,6 +456,7 @@ impl ScopedRoomUseCases {
         // message. No `.await` occurs anywhere in this method.
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
@@ -464,8 +479,7 @@ impl ScopedRoomUseCases {
                 channel_id,
             },
         )?;
-        let current_epoch_id = derive_channel_key_epoch_id(&current_epoch.epoch_id_body)?;
-        if current_grant_id != grant_id || current_epoch_id != epoch_id {
+        if current_grant_id != grant_id || current_epoch.epoch_id != epoch_id {
             return Err(ScopedRoomError::StagedAttachmentsStale {
                 room_id,
                 channel_id,
@@ -498,6 +512,7 @@ impl ScopedRoomUseCases {
                 kind: ChannelPublicationKind::ATTACHMENT,
                 commitment: attachment.commitment.clone(),
                 original_create_operation_id: None,
+                epoch_id,
             };
             let operation_authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
             let id_body = RoomScopedOperationIdBody {
@@ -595,6 +610,7 @@ impl ScopedRoomUseCases {
             kind: ChannelPublicationKind::MESSAGE_CREATED,
             commitment: encrypted.commitment.clone(),
             original_create_operation_id: None,
+            epoch_id,
         };
         let message_authority = authoring::writer_authority(room_id, channel_id, grant_id)?;
         let id_body = RoomScopedOperationIdBody {

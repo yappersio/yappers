@@ -14,7 +14,7 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -216,12 +216,12 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
 }
 
 /// Reads the message `operation_id` back out of `app`'s own writer-lane
-/// scope, resolves the channel's current epoch key from `app`'s own store
-/// (ADR 0055 owner decision 20: the content key is derived from the
-/// channel's epoch key, never sealed per message) via
-/// `recipient_device`'s own `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055
-/// plan slice S27b2), opened fresh or read from the process cache, decrypts
-/// the channel object, and decodes its framed [`ChannelMessagePayload`]
+/// scope, resolves the key of the channel epoch its publication binds from
+/// `app`'s own store (ADR 0055 owner decision 20 and plan slice S32: the
+/// content key is derived from that epoch's key, never sealed per message)
+/// via `recipient_device`'s own `CHANNEL_KEY_EPOCH_SEALED` operation (ADR
+/// 0055 plan slice S27b2), opened fresh or read from the process cache,
+/// decrypts the channel object, and decodes its framed [`ChannelMessagePayload`]
 /// (ADR 0055 plan slice S23, owner decision 21), returning its `text`.
 /// Panics if the stored payload does not decode: every call site here reads
 /// back exactly what `send_text`/`edit_text` itself just wrote through the
@@ -254,7 +254,13 @@ fn open_stored_message(
         )
         .expect("read channel object")
         .expect("channel object is durable");
-    let epoch_key = channel_epoch_key(app, room_id, channel_id, recipient_device);
+    let epoch_key = channel_epoch_key(
+        app,
+        room_id,
+        channel_id,
+        publication.epoch_id,
+        recipient_device,
+    );
     let plaintext = hub_crypto::open_channel_object_with_epoch(
         &epoch_key,
         &publication.commitment,
@@ -267,9 +273,8 @@ fn open_stored_message(
         .map(|text| text.into_inner())
 }
 
-/// Resolves `channel_id`'s current epoch key for `device`, opening
-/// `device`'s own channel epoch key, resolved exactly the way ordinary
-/// production reads do (ADR 0055 plan slice S27b2:
+/// Resolves `device`'s own key for `channel_id`'s epoch `epoch_id`, exactly
+/// the way ordinary production reads do (ADR 0055 plan slice S27b2:
 /// `ScopedRoomUseCases::resolve_channel_epoch_key`, via the process-local
 /// cache or `device`'s own `CHANNEL_KEY_EPOCH_SEALED` operation, never a
 /// detached store row any more).
@@ -277,22 +282,9 @@ fn channel_epoch_key(
     app: &Arc<HubApp>,
     room_id: RoomId,
     channel_id: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
     device: &DeviceKeyBundle,
 ) -> Arc<hub_crypto::ChannelEpochKey> {
-    let state = authoring::fetch_state(
-        app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
-    let epoch = state
-        .channel_key_epoch(channel_id)
-        .expect("channel has an admitted epoch");
-    let epoch_id =
-        derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
     app.scoped_rooms()
         .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)
         .expect("resolve channel epoch key")
@@ -347,7 +339,10 @@ fn move_message(
 /// operation: `author_device` genuinely signs it, but `grant_operation_id`
 /// names a channel-access grant that does not belong to `author_account_id`.
 /// `author_manifest_id` must be the author's real current manifest so the
-/// historical signature check passes and authorization is what rejects it.
+/// historical signature check passes and authorization is what rejects it;
+/// `epoch_id` is the channel epoch its publication binds (ADR 0055 plan
+/// slice S32), an admitted one, so that only the grant decides.
+#[allow(clippy::too_many_arguments)]
 fn build_bogus_message(
     author_device: &DeviceKeyBundle,
     room_id: RoomId,
@@ -355,6 +350,7 @@ fn build_bogus_message(
     author_account_id: AccountId,
     author_manifest_id: ManifestId,
     grant_operation_id: RoomOperationId,
+    epoch_id: ChannelKeyEpochId,
     now_ms: u64,
 ) -> SignedRoomScopedOperation {
     let writer =
@@ -383,6 +379,7 @@ fn build_bogus_message(
         kind: ChannelPublicationKind::MESSAGE_CREATED,
         commitment: encrypted.commitment,
         original_create_operation_id: None,
+        epoch_id,
     };
     let authority = authoring::writer_authority(room_id, channel_id, grant_operation_id)
         .expect("build writer authority");
@@ -791,7 +788,6 @@ fn invitee_joins_and_both_exchange_text() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             1_050,
         )
         .unwrap();
@@ -1389,6 +1385,12 @@ fn non_member_import_is_rejected() {
         .unwrap()
         .current_manifest()
         .manifest_id;
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
     let bogus = build_bogus_message(
         outsider.device(),
         room_id,
@@ -1396,6 +1398,7 @@ fn non_member_import_is_rejected() {
         outsider.account_id(),
         outsider_manifest_id,
         owners_own_grant_id,
+        epoch_id,
         2_000,
     );
 
@@ -2269,7 +2272,6 @@ fn pending_message_keeps_object_until_admitted() {
             channel_id,
             importer_account,
             accept_op.unsigned.operation_id,
-            true,
             1_050,
         )
         .unwrap();
@@ -2502,7 +2504,6 @@ fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             1_050,
         )
         .unwrap();
@@ -2633,9 +2634,9 @@ fn new_member_with_history_reads_earlier_messages() {
         .import_operations(room_id, vec![accept_op.clone()], Vec::new())
         .unwrap();
 
-    // `include_history: true` is what lets the member decrypt a message
-    // sent *before* it ever joined: this slice's channel epoch never
-    // rotates, so the one grant this seals covers every retained message.
+    // Sealing the current epoch is what lets the member decrypt a message
+    // sent *before* it ever joined: this channel never rotated, so the one
+    // grant this seals covers every retained message.
     owner
         .app
         .scoped_rooms()
@@ -2645,7 +2646,6 @@ fn new_member_with_history_reads_earlier_messages() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             1_070,
         )
         .unwrap();
@@ -2782,7 +2782,6 @@ fn message_count_does_not_grow_key_grants() {
                 channel_id,
                 member_account,
                 accept_op.unsigned.operation_id,
-                true,
                 base_ms + 30,
             )
             .unwrap();
@@ -2915,7 +2914,6 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
             channel_id,
             member_account,
             accept_op.unsigned.operation_id,
-            true,
             1_050,
         )
         .unwrap();
@@ -3793,6 +3791,12 @@ fn fetch_state_with_never_caches_its_uncommitted_operations() {
         .current_manifest()
         .manifest_id;
     let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let epoch_id = owner
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
     let uncommitted = build_bogus_message(
         owner.device(),
         room_id,
@@ -3800,6 +3804,7 @@ fn fetch_state_with_never_caches_its_uncommitted_operations() {
         owner.account_id(),
         manifest_id,
         grant_id,
+        epoch_id,
         2_000,
     );
     let uncommitted_id = uncommitted.unsigned.operation_id;

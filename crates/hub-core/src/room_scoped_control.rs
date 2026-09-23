@@ -583,21 +583,22 @@ impl ChannelKeyEpochAnnouncementAction {
 
 /// Carries up to [`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] sealed channel
 /// epoch keys for one epoch (ADR 0055 plan slice S27b1, owner decision 26):
-/// the issuer's exact-device [`ChannelEpochKeyGrant`]s for the channel's
-/// current epoch, carried by an ordinary control operation in the channel's
-/// own scope instead of riding a detached carrier outside it (ADR 0055 owner
-/// decision 20's original design). Operations already replicate through any
-/// connected graph of sessions, deduplicate by id and catch up after time
-/// offline, which the detached path did not.
+/// the issuer's exact-device [`ChannelEpochKeyGrant`]s for one of the
+/// channel's epochs -- its current one, or since plan slice S32 an earlier
+/// one the channel keeps -- carried by an ordinary control operation in the
+/// channel's own scope instead of riding a detached carrier outside it (ADR
+/// 0055 owner decision 20's original design). Operations already replicate
+/// through any connected graph of sessions, deduplicate by id and catch up
+/// after time offline, which the detached path did not.
 ///
 /// This action carries no channel selector of its own: the enclosing
 /// operation's own `CHANNEL_AUTHORITY` scope supplies the channel, exactly
 /// as [`ChannelKeyEpochAnnouncementAction`] relies on that same scope rather
 /// than repeating the channel id inside its own body. Its context checker
 /// ([`validate_channel_key_epoch_sealed_context`]) binds every grant's
-/// grantor to the operation's own author; whether `epoch_id` actually names
-/// the channel's current epoch is left to the reducer, which alone retains
-/// the channel's current epoch body (see
+/// grantor to the operation's own author; whether `epoch_id` names an
+/// admitted epoch of this channel is left to the reducer, which alone keeps
+/// the channel's epochs (see
 /// `hub_room::scoped_space::authorize_channel_key_epoch_sealed`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelKeyEpochSealedAction {
@@ -1284,9 +1285,9 @@ pub fn validate_channel_key_epoch_context(
 }
 
 /// Binding only; does not verify the device signature, issuer permission, or
-/// that `epoch_id` actually names the channel's current epoch -- the reducer
-/// alone retains the channel's current epoch body, so it checks that itself
-/// (see `hub_room::scoped_space::authorize_channel_key_epoch_sealed`). Every
+/// that `epoch_id` names an admitted epoch of the channel -- the reducer
+/// alone keeps the channel's epochs, so it checks that itself (see
+/// `hub_room::scoped_space::authorize_channel_key_epoch_sealed`). Every
 /// grant's grantor must bind to this operation's own author, the same
 /// exact-identity binding [`validate_channel_key_epoch_context`] already
 /// requires of a [`ChannelKeyEpochAnnouncementAction`]'s issuer selectors.

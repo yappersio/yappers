@@ -43,7 +43,6 @@
 use std::path::{Path, PathBuf};
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::ChannelObjectCommitment,
     channel_publication::decode_scoped_channel_publication,
     ids::{RoomChannelId, RoomId, RoomOperationId},
@@ -76,7 +75,8 @@ impl ScopedRoomUseCases {
     ///
     /// Resolves the origin's own full [`hub_core::channel_object::ChannelObjectCommitment`]
     /// fresh from durable state (never trusting a caller-supplied one),
-    /// decrypts it with the channel's current epoch-derived key exactly as
+    /// decrypts it with the key derived from the epoch its publication
+    /// binds (ADR 0055 plan slice S32) exactly as
     /// [`super::projection::ScopedRoomUseCases::messages`] resolves a
     /// message's own text, and streams the verified file bytes straight to
     /// hidden same-directory staging next to `destination`, publishing them
@@ -137,14 +137,9 @@ impl ScopedRoomUseCases {
         let publication = decode_scoped_channel_publication(&operation)?;
         let commitment = publication.commitment;
 
-        let epoch =
-            state
-                .channel_key_epoch(channel_id)
-                .ok_or(ScopedRoomError::NoChannelKeyEpoch {
-                    room_id,
-                    channel_id,
-                })?;
-        let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body)?;
+        // ADR 0055 plan slice S32: the epoch the origin was encrypted under,
+        // which a rotation since has not changed.
+        let epoch_id = publication.epoch_id;
         let epoch_key = self
             .resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
             .ok_or(ScopedRoomError::ChannelEpochKeyUnavailable {

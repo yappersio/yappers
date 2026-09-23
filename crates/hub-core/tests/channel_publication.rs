@@ -43,6 +43,7 @@ fn publication(name: &str) -> ChannelObjectPublication {
         .unwrap(),
         original_create_operation_id: (kind == ChannelPublicationKind::MESSAGE_EDITED)
             .then_some(RoomOperationId::from_bytes([8; 32])),
+        epoch_id: ChannelKeyEpochId::from_bytes([14; 32]),
     }
 }
 fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
@@ -136,7 +137,7 @@ fn publication_vectors_and_scoped_unsigned_match_independent_bytes() {
             value
         );
         if name == "maximum_edit" {
-            assert_eq!(encoded.len(), 481);
+            assert_eq!(encoded.len(), CHANNEL_OBJECT_PUBLICATION_BYTES);
         }
     }
     let op = envelope(&publication("create"));
@@ -174,6 +175,30 @@ fn publication_rejects_unknown_encodings_and_wrong_options() {
     assert!(encode_canonical_body(&bad).is_err());
     bad.original_create_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
     assert!(encode_canonical_body(&bad).is_err());
+}
+/// ADR 0055 plan slice S32: every publication binds the nonzero id of the
+/// epoch whose key encrypted its object, as its last field.
+#[test]
+fn publication_binds_a_nonzero_epoch_as_its_last_field() {
+    for name in ["metadata", "create", "edit", "attachment", "maximum_edit"] {
+        let raw = vector(&format!("{name}.publication"));
+        assert_eq!(&raw[raw.len() - 32..], &[14_u8; 32], "{name}");
+        let mut zeroed = raw.clone();
+        let tail = zeroed.len() - 32;
+        zeroed[tail..].fill(0);
+        assert!(decode_canonical_body::<ChannelObjectPublication>(&zeroed).is_err());
+        let mut bad = publication(name);
+        bad.epoch_id = ChannelKeyEpochId::from_bytes([0; 32]);
+        assert!(encode_canonical_body(&bad).is_err(), "{name}");
+    }
+    let create = publication("create");
+    let mut rebound = create.clone();
+    rebound.epoch_id = ChannelKeyEpochId::from_bytes([15; 32]);
+    assert_ne!(
+        envelope(&create).unsigned.operation_id,
+        envelope(&rebound).unsigned.operation_id,
+        "the epoch binding is part of the signed publication"
+    );
 }
 #[test]
 fn envelope_context_mismatches_fail_after_valid_id_recomputation() {

@@ -20,7 +20,7 @@ use hub_core::{
         RoomOperationId, RoomScopeId,
     },
     limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
-    room_operation::RoomOperationKind,
+    room_operation::{RoomOperationCausalParents, RoomOperationKind},
     room_permissions::RoomPermissions,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_generation_id,
@@ -485,6 +485,52 @@ pub(super) fn next_author_step(
     })
 }
 
+/// Where `device`'s next operation in `scope` goes when it follows `batch`
+/// -- operations of one batch authored before it, not committed yet, in
+/// dependency order (ADR 0055 plan slice S32): right after `device`'s last
+/// operation in `batch` there, naming no other causal parent, since that
+/// operation already names every head the store had; or, when `batch` holds
+/// none there, `device`'s next step after the store's own chain
+/// ([`next_author_step`]), naming the scope's current heads
+/// ([`causal_parents_excluding`]).
+pub(super) fn next_step_after(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    batch: &[SignedRoomScopedOperation],
+) -> Result<(u64, Option<RoomOperationId>, RoomOperationCausalParents), ScopedRoomError> {
+    let in_batch = batch.iter().rev().find(|operation| {
+        let body = &operation.unsigned.id_body;
+        body.scope == scope
+            && body.author_account_id == account_id
+            && body.author_device_id == device.device_id()
+            && body.author_device_generation == device.generation()
+    });
+    if let Some(predecessor) = in_batch {
+        let author_seq = predecessor
+            .unsigned
+            .id_body
+            .author_seq
+            .checked_add(1)
+            .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+        return Ok((
+            author_seq,
+            Some(predecessor.unsigned.operation_id),
+            BoundedVec::new(Vec::new())?,
+        ));
+    }
+    let (author_seq, previous) = next_author_step(
+        store,
+        scope,
+        account_id,
+        device.device_id(),
+        device.generation(),
+    )?;
+    let causal_parents = causal_parents_excluding(store, scope, previous)?;
+    Ok((author_seq, previous, causal_parents))
+}
+
 /// `scope`'s current heads (from `Store::room_scoped_heads`) minus
 /// `previous`, the exact "causal_parents = heads - previous" rule this
 /// slice uses for every authored operation: together with `previous` itself
@@ -494,7 +540,7 @@ pub(super) fn causal_parents_excluding(
     store: &Store,
     scope: RoomScopeIdBody,
     previous: Option<RoomOperationId>,
-) -> Result<hub_core::room_operation::RoomOperationCausalParents, ScopedRoomError> {
+) -> Result<RoomOperationCausalParents, ScopedRoomError> {
     let scope_id = derive_room_scope_id(&scope)?;
     let generation_id = genesis_generation_id(scope_id)?;
     let mut heads = store.room_scoped_heads(scope_id, generation_id)?;
@@ -672,27 +718,25 @@ pub(super) fn group_and_chunk_epoch_key_grants(
 }
 
 /// Wraps `grants` into one or more signed `CHANNEL_KEY_EPOCH_SEALED`
-/// operations ([`group_and_chunk_epoch_key_grants`]), each chained
-/// immediately after `predecessor` in `channel_id`'s own `CHANNEL_AUTHORITY`
-/// scope -- continuing `predecessor`'s own author-seq lane one step at a
-/// time (`author_seq = predecessor's + 1`, `previous_operation_id =
-/// Some(predecessor's id)`, then the same for the next chunk against the
-/// one before it) and never reading the store's own current heads for
-/// causal parents: `predecessor` already names every head the store had
-/// before this batch, and the store does not hold `predecessor` (or any
-/// earlier chunk this call already produced) yet, so `causal_parents` is
-/// simply empty for each of these operations. `created_at_ms` is
-/// `predecessor`'s own timestamp, never earlier than the operation each
-/// sealed operation depends on. Each operation is checked with
-/// `require_admit` against a state that already includes every operation
-/// authored earlier in this same call ([`fetch_state_with`]), `predecessor`
-/// included. Shared by
-/// [`super::ScopedRoomUseCases::announce_initial_channel_epoch`] (sealing a
-/// fresh epoch to every current channel member) and
-/// [`super::ScopedRoomUseCases::grant_channel_access`] (sealing one
-/// member's own current-and-retained epochs, via
-/// [`super::ScopedRoomUseCases::seal_channel_epochs_to_member`]). An empty
-/// `grants` list simply returns no operations.
+/// operations ([`group_and_chunk_epoch_key_grants`]) in `channel_id`'s own
+/// `CHANNEL_AUTHORITY` scope, each continuing `device`'s chain there one
+/// step at a time. `batch` holds the uncommitted operations of the same
+/// batch they follow, in dependency order: the first sealed operation comes
+/// right after `device`'s last operation in `batch` in the channel scope --
+/// an epoch announcement or an access grant -- naming no other causal
+/// parent, since that operation already names every head the store had, or,
+/// when `batch` holds none there (ADR 0055 plan slice S32: a key sealed on
+/// its own to a member that lacks it), after the store's own chain, naming
+/// the scope's current heads ([`next_step_after`]); every later chunk comes
+/// right after the one before it. `created_at_ms` is `now_ms`, never earlier
+/// than the operation each sealed operation depends on. Each operation is
+/// checked with `require_admit` against a state that already includes
+/// `batch` and every operation authored earlier in this same call
+/// ([`fetch_state_with`]). Shared by every author of an epoch
+/// ([`super::ScopedRoomUseCases::author_channel_epoch`]) and every seal of
+/// one to a member ([`super::ScopedRoomUseCases::grant_channel_access`] and
+/// [`super::ScopedRoomUseCases::refresh_channel_epoch`]). An empty `grants`
+/// list simply returns no operations.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn author_channel_key_epoch_sealed_operations(
     app: &HubApp,
@@ -701,7 +745,7 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
     channel_id: RoomChannelId,
     account_id: AccountId,
     manifest_id: ManifestId,
-    predecessor: &SignedRoomScopedOperation,
+    batch: &[SignedRoomScopedOperation],
     grants: Vec<ChannelEpochKeyGrant>,
     now_ms: u64,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
@@ -709,10 +753,8 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
     let channel = channel_scope(room_id, channel_id);
     let authority = channel_grant_authority(room_id, channel_id)?;
 
+    let mut chain = batch.to_vec();
     let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
-    let mut previous_operation_id = predecessor.unsigned.operation_id;
-    let mut author_seq = predecessor.unsigned.id_body.author_seq;
-
     for chunk in group_and_chunk_epoch_key_grants(grants) {
         let Some(first) = chunk.first() else {
             continue;
@@ -724,9 +766,8 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
             grants: BoundedVec::new(chunk)?,
         };
         let control = RoomScopedControlAction::channel_key_epoch_sealed(&action)?;
-        author_seq = author_seq
-            .checked_add(1)
-            .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+        let (author_seq, previous, causal_parents) =
+            next_step_after(app.store(), channel, account_id, device, &chain)?;
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: channel,
@@ -735,8 +776,8 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
             author_device_generation: device.generation(),
             author_manifest_id: manifest_id,
             author_seq,
-            previous_operation_id: Some(previous_operation_id),
-            causal_parents: BoundedVec::new(Vec::new())?,
+            previous_operation_id: previous,
+            causal_parents,
             authority,
             created_at_ms: now_ms,
             operation_kind: RoomOperationKind::GOVERNANCE,
@@ -749,13 +790,10 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
             id_body,
         })?;
 
-        let mut extra = Vec::with_capacity(operations.len() + 1);
-        extra.push(predecessor.clone());
-        extra.extend(operations.iter().cloned());
-        let state = fetch_state_with(app, room_id, &[space, channel], &extra)?;
+        let state = fetch_state_with(app, room_id, &[space, channel], &chain)?;
         require_admit(&state, &signed)?;
 
-        previous_operation_id = operation_id;
+        chain.push(signed.clone());
         operations.push(signed);
     }
     Ok(operations)
@@ -883,7 +921,7 @@ mod tests {
     }
 
     /// An empty input produces no chunks at all -- the degenerate case
-    /// [`super::ScopedRoomUseCases::seal_channel_epochs_to_member`] relies
+    /// [`super::ScopedRoomUseCases::seal_current_epoch_to_member`] relies
     /// on for a channel with no admitted epoch yet.
     #[test]
     fn no_grants_produce_no_chunks() {
