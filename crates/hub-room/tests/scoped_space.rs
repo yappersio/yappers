@@ -2199,6 +2199,66 @@ fn governance_op_with_missing_previous_is_pending() {
     );
 }
 
+/// A governance operation naming a message-kind operation as a direct
+/// dependency is never admitted (ADR 0055 plan slice S30): governance is
+/// decided from governance alone, so the dependency is missing while the
+/// message is absent and a `CrossScopeDependency` rejection once the message
+/// is admitted, whatever order the same set arrives in.
+#[test]
+fn governance_depending_on_content_is_never_admitted() {
+    let world = build_world();
+    let owner_message_id = world.owner_message.unsigned.operation_id;
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: [23; 32],
+        expires_at_ms: default_room_target_invite_expiry(1_090).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    // OWNER's own Space chain continues past `category_op`, its last
+    // operation there, but the invite also names OWNER's message.
+    let invite = build_operation(
+        space_scope(world.room),
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        4,
+        Some(world.category_op.unsigned.operation_id),
+        vec![owner_message_id],
+        space_authority(world.room),
+        1_090,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    );
+    let invite_id = invite.unsigned.operation_id;
+
+    let mut ops = world.operations();
+    ops.push(invite.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_admitted(owner_message_id));
+    assert!(!state.is_admitted(invite_id));
+    assert_eq!(
+        state.rejection_reason(invite_id),
+        Some(&ScopedRejectReason::CrossScopeDependency)
+    );
+    ops.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &ops).unwrap(), state);
+
+    let without_message: Vec<SignedRoomScopedOperation> = ops
+        .into_iter()
+        .filter(|operation| operation.unsigned.operation_id != owner_message_id)
+        .collect();
+    let pending = reduce_scoped_space(world.room, &without_message).unwrap();
+    assert!(!pending.is_admitted(invite_id));
+    assert_eq!(pending.rejection_reason(invite_id), None);
+    assert_eq!(
+        authorize_scoped_operation(&pending, &invite),
+        ScopedAuthorization::Pending {
+            missing: vec![(space_scope(world.room), owner_message_id)],
+        }
+    );
+}
+
 #[test]
 fn channel_key_epoch_requires_manage_channels() {
     let owner_key = device(1);

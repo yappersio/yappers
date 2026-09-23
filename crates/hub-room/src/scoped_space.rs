@@ -4,27 +4,29 @@
 //! [`reduce_scoped_space`] takes an unordered set of structurally valid,
 //! signature-verified [`SignedRoomScopedOperation`]s for one room and folds
 //! them into a [`ScopedSpaceState`]. The result is identical for any
-//! permutation of the input: operations are first placed into one canonical
-//! order (a topological sort over `previous_operation_id`/`causal_parents`,
-//! tie-broken by operation ID, independent of input order), then repeatedly
-//! evaluated in that order until a full pass admits nothing new, which makes
-//! the final state a deterministic fixed point of the input set rather than
-//! of its arrival order.
+//! permutation of the input: governance operations are folded first and
+//! message-kind operations second (see "Two phases" below), and within each
+//! phase operations are placed into one canonical order (a topological sort
+//! over `previous_operation_id`/`causal_parents`, tie-broken by operation
+//! ID, independent of input order), then repeatedly evaluated in that order
+//! until a full pass admits nothing new, which makes the final state a
+//! deterministic fixed point of the input set rather than of its arrival
+//! order.
 //!
 //! [`reduce_scoped_space_extensible`] runs the same fold but returns a
 //! [`ScopedSpaceReduction`], which also keeps every operation it could not
-//! admit, and [`extend_scoped_space`] continues such a reduction with new
-//! operations instead of refolding the whole set (ADR 0055 plan slice S28b).
-//! That is exact only because every message-kind fold (`MESSAGE`,
-//! `MODERATION`, `WRITER_LANE_CONTROL`) is independent of the order its
-//! operations are applied in: admitting one never blocks admitting another
-//! (an edit of a deleted message, a second tombstone and a second `OPENED`
-//! of an open lane are all admitted, as no-ops where they change nothing),
-//! and applying them commutes (a message's winning edit is the one with the
-//! greatest `(created_at_ms, operation_id)`, never the one applied last).
-//! Governance folds are not order-independent in that sense -- several are
-//! plain overwrites that canonical order decides -- so any governance
-//! operation always takes the full fold.
+//! admit, and [`extend_scoped_space`] continues such a reduction's second
+//! phase with new message-kind operations instead of refolding the whole set
+//! (ADR 0055 plan slice S28b). That is exact only because every message-kind
+//! fold (`MESSAGE`, `MODERATION`, `WRITER_LANE_CONTROL`) is independent of
+//! the order its operations are applied in: admitting one never blocks
+//! admitting another (an edit of a deleted message, a second tombstone and a
+//! second `OPENED` of an open lane are all admitted, as no-ops where they
+//! change nothing), and applying them commutes (a message's winning edit is
+//! the one with the greatest `(created_at_ms, operation_id)`, never the one
+//! applied last). Governance folds are not order-independent in that sense
+//! -- several are plain overwrites that canonical order decides -- so any
+//! governance operation always takes the full fold.
 //!
 //! [`authorize_scoped_operation`] is the pure per-operation decision this
 //! reducer is built from: given the state admitted so far and one candidate
@@ -45,6 +47,36 @@
 //! attachment's own origin admission (ADR 0055 plan slice S23, owner
 //! decision 21): see [`authorize_attachment`] for what that is -- and, just
 //! as importantly, is not.
+//!
+//! # Two phases
+//!
+//! The fold runs in two phases (ADR 0055 plan slice S30). Phase one folds
+//! the governance operations (the Space and channel authority scopes) to
+//! their fixed point; phase two folds the message-kind operations (writer
+//! lane control, messages, edits, tombstones, attachments) to theirs against
+//! the governance state phase one ended with; a final pass then records
+//! every permanent rejection against the final state. Content is therefore
+//! judged against final governance, never against whatever governance
+//! canonical order happened to fold before it, which is what a revocation
+//! concurrent with content needs in order to converge. While permissions
+//! only grow, the result equals that of one fixed point over both kinds.
+//!
+//! The split is sound because governance is decidable from governance
+//! alone. No governance authorization or fold reads what only content
+//! populates (writer lanes, deleted messages, message edits, attachment
+//! origins). Governance does resolve five operation-id references against
+//! the admitted set content shares -- its own direct dependencies, an
+//! acceptance's or cancellation's invite, an access grant's membership and
+//! a sealed grant's access grant -- but none of them admits on a content
+//! operation: a direct dependency that resolves to one is a
+//! `CrossScopeDependency` rejection (see
+//! [`validate_governance_dependencies`]), and the other four go on to look
+//! the id up in governance state no content operation ever writes, which
+//! fails and rejects. So content can only turn a governance verdict from
+//! `Pending` into `Reject`, never into `Admit`: a fixed point over both
+//! kinds admits exactly the governance phase one admits, and a governance
+//! operation phase one leaves unadmitted is never admissible against the
+//! final state either.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -790,14 +822,15 @@ pub fn reduce_scoped_space_extensible(
 /// (`MESSAGE`, `MODERATION`, `WRITER_LANE_CONTROL`) or is already admitted
 /// in `previous`, or `previous` holds an unadmitted operation that is not
 /// message-kind. With no governance operation arriving or still waiting,
-/// the governance half of `previous` is already final; message-kind
-/// admission depends only on it and on which operations are admitted, and
-/// admitting one message-kind operation never blocks another (see the
-/// module documentation), so evaluating only the unadmitted and new
-/// operations reaches the same fixed point a full fold does. Governance
-/// folds give no such guarantee (several are plain overwrites decided by
-/// canonical order), which is why a governance operation, arriving or
-/// waiting, always takes the full fold.
+/// phase one of a full fold would reproduce `previous`'s governance exactly
+/// (see "Two phases" in the module documentation), so an extension only
+/// continues phase two: message-kind admission depends only on that final
+/// governance and on which operations are admitted, and admitting one
+/// message-kind operation never blocks another, so evaluating only the
+/// unadmitted and new operations reaches the same fixed point a full fold
+/// does. Governance folds give no such guarantee (several are plain
+/// overwrites decided by canonical order), which is why a governance
+/// operation, arriving or waiting, always takes the full fold.
 ///
 /// Fails exactly as [`reduce_scoped_space`] would over the combined set: a
 /// `delta` operation from another room, or more than
@@ -843,8 +876,8 @@ pub fn extend_scoped_space(
 
 /// Whether `operation` has one of the three message-kind operation kinds,
 /// whose folds are independent of the order they are applied in (see the
-/// module documentation) -- the only kinds [`extend_scoped_space`] folds
-/// incrementally.
+/// module documentation): the kinds [`fold_to_fixed_point`]'s second phase
+/// folds, and the only kinds [`extend_scoped_space`] folds incrementally.
 fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         operation.unsigned.id_body.operation_kind,
@@ -854,41 +887,25 @@ fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
-/// The fixed point [`reduce_scoped_space_extensible`] and
-/// [`extend_scoped_space`] share: `unadmitted` is evaluated against `state`
-/// in canonical order ([`canonical_operation_order`]), round after round,
-/// until a full round admits nothing new. An operation that is not yet
-/// admittable (Pending or even a currently-Reject-worthy ordering artifact,
-/// such as a channel creation evaluated before its Space genesis) is simply
-/// retried next round, so a decision only ever hardens once the state stops
-/// changing; whatever is left is then evaluated once more against the final
-/// state to record every permanent rejection.
+/// The two-phase fold [`reduce_scoped_space_extensible`] and
+/// [`extend_scoped_space`] share (see "Two phases" in the module
+/// documentation): the governance operations in `unadmitted` are admitted
+/// into `state` first, then the message-kind ones against the governance
+/// that leaves, each phase by [`admit_to_fixed_point`]; whatever is still
+/// unadmitted is then evaluated once more against the final state to record
+/// every permanent rejection. An extension hands this no governance
+/// operation, so for it only the second phase does anything.
 fn fold_to_fixed_point(
     mut state: ScopedSpaceState,
-    mut unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+    unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
 ) -> ScopedSpaceReduction {
-    let order = canonical_operation_order(&unadmitted);
-    loop {
-        let mut progressed = false;
-        for operation_id in &order {
-            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
-                matches!(
-                    authorize_scoped_operation(&state, operation),
-                    ScopedAuthorization::Admit
-                )
-            });
-            if !admissible {
-                continue;
-            }
-            if let Some(operation) = unadmitted.remove(operation_id) {
-                apply_admitted_operation(&mut state, operation);
-                progressed = true;
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
+    let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
+        .into_iter()
+        .partition(|(_, operation)| is_message_kind(operation));
+    admit_to_fixed_point(&mut state, &mut governance);
+    admit_to_fixed_point(&mut state, &mut content);
+    let mut unadmitted = governance;
+    unadmitted.append(&mut content);
 
     for (operation_id, operation) in &unadmitted {
         if let ScopedAuthorization::Reject(reason) = authorize_scoped_operation(&state, operation) {
@@ -902,15 +919,54 @@ fn fold_to_fixed_point(
     }
 }
 
+/// One phase of [`fold_to_fixed_point`]: `unadmitted` is evaluated against
+/// `state` in canonical order ([`canonical_operation_order`]), round after
+/// round, until a full round admits nothing new; every operation admitted
+/// leaves `unadmitted` and is applied to `state`. An operation that is not
+/// yet admittable (Pending or even a currently-Reject-worthy ordering
+/// artifact, such as a channel creation evaluated before its Space genesis)
+/// is simply retried next round, so a decision only ever hardens once the
+/// state stops changing.
+fn admit_to_fixed_point(
+    state: &mut ScopedSpaceState,
+    unadmitted: &mut BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    let order = canonical_operation_order(unadmitted);
+    loop {
+        let mut progressed = false;
+        for operation_id in &order {
+            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
+                matches!(
+                    authorize_scoped_operation(state, operation),
+                    ScopedAuthorization::Admit
+                )
+            });
+            if !admissible {
+                continue;
+            }
+            if let Some(operation) = unadmitted.remove(operation_id) {
+                apply_admitted_operation(state, operation);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+}
+
 /// A topological order over `previous_operation_id`/`causal_parents` edges
 /// restricted to operations present in `by_id`, tie-broken by operation ID.
 /// This depends only on the operation *set*, never on `by_id`'s iteration or
 /// the caller's original input order, which is what makes
 /// [`reduce_scoped_space`]'s fixed point permutation-invariant. An edge to an
-/// operation outside `by_id` -- in [`extend_scoped_space`], one `previous`
-/// already admitted -- is already satisfied and simply ignored. A cycle
-/// (malformed or adversarial input; unreachable through validly signed
-/// chains) leaves its members out of the topological prefix; they are
+/// operation outside `by_id` is simply ignored: that operation is already
+/// admitted (by the first phase, or in the reduction [`extend_scoped_space`]
+/// continues), absent, or folded by the other phase, which a direct
+/// dependency may never legitimately name (see
+/// [`validate_governance_dependencies`] and [`validate_direct_dependencies`]).
+/// A cycle (malformed or adversarial input; unreachable through validly
+/// signed chains) leaves its members out of the topological prefix; they are
 /// appended afterwards in ID order so every operation is still scheduled
 /// exactly once.
 fn canonical_operation_order(
@@ -998,9 +1054,8 @@ fn authorize_governance(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    let missing = missing_same_scope_dependencies(state, operation);
-    if !missing.is_empty() {
-        return ScopedAuthorization::Pending { missing };
+    if let Err(verdict) = validate_governance_dependencies(state, operation) {
+        return verdict;
     }
     let decoded = match decode_room_scoped_control_action(operation) {
         Ok(decoded) => decoded,
@@ -1063,16 +1118,24 @@ fn authorize_governance(
 /// and `causal_parents` (same-scope cross-device references, such as an
 /// acceptance naming its invite) that are not yet admitted anywhere are
 /// named as missing evidence, never a rejection and never silently masked
-/// by a downstream check — such as permission — that would otherwise blame
+/// by a downstream check -- such as permission -- that would otherwise blame
 /// the wrong cause for an operation that simply has not seen its
-/// predecessor yet. Unlike [`validate_direct_dependencies`], this does not
-/// check sequence continuity or reject a resolved-but-wrong-scope
-/// reference: this slice has no per-device chain-continuity rule for
-/// governance-scope operations (see the accompanying report).
-fn missing_same_scope_dependencies(
+/// predecessor yet.
+///
+/// A dependency that resolves to an admitted message-kind operation is a
+/// `CrossScopeDependency` rejection (ADR 0055 plan slice S30): such an
+/// operation lives in a writer lane, never in a governance scope, and
+/// admitting on it would make governance depend on content, which the two
+/// phases (see the module documentation) rule out. Until that operation is
+/// admitted, the dependency is simply missing, like any other. Unlike
+/// [`validate_direct_dependencies`], this does not check sequence
+/// continuity or reject any other resolved-but-wrong-scope reference: this
+/// slice has no per-device chain-continuity rule for governance-scope
+/// operations (see the accompanying report).
+fn validate_governance_dependencies(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
-) -> Vec<(RoomScopeIdBody, RoomOperationId)> {
+) -> Result<(), ScopedAuthorization> {
     let body = &operation.unsigned.id_body;
     let mut candidates = body.causal_parents.as_slice().to_vec();
     if let Some(previous) = body.previous_operation_id {
@@ -1080,11 +1143,24 @@ fn missing_same_scope_dependencies(
     }
     candidates.sort_unstable();
     candidates.dedup();
-    candidates
-        .into_iter()
-        .filter(|id| !state.admitted.contains_key(id))
-        .map(|id| (body.scope, id))
-        .collect()
+
+    let mut missing = Vec::new();
+    for candidate_id in candidates {
+        match state.admitted.get(&candidate_id) {
+            None => missing.push((body.scope, candidate_id)),
+            Some(parent) if is_message_kind(parent) => {
+                return Err(ScopedAuthorization::Reject(
+                    ScopedRejectReason::CrossScopeDependency,
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(ScopedAuthorization::Pending { missing })
+    }
 }
 
 fn authorize_space_created(
@@ -1521,7 +1597,7 @@ fn authorize_category_archived(
 /// Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
 /// only for a same-scope structural reference -- an operation's own
 /// `previous_operation_id` or same-scope `causal_parents`, which
-/// [`missing_same_scope_dependencies`] already applies uniformly to every
+/// [`validate_governance_dependencies`] already applies uniformly to every
 /// governance operation before this function ever runs. A placement's
 /// `category_id` is neither of those: it is a cross-scope semantic
 /// reference (this operation lives in the channel's own
@@ -2314,3 +2390,7 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::PublicDenialCutoff(_) => {}
     }
 }
+
+#[cfg(test)]
+#[path = "scoped_space_tests.rs"]
+mod tests;

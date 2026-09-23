@@ -1,0 +1,1330 @@
+//! Unit tests for the two-phase fold (ADR 0055 plan slice S30). The
+//! integration tests in `tests/scoped_space.rs` cover what the public API
+//! reaches; this module holds what needs the reducer's private state:
+//! [`single_phase_reduction`], a copy of the single fixed point the two
+//! phases replaced, and a property test proving both reach the same result
+//! over random histories that mix governance and content. Fixtures follow
+//! the integration tests' own.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_epoch_key_grant::{
+        ChannelEpochKeyGrant, ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned,
+    },
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
+    channel_object::{
+        ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
+        derive_channel_object_id,
+    },
+    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
+    channel_tombstone::ChannelMessageTombstone,
+    codec::encode_canonical_body,
+    content::{
+        CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
+        CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind, content_chunk_count,
+    },
+    fractional_index::OrderKey,
+    ids::{
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, EncryptionKeyId, ManifestId,
+        RoomCategoryId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
+    room::RoomName,
+    room_category::{RoomCategoryIdBody, derive_room_category_id},
+    room_channel::RoomChannelName,
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
+    room_metadata::{
+        RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
+        derive_room_branding_id,
+    },
+    room_operation::RoomOperationKind,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
+    room_scope::{
+        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
+        derive_room_scope_id,
+    },
+    room_scoped_control::{
+        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
+        RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
+        RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
+        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
+    },
+    room_scoped_operation::{
+        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+        SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
+    room_scoped_writer::{
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
+    },
+    room_target_join::RoomTargetJoinRequestUnsigned,
+    wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+
+use super::{
+    ScopedAuthorization, ScopedSpaceReduction, ScopedSpaceState, apply_admitted_operation,
+    authorize_scoped_operation, canonical_operation_order, extend_scoped_space, is_message_kind,
+    reduce_scoped_space_extensible,
+};
+
+const OWNER: AccountId = AccountId::from_bytes([1; 32]);
+const MEMBER: AccountId = AccountId::from_bytes([2; 32]);
+const THIRD: AccountId = AccountId::from_bytes([4; 32]);
+const OWNER_MANIFEST: ManifestId = ManifestId::from_bytes([11; 32]);
+const MEMBER_MANIFEST: ManifestId = ManifestId::from_bytes([21; 32]);
+const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
+
+/// Seeds the property test below runs, and the random steps each of its
+/// histories takes after the Space's genesis.
+const MIXED_SEEDS: u64 = 40;
+const MIXED_STEPS: usize = 60;
+
+/// The single fixed point [`super::fold_to_fixed_point`] ran before ADR 0055
+/// plan slice S30 split it into two phases, kept only as the reference the
+/// two phases must match while permissions only grow: every operation,
+/// governance and content alike, evaluated in one canonical order, round
+/// after round, then the same final rejection pass.
+fn single_phase_reduction(
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) -> ScopedSpaceReduction {
+    let mut unadmitted = BTreeMap::new();
+    for operation in operations {
+        unadmitted
+            .entry(operation.unsigned.operation_id)
+            .or_insert_with(|| Arc::new(operation.clone()));
+    }
+    let mut state = ScopedSpaceState::empty(room_id);
+    let order = canonical_operation_order(&unadmitted);
+    loop {
+        let mut progressed = false;
+        for operation_id in &order {
+            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
+                matches!(
+                    authorize_scoped_operation(&state, operation),
+                    ScopedAuthorization::Admit
+                )
+            });
+            if !admissible {
+                continue;
+            }
+            if let Some(operation) = unadmitted.remove(operation_id) {
+                apply_admitted_operation(&mut state, operation);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    for (operation_id, operation) in &unadmitted {
+        if let ScopedAuthorization::Reject(reason) = authorize_scoped_operation(&state, operation) {
+            state.rejected.insert(*operation_id, reason);
+        }
+    }
+
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
+}
+
+struct Entropy(u8);
+
+impl EntropySource for Entropy {
+    fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+        bytes.fill(self.0);
+        Ok(())
+    }
+}
+
+/// SplitMix64: a tiny seeded generator, so the property test needs no new
+/// dependency and a failing seed replays exactly.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ (value >> 31)
+    }
+
+    /// A value in `0..bound`; `bound` must be nonzero.
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+}
+
+/// A 32-byte nonce unique to one (seed, step) pair and never all-zero, as
+/// every nonce these fixtures carry must be.
+fn property_nonce(seed: u64, step: usize) -> [u8; 32] {
+    let mut nonce = [0xA5; 32];
+    nonce[..8].copy_from_slice(&seed.to_le_bytes());
+    nonce[8..16].copy_from_slice(&(step as u64).to_le_bytes());
+    nonce
+}
+
+/// One device authoring in the random histories: the key that signs its
+/// operations and the account and manifest it authors under.
+struct Author {
+    key: DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+}
+
+/// The random histories' devices, in this order: OWNER's two, MEMBER's two
+/// and THIRD's one. Only OWNER holds more than the default view and send
+/// permissions, so every governance operation the other three author is
+/// refused.
+fn cast() -> Vec<Author> {
+    [
+        (1, OWNER, OWNER_MANIFEST),
+        (11, OWNER, OWNER_MANIFEST),
+        (2, MEMBER, MEMBER_MANIFEST),
+        (12, MEMBER, MEMBER_MANIFEST),
+        (4, THIRD, THIRD_MANIFEST),
+    ]
+    .into_iter()
+    .map(|(seed, account, manifest)| Author {
+        key: DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap(),
+        account,
+        manifest,
+    })
+    .collect()
+}
+
+fn scope(
+    kind: RoomScopeKind,
+    room: RoomId,
+    channel: Option<RoomChannelId>,
+    subject: Option<AccountId>,
+    grant: Option<RoomOperationId>,
+) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind,
+        room_id: room,
+        channel_id: channel,
+        subject_account_id: subject,
+        authority_grant_id: grant,
+    }
+}
+
+fn space_scope(room: RoomId) -> RoomScopeIdBody {
+    scope(RoomScopeKind::SPACE_GOVERNANCE, room, None, None, None)
+}
+
+fn channel_scope(room: RoomId, channel: RoomChannelId) -> RoomScopeIdBody {
+    scope(
+        RoomScopeKind::CHANNEL_AUTHORITY,
+        room,
+        Some(channel),
+        None,
+        None,
+    )
+}
+
+fn writer_scope(
+    room: RoomId,
+    channel: RoomChannelId,
+    account: AccountId,
+    grant: RoomOperationId,
+) -> RoomScopeIdBody {
+    scope(
+        RoomScopeKind::WRITER_LANE,
+        room,
+        Some(channel),
+        Some(account),
+        Some(grant),
+    )
+}
+
+fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
+    RoomScopeProofReference {
+        scope,
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [7; 32],
+        },
+    }
+}
+
+fn space_authority(room: RoomId) -> RoomScopedOperationAuthority {
+    RoomScopedOperationAuthority {
+        space_proof: proof(space_scope(room)),
+        channel_proof: None,
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+            operation_id: None,
+        },
+    }
+}
+
+fn channel_grant_authority(room: RoomId, channel: RoomChannelId) -> RoomScopedOperationAuthority {
+    RoomScopedOperationAuthority {
+        space_proof: proof(space_scope(room)),
+        channel_proof: Some(proof(channel_scope(room, channel))),
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+            operation_id: None,
+        },
+    }
+}
+
+fn writer_authority(
+    room: RoomId,
+    channel: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+) -> RoomScopedOperationAuthority {
+    RoomScopedOperationAuthority {
+        space_proof: proof(space_scope(room)),
+        channel_proof: Some(proof(channel_scope(room, channel))),
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+            operation_id: Some(grant_operation_id),
+        },
+    }
+}
+
+/// A channel object publication in `writer`'s lane: a message create or
+/// revision when `message` names its identity, else an attachment.
+fn publication_payload(
+    writer: RoomScopeIdBody,
+    author: &Author,
+    kind: ChannelPublicationKind,
+    object_nonce: [u8; 32],
+    message: Option<RoomScopedMessageIdBody>,
+    original_create_operation_id: Option<RoomOperationId>,
+) -> Vec<u8> {
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: if message.is_some() {
+            ChannelObjectKind::MESSAGE_REVISION
+        } else {
+            ChannelObjectKind::ATTACHMENT
+        },
+        author_account_id: author.account,
+        author_device_id: author.key.device_id(),
+        author_device_generation: author.key.generation(),
+        object_nonce,
+        message,
+    };
+    let identity_bytes = encode_canonical_body(&identity).unwrap().len() as u64;
+    let commitment = ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id: derive_channel_object_id(&identity).unwrap(),
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([77; 32]),
+            ciphertext_bytes: CONTENT_CONTAINER_PREFIX_BYTES as u64
+                + CONTENT_AEAD_TAG_BYTES as u64
+                + identity_bytes,
+            expires_at_ms: None,
+        },
+    };
+    encode_canonical_body(&ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind,
+        commitment,
+        original_create_operation_id,
+    })
+    .unwrap()
+}
+
+/// An `OPENED` of `author`'s own device lane in `writer`.
+fn opened_payload(writer: RoomScopeIdBody, author: &Author, branch_nonce: [u8; 32]) -> Vec<u8> {
+    encode_canonical_body(&RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: RoomScopedSegmentIdBody {
+            version: WireVersion::new(),
+            writer_lane: RoomScopedWriterLaneIdBody {
+                version: WireVersion::new(),
+                scope: writer,
+                device_id: author.key.device_id(),
+                device_generation: author.key.generation(),
+            },
+            segment_sequence: 1,
+            predecessor_segment_ids: BoundedVec::new(vec![]).unwrap(),
+            branch_nonce,
+        },
+    })
+    .unwrap()
+}
+
+fn tombstone_payload(message: ModelMessage) -> Vec<u8> {
+    encode_canonical_body(&ChannelMessageTombstone {
+        version: WireVersion::new(),
+        message: message.identity,
+        original_create_operation_id: message.create_operation_id,
+    })
+    .unwrap()
+}
+
+/// `grantor`'s sealed key for `epoch_id` to `target`'s device. Signature
+/// and ciphertext bytes are fixed dummy values: the reducer checks only a
+/// grant's shape and selectors.
+fn sealed_grant(
+    epoch_id: ChannelKeyEpochId,
+    grantor: &Author,
+    target: &Author,
+    recipient_access_grant_operation_id: RoomOperationId,
+    grant_sequence: u64,
+) -> ChannelEpochKeyGrant {
+    ChannelEpochKeyGrant {
+        version: WireVersion::new(),
+        unsigned: ChannelEpochKeyGrantUnsigned {
+            version: WireVersion::new(),
+            aad: ChannelEpochKeyGrantAad {
+                version: WireVersion::new(),
+                epoch_id,
+                grantor_account_id: grantor.account,
+                grantor_device_id: grantor.key.device_id(),
+                grantor_device_generation: grantor.key.generation(),
+                grantor_manifest_id: grantor.manifest,
+                target_account_id: target.account,
+                target_device_id: target.key.device_id(),
+                target_device_generation: target.key.generation(),
+                target_manifest_id: target.manifest,
+                target_encryption_key_id: EncryptionKeyId::from_bytes([200; 32]),
+                recipient_access_grant_operation_id,
+                grant_sequence,
+            },
+            hpke_enc: HpkeEncapsulation::from_bytes([201; 32]),
+            wrapped_content_key: ContentKeyCiphertext::from_bytes([202; 48]),
+        },
+        device_signature: Ed25519Signature::from_bytes([203; 64]),
+    }
+}
+
+/// A structurally valid Space avatar whose ciphertext size follows the
+/// content container formula for `encoded_bytes`.
+fn space_avatar_fixture(fill: u8, encoded_bytes: u32) -> RoomScopedSpaceAvatar {
+    let encoded = vec![fill; encoded_bytes as usize];
+    let chunk_count = content_chunk_count(u64::from(encoded_bytes)).unwrap();
+    let ciphertext_bytes = chunk_count
+        .checked_mul(CONTENT_AEAD_TAG_BYTES as u64)
+        .and_then(|tags| tags.checked_add(u64::from(encoded_bytes)))
+        .and_then(|value| value.checked_add(CONTENT_CONTAINER_PREFIX_BYTES as u64))
+        .unwrap();
+    RoomScopedSpaceAvatar {
+        version: WireVersion::new(),
+        image: RoomAvatarContentRef {
+            version: WireVersion::new(),
+            branding_id: derive_room_branding_id(&encoded),
+            blob_hash: derive_room_branding_blob_hash(&encoded),
+            encoded_bytes,
+            media_type: RoomAvatarMediaType::PNG,
+            pixel_width: 4,
+            pixel_height: 4,
+        },
+        content_key: RoomScopedSpaceAvatarKey::from_bytes([fill; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([fill.wrapping_add(1); 32]),
+        ciphertext_bytes,
+    }
+}
+
+/// One operation a step is about to author, before [`HistoryBuilder::sign`]
+/// places it on its author's chain in `scope`: `parents` are causal parents
+/// it must name, and `name_heads` lets it also name the scope's current
+/// heads half the time, as authoring always does.
+struct Draft {
+    scope: RoomScopeIdBody,
+    authority: RoomScopedOperationAuthority,
+    kind: RoomOperationKind,
+    payload: Vec<u8>,
+    parents: Vec<RoomOperationId>,
+    name_heads: bool,
+}
+
+/// One target invite a history issued to be admitted, and whether it is
+/// still open as far as the history can tell.
+#[derive(Clone, Copy)]
+struct ModelInvite {
+    operation_id: RoomOperationId,
+    target: AccountId,
+    open: bool,
+}
+
+/// One channel a history created to be admitted: the access grant it issued
+/// each account there and the channel's current epoch.
+struct ModelChannel {
+    channel_id: RoomChannelId,
+    grants: BTreeMap<AccountId, RoomOperationId>,
+    epoch: Option<ChannelKeyEpochIdBody>,
+}
+
+/// One category a history created to be admitted.
+#[derive(Clone, Copy)]
+struct ModelCategory {
+    category_id: RoomCategoryId,
+    archived: bool,
+}
+
+/// One message create a later step can edit or delete.
+#[derive(Clone, Copy)]
+struct ModelMessage {
+    create_operation_id: RoomOperationId,
+    identity: RoomScopedMessageIdBody,
+}
+
+/// Authors one random history, keeping what it issued and which of it the
+/// reducer should admit. That guess only steers what later steps build on:
+/// a wrong one, such as a race canonical order settles the other way,
+/// merely leaves more operations pending or rejected, and the property
+/// holds for those just the same.
+struct HistoryBuilder<'a> {
+    cast: &'a [Author],
+    rng: SplitMix64,
+    seed: u64,
+    step: usize,
+    room: RoomId,
+    /// Each device's chain head in each scope: its `author_seq` and id.
+    chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
+    /// Each scope's heads among the operations authored to be admitted.
+    heads: BTreeMap<RoomScopeId, BTreeSet<RoomOperationId>>,
+    operations: Vec<SignedRoomScopedOperation>,
+    memberships: BTreeMap<AccountId, RoomOperationId>,
+    invites: Vec<ModelInvite>,
+    channels: Vec<ModelChannel>,
+    categories: Vec<ModelCategory>,
+    messages: Vec<ModelMessage>,
+}
+
+impl HistoryBuilder<'_> {
+    fn nonce(&self) -> [u8; 32] {
+        property_nonce(self.seed, self.step)
+    }
+
+    /// Never earlier than anything a step can depend on, and shared by two
+    /// consecutive steps, so equal `created_at_ms` ties occur.
+    fn clock(&self) -> u64 {
+        1_000 + self.step as u64 / 2
+    }
+
+    fn devices_of(&self, account: AccountId) -> Vec<usize> {
+        self.cast
+            .iter()
+            .enumerate()
+            .filter(|(_, author)| author.account == account)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The device authoring a governance step and whether it may: one of
+    /// OWNER's two four times in five, else one of MEMBER's or THIRD's,
+    /// whose governance is refused (see [`cast`]).
+    fn governor(&mut self) -> (usize, bool) {
+        if self.rng.below(5) == 0 {
+            (2 + self.rng.below(3), false)
+        } else {
+            (self.rng.below(2), true)
+        }
+    }
+
+    fn space_draft(&self, control: &RoomScopedControlAction) -> Draft {
+        Draft {
+            scope: space_scope(self.room),
+            authority: space_authority(self.room),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: encode_canonical_body(control).unwrap(),
+            parents: Vec::new(),
+            name_heads: true,
+        }
+    }
+
+    fn channel_draft(&self, channel: RoomChannelId, control: &RoomScopedControlAction) -> Draft {
+        Draft {
+            scope: channel_scope(self.room, channel),
+            authority: channel_grant_authority(self.room, channel),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: encode_canonical_body(control).unwrap(),
+            parents: Vec::new(),
+            name_heads: true,
+        }
+    }
+
+    /// Signs `draft` as `author`'s next operation in its scope and adds it to
+    /// the history. `admissible` is whether the history authored it to be
+    /// admitted: only such an operation becomes a head later operations
+    /// name, and a refused one continues its device's chain only one time in
+    /// four -- otherwise the device forks from its last operation rather
+    /// than leave everything after it pending.
+    fn sign(&mut self, author: usize, draft: Draft, admissible: bool) -> RoomOperationId {
+        let scope_id = derive_room_scope_id(&draft.scope).unwrap();
+        let (author_seq, previous) = match self.chains.get(&(scope_id, author)) {
+            Some((author_seq, operation_id)) => (author_seq + 1, Some(*operation_id)),
+            None => (1, None),
+        };
+        let mut parents = draft.parents;
+        if draft.name_heads && self.rng.below(2) == 0 {
+            parents.extend(self.heads.get(&scope_id).into_iter().flatten().copied());
+        }
+        parents.retain(|parent| Some(*parent) != previous);
+        parents.sort_unstable();
+        parents.dedup();
+        let cast = self.cast;
+        let signer = &cast[author];
+        let body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: draft.scope,
+            author_account_id: signer.account,
+            author_device_id: signer.key.device_id(),
+            author_device_generation: signer.key.generation(),
+            author_manifest_id: signer.manifest,
+            author_seq,
+            previous_operation_id: previous,
+            causal_parents: BoundedVec::new(parents.clone()).unwrap(),
+            authority: draft.authority,
+            created_at_ms: self.clock(),
+            operation_kind: draft.kind,
+            operation_body: BoundedBytes::new(draft.payload).unwrap(),
+        };
+        let operation = signer
+            .key
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+                id_body: body,
+            })
+            .unwrap();
+        let operation_id = operation.unsigned.operation_id;
+        if admissible || self.rng.below(4) == 0 {
+            self.chains
+                .insert((scope_id, author), (author_seq, operation_id));
+        }
+        if admissible {
+            let heads = self.heads.entry(scope_id).or_default();
+            heads.retain(|head| Some(*head) != previous && !parents.contains(head));
+            heads.insert(operation_id);
+        }
+        // A refused operation repeated from the same fork point on the same
+        // clock tick is byte-identical to the first; keep one copy.
+        if !self
+            .operations
+            .iter()
+            .any(|earlier| earlier.unsigned.operation_id == operation_id)
+        {
+            self.operations.push(operation);
+        }
+        operation_id
+    }
+
+    fn random_step(&mut self) {
+        match self.rng.below(24) {
+            0 => self.invite(),
+            1 | 2 => self.accept(),
+            3 => self.cancel_invite(),
+            4 => self.create_channel(),
+            5 | 6 => self.grant_access(),
+            7 => self.announce_epoch(),
+            8 => self.seal_epoch_keys(),
+            9 => self.create_category(),
+            10 => self.update_category(),
+            11 => self.archive_category(),
+            12 => self.place_channel(),
+            13 => self.set_avatar(),
+            14 => self.set_join_policy(),
+            _ => self.write_content(),
+        }
+    }
+
+    fn invite(&mut self) {
+        let (author, admissible) = self.governor();
+        let target = [MEMBER, THIRD][self.rng.below(2)];
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: target,
+            invite_nonce: self.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(self.clock()).unwrap(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        let draft = self.space_draft(&control);
+        let operation_id = self.sign(author, draft, admissible);
+        if admissible {
+            self.invites.push(ModelInvite {
+                operation_id,
+                target,
+                open: true,
+            });
+        }
+    }
+
+    /// Accepts an invite from one of its target's devices, naming the invite
+    /// as a causal parent; accepting an invite already accepted or cancelled
+    /// is refused.
+    fn accept(&mut self) {
+        if self.invites.is_empty() {
+            self.invite();
+            return;
+        }
+        let index = self.rng.below(self.invites.len());
+        let invite = self.invites[index];
+        let devices = self.devices_of(invite.target);
+        let author = devices[self.rng.below(devices.len())];
+        let cast = self.cast;
+        let requester = &cast[author];
+        let request = requester
+            .key
+            .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                version: WireVersion::new(),
+                room_id: self.room,
+                invite_operation_id: invite.operation_id,
+                requester_account_id: invite.target,
+                requester_device_id: requester.key.device_id(),
+                requester_device_generation: requester.key.generation(),
+                requester_manifest_id: requester.manifest,
+                request_nonce: self.nonce(),
+                requested_at_ms: self.clock(),
+            })
+            .unwrap();
+        let action = RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite.operation_id,
+            target_account_id: invite.target,
+            request,
+        };
+        let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(invite.operation_id);
+        let operation_id = self.sign(author, draft, invite.open);
+        if invite.open {
+            self.invites[index].open = false;
+            self.memberships.insert(invite.target, operation_id);
+        }
+    }
+
+    fn cancel_invite(&mut self) {
+        if self.invites.is_empty() {
+            self.invite();
+            return;
+        }
+        let index = self.rng.below(self.invites.len());
+        let invite = self.invites[index];
+        let (author, privileged) = self.governor();
+        let admissible = privileged && invite.open;
+        let action = RoomTargetInviteCancellationAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite.operation_id,
+        };
+        let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.invites[index].open = false;
+        }
+    }
+
+    fn create_channel(&mut self) {
+        let (author, admissible) = self.governor();
+        let channel = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: self.room,
+            nonce: self.nonce(),
+        };
+        let channel_id = derive_room_channel_id(&channel).unwrap();
+        let action = RoomChannelCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomChannelCreatedKind::GENESIS,
+            channel,
+            name: RoomChannelName::new("general".to_string()).unwrap(),
+        };
+        let control = RoomScopedControlAction::channel_created(&action).unwrap();
+        // A channel's founding operation names no dependency and carries no
+        // channel proof yet.
+        let draft = Draft {
+            scope: channel_scope(self.room, channel_id),
+            authority: space_authority(self.room),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: encode_canonical_body(&control).unwrap(),
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.channels.push(ModelChannel {
+                channel_id,
+                grants: BTreeMap::new(),
+                epoch: None,
+            });
+        }
+    }
+
+    /// Grants an account access to a channel under the membership the
+    /// history last gave it; a second grant for the same account is refused.
+    fn grant_access(&mut self) {
+        if self.channels.is_empty() {
+            self.create_channel();
+            return;
+        }
+        let subject = [OWNER, MEMBER, THIRD][self.rng.below(3)];
+        let Some(membership) = self.memberships.get(&subject).copied() else {
+            self.accept();
+            return;
+        };
+        let index = self.rng.below(self.channels.len());
+        let (author, privileged) = self.governor();
+        let channel_id = self.channels[index].channel_id;
+        let admissible = privileged && !self.channels[index].grants.contains_key(&subject);
+        let action = RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            subject_account_id: subject,
+            subject_membership_operation_id: membership,
+            history: RoomHistoryEntitlement::ALL_RETAINED,
+        };
+        let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
+        let draft = self.channel_draft(channel_id, &control);
+        let operation_id = self.sign(author, draft, admissible);
+        if admissible {
+            self.channels[index].grants.insert(subject, operation_id);
+        }
+    }
+
+    /// Announces a channel's next epoch, naming its current one; a quarter of
+    /// the announcements made once an epoch exists claim the first epoch
+    /// again instead, which is refused.
+    fn announce_epoch(&mut self) {
+        if self.channels.is_empty() {
+            self.create_channel();
+            return;
+        }
+        let index = self.rng.below(self.channels.len());
+        let (author, privileged) = self.governor();
+        let channel_id = self.channels[index].channel_id;
+        let current = self.channels[index].epoch;
+        let stale = current.is_some() && self.rng.below(4) == 0;
+        let (reason, previous) = match current {
+            Some(current) if !stale => (ChannelKeyEpochReasonKind::ROTATED, Some(current)),
+            _ => (ChannelKeyEpochReasonKind::INITIAL, None),
+        };
+        let cast = self.cast;
+        let issuer = &cast[author];
+        let epoch = ChannelKeyEpochIdBody {
+            version: WireVersion::new(),
+            room_id: self.room,
+            channel_id,
+            epoch: previous.map_or(1, |body| body.epoch + 1),
+            issuer_account_id: issuer.account,
+            issuer_device_id: issuer.key.device_id(),
+            issuer_device_generation: issuer.key.generation(),
+            nonce: self.nonce(),
+        };
+        let action = ChannelKeyEpochAnnouncementAction {
+            version: WireVersion::new(),
+            epoch,
+            reason,
+            previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
+        };
+        let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
+        let draft = self.channel_draft(channel_id, &control);
+        let admissible = privileged && !stale;
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.channels[index].epoch = Some(epoch);
+        }
+    }
+
+    /// Seals a channel's current epoch key to a random nonempty subset of
+    /// the devices whose account the history granted access there.
+    fn seal_epoch_keys(&mut self) {
+        let sealable: Vec<usize> = self
+            .channels
+            .iter()
+            .enumerate()
+            .filter(|(_, channel)| channel.epoch.is_some() && !channel.grants.is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        if sealable.is_empty() {
+            self.announce_epoch();
+            return;
+        }
+        let index = sealable[self.rng.below(sealable.len())];
+        let (author, admissible) = self.governor();
+        let cast = self.cast;
+        let channel_id = self.channels[index].channel_id;
+        let epoch = self.channels[index].epoch.unwrap();
+        let epoch_id = derive_channel_key_epoch_id(&epoch).unwrap();
+        let access_grants = &self.channels[index].grants;
+        let mut grants = Vec::new();
+        for target in cast {
+            let Some(access_grant) = access_grants.get(&target.account) else {
+                continue;
+            };
+            if grants.is_empty() || self.rng.below(2) == 0 {
+                grants.push(sealed_grant(
+                    epoch_id,
+                    &cast[author],
+                    target,
+                    *access_grant,
+                    self.step as u64,
+                ));
+            }
+        }
+        grants.sort_by_key(|grant| grant.unsigned.aad.target_device_id);
+        let action = ChannelKeyEpochSealedAction {
+            version: WireVersion::new(),
+            epoch_id,
+            grants: BoundedVec::new(grants).unwrap(),
+        };
+        let control = RoomScopedControlAction::channel_key_epoch_sealed(&action).unwrap();
+        let draft = self.channel_draft(channel_id, &control);
+        self.sign(author, draft, admissible);
+    }
+
+    fn create_category(&mut self) {
+        let (author, admissible) = self.governor();
+        let category = RoomCategoryIdBody {
+            version: WireVersion::new(),
+            room_id: self.room,
+            nonce: self.nonce(),
+        };
+        let category_id = derive_room_category_id(&category).unwrap();
+        let action = RoomCategoryCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomCategoryCreatedKind::GENESIS,
+            category,
+            name: RoomChannelName::new("Lobby".to_string()).unwrap(),
+            order_key: OrderKey::first(),
+        };
+        let control = RoomScopedControlAction::category_created(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.categories.push(ModelCategory {
+                category_id,
+                archived: false,
+            });
+        }
+    }
+
+    fn update_category(&mut self) {
+        if self.categories.is_empty() {
+            self.create_category();
+            return;
+        }
+        let index = self.rng.below(self.categories.len());
+        let category_id = self.categories[index].category_id;
+        let (author, admissible) = self.governor();
+        let name = RoomChannelName::new(format!("Renamed {}", self.step)).unwrap();
+        let action = RoomCategoryUpdatedAction {
+            version: WireVersion::new(),
+            category_id,
+            name: Some(name),
+            order_key: None,
+        };
+        let control = RoomScopedControlAction::category_updated(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+    }
+
+    /// Archives a category; archiving one already archived is refused.
+    fn archive_category(&mut self) {
+        if self.categories.is_empty() {
+            self.create_category();
+            return;
+        }
+        let index = self.rng.below(self.categories.len());
+        let category = self.categories[index];
+        let (author, privileged) = self.governor();
+        let admissible = privileged && !category.archived;
+        let action = RoomCategoryArchivedAction {
+            version: WireVersion::new(),
+            category_id: category.category_id,
+        };
+        let control = RoomScopedControlAction::category_archived(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+        if admissible {
+            self.categories[index].archived = true;
+        }
+    }
+
+    fn place_channel(&mut self) {
+        if self.channels.is_empty() {
+            self.create_channel();
+            return;
+        }
+        let index = self.rng.below(self.channels.len());
+        let channel_id = self.channels[index].channel_id;
+        let category_id = if self.categories.is_empty() || self.rng.below(3) == 0 {
+            None
+        } else {
+            let category = self.rng.below(self.categories.len());
+            Some(self.categories[category].category_id)
+        };
+        let (author, admissible) = self.governor();
+        let action = RoomChannelPlacementSetAction {
+            version: WireVersion::new(),
+            category_id,
+            order_key: OrderKey::first(),
+        };
+        let control = RoomScopedControlAction::channel_placement_set(&action).unwrap();
+        let draft = self.channel_draft(channel_id, &control);
+        self.sign(author, draft, admissible);
+    }
+
+    fn set_avatar(&mut self) {
+        let (author, admissible) = self.governor();
+        let fill = 1 + (self.step % 250) as u8;
+        let avatar = (self.rng.below(4) != 0).then(|| space_avatar_fixture(fill, 64));
+        let action = RoomSpaceAvatarSetAction {
+            version: WireVersion::new(),
+            avatar,
+        };
+        let control = RoomScopedControlAction::space_avatar_set(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+    }
+
+    fn set_join_policy(&mut self) {
+        let (author, admissible) = self.governor();
+        let policy = [
+            RoomScopedJoinPolicy::INVITE_ONLY,
+            RoomScopedJoinPolicy::APPROVAL,
+            RoomScopedJoinPolicy::OPEN,
+        ][self.rng.below(3)];
+        let action = RoomSpaceJoinPolicySetAction {
+            version: WireVersion::new(),
+            policy,
+        };
+        let control = RoomScopedControlAction::space_join_policy_set(&action).unwrap();
+        let draft = self.space_draft(&control);
+        self.sign(author, draft, admissible);
+    }
+
+    /// One content operation by a device of an account the history granted
+    /// access to a channel, in that account's writer lane there: a lane
+    /// open, a message, an attachment, an edit of one of the account's own
+    /// messages, a tombstone for any message in the channel (refused unless
+    /// the account wrote it or is OWNER), or an edit claiming the editing
+    /// account as the message's author (refused unless it is).
+    fn write_content(&mut self) {
+        let lanes: Vec<(RoomChannelId, AccountId, RoomOperationId)> = self
+            .channels
+            .iter()
+            .flat_map(|channel| {
+                channel
+                    .grants
+                    .iter()
+                    .map(move |(account, grant)| (channel.channel_id, *account, *grant))
+            })
+            .collect();
+        if lanes.is_empty() {
+            self.grant_access();
+            return;
+        }
+        let (channel_id, account, grant) = lanes[self.rng.below(lanes.len())];
+        let devices = self.devices_of(account);
+        let author = devices[self.rng.below(devices.len())];
+        let in_channel: Vec<ModelMessage> = self
+            .messages
+            .iter()
+            .filter(|message| message.identity.channel_id == channel_id)
+            .copied()
+            .collect();
+        let own: Vec<ModelMessage> = in_channel
+            .iter()
+            .filter(|message| message.identity.author_account_id == account)
+            .copied()
+            .collect();
+        let cast = self.cast;
+        let writer = writer_scope(self.room, channel_id, account, grant);
+        let nonce = self.nonce();
+        let mut created = None;
+        let (kind, payload, admissible) = match self.rng.below(8) {
+            0 => (
+                RoomOperationKind::WRITER_LANE_CONTROL,
+                opened_payload(writer, &cast[author], nonce),
+                true,
+            ),
+            1 => (
+                RoomOperationKind::MESSAGE,
+                publication_payload(
+                    writer,
+                    &cast[author],
+                    ChannelPublicationKind::ATTACHMENT,
+                    nonce,
+                    None,
+                    None,
+                ),
+                true,
+            ),
+            2 | 3 if !own.is_empty() => {
+                let target = own[self.rng.below(own.len())];
+                (
+                    RoomOperationKind::MESSAGE,
+                    publication_payload(
+                        writer,
+                        &cast[author],
+                        ChannelPublicationKind::MESSAGE_EDITED,
+                        nonce,
+                        Some(target.identity),
+                        Some(target.create_operation_id),
+                    ),
+                    true,
+                )
+            }
+            4 | 5 if !in_channel.is_empty() => {
+                let target = in_channel[self.rng.below(in_channel.len())];
+                (
+                    RoomOperationKind::MODERATION,
+                    tombstone_payload(target),
+                    account == OWNER || target.identity.author_account_id == account,
+                )
+            }
+            6 if !in_channel.is_empty() => {
+                let target = in_channel[self.rng.below(in_channel.len())];
+                let identity = RoomScopedMessageIdBody {
+                    author_account_id: account,
+                    ..target.identity
+                };
+                (
+                    RoomOperationKind::MESSAGE,
+                    publication_payload(
+                        writer,
+                        &cast[author],
+                        ChannelPublicationKind::MESSAGE_EDITED,
+                        nonce,
+                        Some(identity),
+                        Some(target.create_operation_id),
+                    ),
+                    target.identity.author_account_id == account,
+                )
+            }
+            _ => {
+                let identity = RoomScopedMessageIdBody {
+                    version: WireVersion::new(),
+                    room_id: self.room,
+                    channel_id,
+                    author_account_id: account,
+                    nonce,
+                };
+                created = Some(identity);
+                (
+                    RoomOperationKind::MESSAGE,
+                    publication_payload(
+                        writer,
+                        &cast[author],
+                        ChannelPublicationKind::MESSAGE_CREATED,
+                        nonce,
+                        Some(identity),
+                        None,
+                    ),
+                    true,
+                )
+            }
+        };
+        let draft = Draft {
+            scope: writer,
+            authority: writer_authority(self.room, channel_id, grant),
+            kind,
+            payload,
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        let create_operation_id = self.sign(author, draft, admissible);
+        if let Some(identity) = created {
+            self.messages.push(ModelMessage {
+                create_operation_id,
+                identity,
+            });
+        }
+    }
+}
+
+/// The Space's genesis by OWNER's first device, then [`MIXED_STEPS`] random
+/// steps, each authoring one operation: governance (invites, acceptances,
+/// cancellations, channels, access grants, epoch announcements, sealed
+/// keys, categories and their updates and archival, placements, the avatar,
+/// the join policy) or content (lane opens, messages, attachments, edits,
+/// tombstones), each continuing its author's own chain in its scope. No
+/// governance operation names content as a dependency, and nothing is
+/// older than what it depends on. Content ids are random, so content
+/// routinely sorts before the governance it depends on.
+fn random_mixed_history(cast: &[Author], seed: u64) -> (RoomId, Vec<SignedRoomScopedOperation>) {
+    let owner = &cast[0];
+    let genesis = RoomScopedGenesisIdBody {
+        version: WireVersion::new(),
+        creator_account_id: owner.account,
+        creator_device_id: owner.key.device_id(),
+        creator_device_generation: owner.key.generation(),
+        nonce: property_nonce(seed, 0),
+    };
+    let room = derive_room_scoped_room_id(&genesis).unwrap();
+    let mut builder = HistoryBuilder {
+        cast,
+        rng: SplitMix64(seed),
+        seed,
+        step: 0,
+        room,
+        chains: BTreeMap::new(),
+        heads: BTreeMap::new(),
+        operations: Vec::new(),
+        memberships: BTreeMap::new(),
+        invites: Vec::new(),
+        channels: Vec::new(),
+        categories: Vec::new(),
+        messages: Vec::new(),
+    };
+    let default_member_permissions = RoomPermissions::from_bits(
+        RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
+    )
+    .unwrap();
+    let action = RoomSpaceCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomSpaceCreatedKind::GENESIS,
+        genesis,
+        name: RoomName::new("Mixed Space".to_string()).unwrap(),
+        default_member_permissions,
+    };
+    let control = RoomScopedControlAction::space_created(&action).unwrap();
+    // The first operation in the Space scope: no head to name yet.
+    let draft = builder.space_draft(&control);
+    let genesis_operation_id = builder.sign(0, draft, true);
+    builder.memberships.insert(OWNER, genesis_operation_id);
+    for step in 1..=MIXED_STEPS {
+        builder.step = step;
+        builder.random_step();
+    }
+    (room, builder.operations)
+}
+
+/// The property the two phases rest on (ADR 0055 plan slice S30): while
+/// permissions only grow, folding governance to its fixed point before
+/// content reaches exactly what one fixed point over both did -- the whole
+/// state, every unadmitted operation and every rejection alike -- over
+/// random histories mixing every governance and content kind this reducer
+/// admits, in which content often sorts before the access grant it writes
+/// under. Every seed also checks that a reversed input folds the same, that
+/// no leftover operation is admissible against the final state and each
+/// one's recorded rejection is its final verdict, and that without the
+/// governance the fold left unadmitted, a message-kind delta extends a
+/// reduction exactly and every content verdict stays the same.
+#[test]
+fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
+    let cast = cast();
+    let mut saw_content_before_its_grant = false;
+    let mut saw_rejected_governance = false;
+    let mut saw_rejected_content = false;
+    let mut saw_pending = false;
+    for seed in 1..=MIXED_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed);
+        let full = reduce_scoped_space_extensible(room, &history).unwrap();
+        assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
+
+        let mut reversed = history.clone();
+        reversed.reverse();
+        assert_eq!(
+            reduce_scoped_space_extensible(room, &reversed).unwrap(),
+            full,
+            "seed {seed}: reversed input"
+        );
+
+        let state = full.state();
+        for operation in &history {
+            let operation_id = operation.unsigned.operation_id;
+            if state.is_admitted(operation_id) {
+                continue;
+            }
+            let rejection = match authorize_scoped_operation(state, operation) {
+                ScopedAuthorization::Admit => {
+                    panic!("seed {seed}: a leftover operation is admissible")
+                }
+                ScopedAuthorization::Pending { .. } => None,
+                ScopedAuthorization::Reject(reason) => Some(reason),
+            };
+            assert_eq!(
+                state.rejection_reason(operation_id),
+                rejection.as_ref(),
+                "seed {seed}"
+            );
+            match (rejection, is_message_kind(operation)) {
+                (None, _) => saw_pending = true,
+                (Some(_), false) => saw_rejected_governance = true,
+                (Some(_), true) => saw_rejected_content = true,
+            }
+        }
+
+        // The one canonical order the single fixed point walks.
+        let by_id: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>> = history
+            .iter()
+            .map(|operation| (operation.unsigned.operation_id, Arc::new(operation.clone())))
+            .collect();
+        let position: BTreeMap<RoomOperationId, usize> = canonical_operation_order(&by_id)
+            .into_iter()
+            .enumerate()
+            .map(|(position, operation_id)| (operation_id, position))
+            .collect();
+        // `None` (no access grant in the history) never sorts after anything.
+        saw_content_before_its_grant |= history.iter().any(|operation| {
+            let operation_id = operation.unsigned.operation_id;
+            let grant = operation.unsigned.id_body.scope.authority_grant_id;
+            is_message_kind(operation)
+                && state.is_admitted(operation_id)
+                && grant.and_then(|grant| position.get(&grant)) > position.get(&operation_id)
+        });
+
+        let (content, governance): (Vec<_>, Vec<_>) =
+            history.iter().cloned().partition(is_message_kind);
+        let mut settled: Vec<SignedRoomScopedOperation> = governance
+            .into_iter()
+            .filter(|operation| state.is_admitted(operation.unsigned.operation_id))
+            .collect();
+        let mut rng = SplitMix64(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let (prefix, delta): (Vec<_>, Vec<_>) =
+            content.iter().cloned().partition(|_| rng.below(2) == 0);
+        let mut base = settled.clone();
+        base.extend(prefix);
+        let previous = reduce_scoped_space_extensible(room, &base).unwrap();
+        let extended = extend_scoped_space(&previous, &delta)
+            .unwrap()
+            .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
+        settled.extend(content.iter().cloned());
+        assert_eq!(
+            extended,
+            reduce_scoped_space_extensible(room, &settled).unwrap(),
+            "seed {seed}: extension"
+        );
+        for operation in &content {
+            let operation_id = operation.unsigned.operation_id;
+            assert_eq!(
+                extended.state().is_admitted(operation_id),
+                state.is_admitted(operation_id),
+                "seed {seed}: content admission without unadmitted governance"
+            );
+            assert_eq!(
+                extended.state().rejection_reason(operation_id),
+                state.rejection_reason(operation_id),
+                "seed {seed}: content rejection without unadmitted governance"
+            );
+        }
+    }
+    assert!(
+        saw_content_before_its_grant,
+        "no seed admitted content sorted before its access grant"
+    );
+    assert!(saw_rejected_governance, "no seed rejected governance");
+    assert!(saw_rejected_content, "no seed rejected content");
+    assert!(saw_pending, "no seed left an operation pending");
+}
