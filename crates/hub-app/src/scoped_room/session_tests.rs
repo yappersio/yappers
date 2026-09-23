@@ -13,6 +13,7 @@ use hub_core::{
     ids::{AccountId, ManifestId, RoomId},
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
@@ -359,8 +360,11 @@ async fn peer_authority_resolves_after_restart() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_040,
         )
         .expect("grant member channel access");

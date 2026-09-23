@@ -44,8 +44,12 @@ mod authoring;
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]
 mod b1_measurement_tests;
-// ADR 0055 plan slice S7b1a: opening a new channel to every current member,
-// which `create_channel` itself leaves to its caller.
+// ADR 0055 plan slice S34d: private channels, grants to a member, a role or
+// everyone, revokes, read-only channels and joins without channel grants.
+#[cfg(test)]
+mod channel_access_tests;
+// ADR 0055 plan slice S7b1a: granting a channel to every current member one
+// by one, which only a private channel still leaves anyone out of.
 mod channel_members;
 // ADR 0055 plan slices S31b and S34a, owner decisions 28 and 33: kick, ban,
 // unban and leave, and the loss batches every revocation is authored in --
@@ -63,8 +67,8 @@ mod endpoint_hint;
 mod epoch_rotation;
 #[cfg(test)]
 mod epoch_rotation_tests;
-// ADR 0055 plan slice M11c, owner decision 36: live fan-out by PlumTree over
-// the room's sessions, behind a switch that still defaults to the flood.
+// ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
+// PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
 #[cfg(test)]
 mod gossip_tests;
@@ -212,7 +216,6 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_message_payload::{ChannelMessagePayload, ChannelMessageText},
     channel_object::{
         ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -231,16 +234,17 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
-    room_permissions::RoomHistoryEntitlement,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopedWriterLaneIdBody,
     room_scoped_control::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomScopedControlAction, RoomScopedGenesisIdBody,
-        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
+        RoomScopedGenesisIdBody, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -372,13 +376,28 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         account_id: AccountId,
     },
-    #[error(
-        "room {room_id:?} channel {channel_id:?} has no channel access grant for account {account_id:?}"
-    )]
+    /// `account_id` does not read `channel_id` (ADR 0055 plan slice S34d):
+    /// no access source reaches it there -- the owner, the Admin class, a
+    /// live member, role or everyone grant -- or this device does not know
+    /// the channel, as a member outside a private channel never does.
+    #[error("room {room_id:?} channel {channel_id:?} is not readable by account {account_id:?}")]
     NoChannelAccess {
         room_id: RoomId,
         channel_id: RoomChannelId,
         account_id: AccountId,
+    },
+    /// ADR 0055 plan slice S34d: [`ScopedRoomUseCases::revoke_channel_access`]'s
+    /// own refusal when `grant_operation_id` names no live access grant of
+    /// `channel_id` in this device's local state -- unknown here, without
+    /// effect, or already revoked -- the same "names nothing to act on"
+    /// shape [`Self::RoleNotFound`] gives a role.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} has no live access grant {grant_operation_id:?}"
+    )]
+    ChannelAccessGrantNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        grant_operation_id: RoomOperationId,
     },
     /// ADR 0055 plan slice S7a: the local account is not (or is no longer)
     /// a member of this Space, per [`hub_room::ScopedSpaceState::is_member`].
@@ -851,16 +870,9 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// Creates a channel (`CHANNEL_CREATED`), then issues the owner's own
-    /// `CHANNEL_ACCESS_GRANTED` self-grant naming the Space genesis as the
-    /// owner's membership incarnation (G4), then announces and seals the
-    /// channel's first epoch key (`CHANNEL_KEY_EPOCH`, reason `INITIAL`,
-    /// [`Self::announce_initial_channel_epoch`]) now that the owner holds
-    /// channel access (ADR 0055 owner decision 20). Fails with
-    /// `ScopedRejectReason::ChannelCreatePermissionDenied` (surfaced as
-    /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
-    /// `manage_channels` in the folded Space state -- in particular, for any
-    /// non-owner account under this slice's default permissions.
+    /// Creates an open channel: [`Self::create_channel_with_access`] with a
+    /// read-write grant to everyone, so every current and future member
+    /// reads and writes it (ADR 0055 plan slice S34d, owner decision 32).
     pub fn create_channel(
         &self,
         device: &DeviceKeyBundle,
@@ -868,196 +880,232 @@ impl ScopedRoomUseCases {
         name: &str,
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
-        let (channel_id, account_id, genesis_operation_id) = {
-            let owner = self.room_owner(room_id)?;
-            let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-
-            let local_authority = self.local_account_authority(room_id)?;
-            let account_id = local_authority.account_id();
-            let manifest_id = local_authority.current_manifest().manifest_id;
-
-            let space_scope = authoring::space_scope(room_id);
-            let space_state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
-            let genesis_operation_id = space_state
-                .genesis_operation_id()
-                .ok_or(ScopedRoomError::SpaceNotFound { room_id })?;
-            authoring::require_space_member(&space_state, room_id, account_id)?;
-
-            let mut entropy = OsEntropy;
-            let mut nonce = [0_u8; 32];
-            entropy.fill(&mut nonce)?;
-            let channel_body = RoomChannelIdBody {
-                version: WireVersion::new(),
-                room_id,
-                nonce,
-            };
-            let channel_id = derive_room_channel_id(&channel_body)?;
-
-            let action = RoomChannelCreatedAction {
-                version: WireVersion::new(),
-                kind: RoomChannelCreatedKind::GENESIS,
-                channel: channel_body,
-                name: RoomChannelName::new(name.to_string())?,
-            };
-            let control = RoomScopedControlAction::channel_created(&action)?;
-            let channel_scope = authoring::channel_scope(room_id, channel_id);
-            // The channel's founding operation carries no channel proof yet
-            // (`decode_room_scoped_control_action` rejects one), so it reuses
-            // the same authority shape as a Space-governance action.
-            let authority = authoring::space_authority(room_id)?;
-            let id_body = RoomScopedOperationIdBody {
-                version: WireVersion::new(),
-                scope: channel_scope,
-                author_account_id: account_id,
-                author_device_id: device.device_id(),
-                author_device_generation: device.generation(),
-                author_manifest_id: manifest_id,
-                author_seq: 1,
-                previous_operation_id: None,
-                causal_parents: BoundedVec::new(Vec::new())?,
-                authority,
-                created_at_ms: now_ms,
-                operation_kind: RoomOperationKind::GOVERNANCE,
-                operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-            };
-            let operation_id = derive_room_scoped_operation_id(&id_body)?;
-            let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-                version: WireVersion::new(),
-                operation_id,
-                id_body,
-            })?;
-            require_admit(&space_state, &signed)?;
-
-            let mut authorities = BTreeMap::new();
-            authorities.insert((room_id, account_id), local_authority);
-            // ADR 0055 plan slice S18: a new channel changes this Space's
-            // own channel list and is now a valid target for the channel
-            // itself -- the brief's own "a new channel... changes that
-            // Space and that channel" rule. `grant_channel_access` and
-            // `announce_initial_channel_epoch` below publish their own
-            // scopes for their own effects; this call covers only its own.
-            self.commit_one(
-                room_id,
-                signed,
-                Vec::new(),
-                &authorities,
-                vec![
-                    StateInvalidationScope::Space { room_id },
-                    StateInvalidationScope::SpaceChannel {
-                        room_id,
-                        channel_id,
-                    },
-                ],
-            )?;
-
-            (channel_id, account_id, genesis_operation_id)
-        };
-
-        self.grant_channel_access(
+        self.create_channel_with_access(
             device,
             room_id,
-            channel_id,
-            account_id,
-            genesis_operation_id,
+            name,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
             now_ms,
-        )?;
-        self.announce_initial_channel_epoch(device, room_id, channel_id, now_ms)?;
-        Ok(channel_id)
+        )
     }
 
-    /// Announces `channel_id`'s first channel epoch key (`CHANNEL_KEY_EPOCH`,
-    /// reason `INITIAL`, no previous epoch named) and seals a fresh random
-    /// epoch key to every current device of every account currently holding
-    /// channel access -- for this slice's own `create_channel`, called right
-    /// after the owner's self-grant is committed, that is exactly the
-    /// owner's own devices (ADR 0055 owner decision 20). The seals ride as
-    /// one or more `CHANNEL_KEY_EPOCH_SEALED` operations, chained
-    /// immediately after the announcement in the same author lane and
-    /// committed in the same atomic batch as it (ADR 0055 plan slice
-    /// S27b2, owner decision 26), exactly as every later epoch's are
-    /// ([`Self::author_channel_epoch`], ADR 0055 plan slice S32), and this
-    /// device's own opened key is warmed into the process-local cache
-    /// [`Self::resolve_channel_epoch_key`] reads first, so this device never
-    /// has to re-open its own just-sealed self-grant.
-    fn announce_initial_channel_epoch(
+    /// Creates a channel named `name` whose access list is the creator's
+    /// own read-write grant plus `access` (ADR 0055 plan slice S34d, owner
+    /// decisions 20 and 32), in one atomic batch: `CHANNEL_CREATED`; the
+    /// creator's `CHANNEL_ACCESS_GRANTED` to its own current membership
+    /// incarnation, as its next operation there, which is how a
+    /// `manage_channels` holder outside the owner and Admin class founds a
+    /// channel it reads; one `CHANNEL_ACCESS_GRANTED` per entry of `access`,
+    /// in order; and the channel's first key epoch (`CHANNEL_KEY_EPOCH`,
+    /// reason `INITIAL`, [`Self::author_channel_epoch`]) sealed to every
+    /// current member those grants, the owner and the Admin class give
+    /// access, whose key this device keeps for its own next write.
+    ///
+    /// The channel is open iff `access` holds a grant to everyone
+    /// ([`Self::create_channel`]), private otherwise: then only the owner,
+    /// the Admin class, the creator and the members and role holders
+    /// `access` names read it, and no other member learns it exists. A grant
+    /// to everyone read-only beside a role's read-write one makes an
+    /// announcement channel (owner decision 34).
+    ///
+    /// Refused before anything is signed, as a typed [`ScopedRoomError`]: a
+    /// device whose account is no member ([`ScopedRoomError::NotSpaceMember`]);
+    /// an account without `manage_channels` ([`ScopedRoomError::Rejected`]
+    /// with `ChannelCreatePermissionDenied`); a member grantee not naming its
+    /// subject's current membership incarnation
+    /// ([`ScopedRoomError::NotSpaceMember`] naming the subject); a role
+    /// grantee that does not stand ([`ScopedRoomError::RoleNotFound`]); and a
+    /// grantee named twice, the creator's own grant included
+    /// ([`ScopedRoomError::Rejected`] with `ChannelAccessAlreadyGranted`).
+    pub fn create_channel_with_access(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        channel_id: RoomChannelId,
+        name: &str,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<RoomChannelId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let store = self.app.store();
+
         let space = authoring::space_scope(room_id);
+        let space_state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&space_state, room_id, account_id)?;
+        let manages_channels = space_state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        if !manages_channels {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ChannelCreatePermissionDenied,
+            ));
+        }
+        let membership =
+            space_state
+                .membership(account_id)
+                .ok_or(ScopedRoomError::NotSpaceMember {
+                    room_id,
+                    account_id,
+                })?;
+        let founding = RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id: membership,
+        };
+        let mut grants = vec![(founding, RoomChannelAccessMode::READ_WRITE)];
+        for (grantee, mode) in access {
+            require_grantee(&space_state, room_id, *grantee)?;
+            if grants.iter().any(|(granted, _)| granted == grantee) {
+                return Err(ScopedRoomError::Rejected(
+                    ScopedRejectReason::ChannelAccessAlreadyGranted,
+                ));
+            }
+            grants.push((*grantee, *mode));
+        }
+
+        let mut entropy = OsEntropy;
+        let mut nonce = [0_u8; 32];
+        entropy.fill(&mut nonce)?;
+        let channel_body = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id,
+            nonce,
+        };
+        let channel_id = derive_room_channel_id(&channel_body)?;
+
+        let action = RoomChannelCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomChannelCreatedKind::GENESIS,
+            channel: channel_body,
+            name: RoomChannelName::new(name.to_string())?,
+        };
+        let control = RoomScopedControlAction::channel_created(&action)?;
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
-        let epoch =
-            self.author_channel_epoch(device, &local_authority, &state, channel_id, &[], now_ms)?;
+        // The channel's founding operation carries no channel proof yet
+        // (`decode_room_scoped_control_action` rejects one), so it reuses
+        // the same authority shape as a Space-governance action.
+        let authority = authoring::space_authority(room_id)?;
+        let id_body = RoomScopedOperationIdBody {
+            version: WireVersion::new(),
+            scope: channel,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest_id,
+            author_seq: 1,
+            previous_operation_id: None,
+            causal_parents: BoundedVec::new(Vec::new())?,
+            authority,
+            created_at_ms: now_ms,
+            operation_kind: RoomOperationKind::GOVERNANCE,
+            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+        };
+        let operation_id = derive_room_scoped_operation_id(&id_body)?;
+        let creation = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })?;
+        require_admit(&space_state, &creation)?;
+
+        // Each grant follows the one before it in this device's chain, the
+        // creator's own first, right after the creation.
+        let mut batch = vec![creation];
+        for (grantee, mode) in grants {
+            let control = access_granted_control(grantee, mode)?;
+            let grant = denial::sign_next_governance(
+                store,
+                device,
+                channel,
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &batch)?;
+            require_admit(&state, &grant)?;
+            batch.push(grant);
+        }
+        let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &batch)?;
+        let epoch = self.author_channel_epoch(
+            device,
+            &local_authority,
+            &state,
+            channel_id,
+            &batch,
+            now_ms,
+        )?;
+        batch.extend(epoch.operations);
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        // ADR 0055 plan slice S18: no invalidation scopes. This batch's own
-        // effect (announcing and sealing an epoch key) has no currently
-        // observable projection of its own -- neither `ScopedChannelSummary`
-        // nor `ScopedSpaceMember` carries an epoch or key-material field --
-        // and its only caller, `create_channel`, already publishes
-        // `Space`/`SpaceChannel` for the channel's own creation immediately
-        // before this runs and again for the owner's self-grant immediately
-        // after; a third identical publish here would tell no subscriber
-        // anything new.
+        // ADR 0055 plan slice S18: a new channel changes this Space's own
+        // channel list and is now a valid target for the channel itself.
         self.commit_operations(
             room_id,
-            epoch.operations,
+            batch,
             Vec::new(),
             &authorities,
-            Vec::new(),
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
         )?;
-
         self.app
             .scoped_room_runtime
             .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);
-        Ok(())
+        Ok(channel_id)
     }
 
-    /// Issues one read-write `CHANNEL_ACCESS_GRANTED` to a member grantee
-    /// (ADR 0055 plan slice S34c): `subject_account_id`, naming
-    /// `subject_membership_operation_id` as their exact Space membership
-    /// incarnation (the Space genesis operation for the owner's own
-    /// self-grant, or the subject's `TARGET_INVITE_ACCEPTED` operation for
-    /// any other member). Callable directly (not only through
-    /// `create_channel`'s internal self-grant) so the owner's app can grant
-    /// a newly accepted member access after importing their acceptance.
+    /// Grants `grantee` -- one member's membership incarnation, every holder
+    /// of a role, or every member -- `mode` access to `channel_id`
+    /// (`CHANNEL_ACCESS_GRANTED`, ADR 0055 plan slices S34c and S34d, owner
+    /// decision 32), and seals the channel's current epoch key, in the same
+    /// batch, to every current device of every member that reads the
+    /// channel with the grant and holds no key for that epoch yet
+    /// ([`epoch_rotation::unsealed_readers`]) -- the member, the role's
+    /// holders or every member the grant reaches -- under the membership
+    /// incarnation each writes under (plan slice S34b). That is how an
+    /// account granted access reads what is sent from now on, and, while the
+    /// channel has never rotated, everything retained before too. Earlier
+    /// epochs, the ones rotations replaced (ADR 0055 plan slice S32), are
+    /// sealed only as history entitlement (plan slice S35) will decide. A
+    /// channel with no epoch admitted yet, or one whose current epoch this
+    /// device cannot open, seals nothing -- the grant itself still succeeds,
+    /// and a `manage_channels` holder's next send reseals the epoch
+    /// (`epoch_rotation`), as it does for an account that gains access
+    /// through a role assigned after the grant.
     ///
-    /// ADR 0055 owner decision 20: also seals the channel's current epoch
-    /// key to every one of `subject_account_id`'s current devices, under
-    /// that membership incarnation (plan slice S34b), in the same commit as
-    /// the grant -- this is how a newly granted account can read messages
-    /// sent from now on, and, while the channel has never rotated,
-    /// everything retained before too. Earlier epochs, the ones rotations
-    /// replaced (ADR 0055 plan slice S32), are sealed to it only as history
-    /// entitlement (plan slice S35) will decide, so a member granted access
-    /// after a rotation reads the channel from that rotation on. A channel
-    /// with no epoch admitted yet (never reachable through this slice's own
-    /// `create_channel`, which always announces one first) simply seals
-    /// none -- the grant operation itself still succeeds, as it does when
-    /// this device cannot open the current epoch itself.
-    ///
-    /// ADR 0055 plan slice S31b: refused with
-    /// [`ScopedRoomError::NotSpaceMember`] naming the subject unless
-    /// `subject_membership_operation_id` is the subject's current membership
-    /// incarnation -- a grant under an incarnation a kick, ban or leave
-    /// ended would be admitted and give nothing, since that denial's
-    /// channel record cuts every lane of that incarnation it did not list.
+    /// Refused before anything is signed, in the reducer's own order, as a
+    /// typed [`ScopedRoomError`]: a device whose account is no member
+    /// ([`ScopedRoomError::NotSpaceMember`]); a member grantee not naming
+    /// its subject's current membership incarnation
+    /// ([`ScopedRoomError::NotSpaceMember`] naming the subject) -- a grant
+    /// under an incarnation a kick, ban or leave ended would give nothing; a
+    /// role grantee that does not stand ([`ScopedRoomError::RoleNotFound`]);
+    /// an account without `manage_channels` ([`ScopedRoomError::Rejected`]
+    /// with `ChannelAccessGrantPermissionDenied`) or without access to the
+    /// channel ([`ScopedRoomError::NoChannelAccess`]); and a grantee a live
+    /// grant already names there ([`ScopedRoomError::Rejected`] with
+    /// `ChannelAccessAlreadyGranted`), whatever its mode: a mode changes by
+    /// revoking the grant and granting again. Returns the grant's own
+    /// operation id, the one [`Self::revoke_channel_access`] names.
     pub fn grant_channel_access(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        subject_account_id: AccountId,
-        subject_membership_operation_id: RoomOperationId,
+        grantee: RoomChannelAccessGrantee,
+        mode: RoomChannelAccessMode,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -1072,64 +1120,46 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        if state.membership(subject_account_id) != Some(subject_membership_operation_id) {
-            return Err(ScopedRoomError::NotSpaceMember {
-                room_id,
-                account_id: subject_account_id,
-            });
+        require_grantee(&state, room_id, grantee)?;
+        require_channel_manager(
+            &state,
+            room_id,
+            channel_id,
+            account_id,
+            ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+        )?;
+        let duplicate = state
+            .live_access_grants(channel_id)
+            .values()
+            .any(|(live, _)| *live == grantee);
+        if duplicate {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ChannelAccessAlreadyGranted,
+            ));
         }
 
-        let (author_seq, previous) = authoring::next_author_step(
+        let control = access_granted_control(grantee, mode)?;
+        let signed = denial::sign_next_governance(
             store,
+            device,
             channel,
-            account_id,
-            device.device_id(),
-            device.generation(),
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
         )?;
-        let causal_parents = authoring::causal_parents_excluding(store, channel, previous)?;
-
-        let action = RoomChannelAccessGrantedAction {
-            version: WireVersion::new(),
-            grantee: RoomChannelAccessGrantee::Member {
-                account_id: subject_account_id,
-                membership_operation_id: subject_membership_operation_id,
-            },
-            history: RoomHistoryEntitlement::ALL_RETAINED,
-            mode: RoomChannelAccessMode::READ_WRITE,
-        };
-        let control = RoomScopedControlAction::channel_access_granted(&action)?;
-        let authority = authoring::channel_grant_authority(room_id, channel_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: channel,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
+        let operation_id = signed.unsigned.operation_id;
         require_admit(&state, &signed)?;
 
-        let epoch_grants = self.seal_current_epoch_to_member(
-            device,
-            channel_id,
-            &state,
-            &local_authority,
-            subject_account_id,
-            subject_membership_operation_id,
+        let granted = authoring::fetch_state_with(
+            &self.app,
+            room_id,
+            &[space, channel],
+            std::slice::from_ref(&signed),
         )?;
+        let recipients = epoch_rotation::unsealed_readers(&granted, channel_id);
+        let epoch_grants =
+            self.seal_current_epoch(device, &local_authority, &granted, channel_id, &recipients)?;
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
@@ -1149,10 +1179,8 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
         // ADR 0055 plan slice S18: a channel access grant changes who can
-        // read and send in this channel, exactly what `has_access` on
-        // `ScopedChannelSummary` (and this channel's own place in a member
-        // list) reflects -- the channel list (`Space`) and this channel's
-        // own scope.
+        // read and send in this channel -- the channel list (`Space`) and
+        // this channel's own scope.
         self.commit_operations(
             room_id,
             operations,
@@ -1170,47 +1198,164 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// Seals `channel_id`'s current epoch key to every current device of
-    /// `subject_account_id`, under `recipient_membership_operation_id` (the
-    /// membership incarnation the `CHANNEL_ACCESS_GRANTED` this seal is
-    /// issued alongside names, ADR 0055 plan slice S34b); earlier epochs
-    /// wait for history entitlement (see [`Self::grant_channel_access`]).
-    /// `state` must already fold `channel_id`'s own `CHANNEL_AUTHORITY`
-    /// scope (its own `room_id` is read back out of `state` rather than
-    /// taken as a separate parameter); `grantor_authority` is this device's
-    /// own already-resolved local authority (`grant_channel_access` already
-    /// has one in hand). Returns no grants for a channel with no admitted
-    /// epoch yet, or for an epoch this device cannot itself resolve a key for
-    /// (it only ever learned the announcement, never opened a grant for it)
-    /// -- neither is an error for the caller's own operation.
-    fn seal_current_epoch_to_member(
+    /// Revokes the live access grant `grant_operation_id` of `channel_id`
+    /// (`CHANNEL_ACCESS_REVOKED`, ADR 0055 plan slices S34c and S34d, owner
+    /// decisions 32 and 33), committed as a loss batch
+    /// ([`Self::author_loss_batch`]): in that channel alone, a record of the
+    /// loss for every subject of the grant -- the member, the role's holders
+    /// or every member -- that holds a chain there, stating what this device
+    /// had admitted of it, and, when the channel's current epoch reached an
+    /// account that no longer reads the channel, a new epoch sealed only to
+    /// its remaining readers, so nothing written there from then on is
+    /// readable to the others. A subject that still reads the channel
+    /// through another source keeps reading it. A device revoking the grant
+    /// its own account reads the channel through leaves the rotation to
+    /// another `manage_channels` holder's send path, as a leave does.
+    ///
+    /// Refused before anything is signed, as a typed [`ScopedRoomError`]: a
+    /// device whose account is no member ([`ScopedRoomError::NotSpaceMember`]);
+    /// an account without `manage_channels` ([`ScopedRoomError::Rejected`]
+    /// with `ChannelAccessRevokePermissionDenied`) or without access to the
+    /// channel ([`ScopedRoomError::NoChannelAccess`]); and a grant that is no
+    /// live access grant of the channel here -- unknown, without effect or
+    /// already revoked ([`ScopedRoomError::ChannelAccessGrantNotFound`]).
+    /// Returns the revocation's own operation id.
+    pub fn revoke_channel_access(
         &self,
         device: &DeviceKeyBundle,
+        room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &hub_room::ScopedSpaceState,
-        grantor_authority: &AcceptedRoomAccountAuthority,
-        subject_account_id: AccountId,
-        recipient_membership_operation_id: RoomOperationId,
-    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
-        let room_id = state.room_id();
-        let Some(current_epoch) = state.channel_key_epoch(channel_id) else {
-            return Ok(Vec::new());
+        grant_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_channel_manager(
+            &state,
+            room_id,
+            channel_id,
+            account_id,
+            ScopedRejectReason::ChannelAccessRevokePermissionDenied,
+        )?;
+        if !state
+            .live_access_grants(channel_id)
+            .contains_key(&grant_operation_id)
+        {
+            return Err(ScopedRoomError::ChannelAccessGrantNotFound {
+                room_id,
+                channel_id,
+                grant_operation_id,
+            });
+        }
+
+        let action = RoomChannelAccessRevokedAction {
+            version: WireVersion::new(),
+            grant_operation_id,
         };
-        let epoch_id = current_epoch.epoch_id;
-        let Some(epoch_key) =
-            self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
-        else {
-            return Ok(Vec::new());
-        };
-        let subject_authority = self.resolve_authority(room_id, subject_account_id)?;
-        epoch_rotation::seal_epoch_to_account(
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?;
+        let revocation = denial::sign_next_governance(
+            self.app.store(),
             device,
-            grantor_authority,
-            epoch_id,
-            &epoch_key,
-            &subject_authority,
-            recipient_membership_operation_id,
-        )
+            channel,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = revocation.unsigned.operation_id;
+        require_admit(&state, &revocation)?;
+
+        let revoked = authoring::fetch_state_with(
+            &self.app,
+            room_id,
+            &[space, channel],
+            std::slice::from_ref(&revocation),
+        )?;
+        let rotate = revoked.channel_access(account_id, channel_id).is_some();
+        // ADR 0055 plan slice S18: a revocation changes who reads this
+        // channel -- the channel list (`Space`) and this channel's own scope,
+        // whose held-back content its records decide.
+        self.author_loss_batch(
+            device,
+            local_authority,
+            vec![revocation],
+            rotate,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+            now_ms,
+        )?;
+        Ok(operation_id)
+    }
+
+    /// The join issuer's part of a join (ADR 0055 plan slice S34d; see
+    /// `join`'s module doc): seals the current epoch of every open channel
+    /// this device reads to every current device of `joiner_account_id`, a
+    /// member just admitted, under its membership incarnation, in one batch.
+    /// An open channel's grant to everyone already gives the joiner access,
+    /// so no grant is authored and `manage_channels` is not needed: sealing
+    /// a key needs access alone, which is what lets an issuer holding
+    /// `invite` without `manage_channels` complete a join. A private channel
+    /// gives the joiner nothing, and a channel whose current epoch this
+    /// device cannot open, or already reached the joiner, is sealed nothing.
+    fn seal_open_channels(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        joiner_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let manifest_id = local_authority.current_manifest().manifest_id;
+        let space = authoring::space_scope(room_id);
+        let mut operations = Vec::new();
+        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+            let channel = authoring::channel_scope(room_id, channel_id);
+            let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            let readable = state.channel_access(account_id, channel_id).is_some();
+            if state.is_private(channel_id) || !readable {
+                continue;
+            }
+            let recipients: Vec<(AccountId, RoomOperationId)> =
+                epoch_rotation::unsealed_readers(&state, channel_id)
+                    .into_iter()
+                    .filter(|(reader, _)| *reader == joiner_account_id)
+                    .collect();
+            let grants =
+                self.seal_current_epoch(device, &local_authority, &state, channel_id, &recipients)?;
+            operations.extend(authoring::author_channel_key_epoch_sealed_operations(
+                &self.app,
+                device,
+                room_id,
+                channel_id,
+                account_id,
+                manifest_id,
+                &[],
+                grants,
+                now_ms,
+            )?);
+        }
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        // Like a reseal, a key sealed to a member shows nowhere by itself.
+        self.commit_operations(room_id, operations, Vec::new(), &authorities, Vec::new())
     }
 
     /// Creates a category (`CATEGORY_CREATED`, ADR 0055 plan slice S20) at
@@ -1333,9 +1478,8 @@ impl ScopedRoomUseCases {
     /// notion of "neighbour" at all). The S3 reducer already has an exact,
     /// permanent, named verdict for an unknown category
     /// (`ScopedRejectReason::UnknownCategory`), so this defers to
-    /// [`require_admit`] rather than second-guessing it -- the same
-    /// deferral [`Self::grant_channel_access`] already gives an unknown
-    /// channel id. Renaming an already-archived category is *not* itself
+    /// [`require_admit`] rather than second-guessing it. Renaming an
+    /// already-archived category is *not* itself
     /// rejected (archival and rename are independent per
     /// `hub_room`'s own reducer); it simply changes a name nothing
     /// currently displays until the category is unarchived, which nothing
@@ -2234,7 +2378,12 @@ impl ScopedRoomUseCases {
     /// epoch yet (unreachable through this slice's own `create_channel`) or
     /// [`ScopedRoomError::ChannelEpochKeyUnavailable`] if this device cannot
     /// itself resolve that epoch's key yet (see
-    /// [`Self::resolve_channel_epoch_key`]).
+    /// [`Self::resolve_channel_epoch_key`]). ADR 0055 plan slice S34d: refused
+    /// before anything is signed with [`ScopedRoomError::NoChannelAccess`]
+    /// when the local account does not read the channel, and with
+    /// [`ScopedRoomError::Rejected`] carrying `ChannelReadOnly` when it
+    /// reads it only (`authoring::writing_membership`), as [`Self::edit_text`]
+    /// is.
     ///
     /// ADR 0055 plan slice S32: before anything is encrypted, the send
     /// path's rotation hook ([`Self::refresh_channel_epoch`]) gives the
@@ -2274,13 +2423,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let membership = context_state
-            .channel_lane_basis(channel_id, account_id)
-            .ok_or(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id,
-            })?;
+        let membership =
+            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -2477,13 +2621,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let membership = context_state
-            .channel_lane_basis(channel_id, account_id)
-            .ok_or(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id,
-            })?;
+        let membership =
+            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -3340,4 +3479,76 @@ fn require_admit(
             Err(ScopedRoomError::Rejected(reason))
         }
     }
+}
+
+/// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access with every
+/// retained epoch as its history entitlement (ADR 0055 plan slices S34c and
+/// S34d; plan slice S35 decides history).
+fn access_granted_control(
+    grantee: RoomChannelAccessGrantee,
+    mode: RoomChannelAccessMode,
+) -> Result<RoomScopedControlAction, ScopedRoomError> {
+    let action = RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        grantee,
+        history: RoomHistoryEntitlement::ALL_RETAINED,
+        mode,
+    };
+    Ok(RoomScopedControlAction::channel_access_granted(&action)?)
+}
+
+/// Refuses, before anything is signed, a channel access grantee `state`
+/// shows a grant could give nothing (ADR 0055 plan slice S34d): a member
+/// grantee whose membership is not its subject's current incarnation
+/// ([`ScopedRoomError::NotSpaceMember`] naming the subject), and a role
+/// grantee that does not stand ([`ScopedRoomError::RoleNotFound`]), which
+/// nobody holds.
+fn require_grantee(
+    state: &hub_room::ScopedSpaceState,
+    room_id: RoomId,
+    grantee: RoomChannelAccessGrantee,
+) -> Result<(), ScopedRoomError> {
+    match grantee {
+        RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id,
+        } if state.membership(account_id) != Some(membership_operation_id) => {
+            Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id,
+            })
+        }
+        RoomChannelAccessGrantee::Role { role_id } if state.role(role_id).is_none() => {
+            Err(ScopedRoomError::RoleNotFound { room_id, role_id })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses, before anything is signed and in the reducer's own order, a
+/// channel's access governance by `account_id` (ADR 0055 plan slice S34d):
+/// without `manage_channels` as [`ScopedRoomError::Rejected`] with
+/// `denied`, and without access to the channel -- or for a channel `state`
+/// does not know -- as [`ScopedRoomError::NoChannelAccess`].
+fn require_channel_manager(
+    state: &hub_room::ScopedSpaceState,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    denied: ScopedRejectReason,
+) -> Result<(), ScopedRoomError> {
+    let manages_channels = state
+        .permission_of(account_id)
+        .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+    if !manages_channels {
+        return Err(ScopedRoomError::Rejected(denied));
+    }
+    if state.channel_access(account_id, channel_id).is_none() {
+        return Err(ScopedRoomError::NoChannelAccess {
+            room_id,
+            channel_id,
+            account_id,
+        });
+    }
+    Ok(())
 }

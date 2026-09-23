@@ -1,18 +1,18 @@
-//! ADR 0055 plan slice M11c (owner decision 36): the gossip driver that runs
-//! live fan-out for a scoped Space over the sessions decision 24's runtime
-//! already keeps, behind [`ScopedLiveFanout`], which still defaults to the
-//! flood (`super::sync`'s step 6). Plan slice M11d makes gossip the default
-//! and deletes the flood.
+//! ADR 0055 plan slices M11c and M11d (owner decisions 36-38): live fan-out
+//! for a scoped Space, run by one gossip driver per room over the sessions
+//! decision 24's runtime already keeps. It is the only live fan-out: every
+//! session registers with its room's driver (`super::sync`'s step 6), and
+//! nothing else pushes an admission to a peer.
 //!
 //! ## The driver
 //!
-//! Under [`ScopedLiveFanout::Gossip`] each room gets one driver task, owned
-//! by the registry (`super::registry::ScopedRoomRuntime::gossip_room`) and
-//! started by the room's first session. It owns one [`RoomGossipCore`] --
-//! `hub_net`'s pure PlumTree core, one tree per topic: the Space's governance
-//! scope, or one channel with its writer lanes -- is the one subscriber of
-//! the room's admission broadcast, receives the gossip frames sessions hand
-//! it over a bounded channel, drives the core's timers on tokio time, so a
+//! Each room gets one driver task, owned by the registry
+//! (`super::registry::ScopedRoomRuntime::gossip_room`) and started by the
+//! room's first session. It owns one [`RoomGossipCore`] -- `hub_net`'s pure
+//! PlumTree core, one tree per topic: the Space's governance scope, or one
+//! channel with its writer lanes -- is the one subscriber of the room's
+//! admission broadcast, receives the gossip frames sessions hand it over a
+//! bounded channel, drives the core's timers and its own on tokio time, so a
 //! paused test clock drives them too, and sends what the core asks for as
 //! frames through each session's own writer queue. A session registers only
 //! a weak handle to that queue: the session's end still ends its writer
@@ -29,8 +29,9 @@
 //! operation is admitted -- a membership, a denial, a channel or an access
 //! grant, so a removed member leaves every topic in the admitting step --
 //! and when the driver falls behind the broadcast, never otherwise. A peer
-//! whose visible scopes grow gets an immediate heads round, what plan slice
-//! S16's check does under the flood.
+//! whose visible scopes grow gets an immediate heads round (plan slice S16):
+//! most commonly a channel it was just granted, whose history it then reads
+//! at once instead of at its next anti-entropy round.
 //!
 //! ## What the core is fed
 //!
@@ -40,8 +41,27 @@
 //! broadcast; one that arrived by eager push is forwarded as it was
 //! received; one released from the pending buffer is forwarded with the
 //! sender and round [`GossipSeen`] remembered from its push, if it arrived
-//! by one; a pulled one is never re-broadcast. The core therefore only ever
-//! forwards what this device admitted.
+//! by one. A push from a peer that is no neighbour of its topic -- one out
+//! of every topic for being slow (see "Slow peers"), or whose session ended
+//! since -- is broadcast from here instead, so it still spreads. A pulled
+//! operation is never re-broadcast (see "Pulled operations"). The core
+//! therefore only ever forwards what this device admitted.
+//!
+//! ## Pulled operations
+//!
+//! An operation pulled through anti-entropy never enters a tree (decision
+//! 38), so nothing would tell the room's other peers of it before their own
+//! next heads round. Instead, once an admission of pulled operations grows
+//! what this device holds -- an `OpsPush` answering a `WantOps`, an import,
+//! or an operation released from the pending buffer that did not arrive by
+//! eager push -- the driver sends the Heads of every scope they grew to
+//! every other registered peer that may read it, and that peer asks for
+//! what it lacks with `WantOps`, as on any heads round. The first such
+//! admission starts a [`GOSSIP_PULL_NUDGE_DELAY`] (250 ms) wait, and every
+//! one until it ends joins the same nudge, so a room nudges at most once per
+//! wait. The one peer a scope's operations were all pulled from already
+//! holds them and is left out of that scope's Heads. The Heads travel on the
+//! control class; plan slice M11e replaces them with a digest.
 //!
 //! ## Duplicates before verification
 //!
@@ -62,15 +82,26 @@
 //! ## Frames
 //!
 //! A push travels as a `GossipPush` on the writer queue's droppable live
-//! class, and one the queue drops is announced to the same peer instead.
-//! Announcements, grafts and prunes travel on the control class. A graft for
-//! an operation the core no longer caches is answered from the store, the
-//! way a `WantOps` is. A gossip frame on a topic its sender may not read is
-//! dropped silently.
+//! class, and one the queue drops is announced to the same peer instead, so
+//! it grafts what it lacks. Announcements, grafts, prunes and pull nudges
+//! travel on the control class. A graft for an operation the core no longer
+//! caches is answered from the store, the way a `WantOps` is. A gossip frame
+//! on a topic its sender may not read is dropped silently; so is every
+//! gossip frame but a push from a peer out of the topics for being slow.
+//!
+//! ## Slow peers
+//!
+//! A peer whose control frames keep being dropped -- none enqueued since the
+//! first one dropped -- for [`GOSSIP_SLOW_PEER_AFTER`] (5 s), while control
+//! frames still wait in its queue, leaves every topic: nothing is pushed,
+//! announced, grafted or nudged to it any more, and what it pushes is still
+//! admitted and broadcast from here. Its session carries on, anti-entropy
+//! included. Once its whole queue has drained, which the driver checks every
+//! [`GOSSIP_DRAIN_CHECK_INTERVAL`], it rejoins every topic it may read.
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, btree_map},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -103,7 +134,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::HubApp;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases,
+    ScopedRoomError,
     admission::ScopedAdmissionReport,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
@@ -121,6 +152,19 @@ const GOSSIP_EVENT_CAPACITY: usize = 256;
 /// costs at most one prune.
 const GOSSIP_VERDICT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long the driver gathers the scopes pulled operations grew before it
+/// nudges the room's other sessions with their Heads (see the module doc's
+/// "Pulled operations").
+const GOSSIP_PULL_NUDGE_DELAY: Duration = Duration::from_millis(250);
+
+/// How long a peer's control frames may keep being dropped before it leaves
+/// every topic (see the module doc's "Slow peers").
+const GOSSIP_SLOW_PEER_AFTER: Duration = Duration::from_secs(5);
+
+/// How often the driver checks whether a peer out of the topics for being
+/// slow has drained its queue.
+const GOSSIP_DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Tells apart the sessions one peer holds with this device at once: a
 /// double dial settling, or a session replacing one that is still ending.
 static NEXT_GOSSIP_SESSION: AtomicU64 = AtomicU64::new(0);
@@ -128,29 +172,6 @@ static NEXT_GOSSIP_SESSION: AtomicU64 = AtomicU64::new(0);
 /// Operation bodies the driver holds while it performs the core's actions,
 /// by id.
 type InHand = HashMap<RoomOperationId, SignedRoomScopedOperation>;
-
-/// Which live fan-out this device's scoped sessions run (ADR 0055 plan slice
-/// M11c); see the module doc.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScopedLiveFanout {
-    /// Every session pushes each admission its peer may see straight to that
-    /// peer (`super::sync`'s step 6). Today's default.
-    #[default]
-    Flood,
-    /// Each room's gossip driver pushes an admission along one tree per topic
-    /// and announces it to the rest.
-    Gossip,
-}
-
-impl ScopedRoomUseCases {
-    /// Switches the live fan-out this app's scoped sessions run from their
-    /// next start on (ADR 0055 plan slice M11c): [`ScopedLiveFanout::Flood`]
-    /// until this sets [`ScopedLiveFanout::Gossip`]. A running session keeps
-    /// the one it started with.
-    pub fn set_live_fanout(&self, fanout: ScopedLiveFanout) {
-        self.app.scoped_room_runtime.set_live_fanout(fanout);
-    }
-}
 
 /// The peer an operation first arrived from by eager push, and the round it
 /// was pushed at.
@@ -345,8 +366,20 @@ enum GossipEvent {
     Prune { from: AccountId, topic: RoomScopeId },
 }
 
+impl GossipEvent {
+    /// The peer the frame came from, and its topic.
+    fn sender(&self) -> (AccountId, RoomScopeId) {
+        match self {
+            Self::Duplicates { from, topic, .. }
+            | Self::IHave { from, topic, .. }
+            | Self::Graft { from, topic, .. }
+            | Self::Prune { from, topic } => (*from, *topic),
+        }
+    }
+}
+
 /// A handle on one room's gossip driver (ADR 0055 plan slice M11c), held by
-/// the registry and by every session of the room that runs gossip.
+/// the registry and by every session of the room.
 #[derive(Clone)]
 pub(super) struct ScopedGossipRoom {
     shared: Arc<GossipShared>,
@@ -372,6 +405,9 @@ impl ScopedGossipRoom {
             shared: Arc::clone(&shared),
             peers: BTreeMap::new(),
             timers: BinaryHeap::new(),
+            pulled: BTreeMap::new(),
+            nudge_at: None,
+            slow_check_at: None,
         };
         let live = app.scoped_room_runtime.subscribe_live(room_id);
         tokio::spawn(driver.run(live, received));
@@ -674,6 +710,27 @@ struct GossipPeer {
     sessions: Vec<(u64, WeakWriterQueue)>,
     /// Every scope it may read, by the topic that scope travels on.
     topics: BTreeMap<RoomScopeId, Vec<RoomScopeId>>,
+    /// Since when control frames to it have been dropped, none enqueued
+    /// since the first (see the module doc's "Slow peers").
+    dropping_since: Option<tokio::time::Instant>,
+    /// Out of every topic until its queue drains.
+    demoted: bool,
+}
+
+impl GossipPeer {
+    /// Whether it may read the scope `scope_id` names.
+    fn reads(&self, scope_id: &RoomScopeId) -> bool {
+        self.topics.values().any(|scopes| scopes.contains(scope_id))
+    }
+}
+
+/// A scope pulled operations grew, waiting for the next nudge (see the
+/// module doc's "Pulled operations").
+struct PulledScope {
+    scope: RoomScopeIdBody,
+    /// The one peer every such operation was pulled from, which the nudge
+    /// leaves out; `None` once they came from several, or from no session.
+    origin: Option<AccountId>,
 }
 
 /// One room's gossip driver task (see the module doc).
@@ -685,6 +742,13 @@ struct GossipDriver {
     peers: BTreeMap<AccountId, GossipPeer>,
     /// The core's timers, soonest first.
     timers: BinaryHeap<Reverse<(tokio::time::Instant, RoomGossipTimer)>>,
+    /// The scopes pulled operations grew since the last nudge, by id.
+    pulled: BTreeMap<RoomScopeId, PulledScope>,
+    /// When the next nudge goes out, while `pulled` holds anything.
+    nudge_at: Option<tokio::time::Instant>,
+    /// When slow peers are next checked, while a drop streak runs or a peer
+    /// is out of the topics.
+    slow_check_at: Option<tokio::time::Instant>,
 }
 
 /// One driver loop step, decided inside its `select!` and handled outside
@@ -706,7 +770,7 @@ impl GossipDriver {
         // disabled once closed, or this loop would spin.
         let mut live_open = true;
         loop {
-            let next_timer = self.timers.peek().map(|Reverse((at, _))| *at);
+            let wake = self.next_wake();
             // Admissions first: a session reports a duplicate only after the
             // copy it duplicates was admitted and published, so the core is
             // fed that admission before the report and prunes its sender.
@@ -715,7 +779,7 @@ impl GossipDriver {
                 admission = live.recv(), if live_open => DriverStep::Admission(admission),
                 event = events.recv() => DriverStep::Event(event),
                 () = self.shared.sessions_changed.notified() => DriverStep::Sessions,
-                () = timer_due(next_timer) => DriverStep::Timers,
+                () = timer_due(wake) => DriverStep::Timers,
             };
             // Whatever this step is, the sessions it could concern registered
             // before it happened.
@@ -741,6 +805,16 @@ impl GossipDriver {
                 DriverStep::Timers => self.fire_timers(),
             }
         }
+    }
+
+    /// The soonest of the core's timers, the next nudge and the next
+    /// slow-peer check.
+    fn next_wake(&self) -> Option<tokio::time::Instant> {
+        let core = self.timers.peek().map(|Reverse((at, _))| *at);
+        [core, self.nudge_at, self.slow_check_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Registers the sessions that started and forgets those that ended
@@ -781,7 +855,8 @@ impl GossipDriver {
     /// Feeds one admission to the core (see the module doc), after
     /// recomputing who reads what when it admitted a Space-scope or
     /// channel-authority-scope operation: a new member then hears of it, a
-    /// removed one does not.
+    /// removed one does not. Pulled operations are gathered for the next
+    /// nudge instead.
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
         let mut actions = Vec::new();
         let readers_may_change = admission
@@ -791,6 +866,7 @@ impl GossipDriver {
         if readers_may_change {
             self.refresh_peers(&mut actions).await;
         }
+        let origin = admission.origin;
         let now = gossip_now();
         let mut in_hand = InHand::new();
         for live in admission.operations {
@@ -803,16 +879,23 @@ impl GossipDriver {
             let fed = match live.path {
                 ScopedAdmissionPath::Broadcast => self.core.broadcast(topic, id, now),
                 ScopedAdmissionPath::Pushed { from, round } => {
-                    self.core.admitted_push(topic, from, id, round, now)
+                    self.forward_push(topic, from, id, round, now)
                 }
-                // Forwarded only when it first arrived by eager push.
+                // Forwarded when it first arrived by eager push; otherwise it
+                // arrived by pull, so it is nudged like one, from no peer.
                 ScopedAdmissionPath::Released => match arrival {
                     Some(GossipArrival { from, round }) => {
-                        self.core.admitted_push(topic, from, id, round, now)
+                        self.forward_push(topic, from, id, round, now)
                     }
-                    None => Vec::new(),
+                    None => {
+                        self.note_pulled(scope, None);
+                        Vec::new()
+                    }
                 },
-                ScopedAdmissionPath::Pulled => Vec::new(),
+                ScopedAdmissionPath::Pulled => {
+                    self.note_pulled(scope, origin);
+                    Vec::new()
+                }
             };
             actions.extend(fed);
             in_hand.insert(id, live.operation);
@@ -820,8 +903,63 @@ impl GossipDriver {
         self.perform(actions, &in_hand);
     }
 
-    /// Handles one event a session sent.
+    /// Feeds the core `operation`, admitted here after `from` pushed it on
+    /// `topic` at `round`: forwarded along the tree, or broadcast from here
+    /// when `from` is no neighbour of `topic` -- out of the topics for being
+    /// slow, or its session ended since -- so it still spreads.
+    fn forward_push(
+        &mut self,
+        topic: RoomScopeId,
+        from: AccountId,
+        operation: RoomOperationId,
+        round: u16,
+        now: Instant,
+    ) -> Vec<RoomGossipAction> {
+        if self.is_neighbour(from, topic) {
+            self.core.admitted_push(topic, from, operation, round, now)
+        } else {
+            self.core.broadcast(topic, operation, now)
+        }
+    }
+
+    /// Whether `peer` is one of `topic`'s neighbours in the core: registered,
+    /// able to read it, and not out of the topics for being slow.
+    fn is_neighbour(&self, peer: AccountId, topic: RoomScopeId) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|state| !state.demoted && state.topics.contains_key(&topic))
+    }
+
+    /// Adds `scope`, which pulled operations grew, to the next nudge, and
+    /// starts the nudge's wait if none runs. `origin` is the peer they were
+    /// pulled from, if any.
+    fn note_pulled(&mut self, scope: RoomScopeIdBody, origin: Option<AccountId>) {
+        let Ok(scope_id) = derive_room_scope_id(&scope) else {
+            return;
+        };
+        match self.pulled.entry(scope_id) {
+            btree_map::Entry::Vacant(entry) => {
+                entry.insert(PulledScope { scope, origin });
+            }
+            btree_map::Entry::Occupied(mut entry) => {
+                if entry.get().origin != origin {
+                    entry.get_mut().origin = None;
+                }
+            }
+        }
+        if self.nudge_at.is_none() {
+            self.nudge_at = Some(tokio::time::Instant::now() + GOSSIP_PULL_NUDGE_DELAY);
+        }
+    }
+
+    /// Handles one event a session sent. One from a peer that is no
+    /// neighbour of its topic -- one that may not read it, or one out of the
+    /// topics for being slow -- is ignored, as the core would.
     fn handle(&mut self, event: GossipEvent) {
+        let (sender, sender_topic) = event.sender();
+        if !self.is_neighbour(sender, sender_topic) {
+            return;
+        }
         let now = gossip_now();
         let mut actions = Vec::new();
         let mut in_hand = InHand::new();
@@ -876,10 +1014,11 @@ impl GossipDriver {
     }
 
     /// Makes `peer`'s topics those `visible` spans: it becomes a neighbour of
-    /// each topic it gained and stops being one of each topic it lost. With
-    /// `heads_on_growth`, a peer whose visible scopes grew also gets a heads
-    /// round for all of them at once -- plan slice S16's check, which the
-    /// flood runs on every live batch.
+    /// each topic it gained and stops being one of each topic it lost, unless
+    /// it is out of the topics for being slow, when it rejoins every one
+    /// only once its queue drains. With `heads_on_growth`, a peer whose
+    /// visible scopes grew also gets a heads round for all of them at once
+    /// -- plan slice S16's check.
     async fn update_peer(
         &mut self,
         peer: AccountId,
@@ -910,12 +1049,15 @@ impl GossipDriver {
             .collect();
         let readable: BTreeSet<RoomScopeId> = topics.keys().copied().collect();
         state.topics = topics;
+        let in_topics = !state.demoted;
         self.shared.peer_topics().insert(peer, readable);
-        for topic in lost {
-            actions.extend(self.core.neighbour_down(topic, peer, now));
-        }
-        for topic in gained {
-            actions.extend(self.core.neighbour_up(topic, peer, now));
+        if in_topics {
+            for topic in lost {
+                actions.extend(self.core.neighbour_down(topic, peer, now));
+            }
+            for topic in gained {
+                actions.extend(self.core.neighbour_up(topic, peer, now));
+            }
         }
         if heads_on_growth && grew {
             self.send_heads(peer, visible).await;
@@ -961,7 +1103,8 @@ impl GossipDriver {
         }
     }
 
-    /// Hands the core every timer whose instant has passed.
+    /// Hands the core every timer whose instant has passed, then sends the
+    /// nudge and checks slow peers when either is due.
     fn fire_timers(&mut self) {
         let now = tokio::time::Instant::now();
         let mut actions = Vec::new();
@@ -972,6 +1115,164 @@ impl GossipDriver {
             actions.extend(self.core.timer_fired(timer, now.into_std()));
         }
         self.perform(actions, &InHand::new());
+        if self.nudge_at.is_some_and(|at| at <= now) {
+            self.nudge();
+        }
+        if self.slow_check_at.is_some_and(|at| at <= now) {
+            self.check_slow_peers(now);
+        }
+    }
+
+    /// Sends each registered peer still in the topics the Heads of every
+    /// scope pulled operations grew since the last nudge that it may read,
+    /// bar the scopes whose operations were all pulled from it, on the
+    /// control class (see the module doc's "Pulled operations").
+    fn nudge(&mut self) {
+        self.nudge_at = None;
+        let pulled = std::mem::take(&mut self.pulled);
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let mut heads: BTreeMap<RoomScopeId, Vec<RoomScopedFrame>> = BTreeMap::new();
+        for (scope_id, pulled_scope) in &pulled {
+            match sync::heads_frames(app.store(), pulled_scope.scope) {
+                Ok(frames) => {
+                    heads.insert(*scope_id, frames);
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        room = ?self.room_id,
+                        ?error,
+                        "scoped gossip: reading a pulled scope's heads failed"
+                    );
+                }
+            }
+        }
+        let nudges: Vec<(AccountId, Vec<RoomScopedFrame>)> = self
+            .peers
+            .iter()
+            .filter(|(_, state)| !state.demoted)
+            .map(|(peer, state)| {
+                let frames = pulled
+                    .iter()
+                    .filter(|(scope_id, pulled_scope)| {
+                        pulled_scope.origin != Some(*peer) && state.reads(scope_id)
+                    })
+                    .filter_map(|(scope_id, _)| heads.get(scope_id))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                (*peer, frames)
+            })
+            .collect();
+        let mut ended = BTreeSet::new();
+        for (peer, frames) in nudges {
+            for frame in frames {
+                self.send_control_frame(peer, frame, &mut ended);
+            }
+        }
+        let now = gossip_now();
+        let actions = ended
+            .into_iter()
+            .flat_map(|peer| self.drop_peer(peer, now))
+            .collect();
+        self.perform(actions, &InHand::new());
+    }
+
+    /// Takes out of every topic each peer whose control frames have kept
+    /// being dropped for [`GOSSIP_SLOW_PEER_AFTER`] while control frames
+    /// still wait in its queue, and returns to every topic it may read each
+    /// peer out of them whose queue has drained (see the module doc's "Slow
+    /// peers").
+    fn check_slow_peers(&mut self, now: tokio::time::Instant) {
+        let mut slow = Vec::new();
+        let mut drained = Vec::new();
+        let mut ended = BTreeSet::new();
+        let peers: Vec<AccountId> = self.peers.keys().copied().collect();
+        for peer in peers {
+            let Some(queue) = self.writer(peer) else {
+                ended.insert(peer);
+                continue;
+            };
+            let Some(state) = self.peers.get_mut(&peer) else {
+                continue;
+            };
+            if state.demoted {
+                if queue.is_drained() {
+                    drained.push(peer);
+                }
+            } else if let Some(since) = state.dropping_since
+                && now.saturating_duration_since(since) >= GOSSIP_SLOW_PEER_AFTER
+            {
+                if queue.is_control_drained() {
+                    // Its queue took every control frame after all.
+                    state.dropping_since = None;
+                } else {
+                    slow.push(peer);
+                }
+            }
+        }
+        let at = gossip_now();
+        let mut actions = Vec::new();
+        for peer in slow {
+            actions.extend(self.demote(peer, at));
+        }
+        for peer in drained {
+            actions.extend(self.reinstate(peer, at));
+        }
+        for peer in ended {
+            actions.extend(self.drop_peer(peer, at));
+        }
+        self.perform(actions, &InHand::new());
+        self.slow_check_at = self.next_slow_check(now);
+    }
+
+    /// When slow peers are next checked: when the soonest drop streak turns
+    /// [`GOSSIP_SLOW_PEER_AFTER`] old, or after [`GOSSIP_DRAIN_CHECK_INTERVAL`]
+    /// while a peer is out of the topics; `None` when neither waits.
+    fn next_slow_check(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.peers
+            .values()
+            .filter_map(|state| {
+                if state.demoted {
+                    Some(now + GOSSIP_DRAIN_CHECK_INTERVAL)
+                } else {
+                    state
+                        .dropping_since
+                        .map(|since| since + GOSSIP_SLOW_PEER_AFTER)
+                }
+            })
+            .min()
+    }
+
+    /// Takes `peer`, whose control frames kept being dropped, out of every
+    /// topic until its queue drains.
+    fn demote(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return Vec::new();
+        };
+        state.demoted = true;
+        state.dropping_since = None;
+        tracing::debug!(
+            room = ?self.room_id,
+            ?peer,
+            "scoped gossip: a peer's control frames kept being dropped; it leaves every topic \
+             until its queue drains"
+        );
+        self.core.peer_down(peer, now)
+    }
+
+    /// Returns `peer`, whose queue drained, to every topic it may read.
+    fn reinstate(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return Vec::new();
+        };
+        state.demoted = false;
+        let topics: Vec<RoomScopeId> = state.topics.keys().copied().collect();
+        topics
+            .into_iter()
+            .flat_map(|topic| self.core.neighbour_up(topic, peer, now))
+            .collect()
     }
 
     /// Performs the core's `actions`, the pushes grouped per peer and topic,
@@ -1136,26 +1437,63 @@ impl GossipDriver {
         }
     }
 
-    /// Sends `kind` to `peer` on the control class. One the class drops past
-    /// its budget is lost: grafts and anti-entropy recover what it carried.
+    /// Sends `kind` to `peer` on the control class; see
+    /// [`Self::send_control_frame`].
     fn send_control(
         &mut self,
         peer: AccountId,
         kind: RoomScopedFrameKind,
         ended: &mut BTreeSet<AccountId>,
     ) {
+        self.send_control_frame(peer, gossip_frame(kind), ended);
+    }
+
+    /// Sends `frame` to `peer` on the control class. One the class drops past
+    /// its budget is lost -- grafts and anti-entropy recover what it carried
+    /// -- and starts the peer's drop streak unless one runs; one it takes
+    /// ends the streak (see the module doc's "Slow peers").
+    fn send_control_frame(
+        &mut self,
+        peer: AccountId,
+        frame: RoomScopedFrame,
+        ended: &mut BTreeSet<AccountId>,
+    ) {
         let Some(queue) = self.writer(peer) else {
             ended.insert(peer);
             return;
         };
-        if let Err(error) = queue.enqueue_control(gossip_frame(kind)) {
-            tracing::debug!(
-                room = ?self.room_id,
-                ?peer,
-                ?error,
-                "scoped gossip: a control frame did not encode"
-            );
+        match queue.enqueue_control(frame) {
+            Ok(true) => {
+                if let Some(state) = self.peers.get_mut(&peer) {
+                    state.dropping_since = None;
+                }
+            }
+            Ok(false) => self.control_dropped(peer),
+            Err(error) => {
+                tracing::debug!(
+                    room = ?self.room_id,
+                    ?peer,
+                    ?error,
+                    "scoped gossip: a control frame did not encode"
+                );
+            }
         }
+    }
+
+    /// Starts `peer`'s drop streak, unless one runs or it is already out of
+    /// the topics, and has the driver check it once it could be
+    /// [`GOSSIP_SLOW_PEER_AFTER`] old.
+    fn control_dropped(&mut self, peer: AccountId) {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        if state.demoted || state.dropping_since.is_some() {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        state.dropping_since = Some(now);
+        let due = now + GOSSIP_SLOW_PEER_AFTER;
+        self.slow_check_at = Some(self.slow_check_at.map_or(due, |at| at.min(due)));
     }
 
     /// The writer queue of `peer`'s newest session that still has one,

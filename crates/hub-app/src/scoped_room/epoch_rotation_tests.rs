@@ -20,8 +20,8 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction,
-        decode_room_scoped_control_action,
+        ChannelKeyEpochReasonKind, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
+        RoomChannelAccessMode, decode_room_scoped_control_action,
     },
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, VaultPassword};
@@ -222,8 +222,11 @@ fn room_with_members(
                 owner.device(),
                 room_id,
                 channel_id,
-                member.account_id(),
-                acceptance.unsigned.operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: acceptance.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms + 30,
             )
             .expect("grant channel access");
@@ -449,8 +452,8 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     let random = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "random", 1_500)
-        .expect("create a channel every member is granted later");
+        .create_channel_with_access(owner.device(), room_id, "random", &[], 1_500)
+        .expect("create a private channel every member is granted later");
     owner
         .app
         .scoped_rooms()
@@ -459,8 +462,8 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     let staff = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "staff", 1_520)
-        .expect("create a channel only the owner holds");
+        .create_channel_with_access(owner.device(), room_id, "staff", &[], 1_520)
+        .expect("create a private channel only the owner reads");
     let general_before = current_epoch(&owner, room_id, general);
     let random_before = current_epoch(&owner, room_id, random);
     let staff_before = current_epoch(&owner, room_id, staff);

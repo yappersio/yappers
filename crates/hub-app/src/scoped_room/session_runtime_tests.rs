@@ -55,6 +55,7 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     message::MessageType,
     room_scope::derive_room_scope_id,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal, RoomScopedCloseCode,
         RoomScopedFrame, RoomScopedFrameKind,
@@ -306,8 +307,11 @@ fn join_space_with_members(
                 &owner.device,
                 room_id,
                 channel_id,
-                member_account,
-                accept_op.unsigned.operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member_account,
+                    membership_operation_id: accept_op.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms,
             )
             .expect("grant member channel access");
@@ -707,8 +711,11 @@ async fn two_runtimes_converge_a_message_end_to_end() {
             &owner.device,
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .expect("grant member channel access");
@@ -1393,6 +1400,66 @@ async fn busy_refused_member_still_converges_through_another_member() {
     let _ = hub_runtime.shutdown().await;
     let _ = member_a_runtime.shutdown().await;
     let _ = member_b_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice M11d: a device's own dials take a slot under owner
+/// decision 24's cap on the sessions a room holds, the way an inbound
+/// member's admission does. `twenty_member_space_converges_within_the_default_fanout`
+/// once saw a device hold 16 live sessions: a reconcile pass dialed up to
+/// its outbound target whatever the room held, so a device whose inbound
+/// members filled the room while one of its own dials was down dialed back
+/// over the cap. Here the owner may hold one session in the room but would
+/// dial up to five: its first pass has two candidates, both reachable, and
+/// before this slice dialed both. Each member only accepts, so every dial
+/// is the owner's and is counted.
+#[tokio::test(start_paused = true)]
+async fn runtime_never_dials_past_its_room_session_cap() {
+    let fanout = session_runtime::ScopedSessionFanout {
+        outbound_target_per_room: 5,
+        inbound_limit_per_room: 1,
+    };
+    let owner = TestAccount::create("m11d-cap-owner").await;
+    let member_a = TestAccount::create("m11d-cap-member-a").await;
+    let member_b = TestAccount::create("m11d-cap-member-b").await;
+    let (room_id, _channel_id) =
+        join_space_with_members(&owner, &[&member_a, &member_b], test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    for member in [&member_a, &member_b] {
+        let _acceptor = spawn_manual_acceptor(
+            Arc::clone(&member.app),
+            Arc::clone(&member.device),
+            network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                as Arc<dyn ScopedListener>,
+            Arc::clone(&dial_count),
+        );
+    }
+    let owner_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        fanout,
+    );
+
+    wait_for(|| dial_count.load(Ordering::SeqCst) >= 1).await;
+    // Several reconcile passes, each of which would dial the other member
+    // were its dials not held to the room's cap.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        1,
+        "the owner dialed past its room's session cap of 1"
+    );
+    assert_eq!(
+        owner_runtime.connected_peers(room_id).await.len(),
+        1,
+        "the owner holds more sessions in the room than its cap of 1"
+    );
+
+    let _ = owner_runtime.shutdown().await;
 }
 
 /// Polls until `runtime` reports a live session with `expected` in

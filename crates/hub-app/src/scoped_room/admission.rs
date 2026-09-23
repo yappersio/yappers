@@ -170,9 +170,8 @@ pub struct ScopedAdmissionReport {
 
 /// How a batch handed to [`ScopedRoomUseCases::admit_batch_with_arrival`]
 /// reached this device (ADR 0055 plan slices S26 and M11c): the session it
-/// arrived on, if any -- `registry::ScopedLiveAdmission::origin`, which the
-/// flood never echoes a batch back to -- and how each operation it newly
-/// admits was admitted ([`registry::ScopedAdmissionPath`]), which decides
+/// arrived on, if any -- `registry::ScopedLiveAdmission::origin` -- and how
+/// each operation it newly admits was admitted ([`registry::ScopedAdmissionPath`]), which decides
 /// what the room's gossip driver does with it. An operation the batch did
 /// not carry, released from the pending buffer by it, is always
 /// [`registry::ScopedAdmissionPath::Released`].
@@ -282,10 +281,10 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
 impl ScopedRoomUseCases {
     /// The full S10 inbound admission pipeline, with no known origin
     /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
-    /// matters): every operation this call admits is published as locally
-    /// originated (ADR 0055 plan slice S26), so `send_live_admission` never
-    /// withholds it from any connected session, and as pulled (ADR 0055
-    /// plan slice M11c), so the gossip driver never re-broadcasts it.
+    /// matters): every operation this call admits is published with no
+    /// origin (ADR 0055 plan slice S26) and as pulled (ADR 0055 plan slice
+    /// M11c), so the gossip driver never re-broadcasts it and nudges every
+    /// connected session with its scope's heads instead (plan slice M11d).
     /// [`Self::import_operations`], the public, source-stable entry point
     /// every existing test already uses, delegates here -- none of those
     /// callers has a real peer session to attribute a batch to in the first
@@ -552,12 +551,11 @@ impl ScopedRoomUseCases {
         // whatever an earlier call buffered alongside a now-admitted
         // pending operation), not only what this exact call was handed --
         // see the module doc. An object this store already holds is left
-        // out (ADR 0055 plan slice S27d): a session floods every operation
-        // it admits with its object to its other sessions, so at fifty
-        // members an operation reached a device about nine times, and
-        // re-storing its object made each duplicate a full write
-        // transaction. A batch of nothing but duplicates now commits
-        // nothing at all.
+        // out (ADR 0055 plan slice S27d): an operation can reach a device
+        // more than once -- under the flood this slice measured, about nine
+        // times at fifty members -- and re-storing its object made each
+        // duplicate a full write transaction. A batch of nothing but
+        // duplicates now commits nothing at all.
         let mut objects_to_commit = Vec::new();
         for (digest, object) in &carried_objects {
             if admitted_object_digests.contains(digest)
@@ -599,12 +597,11 @@ impl ScopedRoomUseCases {
             )?;
             #[cfg(test)]
             drop(_admission_commit_timer);
-            // ADR 0055 plan slice S11b1: live-push exactly the operations
-            // this call newly admitted (never an idempotent re-admission
-            // already reported above, and never a rejection) to every
-            // connected sync session for this room -- each with how it was
-            // admitted (ADR 0055 plan slice M11c), for the room's gossip
-            // driver.
+            // ADR 0055 plan slice S11b1: publish exactly the operations this
+            // call newly admitted (never an idempotent re-admission already
+            // reported above, and never a rejection) for the room's gossip
+            // driver to fan out -- each with how it was admitted (ADR 0055
+            // plan slice M11c).
             let operations = batch
                 .operations
                 .as_slice()

@@ -60,13 +60,11 @@
 //!    does not follow an unban of, is refused here rather than stored as
 //!    evidence without effect), then runs it through the full inbound
 //!    admission pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly
-//!    as any other inbound operation. On success, grants the new member access to
-//!    every channel of the Space ([`super::ScopedRoomUseCases::grant_channel_access`]
-//!    -- this slice has no private/restricted channels yet, so that is
-//!    every channel [`super::projection::known_channel_ids`] names),
-//!    including sealing that channel's current epoch key to the new
-//!    member's own devices (earlier epochs wait for history entitlement,
-//!    ADR 0055 plan slice S35).
+//!    as any other inbound operation. On success, seals the current epoch
+//!    key of every open channel this device reads to the new member's own
+//!    devices (`super::ScopedRoomUseCases::seal_open_channels`; earlier
+//!    epochs wait for history entitlement, ADR 0055 plan slice S35) -- see
+//!    "Issuer-side sealing rule" below.
 //! 5. **Issuer -> invitee:** [`RoomScopedFrameKind::JoinAccepted`] again,
 //!    echoing the now-admitted operation back as the success
 //!    acknowledgement -- no new frame kind is needed for this: the same
@@ -82,18 +80,17 @@
 //!
 //! ## Channel epoch key grants reach the new member too (owner decisions 20, 26)
 //!
-//! Step 4's epoch key grant is committed to the issuer's own store as an
-//! ordinary `CHANNEL_KEY_EPOCH_SEALED` operation in the channel's own scope
-//! (ADR 0055 plan slice S27b2), chained right after the channel's
-//! `CHANNEL_KEY_EPOCH` announcement and every other operation that step
-//! admits -- there is nothing join-exchange-specific left to do about it
-//! here. Once both sides fall through to the ordinary sync loop
+//! Step 4's epoch key grants are committed to the issuer's own store as
+//! ordinary `CHANNEL_KEY_EPOCH_SEALED` operations in each channel's own
+//! scope (ADR 0055 plan slice S27b2), each following the channel's heads --
+//! there is nothing join-exchange-specific left to do about them here. Once
+//! both sides fall through to the ordinary sync loop
 //! ([`super::sync::spawn_from_established_stream`]), the new member already
 //! reads as a current Space/channel member from the issuer's own local
 //! state, so [`super::sync::visible_scopes_for_peer`] names its channel
 //! scope and [`super::sync::serve_want_ops`] (or, for a message sent after
-//! the join finishes, [`super::sync::send_live_admission`]) serves the
-//! sealed operation exactly like every other channel operation -- no
+//! the join finishes, the room's gossip driver in [`super::gossip`]) serves
+//! the sealed operation exactly like every other channel operation -- no
 //! separate per-device grant attachment step exists any more. Nothing about
 //! that path is specific to a freshly joined member: it is the exact
 //! mechanism any already-member peer's own catch-up or live push already
@@ -111,14 +108,18 @@
 //! [`super::sync`]'s own `handle_inbound_frame` never has a legitimate
 //! `JoinAccepted`/`JoinRequest` left to see.
 //!
-//! ## Issuer-side auto-grant rule
+//! ## Issuer-side sealing rule (ADR 0055 plan slice S34d)
 //!
-//! "Every channel that is not restricted" is, for this slice, simply
-//! "every channel": M05's private-channel/RBAC work has not landed, so
-//! [`super::projection::known_channel_ids`] already names exactly the
-//! channels a newly admitted member should see, with no filtering to add
-//! yet. A later slice that adds private channels must narrow this loop,
-//! not widen it.
+//! The issuer grants the new member no channel. An open channel's grant to
+//! everyone already gives every member access, the new one included, so the
+//! issuer only seals each open channel's current epoch to the new member's
+//! devices, which needs access to the channel and no permission bit: an
+//! issuer whose roles give it `invite` without `manage_channels` completes
+//! the join. A private channel gives the new member nothing -- it learns
+//! of one only once a `manage_channels` holder grants it access there -- and
+//! an open channel whose current epoch the issuer cannot open itself is
+//! sealed to the new member by a `manage_channels` holder's next send
+//! (`super::epoch_rotation`'s reseal).
 //!
 //! ## Failure handling (decided, this slice)
 //!
@@ -392,9 +393,9 @@ async fn run_issuer_join(
 
 /// The join exchange's shared tail once `(request, invite_operation_id)` is
 /// in hand, whichever frame produced it: validates the request, reads and
-/// admits the invitee's `JoinAccepted`, grants channel access, and echoes
-/// the acceptance back. Shared (ADR 0055 plan slice S25b2) by
-/// [`run_issuer_join`]'s own direct `JoinRequest` and reconnecting-invitee
+/// admits the invitee's `JoinAccepted`, seals every open channel's current
+/// epoch to the new member, and echoes the acceptance back. Shared (ADR 0055
+/// plan slice S25b2) by [`run_issuer_join`]'s own direct `JoinRequest` and reconnecting-invitee
 /// paths and by [`run_link_issuer_join`]'s `ApproveNow` path, both of which
 /// reach this exact point once an invite has been issued or already exists.
 async fn finish_ticket_join(
@@ -477,20 +478,9 @@ async fn finish_ticket_join(
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
 
-    for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
-        // ADR 0055 owner decision 20: `grant_channel_access` itself seals
-        // the channel's current epoch key to the new member, replacing the
-        // separate `regrant_channel_history` call this join exchange used to
-        // make right after it.
-        use_cases.grant_channel_access(
-            device,
-            room_id,
-            channel_id,
-            peer_account_id,
-            operation_id,
-            now_ms,
-        )?;
-    }
+    // ADR 0055 plan slice S34d: see the module doc's "Issuer-side sealing
+    // rule".
+    use_cases.seal_open_channels(device, room_id, peer_account_id, now_ms)?;
 
     // This is the join exchange's very last frame: `finish_ticket_join` does
     // not return until this write completes, and the caller

@@ -20,10 +20,15 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
     codec::encode_canonical_body,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     message::MessageType,
-    room_scoped_control::default_room_target_invite_expiry,
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{RoomChannelAccessGrantee, default_room_target_invite_expiry},
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedWantOpsList,
@@ -682,4 +687,185 @@ async fn invitee_cannot_send_ops_before_joining() {
         matches!(owner_error, join::ScopedJoinError::Protocol(_)),
         "expected Protocol, got {owner_error:?}"
     );
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel object of
+/// every message in it, and requires nothing to be rejected: an in-process
+/// stand-in for a member that already synced it. Copied from
+/// `roles_tests.rs`.
+fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+/// ADR 0055 plan slice S34d: a join through an issuer whose role gives it
+/// `invite` without `manage_channels` completes. The issuer grants the new
+/// member no channel -- the open channel's grant to everyone already gives
+/// it access -- and seals the channel's current epoch to the new member's
+/// devices, which needs access alone; the new member then reads the
+/// channel's history from the issuer.
+#[tokio::test(start_paused = true)]
+async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
+    let owner = TestAccount::create("s34d-join-owner").await;
+    let greeter = TestAccount::create("s34d-join-greeter").await;
+    let joiner = TestAccount::create("s34d-join-joiner").await;
+    let owner_account = owner.account_id();
+    let greeter_account = greeter.account_id();
+    let joiner_account = joiner.account_id();
+    let (room_id, channel_id, greeter_ticket) =
+        owner_creates_space_with_history_and_invites(&owner, greeter_account, 1_000);
+
+    // The greeter joins in process and receives, from the owner, a role
+    // giving it `invite` alone, the channel's current epoch and its history.
+    let owner_rooms = owner.app.scoped_rooms();
+    let greeter_rooms = greeter.app.scoped_rooms();
+    greeter_rooms.register_account_authority(
+        owner_rooms
+            .local_account_authority(room_id)
+            .expect("owner local authority"),
+    );
+    owner_rooms.register_account_authority(
+        greeter_rooms
+            .local_account_authority(room_id)
+            .expect("greeter local authority"),
+    );
+    let space_scope = authoring::space_scope(room_id);
+    import_scope(&owner, &greeter, room_id, space_scope);
+    let request = greeter_rooms
+        .request_join(greeter.device(), &greeter_ticket, 1_050)
+        .expect("build the greeter's join request");
+    let acceptance = greeter_rooms
+        .accept_join(greeter.device(), &greeter_ticket, request, 1_060)
+        .expect("the greeter accepts its invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    let report = owner_rooms
+        .import_operations(room_id, vec![acceptance], Vec::new())
+        .expect("owner imports the greeter's acceptance");
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+    let greeters = owner_rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "Greeters",
+            RoomPermissions::INVITE,
+            1_100,
+        )
+        .expect("define the greeters' role");
+    owner_rooms
+        .assign_role(owner.device(), room_id, greeters, greeter_account, 1_110)
+        .expect("assign it to the greeter");
+    owner_rooms
+        .seal_open_channels(owner.device(), room_id, greeter_account, 1_120)
+        .expect("seal the channel's key to the greeter");
+    let channel_scope = authoring::channel_scope(room_id, channel_id);
+    let owner_membership = authoring::fetch_state(&owner.app, room_id, &[space_scope])
+        .expect("fold the owner's Space scope")
+        .membership(owner_account)
+        .expect("the owner is a member");
+    let owner_lane = authoring::writer_scope(room_id, channel_id, owner_account, owner_membership);
+    for scope in [space_scope, channel_scope, owner_lane] {
+        import_scope(&owner, &greeter, room_id, scope);
+    }
+    let greeter_permission = authoring::fetch_state(&greeter.app, room_id, &[space_scope])
+        .expect("fold the greeter's Space scope")
+        .permission_of(greeter_account)
+        .expect("the greeter is a member");
+    assert!(greeter_permission.contains(RoomPermissions::INVITE));
+    assert!(!greeter_permission.contains(RoomPermissions::MANAGE_CHANNELS));
+
+    let ticket = greeter_rooms
+        .invite(greeter.device(), room_id, joiner_account, 1_200)
+        .expect("the greeter invites the joiner");
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 90, 91).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &joiner.app,
+            dialer_link.clone(),
+            room_id,
+            joiner.device(),
+            2_000
+        ),
+        scoped_session_accept(&greeter.app, acceptor_link.clone(), greeter.device(), 2_000),
+    );
+    let joiner_session = init.expect("joiner initiates the handshake");
+    let greeter_session = acc.expect("greeter accepts the handshake");
+    let (joiner_result, greeter_result) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&joiner.app),
+            dialer_link,
+            joiner_session,
+            Arc::clone(&joiner.device),
+            Some(&ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&greeter.app),
+            acceptor_link,
+            greeter_session,
+            Arc::clone(&greeter.device),
+            None,
+            2_100,
+        ),
+    );
+    let joiner_handle = joiner_result.expect("joiner joins over the session");
+    let greeter_handle = greeter_result.expect("the greeter completes the join");
+
+    let scopes = [space_scope, channel_scope];
+    let greeter_channel = authoring::fetch_state(&greeter.app, room_id, &scopes)
+        .expect("fold the greeter's channel state");
+    let epoch = greeter_channel
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    assert!(
+        greeter_channel
+            .channel_epoch_key_grants(epoch)
+            .any(|grant| grant.unsigned.aad.target_account_id == joiner_account),
+        "the greeter seals the channel's current epoch to the joiner"
+    );
+    let granted_to_joiner = greeter_channel
+        .live_access_grants(channel_id)
+        .into_values()
+        .any(|(grantee, _)| match grantee {
+            RoomChannelAccessGrantee::Member { account_id, .. } => account_id == joiner_account,
+            _ => false,
+        });
+    assert!(
+        !granted_to_joiner,
+        "the greeter grants the joiner no channel"
+    );
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        wait_for(|| has_message_text(&joiner, room_id, channel_id, "before you joined")),
+    )
+    .await
+    .expect("joiner read the channel's history within 30 virtual seconds");
+
+    let _ = joiner_handle.stop().await;
+    let _ = greeter_handle.stop().await;
 }

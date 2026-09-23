@@ -1,18 +1,19 @@
-//! In-process tests for ADR 0055 plan slice M11c: live fan-out by gossip
-//! ([`super::gossip`]) over `hub_net::scoped_link::MemoryNetwork` with a
-//! paused clock, every session under test switched to gossip. Most tests
-//! drive one member's side of a session by hand ([`ManualPeer`]): a real
-//! S11a handshake with the owner, whose own session runs the real sync loop,
-//! then gossip frames written straight onto the sync stream and every frame
-//! the owner sends read back, so a test sees exactly what the owner's gossip
-//! driver answers. The twenty-member test runs full session runtimes
-//! instead.
+//! In-process tests for ADR 0055 plan slices M11c and M11d: live fan-out by
+//! gossip ([`super::gossip`]) over `hub_net::scoped_link::MemoryNetwork`
+//! with a paused clock. Most tests drive one member's side of a session by
+//! hand ([`ManualPeer`]): a real S11a handshake with the owner, whose own
+//! session runs the real sync loop, then frames written straight onto the
+//! sync stream and every frame the owner sends read back, so a test sees
+//! exactly what the owner's gossip driver answers. The slow-peer test
+//! registers stand-in sessions with the owner's driver directly, over writer
+//! queues it drains itself. The twenty-member and partition tests run full
+//! session runtimes instead.
 //!
 //! `TestAccount`, `dial_pair`, `invite_and_join`, `join_space_with_members`,
 //! `channel_lane`, `settle` and `test_now_ms` are trimmed copies of
 //! `sync_tests.rs`'s and `session_runtime_tests.rs`'s own helpers, per those
 //! modules' convention of copying rather than sharing across sibling test
-//! modules. The twenty-member test authors against [`test_now_ms`], since a
+//! modules. The runtime tests author against [`test_now_ms`], since a
 //! runtime's inbound admission stamps real wall time on every dial; the
 //! hand-driven tests pass their own clock to the handshake instead.
 
@@ -28,14 +29,16 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    limits::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
-        RoomScopedGossipPushEntry, RoomScopedObjectBatch, RoomScopedObjectPush,
+        RoomScopedGossipPushEntry, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -51,7 +54,7 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, ScopedRoomSessionRuntime, authoring,
-    gossip::{ScopedLiveFanout, SeenState},
+    gossip::{SeenState, SessionGossip},
     scoped_session_accept, scoped_session_initiate, sync,
 };
 
@@ -60,8 +63,8 @@ use super::{
 /// delivered it.
 const LIVE_BOUND: Duration = Duration::from_secs(10);
 
-/// Bound on what the twenty-member test waits for, anti-entropy included,
-/// in virtual time.
+/// Bound on what the runtime tests wait for, anti-entropy included, in
+/// virtual time.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 
 /// Bound on a hand-driven member reading one frame: longer than any test
@@ -113,13 +116,6 @@ impl TestAccount {
 
     fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
         self.identity.iroh_endpoint_id()
-    }
-
-    /// Every session this account starts from now on runs gossip.
-    fn run_gossip(&self) {
-        self.app
-            .scoped_rooms()
-            .set_live_fanout(ScopedLiveFanout::Gossip);
     }
 
     /// How many times arrivals have handed `operation_id` to this account's
@@ -255,8 +251,11 @@ fn join_space_with_members(
                 &owner.device,
                 room_id,
                 channel_id,
-                member.account_id(),
-                accept_operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: accept_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms + 40,
             )
             .expect("grant member channel access");
@@ -741,6 +740,64 @@ async fn all_hold(members: &[TestAccount], scope_id: RoomScopeId, operation_id: 
     }
 }
 
+/// An owner and `members` members of one Space and one channel, all created
+/// under `label` and joined through [`join_space_with_members`] at the wall
+/// clock's now, as the runtimes' inbound admission requires.
+async fn space_of(
+    label: &str,
+    members: usize,
+) -> (TestAccount, Vec<TestAccount>, RoomId, RoomChannelId) {
+    let owner = TestAccount::create(&format!("{label}-owner")).await;
+    let mut accounts = Vec::with_capacity(members);
+    for index in 0..members {
+        accounts.push(TestAccount::create(&format!("{label}-member-{index}")).await);
+    }
+    let member_refs: Vec<&TestAccount> = accounts.iter().collect();
+    let (room_id, channel_id) = join_space_with_members(&owner, &member_refs, test_now_ms());
+    (owner, accounts, room_id, channel_id)
+}
+
+/// `account`'s own session runtime over `network`, under owner decision
+/// 24's default fan-out.
+fn spawn_runtime(network: &MemoryNetwork, account: &TestAccount) -> ScopedRoomSessionRuntime {
+    ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&account.app),
+        account.identity,
+        Arc::clone(&account.device),
+        network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    )
+}
+
+/// Stands in for a session's writer task over a queue from
+/// `sync::WriterQueue::new_for_test`: writes every frame `queue` holds so
+/// far, and returns what they were.
+fn write_queued(
+    queue: &sync::WriterQueue,
+    frames: &mut mpsc::UnboundedReceiver<sync::QueuedFrame>,
+) -> Vec<RoomScopedFrameKind> {
+    let mut written = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        written.push(queue.written_for_test(queued).kind);
+    }
+    written
+}
+
+/// Whether `kind` pushes or announces `operation_id`.
+fn carries(kind: &RoomScopedFrameKind, operation_id: RoomOperationId) -> bool {
+    match kind {
+        RoomScopedFrameKind::GossipPush { entries, .. } => entries
+            .as_slice()
+            .iter()
+            .any(|entry| entry.operation.unsigned.operation_id == operation_id),
+        RoomScopedFrameKind::GossipIHave { announcements, .. } => announcements
+            .as_slice()
+            .iter()
+            .any(|announcement| announcement.operation_id == operation_id),
+        _ => false,
+    }
+}
+
 /// ADR 0055 plan slice M11c: nothing is forwarded before it is verified. A
 /// member pushes the owner a message whose signature was tampered with,
 /// then a valid one; the owner rejects the first, and only the second
@@ -760,8 +817,6 @@ async fn gossip_push_with_a_bad_signature_never_reaches_a_third_session() {
     let forged_id = forged.unsigned.operation_id;
     let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
 
-    owner.run_gossip();
-    third.run_gossip();
     let network = MemoryNetwork::new();
     let (third_session, owner_session) =
         session_with_owner(&network, &third, &owner, room_id, (10, 11)).await;
@@ -810,7 +865,7 @@ async fn gossip_push_with_a_bad_signature_never_reaches_a_third_session() {
 
 /// ADR 0055 plan slice M11c: a second copy of a pushed operation this device
 /// already admitted never reaches admission, and prunes its sender from the
-/// topic's tree. The flood stays the default until switched.
+/// topic's tree.
 #[tokio::test(start_paused = true)]
 async fn duplicate_gossip_push_is_admitted_once_and_prunes_its_sender() {
     let owner = TestAccount::create("m11c-duplicate-owner").await;
@@ -820,12 +875,6 @@ async fn duplicate_gossip_push_is_admitted_once_and_prunes_its_sender() {
     let (message, objects) = authored(&member, room_id, channel_id, "twice", 2_600);
     let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
 
-    assert_eq!(
-        owner.app.scoped_room_runtime.live_fanout(),
-        ScopedLiveFanout::Flood,
-        "the flood is the default"
-    );
-    owner.run_gossip();
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (20, 21)).await;
     let topic = channel_topic(room_id, channel_id);
@@ -875,7 +924,6 @@ async fn gossip_ihave_for_a_held_operation_causes_no_graft() {
     let (lacking, _) = authored(&member, room_id, channel_id, "lacking", 2_600);
     let lacking = lacking.unsigned.operation_id;
 
-    owner.run_gossip();
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (30, 31)).await;
     let topic = channel_topic(room_id, channel_id);
@@ -907,7 +955,6 @@ async fn stale_gossip_graft_is_served_from_the_store() {
     let member = TestAccount::create("m11c-graft-member").await;
     let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
 
-    owner.run_gossip();
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (40, 41)).await;
     let topic = channel_topic(room_id, channel_id);
@@ -964,8 +1011,6 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
     let second_id = second.unsigned.operation_id;
     let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
 
-    owner.run_gossip();
-    third.run_gossip();
     let network = MemoryNetwork::new();
     let (third_session, owner_session) =
         session_with_owner(&network, &third, &owner, room_id, (50, 51)).await;
@@ -1010,10 +1055,10 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
 }
 
 /// ADR 0055 plan slice M11c: a Space of 20 members (the owner plus 19), each
-/// on its own session runtime under owner decision 24's default fan-out and
-/// running gossip, delivers the owner's messages to every member at no more
-/// than 1.3 admissions per member per message -- under the flood a member
-/// admits each about once per session it holds. An admission is one
+/// on its own session runtime under owner decision 24's default fan-out,
+/// delivers the owner's messages to every member at no more than 1.3
+/// admissions per member per message -- under the flood gossip replaced, a
+/// member admitted each about once per session it held. An admission is one
 /// hand-off of a counted message to a member's admission, by any path, so
 /// history a member may still be pulling does not count. A warm-up message
 /// comes first, so every member has caught up on the channel's history and
@@ -1023,30 +1068,12 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
 async fn twenty_member_space_gossips_within_the_admission_budget() {
     const MEMBERS: usize = 19;
     const MESSAGES: usize = 5;
-    let owner = TestAccount::create("m11c-twenty-owner").await;
-    let mut members = Vec::with_capacity(MEMBERS);
-    for index in 0..MEMBERS {
-        members.push(TestAccount::create(&format!("m11c-twenty-member-{index}")).await);
-    }
-    let member_refs: Vec<&TestAccount> = members.iter().collect();
-    let (room_id, channel_id) = join_space_with_members(&owner, &member_refs, test_now_ms());
-    for account in std::iter::once(&owner).chain(&members) {
-        account.run_gossip();
-    }
+    let (owner, members, room_id, channel_id) = space_of("m11c-twenty", MEMBERS).await;
 
     let network = MemoryNetwork::new();
     let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
         .chain(&members)
-        .map(|account| {
-            ScopedRoomSessionRuntime::spawn(
-                Arc::clone(&account.app),
-                account.identity,
-                Arc::clone(&account.device),
-                network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
-                network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
-                    as Arc<dyn ScopedListener>,
-            )
-        })
+        .map(|account| spawn_runtime(&network, account))
         .collect();
     let accounts: Vec<AccountId> = std::iter::once(&owner)
         .chain(&members)
@@ -1078,6 +1105,314 @@ async fn twenty_member_space_gossips_within_the_admission_budget() {
         "{total} admissions for {deliveries} deliveries, more than 1.3 per member per message; \
          per member: {per_member:?}"
     );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// `owner` sends `count` messages in `channel_id`, half a second of virtual
+/// time apart, each named after `label`; every id is added to `sent`.
+async fn send_stream(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    label: &str,
+    count: usize,
+    sent: &mut Vec<RoomOperationId>,
+) {
+    for index in 0..count {
+        sent.push(send(
+            owner,
+            room_id,
+            channel_id,
+            &format!("{label} {index}"),
+        ));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// ADR 0055 plan slice M11d: an operation this device pulled never enters a
+/// tree, so the device nudges the room's other sessions with the heads of
+/// the scope it grew, and they pull it in turn, well inside their next
+/// anti-entropy round. A member hands the owner a message by `OpsPush`, the
+/// way a `WantOps` is answered; a third member, on its own session with the
+/// owner, then holds it within [`LIVE_BOUND`], while the member it was
+/// pulled from gets no heads of its lane.
+#[tokio::test(start_paused = true)]
+async fn pulled_operation_nudges_the_rooms_other_sessions() {
+    let owner = TestAccount::create("m11d-nudge-owner").await;
+    let member = TestAccount::create("m11d-nudge-member").await;
+    let third = TestAccount::create("m11d-nudge-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let opened = open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let (message, objects) = authored(&member, room_id, channel_id, "pulled", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
+
+    let network = MemoryNetwork::new();
+    let (third_session, owner_session) =
+        session_with_owner(&network, &third, &owner, room_id, (60, 61)).await;
+    let sessions = [&third_session, &owner_session];
+    assert!(
+        arrives(&third, member_lane, opened, LIVE_BOUND, &sessions).await,
+        "the third member never caught up on the member's writer lane"
+    );
+    settle().await;
+
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (62, 63)).await;
+    // A graft naming nothing starts the owner's session, whose first heads
+    // round follows; everything the owner sends until it falls quiet is read
+    // past before the message is handed over.
+    let topic = channel_topic(room_id, channel_id);
+    peer.write(graft(topic, None)).await;
+    let started = peer
+        .next_frame(LIVE_BOUND, |kind| {
+            matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+        })
+        .await;
+    assert!(started.is_some(), "the owner's session never started");
+    while peer
+        .next_frame(Duration::from_millis(500), |_| Some(()))
+        .await
+        .is_some()
+    {}
+
+    let answered = RoomScopedFrameKind::OpsPush {
+        ops: RoomScopedOpsList::new(vec![message]).expect("one operation"),
+        objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+    };
+    peer.write(answered).await;
+
+    let sessions = [&third_session, &owner_session, &peer.owner_session];
+    assert!(
+        arrives(&third, member_lane, message_id, LIVE_BOUND, &sessions).await,
+        "the pulled message never reached the third member before its anti-entropy round"
+    );
+    let lane_heads = peer
+        .next_frame(Duration::from_secs(2), |kind| match kind {
+            RoomScopedFrameKind::Heads { scope, .. } => {
+                (derive_room_scope_id(scope).ok() == Some(member_lane)).then_some(())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        lane_heads, None,
+        "the member the message was pulled from is left out of the nudge"
+    );
+
+    peer.stop().await;
+    let _ = third_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice M11d: a peer whose control frames keep being dropped
+/// for five seconds leaves every topic until its queue drains, while its
+/// session goes on. Two stand-in sessions register with the owner's driver
+/// over writer queues this test writes itself ([`write_queued`]). The
+/// member's stays unwritten while it announces far more operations than the
+/// owner's grafts for them fit the control class in, so grafts are dropped.
+/// Five seconds on, a message the owner sends reaches the third member and
+/// not the member; once the member's queue is written, the next one reaches
+/// it again, on the same registration.
+#[tokio::test(start_paused = true)]
+async fn slow_peer_leaves_every_topic_until_its_queue_drains() {
+    const ANNOUNCED: usize = 1_536;
+    let owner = TestAccount::create("m11d-slow-owner").await;
+    let member = TestAccount::create("m11d-slow-member").await;
+    let third = TestAccount::create("m11d-slow-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let member_id = member.account_id();
+    let third_id = third.account_id();
+
+    let (member_queue, mut member_frames) = sync::WriterQueue::new_for_test();
+    let member_session = SessionGossip::join(&owner.app, room_id, member_id, &member_queue)
+        .expect("register the member's stand-in session");
+    let (third_queue, mut third_frames) = sync::WriterQueue::new_for_test();
+    let third_session = SessionGossip::join(&owner.app, room_id, third_id, &third_queue)
+        .expect("register the third member's stand-in session");
+    settle().await;
+
+    // Operations nobody holds, announced on the Space's topic: the owner
+    // grafts each from the member, one control frame apiece, far past the
+    // control class's budget.
+    let space_topic =
+        derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic");
+    let announcements: Vec<RoomScopedGossipAnnouncement> = (0..ANNOUNCED)
+        .map(|index| {
+            let mut id = [0xA5; 32];
+            let index = u64::try_from(index).expect("a small index");
+            id[..8].copy_from_slice(&index.to_le_bytes());
+            RoomScopedGossipAnnouncement {
+                operation_id: RoomOperationId::from_bytes(id),
+                round: 1,
+            }
+        })
+        .collect();
+    for chunk in announcements.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
+        member_session.announced(space_topic, chunk).await;
+    }
+    // Past the grafts' timers and five seconds of dropping them.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+
+    let while_slow = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "while slow", 2_000)
+        .expect("the owner sends text")
+        .operation_id;
+    settle().await;
+    assert!(
+        write_queued(&third_queue, &mut third_frames)
+            .iter()
+            .any(|kind| carries(kind, while_slow)),
+        "the third member hears of the message"
+    );
+    let member_written = write_queued(&member_queue, &mut member_frames);
+    assert!(
+        member_written
+            .iter()
+            .any(|kind| matches!(kind, RoomScopedFrameKind::GossipGraft { .. })),
+        "the owner grafted the announced operations from the member"
+    );
+    assert!(
+        !member_written.iter().any(|kind| carries(kind, while_slow)),
+        "nothing reaches a peer out of the topics for being slow"
+    );
+
+    // The member's queue is written now: within one drain check it rejoins
+    // every topic it may read, on the same registration.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let after_drain = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "after the drain", 2_100)
+        .expect("the owner sends text")
+        .operation_id;
+    settle().await;
+    assert!(
+        write_queued(&member_queue, &mut member_frames)
+            .iter()
+            .any(|kind| carries(kind, after_drain)),
+        "the member rejoins the topics once its queue drains"
+    );
+
+    drop(member_session);
+    drop(third_session);
+}
+
+/// ADR 0055 plan slice M11d: a twenty-member Space converges through churn.
+/// Once the session graph reaches every member, the owner sends a message
+/// every half second; after the first three, five members' runtimes shut
+/// down, the owner sends three more without them, and they start again, as
+/// their devices would after a restart; three more follow. Every member ends
+/// up holding every message -- the restarted ones pull what they missed as
+/// they reconnect, and the trees re-form around them -- and the graph again
+/// reaches everyone.
+#[tokio::test(start_paused = true)]
+async fn twenty_member_space_converges_through_five_restarts() {
+    const MEMBERS: usize = 19;
+    const RESTARTED: usize = 5;
+    const PER_PHASE: usize = 3;
+    let (owner, members, room_id, channel_id) = space_of("m11d-churn", MEMBERS).await;
+
+    let network = MemoryNetwork::new();
+    let mut runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(&members)
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(&members)
+        .map(TestAccount::account_id)
+        .collect();
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+
+    let mut sent = Vec::new();
+    send_stream(&owner, room_id, channel_id, "before", PER_PHASE, &mut sent).await;
+    // `runtimes` holds the owner's, then each member's in order: the first
+    // `RESTARTED` members' go down mid-stream.
+    let mut others = runtimes.split_off(1 + RESTARTED);
+    for runtime in runtimes.split_off(1) {
+        let _ = runtime.shutdown().await;
+    }
+    send_stream(
+        &owner,
+        room_id,
+        channel_id,
+        "while down",
+        PER_PHASE,
+        &mut sent,
+    )
+    .await;
+    runtimes.extend(
+        members[..RESTARTED]
+            .iter()
+            .map(|member| spawn_runtime(&network, member)),
+    );
+    runtimes.append(&mut others);
+    send_stream(&owner, room_id, channel_id, "after", PER_PHASE, &mut sent).await;
+
+    let owner_lane = lane_id(&owner, room_id, channel_id, owner.account_id());
+    for operation_id in sent {
+        all_hold(&members, owner_lane, operation_id).await;
+    }
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// ADR 0055 plan slice M11d: a Space split in two converges once the split
+/// heals. Six accounts on their own runtimes, the owner with two members on
+/// one side and three members on the other: with only two peers on its own
+/// side, every device keeps dialing across once it can, so healing needs
+/// nothing but the runtimes' own retries. What the owner sends while split
+/// reaches its own side only, even past an anti-entropy round, and reaches
+/// everyone once healed, as does what it sends after.
+#[tokio::test(start_paused = true)]
+async fn partitioned_space_converges_once_healed() {
+    const MEMBERS: usize = 5;
+    const NEAR: usize = 2;
+    let (owner, members, room_id, channel_id) = space_of("m11d-partition", MEMBERS).await;
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(&members)
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(&members)
+        .map(TestAccount::account_id)
+        .collect();
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+    let owner_lane = lane_id(&owner, room_id, channel_id, owner.account_id());
+    let before = send(&owner, room_id, channel_id, "before the split");
+    all_hold(&members, owner_lane, before).await;
+
+    let (near, far) = members.split_at(NEAR);
+    let split: Vec<_> = std::iter::once(&owner)
+        .chain(near)
+        .flat_map(|a| far.iter().map(move |b| (a.endpoint_id(), b.endpoint_id())))
+        .collect();
+    for (a, b) in &split {
+        network.partition(*a, *b);
+    }
+    let during = send(&owner, room_id, channel_id, "during the split");
+    all_hold(near, owner_lane, during).await;
+    tokio::time::sleep(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + Duration::from_secs(5)).await;
+    assert!(
+        far.iter().all(|member| !holds(member, owner_lane, during)),
+        "nothing crosses the split"
+    );
+
+    for (a, b) in &split {
+        network.heal(*a, *b);
+    }
+    all_hold(far, owner_lane, during).await;
+    let after = send(&owner, room_id, channel_id, "after the split");
+    all_hold(&members, owner_lane, after).await;
 
     for runtime in runtimes {
         let _ = runtime.shutdown().await;

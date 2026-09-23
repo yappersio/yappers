@@ -10167,7 +10167,19 @@ fn role_access_ends_at_the_unassignments_record() {
     );
     assert_eq!(state.channel_access(THIRD, fixture.channel), None);
     assert!(state.is_private(fixture.channel));
-    assert_eq!(state.channel_lane_basis(fixture.channel, MEMBER), None);
+    assert_eq!(
+        state.channel_lane_basis(fixture.channel, MEMBER),
+        Some(member_accept_id)
+    );
+    assert_eq!(
+        state
+            .live_access_grants(fixture.channel)
+            .get(&role_grant.unsigned.operation_id),
+        Some(&(
+            RoomChannelAccessGrantee::Role { role_id },
+            RoomChannelAccessMode::READ_WRITE
+        ))
+    );
     assert!(state.is_effective(first_id));
 
     let unassign = space.owner_control(

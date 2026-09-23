@@ -27,7 +27,7 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::RoomScopedDenialKind,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomScopedDenialKind},
     room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -200,8 +200,11 @@ fn room_with_members(
                 &owner.device,
                 room_id,
                 channel_id,
-                member.account_id(),
-                acceptance.unsigned.operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: acceptance.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms + 30,
             )
             .expect("grant channel access");
@@ -727,8 +730,11 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
             &owner.device,
             room_id,
             channel_id,
-            bob_account,
-            new_membership,
+            RoomChannelAccessGrantee::Member {
+                account_id: bob_account,
+                membership_operation_id: new_membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             3_070,
         )
         .expect("owner grants bob's new membership the channel");

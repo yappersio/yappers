@@ -76,10 +76,10 @@
 //!
 //! # Denied content (ADR 0055 plan slice S31b)
 //!
-//! A channel's messages are read from every writer lane an access grant
-//! with effect opens -- one per membership incarnation it names, ADR 0055
-//! plan slice S34b ([`super::authoring::channel_writer_scopes`]) -- a
-//! removed member's included, and judged against the channel's whole
+//! A channel's messages are read from every writer lane of it this store
+//! holds -- one per (account, membership incarnation), ADR 0055 plan slices
+//! S34b and S34d ([`super::authoring::channel_writer_scopes`]) -- a removed
+//! member's included, and judged against the channel's whole
 //! content fold ([`super::authoring::fetch_channel_content_state`]). A
 //! message that fold admits with effect shows as ever, with its author; one
 //! it admits without effect -- written above its lane's cutoff, or resting
@@ -119,6 +119,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
+    room_scoped_control::RoomChannelAccessMode,
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
@@ -153,8 +154,9 @@ pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGE
 /// A locally known Space, summarised for a room list: room ID, display name,
 /// owner (when the genesis is admitted), and whether the local account is
 /// the owner or a member. `channel_count` counts only channels the reducer's
-/// own fold could confirm exist, never the raw count of known
-/// `CHANNEL_AUTHORITY` scopes discovery found. `avatar` is `None` for both
+/// own fold could confirm exist and the local account reads (ADR 0055 plan
+/// slice S34d), never the raw count of known `CHANNEL_AUTHORITY` scopes
+/// discovery found. `avatar` is `None` for both
 /// "never set" and "explicitly cleared", the same contract
 /// `hub_room::ScopedSpaceState::space_avatar` itself already has (ADR 0055
 /// plan slice S24b, owner decision 22).
@@ -256,14 +258,23 @@ pub struct ScopedCategorySummary {
     pub order_key: OrderKey,
 }
 
-/// A locally known channel within one Space, summarised for a channel list.
+/// A channel within one Space the local account reads, summarised for a
+/// channel list (ADR 0055 plan slice S34d): one it does not read -- a
+/// private channel it is outside of, or one it lost access to -- is never
+/// listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedChannelSummary {
     pub channel_id: RoomChannelId,
     pub name: RoomChannelName,
-    /// Whether the local account currently holds a `CHANNEL_ACCESS_GRANTED`
-    /// for this channel.
+    /// Always `true`, since only a channel the local account reads is
+    /// listed; the desktop's channel list still reads it until it shows
+    /// [`Self::mode`] instead (plan slice S36c).
     pub has_access: bool,
+    /// How the local account may use the channel (ADR 0055 plan slice S34d,
+    /// owner decision 32; [`hub_room::ScopedSpaceState::channel_access`]):
+    /// read-write, or read-only, where
+    /// [`super::ScopedRoomUseCases::send_text`] refuses to post.
+    pub mode: RoomChannelAccessMode,
     /// Unread message count for the local account in this channel (ADR
     /// 0055 plan slice S7a), saturating at
     /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`]: a value equal to the cap means
@@ -273,9 +284,7 @@ pub struct ScopedChannelSummary {
     /// itself local to this device, never synced (see that module's own
     /// doc for why) -- so this count, like the marker underneath it, is
     /// correct for the device you are using and nothing promises it agrees
-    /// with any other device of the same account. `0` for a channel
-    /// `has_access` is `false` for: this slice never resolves unread state
-    /// for a channel the local account cannot itself read.
+    /// with any other device of the same account.
     pub unread_count: u32,
     /// This channel's current category (ADR 0055 plan slice S20), already
     /// resolved to `None` (uncategorised) whenever the raw
@@ -697,7 +706,11 @@ impl ScopedRoomUseCases {
             let owner_account_id = state.owner_account_id();
             let channel_count = channel_ids
                 .iter()
-                .filter(|channel_id| state.channel(**channel_id).is_some())
+                .filter(|channel_id| {
+                    state
+                        .channel_access(local_account_id, **channel_id)
+                        .is_some()
+                })
                 .count();
             let avatar = match state.space_avatar() {
                 Some(current) => Some(ScopedSpaceAvatarSummary {
@@ -818,18 +831,13 @@ impl ScopedRoomUseCases {
             let Some(channel) = state.channel(channel_id) else {
                 continue;
             };
-            let has_access = state
-                .channel_lane_basis(channel_id, local_account_id)
-                .is_some();
-            // A channel the local account cannot read has nothing to count
-            // unread against -- `messages`/`channel_message_operations`
-            // would refuse it outright, and there is nothing for a UI to
-            // badge for a channel it does not even show.
-            let unread_count = if has_access {
-                self.channel_unread_count(room_id, channel_id, local_account_id)?
-            } else {
-                0
+            // ADR 0055 plan slice S34d: a channel the local account does not
+            // read is not listed, counted or badged at all -- an outsider
+            // learns nothing of a private channel.
+            let Some(mode) = state.channel_access(local_account_id, channel_id) else {
+                continue;
             };
+            let unread_count = self.channel_unread_count(room_id, channel_id, local_account_id)?;
             let (category_id, order_key) = authoring::resolved_channel_bucket(&state, channel_id);
             let category_bucket = category_id.map(|category_id| {
                 let category_order_key = state
@@ -855,7 +863,8 @@ impl ScopedRoomUseCases {
                 ScopedChannelSummary {
                     channel_id,
                     name: channel.name.clone(),
-                    has_access,
+                    has_access: true,
+                    mode,
                     unread_count,
                     category_id,
                     order_key,

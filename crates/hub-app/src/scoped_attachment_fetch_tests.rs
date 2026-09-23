@@ -112,6 +112,7 @@ use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     content::ContentFileName,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     wire::ContentType,
 };
@@ -732,8 +733,11 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
             &owner.device,
             room_id,
             channel_id,
-            member.account_id,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 60,
         )
         .unwrap();
@@ -1104,8 +1108,11 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
             &owner.device,
             room_id,
             channel_id,
-            relay.account_id,
-            relay_accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: relay.account_id,
+                membership_operation_id: relay_accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 260,
         )
         .unwrap();
@@ -1116,8 +1123,11 @@ async fn member_fetches_owner_attachment_through_a_targeted_dial_when_no_connect
             &owner.device,
             room_id,
             channel_id,
-            fetcher.account_id,
-            fetcher_accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: fetcher.account_id,
+                membership_operation_id: fetcher_accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 270,
         )
         .unwrap();

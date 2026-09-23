@@ -445,6 +445,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::RoleNotFound { .. }
         | E::RoleNotAssigned { .. }
         | E::NotAdmin { .. }
+        | E::ChannelAccessGrantNotFound { .. }
         | E::MessageNotFound { .. }
         | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,

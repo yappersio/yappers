@@ -46,6 +46,7 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -388,8 +389,11 @@ async fn both_accounts_exchange_messages_and_converge() {
             &owner.device,
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .expect("grant member channel access");
@@ -691,8 +695,11 @@ async fn partitioned_authors_converge_after_heal() {
             &owner.device,
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .expect("grant member channel access");
@@ -884,8 +891,11 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
             &owner.device,
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .expect("grant member channel access");
@@ -1027,8 +1037,8 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
 ///    advertised to a peer with no grant. There is no wire step at which a
 ///    message "arrives before" the grant; it is not offered at all.
 /// 2. [`super::ScopedRoomUseCases::grant_channel_access`] itself resolves
-///    the recipient's authority and fails outright if that authority is not
-///    already known, so whenever it succeeds it *always* seals the
+///    the recipient's authority and seals nothing if that authority is not
+///    already known, so whenever it is known it *always* seals the
 ///    channel's current (in this slice, only) epoch key to the recipient in
 ///    the very same atomic commit as the access grant. Two full runtimes
 ///    always complete an S11a handshake (which durably persists each
@@ -1036,19 +1046,20 @@ async fn a_restarted_runtime_catches_up_and_resumes() {
 ///    grant can never be observed arriving separately, later, in this
 ///    single-epoch slice.
 ///
-/// So the closest honest scenario: the owner authors a message in a channel
-/// the member cannot see *at all* yet (proven with a settled negative
-/// assertion -- a structural guarantee from (1) above, not a timing race,
-/// since no amount of settling changes what is visible), then grants
+/// So the closest honest scenario: the owner authors a message in a private
+/// channel (ADR 0055 plan slice S34d) the member cannot see *at all* yet
+/// (proven with a settled negative assertion -- a structural guarantee from
+/// (1) above, not a timing race, since no amount of settling changes what
+/// is visible), then grants
 /// access. That one grant is simultaneously the message's admission
 /// dependency and its read dependency landing; the message itself is not
-/// pushed at grant time (only the grant operation is, over live push -- see
-/// `sync.rs`'s own `send_live_admission`), but that same grant's own
-/// admission is exactly what ADR 0055 plan slice S16 makes the owner's
-/// session notice as its own local judgment of what member may see growing
-/// (`sync.rs`'s `note_visible_scopes_grew`), firing an immediate heads round
-/// for the channel's writer lane -- so member's own catch-up chase starts
-/// at once, never waiting on the owner session's next anti-entropy round.
+/// pushed at grant time (only the grant operation is, over live fan-out --
+/// see `gossip.rs`), but that same grant's own admission is exactly what
+/// ADR 0055 plan slice S16 makes the owner's gossip driver notice as its own
+/// local judgment of what member may see growing, firing an immediate heads
+/// round for the channel's writer lane -- so member's own catch-up chase
+/// starts at once, never waiting on the owner session's next anti-entropy
+/// round.
 /// This test used to advance the clock past that interval deterministically
 /// to observe delivery at all; it no longer does, and instead asserts the
 /// elapsed *virtual* time stayed under it, so a regression back to
@@ -1066,8 +1077,8 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
     let channel_id = owner
         .app
         .scoped_rooms()
-        .create_channel(&owner.device, room_id, "general", 1_040)
-        .expect("create channel");
+        .create_channel_with_access(&owner.device, room_id, "general", &[], 1_040)
+        .expect("create a private channel");
     owner
         .app
         .scoped_rooms()
@@ -1124,18 +1135,20 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
             &owner.device,
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             2_100,
         )
         .expect("grant member channel access, sealing the channel's current epoch key to it too");
 
     // ADR 0055 plan slice S16: the grant itself reaches member over live
-    // push almost at once, and that same admission also grows what owner's
-    // own session judges member may see -- triggering an immediate heads
-    // round for the channel's writer lane (`sync.rs`'s own
-    // `send_live_admission`/`note_visible_scopes_grew`) instead of waiting
-    // for the owner session's next anti-entropy round. No
+    // fan-out almost at once, and that same admission also grows what
+    // owner judges member may see -- triggering an immediate heads round
+    // for the channel's writer lane (`gossip.rs`'s driver) instead of
+    // waiting for the owner session's next anti-entropy round. No
     // `tokio::time::advance` anywhere in this test, past the anti-entropy
     // interval or otherwise -- that is the whole point.
     wait_for(|| has_message_text(&member, room_id, channel_id, "no access yet")).await;

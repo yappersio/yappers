@@ -30,7 +30,7 @@ use hub_core::{
     },
     room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
     room_scoped_control::{
-        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomChannelAccessGrantee,
+        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomChannelAccessMode,
         RoomScopedControlAction, decode_room_scoped_control_action,
     },
     room_scoped_operation::{
@@ -41,7 +41,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::ScopedSpaceState;
+use hub_room::{ScopedRejectReason, ScopedSpaceState};
 use hub_store::Store;
 
 use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
@@ -559,50 +559,15 @@ pub(super) fn causal_parents_excluding(
     Ok(hub_core::bounded::BoundedVec::new(heads)?)
 }
 
-/// Every `CHANNEL_ACCESS_GRANTED` to a member among `channel_operations` --
-/// one channel scope's admitted operations, as [`fetch_scope_operations`]
-/// reads them -- as (grant operation id, subject account, subject membership
-/// incarnation) triples, current or not: a kick, ban or leave ends a grant's
-/// membership incarnation without removing the grant, and the lanes of that
-/// incarnation keep everything at or below their cutoff (ADR 0055 owner
-/// decisions 28 and 31). A grant to a role or to everyone (plan slice S34c)
-/// names no incarnation and is left out. `ScopedSpaceState` answers only one
-/// exact (channel, account) pair's *current* lane
-/// (`ScopedSpaceState::channel_lane_basis`) and enumerates no grant, so the
-/// grants are decoded from the scope's own operations and each caller
-/// filters them against its own fold -- `is_effective` for every grant whose
-/// lanes still count.
-pub(super) fn channel_access_grants(
-    channel_operations: &[SignedRoomScopedOperation],
-) -> Vec<(RoomOperationId, AccountId, RoomOperationId)> {
-    let mut grants = Vec::new();
-    for operation in channel_operations {
-        if let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) =
-            decode_room_scoped_control_action(operation)
-            && let RoomChannelAccessGrantee::Member {
-                account_id,
-                membership_operation_id,
-            } = action.grantee
-        {
-            grants.push((
-                operation.unsigned.operation_id,
-                account_id,
-                membership_operation_id,
-            ));
-        }
-    }
-    grants
-}
-
-/// Every `WRITER_LANE` scope of `channel_id` an access grant with effect
-/// opens (ADR 0055 plan slices S21, S31b and S34b): one [`writer_scope`] per
-/// (account, membership incarnation) a grant [`channel_access_grants`] names
-/// that `is_effective` in the Space and channel fold, each once. That
-/// includes a removed member's lanes: a kick, ban or leave cuts a lane at
-/// its channel record's cutoff rather than erasing it, so what the member
-/// wrote at or below that cutoff is still the channel's history, shown with
-/// its author. An incarnation only a grant without effect names is left out,
-/// since nothing in its lanes can take effect either.
+/// Every `WRITER_LANE` scope of `channel_id` this store holds, from its
+/// registry of known scopes (ADR 0055 plan slices S21, S31b, S34b and S34d):
+/// one per (account, membership incarnation) with an operation admitted
+/// there, whatever gave that account access -- the owner, the Admin class, a
+/// member grant, a role grant or a grant to everyone -- each once. That
+/// includes a removed member's lanes: a kick, ban or leave cuts a lane at its
+/// channel record's cutoff rather than erasing it, so what the member wrote
+/// at or below that cutoff is still the channel's history, shown with its
+/// author. A lane this store holds nothing of has nothing to fold either.
 ///
 /// A writer lane is not a Space-wide singleton the way `space_scope`/
 /// `channel_scope` are: there is one per (channel, account, membership
@@ -620,19 +585,12 @@ pub(super) fn channel_writer_scopes(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    let channel = channel_scope(room_id, channel_id);
-    let context_state = fetch_state(app, room_id, &[space_scope(room_id), channel])?;
-    let channel_operations = fetch_scope_operations(app.store(), channel)?;
-    let grants = channel_access_grants(&channel_operations);
-    let lanes: BTreeSet<(AccountId, RoomOperationId)> = grants
+    Ok(app
+        .store()
+        .room_scoped_known_scopes(room_id)?
         .into_iter()
-        .filter(|(grant_operation_id, _, _)| context_state.is_effective(*grant_operation_id))
-        .map(|(_, account_id, membership_operation_id)| (account_id, membership_operation_id))
-        .collect();
-    Ok(lanes
-        .into_iter()
-        .map(|(account_id, membership_operation_id)| {
-            writer_scope(room_id, channel_id, account_id, membership_operation_id)
+        .filter(|scope| {
+            scope.kind == RoomScopeKind::WRITER_LANE && scope.channel_id == Some(channel_id)
         })
         .collect())
 }
@@ -725,6 +683,36 @@ pub(super) fn require_space_member(
         });
     }
     Ok(())
+}
+
+/// The membership incarnation `account_id` writes new content in
+/// `channel_id` under -- a message, an edit, an attachment -- once `state`, the
+/// Space and channel fold, shows it may (ADR 0055 plan slice S34d, owner
+/// decision 32): refused before anything is signed with
+/// [`ScopedRoomError::NoChannelAccess`] when it does not read the channel,
+/// and with [`ScopedRoomError::Rejected`] carrying the reducer's own
+/// `ChannelReadOnly` when every access source reaching it there is
+/// read-only.
+pub(super) fn writing_membership(
+    state: &ScopedSpaceState,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> Result<RoomOperationId, ScopedRoomError> {
+    let no_access = ScopedRoomError::NoChannelAccess {
+        room_id,
+        channel_id,
+        account_id,
+    };
+    match state.channel_access(account_id, channel_id) {
+        None => Err(no_access),
+        Some(mode) if mode == RoomChannelAccessMode::READ_ONLY => Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::ChannelReadOnly,
+        )),
+        Some(_) => state
+            .channel_lane_basis(channel_id, account_id)
+            .ok_or(no_access),
+    }
 }
 
 /// Every account that ever joined `room_id`'s Space: the owner (named by the
@@ -995,8 +983,8 @@ mod tests {
     }
 
     /// An empty input produces no chunks at all -- the degenerate case
-    /// [`super::ScopedRoomUseCases::seal_current_epoch_to_member`] relies
-    /// on for a channel with no admitted epoch yet.
+    /// [`super::ScopedRoomUseCases::seal_current_epoch`] relies on for a
+    /// channel with no admitted epoch yet.
     #[test]
     fn no_grants_produce_no_chunks() {
         assert!(group_and_chunk_epoch_key_grants(Vec::new()).is_empty());

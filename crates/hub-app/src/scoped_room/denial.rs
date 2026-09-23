@@ -19,8 +19,10 @@
 //! A loss is a revocation, one subject and what the revocation takes from
 //! it: a denial its subject's membership, an unassignment its subject's
 //! role, an Admin removal its subject's Admin class, a role deletion the
-//! role's bits and a mask reduction the dropped ones from every holder. A
-//! channel's operation cannot show whether a Space revocation had seen it,
+//! role's bits, a mask reduction the dropped ones from every holder, and a
+//! channel access revocation ([`ScopedRoomUseCases::revoke_channel_access`],
+//! ADR 0055 plan slice S34d) that grant's access from its subjects, in its
+//! own channel only. A channel's operation cannot show whether a Space revocation had seen it,
 //! so every loss reaches a channel through a record there
 //! (`REVOCATION_CUTOFF`) stating the subject's chains in that channel as its
 //! author had admitted them; until that record arrives, every device keeps
@@ -364,15 +366,18 @@ impl ScopedRoomUseCases {
     }
 
     /// Commits `revocations` -- Space-scope operations `author`'s `device`
-    /// signed and checked, each after the one before it -- as one loss batch
-    /// (see the module doc): with, in every channel this device can see, a
-    /// record of each of their losses that the channel waits on
+    /// signed and checked, each after the one before it, or one channel's
+    /// access revocation (ADR 0055 plan slice S34d) -- as one loss batch (see
+    /// the module doc): with, in every channel this device can see, a record
+    /// of each of their losses that the channel waits on
     /// ([`Self::author_loss_records`]) and then, with `rotate`, the rotation
     /// of every channel whose current epoch they leave with a device that
-    /// lost access ([`Self::rotate_exposed_channel`]). Whether a channel is
-    /// seen is read from before the batch, so a leaver records the channels
-    /// it held. `invalidations` are the revocations' own; each channel a
-    /// record changes is woken beside them.
+    /// lost access ([`Self::rotate_exposed_channel`]). A channel access
+    /// revocation is a loss in its own channel only, so that channel is the
+    /// only one it visits. Whether a channel is seen is read from before the
+    /// batch, so a leaver records the channels it held. `invalidations` are
+    /// the revocations' own; each channel a record changes is woken beside
+    /// them.
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -390,9 +395,16 @@ impl ScopedRoomUseCases {
             .iter()
             .map(|revocation| revocation.unsigned.operation_id)
             .collect();
+        let channel_ids = match revocations
+            .first()
+            .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
+        {
+            Some(channel_id) => vec![channel_id],
+            None => projection::known_channel_ids(store, room_id)?,
+        };
         let mut channel_operations = Vec::new();
         let mut rotated_keys = Vec::new();
-        for channel_id in projection::known_channel_ids(store, room_id)? {
+        for channel_id in channel_ids {
             let channel = authoring::channel_scope(room_id, channel_id);
             let mut context = revocations.clone();
             let sees_channel = authoring::fetch_state(&self.app, room_id, &[space, channel])?

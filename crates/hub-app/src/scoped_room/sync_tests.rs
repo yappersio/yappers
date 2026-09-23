@@ -34,6 +34,7 @@ use hub_core::{
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitGrant,
@@ -348,8 +349,11 @@ fn setup_pending_channel(
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 50,
         )
         .expect("grant member channel access");
@@ -417,8 +421,11 @@ fn join_space_with_members(
                 owner.device(),
                 room_id,
                 channel_id,
-                member.account_id(),
-                accept_operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: accept_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms + 40,
             )
             .expect("grant member channel access");
@@ -854,8 +861,8 @@ async fn peer_without_channel_access_gets_no_channel_heads() {
     owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_040)
-        .expect("create channel");
+        .create_channel_with_access(owner.device(), room_id, "general", &[], 1_040)
+        .expect("create a private channel");
 
     let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility");
@@ -1203,8 +1210,8 @@ async fn duplicate_push_is_idempotent() {
 /// callers, this test grants access only *after* the session is already
 /// live, so the grant's own admission -- not the on-connect round
 /// `member_catches_up_missing_history_on_connect` already covers -- is
-/// what must trigger `send_live_admission`'s immediate heads round (see
-/// `sync.rs`'s module doc step 6 and `note_visible_scopes_grew`).
+/// what must trigger the gossip driver's immediate heads round for a peer
+/// whose visible scopes grew (see `sync.rs`'s module doc step 6).
 #[tokio::test(start_paused = true)]
 async fn grant_after_connect_delivers_existing_channel_history_promptly() {
     let owner = TestAccount::create("s16-owner-1").await;
@@ -1215,8 +1222,8 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
     let channel_id = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_040)
-        .expect("create channel");
+        .create_channel_with_access(owner.device(), room_id, "general", &[], 1_040)
+        .expect("create a private channel");
     owner
         .app
         .scoped_rooms()
@@ -1277,8 +1284,11 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             2_100,
         )
         .expect("grant member channel access on the live session");
@@ -1286,9 +1296,9 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
     // No `tokio::time::advance` anywhere in this test, past the
     // anti-entropy interval or otherwise -- that is the whole point (see
     // this test's own doc comment). Convergence must come from the S16
-    // immediate heads round `send_live_admission` now fires the instant
-    // this grant's own admission grows what owner's session judges member
-    // may see, never from `sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`'s tick.
+    // immediate heads round owner's gossip driver fires the instant this
+    // grant's own admission grows what owner judges member may see, never
+    // from `sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`'s tick.
     wait_for(|| has_message_text(&member, room_id, channel_id, "already here before access")).await;
     assert!(
         tokio::time::Instant::now() - before_grant < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
@@ -1302,14 +1312,14 @@ async fn grant_after_connect_delivers_existing_channel_history_promptly() {
 
 /// ADR 0055 plan slice S16: an ordinary message carries no control action
 /// at all, so it must never grow what a peer may see, and therefore must
-/// never trigger `send_live_admission`'s immediate heads round. Exercises
-/// `note_visible_scopes_grew` directly against a real, already-granted
-/// fixture's own `visible_scopes_for_peer` recompute -- the same style
-/// `unknown_reference_rounds_are_bounded`/`duplicate_push_is_idempotent`
-/// already use for a `sync.rs` internal a real wire round trip cannot
-/// easily observe a *negative* about (there is no black-box way to prove
-/// an extra `Heads` frame was *not* sent, short of instrumenting the
-/// transport).
+/// never trigger the gossip driver's immediate heads round for grown
+/// visibility. Compares `visible_scopes_for_peer`, the set that round is
+/// gated on, before and after the message against a real, already-granted
+/// fixture -- the same style `unknown_reference_rounds_are_bounded`/
+/// `duplicate_push_is_idempotent` already use for a `sync.rs` internal a
+/// real wire round trip cannot easily observe a *negative* about (there is
+/// no black-box way to prove an extra `Heads` frame was *not* sent, short
+/// of instrumenting the transport).
 #[tokio::test]
 async fn ordinary_message_does_not_grow_visible_scopes() {
     let owner = TestAccount::create("s16-owner-3").await;
@@ -1320,7 +1330,6 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
 
     let visible_before = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility before the ordinary message");
-    let mut known = sync::scope_id_set(&visible_before).expect("hash the visible scope set");
 
     owner
         .app
@@ -1330,10 +1339,9 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
 
     let visible_after = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility after the ordinary message");
-    let after_ids = sync::scope_id_set(&visible_after).expect("hash the visible scope set");
 
-    assert!(
-        !sync::note_visible_scopes_grew(&mut known, &after_ids),
+    assert_eq!(
+        visible_after, visible_before,
         "an ordinary message must never grow what a peer may see, so it must never trigger \
          the S16 immediate heads round"
     );
@@ -2279,7 +2287,7 @@ async fn attachment_permit_refuses_member_without_channel_access() {
     let channel_id = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_040)
+        .create_channel_with_access(owner.device(), room_id, "general", &[], 1_040)
         .unwrap();
     owner
         .app
@@ -2696,7 +2704,7 @@ async fn attachment_permit_request_returns_typed_refusal() {
     let channel_id = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "general", 1_040)
+        .create_channel_with_access(owner.device(), room_id, "general", &[], 1_040)
         .unwrap();
     owner
         .app

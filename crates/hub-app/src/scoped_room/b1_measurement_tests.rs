@@ -81,6 +81,7 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
@@ -448,8 +449,11 @@ fn b1_admission_and_read_cost_by_channel_depth() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .expect("grant member channel access");
@@ -998,9 +1002,9 @@ fn sweep_delivery(
 /// ADR 0055 plan slice B1a: for each total Space size in
 /// [`env_member_counts`] (owner included), builds membership in-process
 /// (owner invites and admits every other member by import, exactly like
-/// [`b1_admission_and_read_cost_by_channel_depth`]'s own setup), creates a
-/// channel and grants it to every member in one call
-/// (`grant_channel_access_to_members`, `channel_members.rs`), starts one
+/// [`b1_admission_and_read_cost_by_channel_depth`]'s own setup), creates an
+/// open channel, whose grant to everyone gives every member access and whose
+/// first epoch is sealed to every member (ADR 0055 plan slice S34d), starts one
 /// full [`ScopedRoomSessionRuntime`] per account over a shared
 /// [`MemoryNetwork`], waits for every member to become reachable from the
 /// owner over the live scoped-room session graph -- not necessarily by a
@@ -1149,11 +1153,6 @@ async fn b1_delivery_latency_by_member_count() {
             .scoped_rooms()
             .create_channel(&owner.device, room_id, "general", test_now_ms())
             .expect("create channel");
-        owner
-            .app
-            .scoped_rooms()
-            .grant_channel_access_to_members(&owner.device, room_id, channel_id, test_now_ms())
-            .expect("grant channel access to every member");
         owner
             .app
             .scoped_rooms()

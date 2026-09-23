@@ -18,7 +18,10 @@ use hub_core::{
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        decode_room_scoped_control_action,
+    },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -618,13 +621,12 @@ fn edit_text_rejects_text_one_byte_over_bound() {
 /// `StateInvalidationScope` set chosen for each action and nothing else --
 /// the whole `owner_creates_space_and_channel_and_sends_text` sequence
 /// above, replayed on a fresh subscription so every event (and every
-/// deliberate non-event) can be checked in order. `create_channel` itself
-/// commits three operations (`CHANNEL_CREATED`, the owner's own self-grant,
-/// the channel's initial epoch announcement) but only the first two publish
-/// -- see `announce_initial_channel_epoch`'s own S18 comment in `mod.rs` --
-/// and `ensure_writer_lane` never publishes at all (see that call site's
-/// own comment), so this receiver sees exactly four events for six
-/// authored operations.
+/// deliberate non-event) can be checked in order. `create_channel` commits
+/// its whole founding batch (`CHANNEL_CREATED`, the owner's own grant, the
+/// grant to everyone and the initial epoch with its seals) at once, so it
+/// publishes once (ADR 0055 plan slice S34d), and `ensure_writer_lane`
+/// never publishes at all (see that call site's own comment), so this
+/// receiver sees exactly three events.
 #[test]
 fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
     let owner = TestAccount::create("s18-owner-1");
@@ -668,24 +670,8 @@ fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
             },
         ]
     );
-    let self_grant = invalidations
-        .try_recv()
-        .expect("owner self-grant invalidation");
-    assert_eq!(self_grant.account_id, owner_account);
-    assert_eq!(
-        self_grant.scopes.as_ref(),
-        &[
-            StateInvalidationScope::Space { room_id },
-            StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            },
-        ]
-    );
-    // The channel's own initial epoch announcement, committed right after
-    // the self-grant above as part of this same `create_channel` call,
-    // publishes nothing -- the very next event on this receiver, checked
-    // below, is `send_text`'s own, not a third event from this call.
+    // The very next event on this receiver, checked below, is `send_text`'s
+    // own, not a second event from this call.
 
     owner
         .app
@@ -788,8 +774,11 @@ fn invitee_joins_and_both_exchange_text() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .unwrap();
@@ -1959,15 +1948,15 @@ fn duplicate_batch_is_idempotent() {
 /// ADR 0055 plan slice S18: an inbound admission batch publishes once per
 /// affected room/channel, de-duplicated -- never once per operation. Owner
 /// authors a Space with two channels and sends messages into both (each
-/// channel accumulates `CHANNEL_CREATED`, `CHANNEL_ACCESS_GRANTED`,
-/// `CHANNEL_KEY_EPOCH`, `WRITER_LANE_CONTROL` OPENED and one or two
-/// `MESSAGE` operations -- eleven operations touching a channel scope, plus
-/// one `SPACE_CREATED` that touches none, twelve in total), all admitted by
+/// channel accumulates `CHANNEL_CREATED`, the owner's own and everyone's
+/// `CHANNEL_ACCESS_GRANTED`, `CHANNEL_KEY_EPOCH` and its
+/// `CHANNEL_KEY_EPOCH_SEALED`, `WRITER_LANE_CONTROL` OPENED and one or two
+/// `MESSAGE` operations -- fifteen operations touching a channel scope, plus
+/// one `SPACE_CREATED` that touches none, sixteen in total), all admitted by
 /// a fresh `importer` account in exactly one `admit_batch` call. If this
-/// published once per operation, this receiver would see twelve events; it
-/// sees exactly one, naming exactly the two channels those eleven
-/// operations actually touched (not, for instance, six -- one per
-/// `SpaceChannel`-scope-or-narrower operation before de-duplication).
+/// published once per operation, this receiver would see sixteen events; it
+/// sees exactly one, naming exactly the two channels those fifteen
+/// operations actually touched.
 #[test]
 fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     let owner = TestAccount::create("s18-owner-3");
@@ -2041,8 +2030,8 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
             .expect("read channel b writer lane operations"),
     );
     // Two channels each gained the owner's sealed epoch key operation (ADR
-    // 0055 plan slice S27b2).
-    assert_eq!(ops.len(), 14);
+    // 0055 plan slice S27b2) and a grant to everyone (plan slice S34d).
+    assert_eq!(ops.len(), 16);
 
     let mut invalidations = importer.app.subscribe_state_invalidations();
     let report = importer
@@ -2052,7 +2041,7 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
-    assert_eq!(report.admitted.len(), 14);
+    assert_eq!(report.admitted.len(), 16);
 
     let invalidation = invalidations.try_recv().expect("admission invalidation");
     assert_eq!(invalidation.account_id, importer.account_id());
@@ -2273,8 +2262,11 @@ fn pending_message_keeps_object_until_admitted() {
             owner.device(),
             room_id,
             channel_id,
-            importer_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: importer_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .unwrap();
@@ -2505,8 +2497,11 @@ fn new_member_receives_the_current_epoch_key_and_reads_new_messages() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .unwrap();
@@ -2647,8 +2642,11 @@ fn new_member_with_history_reads_earlier_messages() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_070,
         )
         .unwrap();
@@ -2783,8 +2781,11 @@ fn message_count_does_not_grow_key_grants() {
                 owner.device(),
                 room_id,
                 channel_id,
-                member_account,
-                accept_op.unsigned.operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member_account,
+                    membership_operation_id: accept_op.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 base_ms + 30,
             )
             .unwrap();
@@ -2916,8 +2917,11 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            member_incarnation,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: member_incarnation,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             1_050,
         )
         .unwrap();

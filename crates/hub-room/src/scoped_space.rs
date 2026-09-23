@@ -756,8 +756,8 @@ pub struct ScopedSpaceState {
     access_grants: BTreeMap<RoomOperationId, ScopedAccessGrant>,
     /// (channel, account) to every effective member grant there naming one
     /// of the account's incarnations; a live one naming its current
-    /// incarnation gives it the lane it writes in there now (see
-    /// [`ScopedSpaceState::channel_lane_basis`]).
+    /// incarnation gives it access there (see
+    /// [`ScopedSpaceState::channel_access`]).
     channel_access_grants: BTreeMap<(RoomChannelId, AccountId), BTreeSet<RoomOperationId>>,
     /// Each channel to every effective grant there to a role or to everyone
     /// (ADR 0055 plan slice S34c).
@@ -1381,35 +1381,42 @@ impl ScopedSpaceState {
     }
 
     /// The membership incarnation the account writes under in the channel
-    /// now through a member grant (ADR 0055 plan slices S34b and S34c, owner
-    /// decision 31): its current membership incarnation, while a live member
-    /// grant names that incarnation there -- the writer lane its next content
-    /// goes to, and the incarnation a key sealed to it names. `None` for a
-    /// non-member, a removed or banned account, and a member no live member
-    /// grant names there, whatever other access it holds: the owner's and the
-    /// Admin class's, a role's or everyone's is
-    /// [`ScopedSpaceState::channel_access`]. A removed or banned account's
-    /// lanes stay -- their cut prefixes still stand -- but none of them is
-    /// current.
+    /// now (ADR 0055 plan slices S34b, S34c and S34d, owner decisions 31 and
+    /// 32): its current membership incarnation, while it holds access there
+    /// through any source [`ScopedSpaceState::channel_access`] counts -- the
+    /// owner, the Admin class, a member grant, a role grant or a grant to
+    /// everyone -- the writer lane its next content goes to, and the
+    /// incarnation a key sealed to it names. `None` for a non-member, a
+    /// removed or banned account, and a member without access there. A
+    /// removed or banned account's lanes stay -- their cut prefixes still
+    /// stand -- but none of them is current.
     #[must_use]
     pub fn channel_lane_basis(
         &self,
         channel_id: RoomChannelId,
         account_id: AccountId,
     ) -> Option<RoomOperationId> {
-        let membership = self.membership(account_id)?;
-        let grantee = RoomChannelAccessGrantee::Member {
-            account_id,
-            membership_operation_id: membership,
-        };
-        self.channel_access_grants
-            .get(&(channel_id, account_id))
-            .into_iter()
-            .flatten()
-            .filter(|grant_id| self.grant_live(**grant_id))
-            .filter_map(|grant_id| self.access_grants.get(grant_id))
-            .any(|grant| grant.grantee == grantee)
-            .then_some(membership)
+        self.channel_access(account_id, channel_id)?;
+        self.membership(account_id)
+    }
+
+    /// Every live access grant of the channel -- one with effect that no
+    /// revocation with effect names -- by its own operation id, with its
+    /// grantee and mode (ADR 0055 plan slice S34d): the channel's access list,
+    /// what a revocation names and what a second grant to the same grantee
+    /// would duplicate. Empty for an unknown channel.
+    #[must_use]
+    pub fn live_access_grants(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> BTreeMap<RoomOperationId, (RoomChannelAccessGrantee, RoomChannelAccessMode)> {
+        self.access_grants
+            .iter()
+            .filter(|(grant_id, grant)| {
+                grant.channel_id == channel_id && self.grant_live(**grant_id)
+            })
+            .map(|(grant_id, grant)| (*grant_id, (grant.grantee, grant.mode)))
+            .collect()
     }
 
     /// How the account may use the channel now (ADR 0055 plan slice S34c,

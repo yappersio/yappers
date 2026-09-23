@@ -21,7 +21,10 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_operation::RoomOperationKind,
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        decode_room_scoped_control_action,
+    },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -186,8 +189,11 @@ fn setup_shared_channel_with_sealed_keys(
             owner.device(),
             room_id,
             channel_id,
-            member_account,
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 50,
         )
         .unwrap();
@@ -747,6 +753,7 @@ fn list_spaces_and_channels_reflect_local_state() {
         .expect("channel listed");
     assert_eq!(channel_summary.name.as_str(), "general");
     assert!(channel_summary.has_access);
+    assert_eq!(channel_summary.mode, RoomChannelAccessMode::READ_WRITE);
 
     // Discovery is per-store (`Store::room_scoped_known_rooms`/
     // `room_scoped_known_scopes`): an account that never admitted anything
@@ -1224,13 +1231,14 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
         )
         .unwrap()
     };
-    // Each channel: CHANNEL_CREATED, the owner's own self-grant, its initial
-    // epoch announcement and the owner's sealed epoch key (four, from
-    // `create_channel`; ADR 0055 plan slice S27b2), plus exactly one
-    // CHANNEL_PLACEMENT_SET from its own `move_channel` call.
-    assert_eq!(ops_for(channel_a).len(), 5);
-    assert_eq!(ops_for(channel_b).len(), 5);
-    assert_eq!(ops_for(channel_c).len(), 5);
+    // Each channel: CHANNEL_CREATED, the owner's own self-grant, the grant to
+    // everyone, its initial epoch announcement and the owner's sealed epoch
+    // key (five, from `create_channel`; ADR 0055 plan slices S27b2 and
+    // S34d), plus exactly one CHANNEL_PLACEMENT_SET from its own
+    // `move_channel` call.
+    assert_eq!(ops_for(channel_a).len(), 6);
+    assert_eq!(ops_for(channel_b).len(), 6);
+    assert_eq!(ops_for(channel_c).len(), 6);
 
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
@@ -1255,7 +1263,7 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
             1_080,
         )
         .unwrap();
-    assert_eq!(ops_for(channel_b).len(), 6);
+    assert_eq!(ops_for(channel_b).len(), 7);
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
     assert_eq!(order, vec![channel_a, channel_b, channel_c]);
@@ -1771,8 +1779,11 @@ fn admit_to_shared_channel(
             owner.device(),
             room_id,
             channel_id,
-            joiner.account_id(),
-            accept_op.unsigned.operation_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: joiner.account_id(),
+                membership_operation_id: accept_op.unsigned.operation_id,
+            },
+            RoomChannelAccessMode::READ_WRITE,
             base_ms + 30,
         )
         .unwrap();
@@ -2565,8 +2576,8 @@ fn message_cursor_bytes_round_trip_and_reject_other_lengths() {
     assert_eq!(ScopedMessageCursor::decode(&longer), None);
 }
 
-/// ADR 0055 plan slice S7b1a: `create_channel` grants only its own author,
-/// so a channel created after a member joined reaches that member through
+/// ADR 0055 plan slice S7b1a: a private channel (plan slice S34d) created
+/// after a member joined reaches that member through
 /// `grant_channel_access_to_members` -- exactly once, however often the
 /// owner calls it.
 #[test]
@@ -2577,7 +2588,7 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
     let channel_id = owner
         .app
         .scoped_rooms()
-        .create_channel(owner.device(), room_id, "later", 1_100)
+        .create_channel_with_access(owner.device(), room_id, "later", &[], 1_100)
         .unwrap();
     let member_lane = || {
         authoring::fetch_state(
@@ -2594,7 +2605,7 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
     assert_eq!(
         member_lane(),
         None,
-        "create_channel grants only its own author"
+        "a private channel reaches only its own author"
     );
 
     let granted = owner

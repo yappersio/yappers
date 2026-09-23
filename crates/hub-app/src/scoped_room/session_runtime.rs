@@ -30,13 +30,16 @@
 //!   at random each pass), counting this device's own outbound sessions and
 //!   attempts in flight; inbound sessions never count toward it, so every
 //!   device keeps dialing its own random targets and the session graph
-//!   stays connected. A Space with fewer other members than the target behaves
+//!   stays connected. A dial still takes a slot under the room's session
+//!   cap ([`ScopedSessionFanout::inbound_limit_per_room`]) the way an
+//!   inbound member does, so a room full of sessions dials no one (ADR 0055
+//!   plan slice M11d). A Space with fewer other members than the target behaves
 //!   exactly as before this slice. A session already relays every
 //!   operation both its own sides may see, not only the peer's own (see
 //!   [`super::sync`]'s own module doc), so the Space still converges over
-//!   whatever connected graph this bounded dialing produces -- an
-//!   operation floods from session to session, and anti-entropy repairs
-//!   whatever a flood misses.
+//!   whatever connected graph this bounded dialing produces -- gossip
+//!   carries an operation from session to session, and anti-entropy
+//!   repairs whatever gossip misses.
 //! - For every candidate pair selected this pass -- current member, no
 //!   active session, no attempt already in flight, and no still-cooling-down
 //!   retry, now also within this room's own remaining fan-out budget -- it
@@ -266,18 +269,18 @@ const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
 /// being in a Space grew with its size. A scoped sync session already
 /// relays every operation both its own sides may see, not only the peer's
 /// own (see [`super::sync`]'s own module doc), so a Space converges over
-/// *any* connected graph of sessions: an operation floods from session to
-/// session, and anti-entropy repairs whatever a flood misses. Bounding how
+/// *any* connected graph of sessions: gossip carries an operation from
+/// session to session, and anti-entropy repairs whatever it misses. Bounding how
 /// many members a device keeps sessions with per room therefore does not
 /// stop convergence, as long as the resulting graph stays connected --
 /// which [`reconcile_targets`]'s own candidate order (recently-sessioned
 /// members first, the rest chosen at random each pass) is what keeps true
 /// across restarts and membership churn, never this type itself.
 ///
-/// This bounded set is also the exact transport the MVP plan's later
-/// iroh-gossip `proto` layer (milestone M11: HyParView choosing the active
-/// view, PlumTree replacing the flood) will run over -- neither is
-/// hand-written here; see the ADR's own text for owner decision 24.
+/// This bounded set is also the exact transport iroh-gossip's `proto`
+/// PlumTree runs over since milestone M11 (owner decision 36, see
+/// [`super::gossip`]), with this dialing choosing the active view in
+/// HyParView's place; see the ADR's own text for owner decision 24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScopedSessionFanout {
     /// How many *other* current members of a room this device keeps a
@@ -290,11 +293,12 @@ pub(crate) struct ScopedSessionFanout {
     /// How many sessions a room may hold on this device -- live in either
     /// direction, being dialed, or being admitted; see [`RoomSessionSlots`]
     /// -- before a further ordinary-member dialer is refused `BUSY` (see
-    /// [`run_inbound_accept`]). The only admission limit on a member session
-    /// (ADR 0055 plan slice S27c; see [`super::sync`]'s own "Inbound
-    /// admission control"). Decision 24's value is 15, deliberately larger
-    /// than `outbound_target_per_room`: a device many other members happen
-    /// to prefer must still accept them, so it never becomes any one
+    /// [`run_inbound_accept`]) and before this device dials a further
+    /// member itself (ADR 0055 plan slice M11d). The only admission limit on
+    /// a member session (ADR 0055 plan slice S27c; see [`super::sync`]'s own
+    /// "Inbound admission control"). Decision 24's value is 15, deliberately
+    /// larger than `outbound_target_per_room`: a device many other members
+    /// happen to prefer must still accept them, so it never becomes any one
     /// member's single point of failure, but not without bound either.
     pub(crate) inbound_limit_per_room: usize,
 }
@@ -841,7 +845,9 @@ struct InboundEstablished {
 /// either direction, its outbound attempts in flight, and its member
 /// sessions admitted but not yet installed. A member is admitted only while
 /// that count is below the cap, and the admission counts from that very
-/// moment ([`InboundSlot`]), so concurrent accepts can never overrun the cap
+/// moment ([`InboundSlot`]); a reconcile pass dials a member only into a
+/// slot it takes the same way ([`Self::take_dial_slots`], ADR 0055 plan
+/// slice M11d). Concurrent accepts can therefore never overrun the cap
 /// together, nor can inbound members and this device's own dials. An
 /// invitee join, a join-link requester and a caller-driven dial (a
 /// redemption, [`ScopedRoomSessionRuntime::ensure_session_with`]) are never
@@ -862,6 +868,30 @@ impl RoomSessionSlots {
     fn held(&self, room_id: RoomId) -> usize {
         self.tracked.get(&room_id).copied().unwrap_or(0)
             + self.admitting.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// ADR 0055 plan slice M11d: keeps of `targets`, a reconcile pass's
+    /// dials in each room's preference order, each one while its room still
+    /// holds fewer than `limit` sessions, counting it in `tracked` at once,
+    /// under the same lock an inbound admission takes. Before this, a pass
+    /// dialed up to its outbound target whatever the room held: a device
+    /// whose inbound members filled the room while one of its own dials was
+    /// down (refused `BUSY`, or ended) dialed back up to its target, over
+    /// the cap.
+    fn take_dial_slots(
+        &mut self,
+        targets: Vec<(RoomId, AccountId)>,
+        limit: usize,
+    ) -> Vec<(RoomId, AccountId)> {
+        let mut taken = Vec::with_capacity(targets.len());
+        for (room_id, peer_account_id) in targets {
+            if self.held(room_id) >= limit {
+                continue;
+            }
+            *self.tracked.entry(room_id).or_insert(0) += 1;
+            taken.push((room_id, peer_account_id));
+        }
+        taken
     }
 }
 
@@ -1067,6 +1097,14 @@ async fn run(
                 fanout.outbound_target_per_room,
                 Instant::now(),
             );
+            // ADR 0055 plan slice M11d: a dial takes a slot under the
+            // room's session cap before it starts, counted from the reap
+            // just done, exactly as an inbound member's admission does.
+            refresh_session_slots(&sessions, &in_flight, &session_slots);
+            let targets = session_slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_dial_slots(targets, fanout.inbound_limit_per_room);
             for key in targets {
                 let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
                     Arc::clone(&app),

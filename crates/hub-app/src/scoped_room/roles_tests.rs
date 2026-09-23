@@ -27,6 +27,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::{ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
@@ -178,8 +179,11 @@ fn room_with_members(
                 owner.device(),
                 room_id,
                 channel_id,
-                member.account_id(),
-                acceptance.unsigned.operation_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: acceptance.unsigned.operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 step_ms + 30,
             )
             .expect("grant channel access");
@@ -197,8 +201,9 @@ fn room_with_members(
     (room_id, channel_id)
 }
 
-/// Creates channel `name` as `owner`, grants it to every one of `members`
-/// and imports it into each. Consumes `at_ms ..= at_ms + 10`.
+/// Creates private channel `name` as `owner` (ADR 0055 plan slice S34d),
+/// grants it to every one of `members` and imports it into each. Consumes
+/// `at_ms ..= at_ms + 10`.
 fn channel_for(
     owner: &TestAccount,
     members: &[&TestAccount],
@@ -208,8 +213,8 @@ fn channel_for(
 ) -> RoomChannelId {
     let owner_rooms = owner.app.scoped_rooms();
     let channel_id = owner_rooms
-        .create_channel(owner.device(), room_id, name, at_ms)
-        .expect("create channel");
+        .create_channel_with_access(owner.device(), room_id, name, &[], at_ms)
+        .expect("create a private channel");
     let state = space_state(owner, room_id);
     for member in members {
         let account_id = member.account_id();
@@ -219,8 +224,11 @@ fn channel_for(
                 owner.device(),
                 room_id,
                 channel_id,
-                account_id,
-                membership,
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id: membership,
+                },
+                RoomChannelAccessMode::READ_WRITE,
                 at_ms + 10,
             )
             .expect("grant channel access");
