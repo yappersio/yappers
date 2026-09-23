@@ -17,6 +17,7 @@ use hub_core::{
     ids::{AccountId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -31,7 +32,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
-use super::{ScopedChannelNeighbors, ScopedRoomError, admission, authoring};
+use super::{ScopedChannelNeighbors, ScopedRoomError, admission, authoring, reduced_state_cache};
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. `restart` closes and reopens it from the same directory to
@@ -129,7 +130,7 @@ fn channel_grant_id(
     account_id: AccountId,
 ) -> RoomOperationId {
     let state = authoring::fetch_state(
-        app.store(),
+        app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -279,7 +280,7 @@ fn channel_epoch_key(
     device: &DeviceKeyBundle,
 ) -> Arc<hub_crypto::ChannelEpochKey> {
     let state = authoring::fetch_state(
-        app.store(),
+        app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -1004,12 +1005,8 @@ fn issuer_cancels_invite_and_state_reflects_it() {
         .cancel_invite(owner.device(), room_id, invite_operation_id, 1_020)
         .unwrap();
 
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("owner folds its own space state");
+    let state = authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("owner folds its own space state");
     let invite = state
         .invite(invite_operation_id)
         .expect("cancelled invite is still a known invite");
@@ -1885,7 +1882,7 @@ fn duplicate_batch_is_idempotent() {
         .expect("channel object is durable");
 
     let state = authoring::fetch_state(
-        owner.app.store(),
+        &owner.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -1918,7 +1915,7 @@ fn duplicate_batch_is_idempotent() {
     let revision_after_first = importer.app.store().room_scoped_revision(room_id).unwrap();
     assert!(revision_after_first > 0);
     let imported_state = authoring::fetch_state(
-        importer.app.store(),
+        &importer.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -2409,7 +2406,7 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
         .unwrap();
 
     let state = authoring::fetch_state(
-        owner.app.store(),
+        &owner.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -2811,7 +2808,7 @@ fn message_count_does_not_grow_key_grants() {
     }
 
     let state = authoring::fetch_state(
-        owner.app.store(),
+        &owner.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -3064,12 +3061,8 @@ fn owner_creates_renames_and_archives_category() {
         .scoped_rooms()
         .create_category(owner.device(), room_id, "General", 1_010)
         .unwrap();
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .unwrap();
+    let state =
+        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)]).unwrap();
     let category = state.category(category_id).expect("category admitted");
     assert_eq!(category.name.as_str(), "General");
     assert!(!category.archived);
@@ -3079,12 +3072,8 @@ fn owner_creates_renames_and_archives_category() {
         .scoped_rooms()
         .rename_category(owner.device(), room_id, category_id, "Renamed", 1_020)
         .unwrap();
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .unwrap();
+    let state =
+        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)]).unwrap();
     assert_eq!(
         state.category(category_id).unwrap().name.as_str(),
         "Renamed"
@@ -3095,12 +3084,8 @@ fn owner_creates_renames_and_archives_category() {
         .scoped_rooms()
         .archive_category(owner.device(), room_id, category_id, 1_030)
         .unwrap();
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .unwrap();
+    let state =
+        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)]).unwrap();
     assert!(state.category(category_id).unwrap().archived);
 }
 
@@ -3128,12 +3113,8 @@ fn categories_append_at_the_end_in_creation_order() {
         .create_category(owner.device(), room_id, "Second", 1_020)
         .unwrap();
 
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .unwrap();
+    let state =
+        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)]).unwrap();
     let first_key = state.category(first).unwrap().order_key.clone();
     let second_key = state.category(second).unwrap().order_key.clone();
     assert!(
@@ -3664,4 +3645,219 @@ fn edit_and_delete_publish_expected_scopes() {
         ]
     );
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
+// ADR 0055 plan slice S28b: the reduced-state cache behind
+// `authoring::fetch_state`.
+
+/// Creates a Space with one channel, opens the owner's writer lane there and
+/// sends `messages` messages, returning the Space, the channel, and the three
+/// scopes `send_text` itself folds: Space, channel and the owner's own
+/// writer lane. Consumes `1_000 .. 1_030 + 10 * messages`.
+fn setup_channel_with_messages(
+    owner: &TestAccount,
+    messages: u64,
+) -> (RoomId, RoomChannelId, [RoomScopeIdBody; 3]) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    for index in 0..messages {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                "hello",
+                1_030 + 10 * index,
+            )
+            .unwrap();
+    }
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let scopes = [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), grant_id),
+    ];
+    (room_id, channel_id, scopes)
+}
+
+/// Unchanged heads are served from the cache: the very same shared state,
+/// counted as a hit, with nothing extended or folded.
+#[test]
+fn fetch_state_on_unchanged_heads_returns_the_cached_state() {
+    let owner = TestAccount::create("s28b-owner-1");
+    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 2);
+    let cache = owner.app.scoped_room_runtime.reduced_states();
+
+    let first = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+    let before = cache.counts();
+    let second = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+    let after = cache.counts();
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(after.hits, before.hits + 1);
+    assert_eq!(after.extensions, before.extensions);
+    assert_eq!(after.full_folds, before.full_folds);
+}
+
+/// After `send_text`, the next fold of the same scopes extends the cached
+/// reduction by the new message instead of folding every operation again,
+/// and the result equals a fresh, uncached reduction of those scopes.
+#[test]
+fn fetch_state_after_send_text_extends_the_cached_reduction() {
+    let owner = TestAccount::create("s28b-owner-2");
+    let (room_id, channel_id, scopes) = setup_channel_with_messages(&owner, 4);
+    let cache = owner.app.scoped_room_runtime.reduced_states();
+    let cached = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "one more", 2_000)
+        .unwrap();
+    let before = cache.counts();
+    let extended = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+    let after = cache.counts();
+
+    assert_eq!(after.extensions, before.extensions + 1);
+    assert_eq!(after.full_folds, before.full_folds);
+    assert!(!cached.is_admitted(sent.operation_id));
+    assert!(extended.is_admitted(sent.operation_id));
+
+    let mut operations = Vec::new();
+    for scope in scopes {
+        operations.extend(authoring::fetch_scope_operations(owner.app.store(), scope).unwrap());
+    }
+    let uncached = hub_room::reduce_scoped_space(room_id, &operations).unwrap();
+    assert_eq!(*extended, uncached);
+}
+
+/// A governance operation among the operations the scopes gained always
+/// folds from scratch: `create_category` adds a Space-governance operation,
+/// so the next fold of the same scopes is a full fold, never an extension
+/// -- even though one new operation against a dozen cached is well inside
+/// the extension's own delta bound.
+#[test]
+fn fetch_state_after_a_governance_operation_folds_from_scratch() {
+    let owner = TestAccount::create("s28b-owner-3");
+    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 4);
+    let cache = owner.app.scoped_room_runtime.reduced_states();
+    authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Topics", 2_000)
+        .unwrap();
+    let before = cache.counts();
+    let state = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+    let after = cache.counts();
+
+    assert_eq!(after.full_folds, before.full_folds + 1);
+    assert_eq!(after.extensions, before.extensions);
+    assert!(state.category(category_id).is_some());
+}
+
+/// `fetch_state_with` folds operations the store does not hold, but never
+/// caches what it built from them: the cached state for the same scopes is
+/// left untouched and never sees them.
+#[test]
+fn fetch_state_with_never_caches_its_uncommitted_operations() {
+    let owner = TestAccount::create("s28b-owner-4");
+    let (room_id, channel_id, scopes) = setup_channel_with_messages(&owner, 1);
+    let cache = owner.app.scoped_room_runtime.reduced_states();
+    let cached = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+
+    // `build_bogus_message` under the owner's own grant rather than someone
+    // else's: a perfectly admissible message the store has never seen.
+    let manifest_id = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap()
+        .current_manifest()
+        .manifest_id;
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let uncommitted = build_bogus_message(
+        owner.device(),
+        room_id,
+        channel_id,
+        owner.account_id(),
+        manifest_id,
+        grant_id,
+        2_000,
+    );
+    let uncommitted_id = uncommitted.unsigned.operation_id;
+
+    let before = cache.counts();
+    let with_uncommitted = authoring::fetch_state_with(
+        &owner.app,
+        room_id,
+        &scopes,
+        std::slice::from_ref(&uncommitted),
+    )
+    .unwrap();
+    let after_cached = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
+    let after = cache.counts();
+
+    assert!(with_uncommitted.is_admitted(uncommitted_id));
+    assert!(
+        Arc::ptr_eq(&cached, &after_cached),
+        "the cached state must be exactly the one cached before"
+    );
+    assert!(!after_cached.is_admitted(uncommitted_id));
+    assert_eq!(after.extensions, before.extensions);
+    assert_eq!(after.full_folds, before.full_folds);
+}
+
+/// The cache stays within its operation bound by evicting the least
+/// recently used reduction first. With room for the channel fold and the
+/// writer-lane fold together minus one operation, folding the Space, then
+/// the channel, then the writer lane keeps only the last: it is then served
+/// as a hit, while the evicted channel fold has to be folded again.
+#[test]
+fn reduced_state_cache_evicts_the_least_recently_used_fold() {
+    let owner = TestAccount::create("s28b-owner-5");
+    let (room_id, _, [space, channel, writer]) = setup_channel_with_messages(&owner, 2);
+    let store = owner.app.store();
+    let space_fold = [space];
+    let channel_fold = [space, channel];
+    let writer_fold = [space, channel, writer];
+    let fold_size = |scopes: &[RoomScopeIdBody]| {
+        let unbounded = reduced_state_cache::ReducedStateCache::default();
+        reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
+            .unwrap()
+            .operation_count()
+    };
+    let capacity = fold_size(&channel_fold[..]) + fold_size(&writer_fold[..]) - 1;
+    let cache = reduced_state_cache::ReducedStateCache::with_capacity(capacity);
+
+    for scopes in [&space_fold[..], &channel_fold[..], &writer_fold[..]] {
+        reduced_state_cache::reduce_scopes(&cache, store, room_id, scopes).unwrap();
+        assert!(cache.cached_operations() <= capacity);
+    }
+    assert_eq!(cache.cached_operations(), fold_size(&writer_fold[..]));
+
+    let before = cache.counts();
+    reduced_state_cache::reduce_scopes(&cache, store, room_id, &writer_fold).unwrap();
+    reduced_state_cache::reduce_scopes(&cache, store, room_id, &channel_fold).unwrap();
+    let after = cache.counts();
+    assert_eq!(after.hits, before.hits + 1);
+    assert_eq!(after.full_folds, before.full_folds + 1);
+    assert!(cache.cached_operations() <= capacity);
 }

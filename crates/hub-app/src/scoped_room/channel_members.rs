@@ -36,9 +36,8 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
-        let store = self.app.store();
         let state = authoring::fetch_state(
-            store,
+            &self.app,
             room_id,
             &[
                 authoring::space_scope(room_id),
@@ -46,7 +45,7 @@ impl ScopedRoomUseCases {
             ],
         )?;
         let mut ungranted = Vec::new();
-        for account_id in authoring::space_member_accounts(store, room_id)? {
+        for account_id in authoring::space_member_accounts(self.app.store(), room_id)? {
             if state.channel_access_grant(channel_id, account_id).is_some() {
                 continue;
             }

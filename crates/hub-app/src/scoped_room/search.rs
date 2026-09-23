@@ -260,16 +260,15 @@ impl ScopedRoomUseCases {
         let local_account_id = self
             .local_account_id()
             .map_err(ScopedProjectionError::from)?;
-        let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let mut scopes = vec![space_scope, channel_scope];
         scopes.extend(
-            authoring::channel_writer_scopes(store, room_id, channel_id)
+            authoring::channel_writer_scopes(&self.app, room_id, channel_id)
                 .map_err(ScopedProjectionError::from)?,
         );
-        let state =
-            authoring::fetch_state(store, room_id, &scopes).map_err(ScopedProjectionError::from)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)
+            .map_err(ScopedProjectionError::from)?;
         if state
             .channel_access_grant(channel_id, local_account_id)
             .is_none()

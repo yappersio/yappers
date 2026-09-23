@@ -312,9 +312,8 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
     let space_scope = authoring::space_scope(room_id);
     let channel_scope = authoring::channel_scope(room_id, channel_id);
     let mut scopes = vec![space_scope, channel_scope];
-    scopes
-        .extend(authoring::channel_writer_scopes(owner.app.store(), room_id, channel_id).unwrap());
-    let state = authoring::fetch_state(owner.app.store(), room_id, &scopes).unwrap();
+    scopes.extend(authoring::channel_writer_scopes(&owner.app, room_id, channel_id).unwrap());
+    let state = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
 
     let mut ascending = use_cases
         .channel_message_operations(room_id, channel_id)

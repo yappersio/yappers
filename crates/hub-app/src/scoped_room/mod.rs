@@ -15,8 +15,9 @@
 //!
 //! `authoring` holds the pure and store-read helpers every method below is
 //! built from (scope/proof construction, per-scope author-chain and
-//! causal-parent derivation, channel-membership enumeration); `registry`
-//! holds the process-local accepted-authority cache and the bounded pending
+//! causal-parent derivation, channel-membership enumeration, and the state
+//! fold `fetch_state`, served by `reduced_state_cache`); `registry` holds
+//! the process-local accepted-authority cache and the bounded pending
 //! buffer `admit_batch` retries against; `admission` holds the S10 inbound
 //! admission pipeline itself.
 
@@ -80,6 +81,9 @@ mod read_marker;
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
 #[cfg(test)]
 mod real_iroh_tests;
+// ADR 0055 plan slice S28b: the reduced-state cache `authoring::fetch_state`
+// folds through, held by `registry::ScopedRoomRuntime`.
+mod reduced_state_cache;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
@@ -486,6 +490,20 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
     },
+    /// ADR 0055 plan slice S28b: [`ScopedRoomUseCases::edit_text`]/
+    /// [`ScopedRoomUseCases::delete_message`]'s own typed refusal for a
+    /// message this device's local state already reads as deleted -- caught
+    /// before anything is authored or signed. A user-facing rule of this
+    /// app's own, not an admission verdict: the S3 reducer admits an edit of
+    /// a deleted message (which never reads) and a second tombstone (a
+    /// no-op), so that its fold never depends on the order they arrive in,
+    /// which is exactly why authoring has to refuse them itself.
+    #[error("room {room_id:?} channel {channel_id:?} message {operation_id:?} is already deleted")]
+    MessageAlreadyDeleted {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        operation_id: RoomOperationId,
+    },
     /// ADR 0055 plan slice S23b2:
     /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
     /// own typed refusal for an `origin_operation_id` this device's local
@@ -698,7 +716,7 @@ impl ScopedRoomUseCases {
             id_body,
         })?;
 
-        let state = authoring::fetch_state(self.app.store(), room_id, &[scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[scope])?;
         require_admit(&state, &signed)?;
 
         let mut authorities = BTreeMap::new();
@@ -748,10 +766,9 @@ impl ScopedRoomUseCases {
             let local_authority = self.local_account_authority(room_id)?;
             let account_id = local_authority.account_id();
             let manifest_id = local_authority.current_manifest().manifest_id;
-            let store = self.app.store();
 
             let space_scope = authoring::space_scope(room_id);
-            let space_state = authoring::fetch_state(store, room_id, &[space_scope])?;
+            let space_state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
             let genesis_operation_id = space_state
                 .genesis_operation_id()
                 .ok_or(ScopedRoomError::SpaceNotFound { room_id })?;
@@ -870,7 +887,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -980,7 +997,7 @@ impl ScopedRoomUseCases {
         }
 
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
-            store,
+            &self.app,
             device,
             room_id,
             channel_id,
@@ -1056,7 +1073,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -1108,7 +1125,7 @@ impl ScopedRoomUseCases {
             include_history,
         )?;
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
-            store,
+            &self.app,
             device,
             room_id,
             channel_id,
@@ -1282,7 +1299,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1393,7 +1410,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1484,7 +1501,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1612,7 +1629,7 @@ impl ScopedRoomUseCases {
                 scopes.push(neighbor_scope);
             }
         }
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
         let order_key = authoring::resolve_move_order_key(&state, room_id, category_id, neighbors)?;
 
         let (author_seq, previous) = authoring::next_author_step(
@@ -1702,7 +1719,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -1846,7 +1863,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         state
             .invite(invite_operation_id)
             .ok_or(ScopedRoomError::InviteNotFound {
@@ -1964,7 +1981,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -2096,10 +2113,11 @@ impl ScopedRoomUseCases {
 
     /// Opens this device's writer lane for `channel_id`
     /// (`WRITER_LANE_CONTROL` OPENED) under the caller's own current channel
-    /// access grant. Idempotent: a lane this device has already opened is
-    /// reported as success rather than
-    /// `ScopedRejectReason::WriterLaneAlreadyOpened`, matching the "ensure"
-    /// naming.
+    /// access grant. Idempotent, matching the "ensure" naming: a lane this
+    /// device's local state already shows open is reported as success
+    /// without authoring anything. The reducer itself would admit a second
+    /// `OPENED` as a no-op (ADR 0055 plan slice S28b), so this check is what
+    /// keeps the lane from being opened twice, never an admission rule.
     pub fn ensure_writer_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -2117,7 +2135,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2127,7 +2145,13 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
-        let full_state = authoring::fetch_state(store, room_id, &[space, channel, writer])?;
+        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
+        let already_open = full_state
+            .writer_lane_devices(channel_id, account_id, grant_id)
+            .is_some_and(|devices| devices.contains(&(device.device_id(), device.generation())));
+        if already_open {
+            return Ok(());
+        }
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -2182,18 +2206,7 @@ impl ScopedRoomUseCases {
             id_body,
         })?;
 
-        match hub_room::authorize_scoped_operation(&full_state, &signed) {
-            ScopedAuthorization::Admit => {}
-            ScopedAuthorization::Reject(ScopedRejectReason::WriterLaneAlreadyOpened) => {
-                return Ok(());
-            }
-            ScopedAuthorization::Pending { missing } => {
-                return Err(ScopedRoomError::Pending {
-                    missing: missing.len(),
-                });
-            }
-            ScopedAuthorization::Reject(reason) => return Err(ScopedRoomError::Rejected(reason)),
-        }
+        require_admit(&full_state, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2254,7 +2267,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2278,7 +2291,7 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
-        let full_state = authoring::fetch_state(store, room_id, &[space, channel, writer])?;
+        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -2427,7 +2440,10 @@ impl ScopedRoomUseCases {
     /// local state resolves no admitted `MESSAGE_CREATED` for
     /// `create_operation_id` anywhere in this channel at all -- see that
     /// variant's own doc for why this is a permanent local refusal, never
-    /// the reducer's `Pending`.
+    /// the reducer's `Pending` -- and with
+    /// [`ScopedRoomError::MessageAlreadyDeleted`] if that state already
+    /// reads the message as deleted: the reducer would admit such an edit
+    /// (ADR 0055 plan slice S28b), so refusing it is this method's own job.
     pub fn edit_text(
         &self,
         device: &DeviceKeyBundle,
@@ -2447,7 +2463,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2491,9 +2507,16 @@ impl ScopedRoomUseCases {
         // into an indefinite `Pending` instead.
         let mut scopes = vec![space, channel];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let full_state = authoring::fetch_state(store, room_id, &scopes)?;
+        let full_state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        if full_state.is_message_deleted(create_operation_id) {
+            return Err(ScopedRoomError::MessageAlreadyDeleted {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            });
+        }
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -2619,9 +2642,11 @@ impl ScopedRoomUseCases {
     /// only place that decision is made. Returns the tombstone's own
     /// operation id.
     ///
-    /// Fails with [`ScopedRoomError::MessageNotFound`] under the same
-    /// condition, and for the same reason, [`Self::edit_text`]'s own doc
-    /// explains.
+    /// Fails with [`ScopedRoomError::MessageNotFound`] and
+    /// [`ScopedRoomError::MessageAlreadyDeleted`] under the same conditions,
+    /// and for the same reasons, [`Self::edit_text`]'s own doc explains: the
+    /// reducer admits a second tombstone as a no-op (ADR 0055 plan slice
+    /// S28b).
     pub fn delete_message(
         &self,
         device: &DeviceKeyBundle,
@@ -2642,7 +2667,7 @@ impl ScopedRoomUseCases {
 
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2667,9 +2692,16 @@ impl ScopedRoomUseCases {
         // account's own lane.
         let mut scopes = vec![space, channel];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let full_state = authoring::fetch_state(store, room_id, &scopes)?;
+        let full_state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        if full_state.is_message_deleted(create_operation_id) {
+            return Err(ScopedRoomError::MessageAlreadyDeleted {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            });
+        }
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -2879,7 +2911,7 @@ impl ScopedRoomUseCases {
         }
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(self.app.store(), room_id, &[space, channel])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let Some(grant) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
             return Ok(None);
         };
@@ -2930,7 +2962,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<ChannelKeyEpochId>, ScopedRoomError> {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(self.app.store(), room_id, &[space, channel])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let Some(current_epoch) = state.channel_key_epoch(channel_id) else {
             return Ok(None);
         };

@@ -373,7 +373,7 @@ fn channel_grant_id(
     subject_account_id: AccountId,
 ) -> RoomOperationId {
     let state = authoring::fetch_state(
-        account.app.store(),
+        &account.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -792,7 +792,7 @@ async fn peer_without_channel_access_gets_no_channel_heads() {
         .create_channel(owner.device(), room_id, "general", 1_040)
         .expect("create channel");
 
-    let visible = sync::visible_scopes_for_peer(owner.app.store(), room_id, member_account)
+    let visible = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility");
     assert!(
         visible
@@ -1207,7 +1207,7 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
 
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
 
-    let visible_before = sync::visible_scopes_for_peer(owner.app.store(), room_id, member_account)
+    let visible_before = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility before the ordinary message");
     let mut known = sync::scope_id_set(&visible_before).expect("hash the visible scope set");
 
@@ -1217,7 +1217,7 @@ async fn ordinary_message_does_not_grow_visible_scopes() {
         .send_text(owner.device(), room_id, channel_id, "ordinary", 1_100)
         .expect("owner sends an ordinary message");
 
-    let visible_after = sync::visible_scopes_for_peer(owner.app.store(), room_id, member_account)
+    let visible_after = sync::visible_scopes_for_peer(&owner.app, room_id, member_account)
         .expect("compute visibility after the ordinary message");
     let after_ids = sync::scope_id_set(&visible_after).expect("hash the visible scope set");
 
@@ -1702,7 +1702,7 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
         Duration::from_secs(30),
         wait_for(|| {
             let Ok(state) = authoring::fetch_state(
-                member.app.store(),
+                &member.app,
                 room_id,
                 &[
                     authoring::space_scope(room_id),

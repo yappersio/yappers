@@ -63,7 +63,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedJoinLink, ScopedJoinLinkCreateError> {
         let local_account_id = self.local_account_id()?;
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(self.app.store(), room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         if state.join_policy() == RoomScopedJoinPolicy::INVITE_ONLY {
             return Err(ScopedJoinLinkCreateError::PolicyIsInviteOnly { room_id });
         }

@@ -7,12 +7,13 @@
 //!
 //! This whole module is compiled only under `#[cfg(test)]` (see
 //! `scoped_room/mod.rs`'s own `#[cfg(test)] mod metrics;`), and every call
-//! site in `admission.rs`/`authoring.rs` that records into it is itself
-//! wrapped in `#[cfg(test)]` (two lines: a `Timer::start` binding, dropped at
-//! the end of its own tight scope), so a non-test build carries zero cost --
-//! no atomics, no [`Instant::now`], not even this module's own code exists
-//! in that build -- and no unused-import warning either, since the call
-//! sites' own `use`s of this module are themselves `#[cfg(test)]`.
+//! site in `admission.rs`/`authoring.rs`/`reduced_state_cache.rs` that
+//! records into it is itself wrapped in `#[cfg(test)]` (two lines: a
+//! `Timer::start` binding, dropped at the end of its own tight scope), so a
+//! non-test build carries zero cost -- no atomics, no [`Instant::now`], not
+//! even this module's own code exists in that build -- and no unused-import
+//! warning either, since the call sites' own `use`s of this module are
+//! themselves `#[cfg(test)]`.
 //!
 //! # Every B1 test must run alone
 //!
@@ -57,18 +58,24 @@ use std::{
 };
 
 /// One phase of the admission/read path B1a measures. See this module's own
-/// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`
-/// for exactly what each one brackets.
+/// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`/
+/// `reduced_state_cache.rs` for exactly what each one brackets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     /// The store read plus decode in `authoring::fetch_scope_operations`:
     /// every call, whether reached from admission or from an authoring/read
     /// call through `authoring::fetch_state`.
     FetchScopeOperations,
-    /// Every `hub_room::reduce_scoped_space` call: both in
-    /// `authoring::fetch_state` (so every authoring and read call that folds
-    /// state) and in `admission::admit_batch`'s own step 3.
+    /// Every full reduction: a `reduced_state_cache` miss it cannot extend,
+    /// or `authoring::fetch_state_with`'s own fallback -- so every
+    /// authoring, read and admission (step 3) call that has to fold a
+    /// state from scratch.
     ReduceScopedSpace,
+    /// Every `hub_room::extend_scoped_space` call (ADR 0055 plan slice
+    /// S28b): a `reduced_state_cache` entry extended by the operations its
+    /// scopes gained, or `authoring::fetch_state_with` extending a cached
+    /// state by operations not committed yet.
+    ExtendScopedSpace,
     /// The per-operation historical signature check in `admit_batch`
     /// (`hub_room::verify_scoped_support_signature`).
     VerifySignature,
@@ -83,13 +90,14 @@ pub(super) enum Phase {
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 5;
+const PHASE_COUNT: usize = 6;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
     const ALL: [Phase; PHASE_COUNT] = [
         Phase::FetchScopeOperations,
         Phase::ReduceScopedSpace,
+        Phase::ExtendScopedSpace,
         Phase::VerifySignature,
         Phase::AdmissionCommit,
         Phase::AdmitBatch,
@@ -99,9 +107,10 @@ impl Phase {
         match self {
             Phase::FetchScopeOperations => 0,
             Phase::ReduceScopedSpace => 1,
-            Phase::VerifySignature => 2,
-            Phase::AdmissionCommit => 3,
-            Phase::AdmitBatch => 4,
+            Phase::ExtendScopedSpace => 2,
+            Phase::VerifySignature => 3,
+            Phase::AdmissionCommit => 4,
+            Phase::AdmitBatch => 5,
         }
     }
 
@@ -113,6 +122,7 @@ impl Phase {
         match self {
             Phase::FetchScopeOperations => "fetch_scope_operations",
             Phase::ReduceScopedSpace => "reduce_scoped_space",
+            Phase::ExtendScopedSpace => "extend_scoped_space",
             Phase::VerifySignature => "verify_signature",
             Phase::AdmissionCommit => "admission_commit",
             Phase::AdmitBatch => "admit_batch",
@@ -180,8 +190,8 @@ impl PhaseSnapshot {
 /// One zeroed [`Counter`] used to seed [`COUNTERS`]: a `const` (not a
 /// `Copy` value) so the repeat expression below is legal despite
 /// [`AtomicU64`] not implementing `Copy` -- the compiler evaluates this
-/// `const` fresh at each of the five positions rather than copying a single
-/// runtime value.
+/// `const` fresh at each of the [`PHASE_COUNT`] positions rather than copying
+/// a single runtime value.
 const ZEROED_COUNTER: Counter = Counter {
     calls: AtomicU64::new(0),
     total_nanos: AtomicU64::new(0),

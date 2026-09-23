@@ -276,12 +276,9 @@ async fn invitee_joins_over_session_and_receives_history() {
     .await
     .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
 
-    let member_state = authoring::fetch_state(
-        member.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("member folds its own space state");
+    let member_state =
+        authoring::fetch_state(&member.app, room_id, &[authoring::space_scope(room_id)])
+            .expect("member folds its own space state");
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"
@@ -436,12 +433,8 @@ async fn expired_invite_join_is_refused() {
         other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
     }
 
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("owner folds its own space state");
+    let state = authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("owner folds its own space state");
     assert!(
         !state.is_member(member_account),
         "nothing must be admitted for a refused join"
@@ -546,12 +539,8 @@ async fn cancelled_invite_join_is_refused() {
         other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
     }
 
-    let state = authoring::fetch_state(
-        owner.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("owner folds its own space state");
+    let state = authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("owner folds its own space state");
     assert!(
         !state.is_member(member_account),
         "nothing must be admitted for a refused join"

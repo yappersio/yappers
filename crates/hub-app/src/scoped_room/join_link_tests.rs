@@ -261,12 +261,9 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
 
     wait_for(|| has_message_text(&requester, room_id, channel_id, "before you joined")).await;
 
-    let requester_state = authoring::fetch_state(
-        requester.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("requester folds its own space state");
+    let requester_state =
+        authoring::fetch_state(&requester.app, room_id, &[authoring::space_scope(room_id)])
+            .expect("requester folds its own space state");
     assert!(
         requester_state.is_member(requester_account),
         "requester's own store must consider it a Space member after joining"

@@ -11,6 +11,21 @@
 //! the final state a deterministic fixed point of the input set rather than
 //! of its arrival order.
 //!
+//! [`reduce_scoped_space_extensible`] runs the same fold but returns a
+//! [`ScopedSpaceReduction`], which also keeps every operation it could not
+//! admit, and [`extend_scoped_space`] continues such a reduction with new
+//! operations instead of refolding the whole set (ADR 0055 plan slice S28b).
+//! That is exact only because every message-kind fold (`MESSAGE`,
+//! `MODERATION`, `WRITER_LANE_CONTROL`) is independent of the order its
+//! operations are applied in: admitting one never blocks admitting another
+//! (an edit of a deleted message, a second tombstone and a second `OPENED`
+//! of an open lane are all admitted, as no-ops where they change nothing),
+//! and applying them commutes (a message's winning edit is the one with the
+//! greatest `(created_at_ms, operation_id)`, never the one applied last).
+//! Governance folds are not order-independent in that sense -- several are
+//! plain overwrites that canonical order decides -- so any governance
+//! operation always takes the full fold.
+//!
 //! [`authorize_scoped_operation`] is the pure per-operation decision this
 //! reducer is built from: given the state admitted so far and one candidate
 //! operation, it returns [`ScopedAuthorization::Admit`],
@@ -31,7 +46,10 @@
 //! decision 21): see [`authorize_attachment`] for what that is -- and, just
 //! as importantly, is not.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
     channel_epoch_key_grant::ChannelEpochKeyGrant,
@@ -268,19 +286,23 @@ pub struct ScopedSpaceState {
         BTreeMap<(ChannelKeyEpochId, DeviceId), (RoomOperationId, ChannelEpochKeyGrant)>,
     /// Every message create with an admitted tombstone (ADR 0055 plan slice
     /// S21), keyed by the create's own operation id. Deletion is terminal --
-    /// nothing in this reducer ever removes an entry once added -- and
-    /// unconditionally wins over any edit of the same message; see
-    /// [`authorize_message_edited`] and [`authorize_moderation`] for why
-    /// that holds regardless of the two operations' arrival order.
+    /// nothing in this reducer ever removes an entry once added -- and wins
+    /// over every edit of the same message on read (see
+    /// [`ScopedSpaceState::is_message_deleted`]), never at admission: an
+    /// edit of a deleted message and a second tombstone are both still
+    /// admitted (ADR 0055 plan slice S28b; see [`authorize_message_edited`]
+    /// and [`authorize_moderation`]), so whether a tombstone folded before
+    /// or after them never changes what is admitted.
     deleted_messages: BTreeSet<RoomOperationId>,
-    /// Each message create's current edit (ADR 0055 plan slice S21): the
-    /// `MESSAGE_EDITED` operation id last applied for that create, keyed by
-    /// the create's own operation id. [`apply_admitted_message`] overwrites
-    /// this on every admitted edit rather than comparing anything, because
-    /// [`reduce_scoped_space`]'s canonical operation order already decides,
-    /// deterministically, which edit is applied last -- see that function's
-    /// doc comment for why that alone is a total order with no ties.
-    message_edits: BTreeMap<RoomOperationId, RoomOperationId>,
+    /// Each message create's winning edit (ADR 0055 plan slice S21), keyed
+    /// by the create's own operation id: the admitted `MESSAGE_EDITED` with
+    /// the greatest `(created_at_ms, operation_id)` -- the G9 display order
+    /// -- stored as exactly that pair so [`apply_admitted_message`] can
+    /// compare each newly admitted edit against it. Which edit folds last
+    /// never decides the winner (ADR 0055 plan slice S28b), so the result is
+    /// the same however a fold's operations are split across
+    /// [`extend_scoped_space`] calls.
+    message_edits: BTreeMap<RoomOperationId, (u64, RoomOperationId)>,
     /// Every admitted `ATTACHMENT` publication's origin (ADR 0055 plan slice
     /// S23, owner decision 21), keyed by its own operation id. Admission
     /// only -- see [`authorize_attachment`]'s doc comment for the exact
@@ -289,8 +311,10 @@ pub struct ScopedSpaceState {
     attachment_origins: BTreeMap<RoomOperationId, ScopedAttachmentOrigin>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
-    /// reference against the exact evidence that admitted it.
-    admitted: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    /// reference against the exact evidence that admitted it. Shared behind
+    /// an `Arc` (ADR 0055 plan slice S28b) so cloning a state -- where every
+    /// [`extend_scoped_space`] starts -- never deep-copies an operation.
+    admitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
     rejected: BTreeMap<RoomOperationId, ScopedRejectReason>,
 }
 
@@ -510,17 +534,20 @@ impl ScopedSpaceState {
         self.deleted_messages.contains(&create_operation_id)
     }
 
-    /// The latest admitted `MESSAGE_EDITED` operation id for the message
-    /// this create founded, if any (ADR 0055 plan slice S21). `None` covers
-    /// both "never edited" and "not yet folded", the same contract every
-    /// other point accessor on this type already has (see
-    /// [`ScopedSpaceState::channel`]'s doc comment). Meaningless once
-    /// [`ScopedSpaceState::is_message_deleted`] is `true` for the same id --
-    /// the caller checks deletion first, exactly as the module documentation
-    /// says.
+    /// The winning admitted `MESSAGE_EDITED` operation id for the message
+    /// this create founded, if any (ADR 0055 plan slice S21): the edit with
+    /// the greatest `(created_at_ms, operation_id)`, the same G9 order the
+    /// read side lists messages in, whatever order the edits folded in (plan
+    /// slice S28b). `None` covers both "never edited" and "not yet folded",
+    /// the same contract every other point accessor on this type already
+    /// has (see [`ScopedSpaceState::channel`]'s doc comment). Meaningless
+    /// once [`ScopedSpaceState::is_message_deleted`] is `true` for the same
+    /// id -- the caller checks deletion first.
     #[must_use]
     pub fn message_edit(&self, create_operation_id: RoomOperationId) -> Option<RoomOperationId> {
-        self.message_edits.get(&create_operation_id).copied()
+        self.message_edits
+            .get(&create_operation_id)
+            .map(|(_, operation_id)| *operation_id)
     }
 
     /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
@@ -613,8 +640,6 @@ pub enum ScopedRejectReason {
         "writer scope's authority grant does not match the subject's current channel access grant"
     )]
     WriterGrantMismatch,
-    #[error("this device has already opened a writer lane for this channel access grant")]
-    WriterLaneAlreadyOpened,
     #[error("direct dependency resolves outside this operation's own scope")]
     CrossScopeDependency,
     #[error("writer lane operation's predecessor or causal sequence is invalid")]
@@ -666,18 +691,54 @@ pub enum ScopedRejectReason {
     InvalidMessageTombstoneContext,
     #[error("issuer is neither the message's author nor a delete_others_messages holder")]
     MessageDeletePermissionDenied,
-    #[error("this message has already been deleted")]
-    MessageAlreadyDeleted,
 }
 
-/// Error from [`reduce_scoped_space`] itself, before any per-operation
-/// authorization runs.
+/// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
+/// before any per-operation authorization runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedSpaceError {
     #[error("scoped space operation count {actual} exceeds the maximum of {limit}")]
     OperationLimit { actual: usize, limit: usize },
     #[error("scoped space operation belongs to a different room than requested")]
     WrongRoom,
+}
+
+/// A reduction that can be continued (ADR 0055 plan slice S28b): the folded
+/// [`ScopedSpaceState`] plus every folded operation it could not admit,
+/// pending or rejected, which [`extend_scoped_space`] retries alongside the
+/// operations it adds exactly as a full fold of the larger set would. The
+/// state is shared behind an `Arc`, so a caller caching reductions hands the
+/// same state to every reader without copying it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceReduction {
+    state: Arc<ScopedSpaceState>,
+    unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+}
+
+impl ScopedSpaceReduction {
+    /// The folded state, shared: cloning the `Arc` is the whole cost of
+    /// handing it to another reader.
+    #[must_use]
+    pub fn state(&self) -> &Arc<ScopedSpaceState> {
+        &self.state
+    }
+
+    /// Whether this reduction folded `operation_id`, admitted or not.
+    #[must_use]
+    pub fn contains(&self, operation_id: RoomOperationId) -> bool {
+        self.state.admitted.contains_key(&operation_id)
+            || self.unadmitted.contains_key(&operation_id)
+    }
+
+    /// How many distinct operations this reduction folded, admitted or not.
+    #[must_use]
+    pub fn operation_count(&self) -> usize {
+        self.state.admitted.len() + self.unadmitted.len()
+    }
+
+    fn into_state(self) -> ScopedSpaceState {
+        Arc::unwrap_or_clone(self.state)
+    }
 }
 
 /// Folds an unordered, structurally valid, signature-verified set of scoped
@@ -687,42 +748,140 @@ pub fn reduce_scoped_space(
     room_id: RoomId,
     operations: &[SignedRoomScopedOperation],
 ) -> Result<ScopedSpaceState, ScopedSpaceError> {
+    reduce_scoped_space_extensible(room_id, operations).map(ScopedSpaceReduction::into_state)
+}
+
+/// [`reduce_scoped_space`], returned as a [`ScopedSpaceReduction`] that
+/// [`extend_scoped_space`] can continue (ADR 0055 plan slice S28b).
+pub fn reduce_scoped_space_extensible(
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceReduction, ScopedSpaceError> {
     if operations.len() > MAX_SCOPED_SPACE_OPERATIONS {
         return Err(ScopedSpaceError::OperationLimit {
             actual: operations.len(),
             limit: MAX_SCOPED_SPACE_OPERATIONS,
         });
     }
-    let mut by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = BTreeMap::new();
+    let mut candidates = BTreeMap::new();
     for operation in operations {
         if operation.unsigned.id_body.scope.room_id != room_id {
             return Err(ScopedSpaceError::WrongRoom);
         }
-        by_id
+        candidates
             .entry(operation.unsigned.operation_id)
-            .or_insert(operation);
+            .or_insert_with(|| Arc::new(operation.clone()));
     }
+    Ok(fold_to_fixed_point(
+        ScopedSpaceState::empty(room_id),
+        candidates,
+    ))
+}
 
-    let order = canonical_operation_order(&by_id);
-    let mut state = ScopedSpaceState::empty(room_id);
-    let mut admitted_ids: BTreeSet<RoomOperationId> = BTreeSet::new();
+/// Continues `previous` with `delta` (ADR 0055 plan slice S28b). The result
+/// equals [`reduce_scoped_space_extensible`] over every operation `previous`
+/// folded plus `delta`, but only `delta` and the operations `previous` could
+/// not admit are evaluated: nothing `previous` admitted is authorized or
+/// applied again, and the final rejection pass is redone over whatever is
+/// still unadmitted.
+///
+/// `Ok(None)` means an extension would not be exact and the caller must
+/// fold the whole set instead: some `delta` operation is not message-kind
+/// (`MESSAGE`, `MODERATION`, `WRITER_LANE_CONTROL`) or is already admitted
+/// in `previous`, or `previous` holds an unadmitted operation that is not
+/// message-kind. With no governance operation arriving or still waiting,
+/// the governance half of `previous` is already final; message-kind
+/// admission depends only on it and on which operations are admitted, and
+/// admitting one message-kind operation never blocks another (see the
+/// module documentation), so evaluating only the unadmitted and new
+/// operations reaches the same fixed point a full fold does. Governance
+/// folds give no such guarantee (several are plain overwrites decided by
+/// canonical order), which is why a governance operation, arriving or
+/// waiting, always takes the full fold.
+///
+/// Fails exactly as [`reduce_scoped_space`] would over the combined set: a
+/// `delta` operation from another room, or more than
+/// [`MAX_SCOPED_SPACE_OPERATIONS`] distinct operations in total.
+pub fn extend_scoped_space(
+    previous: &ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<Option<ScopedSpaceReduction>, ScopedSpaceError> {
+    let room_id = previous.state.room_id;
+    if delta
+        .iter()
+        .any(|operation| operation.unsigned.id_body.scope.room_id != room_id)
+    {
+        return Err(ScopedSpaceError::WrongRoom);
+    }
+    let governance_waiting = previous
+        .unadmitted
+        .values()
+        .any(|operation| !is_message_kind(operation));
+    let inexact_delta = delta.iter().any(|operation| {
+        !is_message_kind(operation) || previous.state.is_admitted(operation.unsigned.operation_id)
+    });
+    if governance_waiting || inexact_delta {
+        return Ok(None);
+    }
+    let mut candidates = previous.unadmitted.clone();
+    for operation in delta {
+        candidates
+            .entry(operation.unsigned.operation_id)
+            .or_insert_with(|| Arc::new(operation.clone()));
+    }
+    let total = previous.state.admitted.len() + candidates.len();
+    if total > MAX_SCOPED_SPACE_OPERATIONS {
+        return Err(ScopedSpaceError::OperationLimit {
+            actual: total,
+            limit: MAX_SCOPED_SPACE_OPERATIONS,
+        });
+    }
+    let mut state = (*previous.state).clone();
+    state.rejected.clear();
+    Ok(Some(fold_to_fixed_point(state, candidates)))
+}
 
-    // Fixed-point rounds: an operation that is not yet admittable (Pending or
-    // even a currently-Reject-worthy ordering artifact, such as a channel
-    // creation evaluated before its Space genesis) is simply retried next
-    // round, so a decision only ever hardens once the state stops changing.
+/// Whether `operation` has one of the three message-kind operation kinds,
+/// whose folds are independent of the order they are applied in (see the
+/// module documentation) -- the only kinds [`extend_scoped_space`] folds
+/// incrementally.
+fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        operation.unsigned.id_body.operation_kind,
+        RoomOperationKind::MESSAGE
+            | RoomOperationKind::MODERATION
+            | RoomOperationKind::WRITER_LANE_CONTROL
+    )
+}
+
+/// The fixed point [`reduce_scoped_space_extensible`] and
+/// [`extend_scoped_space`] share: `unadmitted` is evaluated against `state`
+/// in canonical order ([`canonical_operation_order`]), round after round,
+/// until a full round admits nothing new. An operation that is not yet
+/// admittable (Pending or even a currently-Reject-worthy ordering artifact,
+/// such as a channel creation evaluated before its Space genesis) is simply
+/// retried next round, so a decision only ever hardens once the state stops
+/// changing; whatever is left is then evaluated once more against the final
+/// state to record every permanent rejection.
+fn fold_to_fixed_point(
+    mut state: ScopedSpaceState,
+    mut unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) -> ScopedSpaceReduction {
+    let order = canonical_operation_order(&unadmitted);
     loop {
         let mut progressed = false;
         for operation_id in &order {
-            if admitted_ids.contains(operation_id) {
+            let admissible = unadmitted.get(operation_id).is_some_and(|operation| {
+                matches!(
+                    authorize_scoped_operation(&state, operation),
+                    ScopedAuthorization::Admit
+                )
+            });
+            if !admissible {
                 continue;
             }
-            let Some(operation) = by_id.get(operation_id).copied() else {
-                continue;
-            };
-            if let ScopedAuthorization::Admit = authorize_scoped_operation(&state, operation) {
+            if let Some(operation) = unadmitted.remove(operation_id) {
                 apply_admitted_operation(&mut state, operation);
-                admitted_ids.insert(*operation_id);
                 progressed = true;
             }
         }
@@ -731,32 +890,31 @@ pub fn reduce_scoped_space(
         }
     }
 
-    for operation_id in &order {
-        if admitted_ids.contains(operation_id) {
-            continue;
-        }
-        let Some(operation) = by_id.get(operation_id).copied() else {
-            continue;
-        };
+    for (operation_id, operation) in &unadmitted {
         if let ScopedAuthorization::Reject(reason) = authorize_scoped_operation(&state, operation) {
             state.rejected.insert(*operation_id, reason);
         }
     }
 
-    Ok(state)
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
 }
 
 /// A topological order over `previous_operation_id`/`causal_parents` edges
 /// restricted to operations present in `by_id`, tie-broken by operation ID.
 /// This depends only on the operation *set*, never on `by_id`'s iteration or
 /// the caller's original input order, which is what makes
-/// [`reduce_scoped_space`]'s fixed point permutation-invariant. A cycle
+/// [`reduce_scoped_space`]'s fixed point permutation-invariant. An edge to an
+/// operation outside `by_id` -- in [`extend_scoped_space`], one `previous`
+/// already admitted -- is already satisfied and simply ignored. A cycle
 /// (malformed or adversarial input; unreachable through validly signed
 /// chains) leaves its members out of the topological prefix; they are
 /// appended afterwards in ID order so every operation is still scheduled
 /// exactly once.
 fn canonical_operation_order(
-    by_id: &BTreeMap<RoomOperationId, &SignedRoomScopedOperation>,
+    by_id: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
 ) -> Vec<RoomOperationId> {
     let mut in_degree: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
     let mut dependents: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = BTreeMap::new();
@@ -1554,6 +1712,14 @@ fn validate_direct_dependencies(
     }
 }
 
+/// Admits a `WRITER_LANE_CONTROL` `OPENED`: the device's own writer lane
+/// context and direct dependencies, exactly as [`authorize_message_created`]
+/// checks them for a create, and nothing more. An `OPENED` for a device lane
+/// that is already open is admitted as an idempotent no-op (ADR 0055 plan
+/// slice S28b) -- its apply is a set insert -- never rejected: rejecting it
+/// would make whichever of two concurrent opens folds first the admitted
+/// one, so what is admitted, and everything chained after the other open,
+/// would depend on fold order.
 fn authorize_writer_lane_control(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1564,21 +1730,11 @@ fn authorize_writer_lane_control(
     if decode_room_scoped_writer_opened(operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
     }
-    let (channel_id, account_id, grant_id) = match writer_lane_context(state, operation) {
-        Ok(context) => context,
-        Err(verdict) => return verdict,
-    };
-    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+    if let Err(verdict) = writer_lane_context(state, operation) {
         return verdict;
     }
-    let body = &operation.unsigned.id_body;
-    let device_lane = (body.author_device_id, body.author_device_generation);
-    let already_opened = state
-        .writer_lanes
-        .get(&(channel_id, account_id, grant_id))
-        .is_some_and(|devices| devices.contains(&device_lane));
-    if already_opened {
-        return ScopedAuthorization::Reject(ScopedRejectReason::WriterLaneAlreadyOpened);
+    if let Err(verdict) = validate_direct_dependencies(state, operation) {
+        return verdict;
     }
     ScopedAuthorization::Admit
 }
@@ -1734,10 +1890,16 @@ fn authorize_attachment(
 ///    "nobody edits someone else's message, whatever their permissions" is a
 ///    rule this reducer states plainly, not one a reader has to re-derive
 ///    from a chain of shape invariants in a different crate.
-/// 5. **The message is not already deleted.** See
-///    [`ScopedSpaceState`]'s `deleted_messages` field doc comment: delete
-///    beats edit unconditionally, and this is the edit-side half of that
-///    rule (see [`authorize_moderation`] for the other half).
+///
+/// Deliberately **not** checked: whether the message is already deleted
+/// (ADR 0055 plan slice S28b). An edit of a deleted message is admitted like
+/// any other: rejecting it would make admission depend on whether the
+/// tombstone happened to fold first, and [`extend_scoped_space`] relies on
+/// no message-kind admission ever depending on fold order. Delete still
+/// beats edit, on read -- [`ScopedSpaceState::is_message_deleted`] wins over
+/// [`ScopedSpaceState::message_edit`] whatever the latter reports (see
+/// [`ScopedSpaceState`]'s `deleted_messages` field doc comment). Refusing to
+/// *author* such an edit is a caller's own rule, not an admission rule.
 fn authorize_message_edited(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1770,9 +1932,6 @@ fn authorize_message_edited(
     }
     if original.unsigned.id_body.author_account_id != body.author_account_id {
         return ScopedAuthorization::Reject(ScopedRejectReason::MessageEditAuthorMismatch);
-    }
-    if state.deleted_messages.contains(&create_operation_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted);
     }
     ScopedAuthorization::Admit
 }
@@ -1831,13 +1990,15 @@ fn authorize_message_edited(
 ///    [`RoomPermissions::DELETE_OTHERS_MESSAGES`] under the state folded so
 ///    far -- checked the same way every other permission bit in this module
 ///    is, through [`ScopedSpaceState::permission_of`].
-/// 5. **The message is not already deleted.** A second tombstone for the
-///    same create is redundant, not a second valid deletion -- the same
-///    terminal-state shape `authorize_category_archived` gives a second
-///    `CATEGORY_ARCHIVED`: whichever tombstone lands first in
-///    `reduce_scoped_space`'s canonical operation order is admitted, and any
-///    other is rejected, deterministically and independent of arrival
-///    order.
+///
+/// Deliberately **not** checked: whether the message is already deleted
+/// (ADR 0055 plan slice S28b). A second tombstone for the same create is
+/// admitted as an idempotent no-op -- [`apply_admitted_moderation`] only
+/// inserts into a set -- rather than rejected the way a second
+/// `CATEGORY_ARCHIVED` is: rejecting it would make which of two concurrent
+/// tombstones is admitted, and everything chained after the other one,
+/// depend on fold order, which [`extend_scoped_space`] relies on never
+/// happening for a message-kind operation.
 fn authorize_moderation(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1875,22 +2036,23 @@ fn authorize_moderation(
     if !may_delete {
         return ScopedAuthorization::Reject(ScopedRejectReason::MessageDeletePermissionDenied);
     }
-    if state.deleted_messages.contains(&create_operation_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted);
-    }
     ScopedAuthorization::Admit
 }
 
 /// Applies an operation `authorize_scoped_operation` has already admitted.
 /// Trusts that admission without re-checking it, and never fails: every
 /// value it reads back out has already round-tripped through decoding once
-/// during authorization.
-fn apply_admitted_operation(state: &mut ScopedSpaceState, operation: &SignedRoomScopedOperation) {
+/// during authorization. An `OPENED` for a device lane that is already open
+/// is a no-op set insert (see [`authorize_writer_lane_control`]).
+fn apply_admitted_operation(
+    state: &mut ScopedSpaceState,
+    operation: Arc<SignedRoomScopedOperation>,
+) {
     let operation_id = operation.unsigned.operation_id;
     let body = &operation.unsigned.id_body;
     match body.operation_kind {
         RoomOperationKind::GOVERNANCE => {
-            apply_admitted_governance(state, operation, operation_id, body);
+            apply_admitted_governance(state, &operation, operation_id, body);
         }
         RoomOperationKind::WRITER_LANE_CONTROL => {
             if let (Some(channel_id), Some(account_id), Some(grant_id)) = (
@@ -1905,26 +2067,25 @@ fn apply_admitted_operation(state: &mut ScopedSpaceState, operation: &SignedRoom
                     .insert((body.author_device_id, body.author_device_generation));
             }
         }
-        RoomOperationKind::MESSAGE => apply_admitted_message(state, operation, operation_id),
-        RoomOperationKind::MODERATION => apply_admitted_moderation(state, operation),
+        RoomOperationKind::MESSAGE => apply_admitted_message(state, &operation, operation_id),
+        RoomOperationKind::MODERATION => apply_admitted_moderation(state, &operation),
         _ => {}
     }
-    state.admitted.insert(operation_id, operation.clone());
+    state.admitted.insert(operation_id, operation);
 }
 
 /// `MESSAGE_CREATED` needs no bookkeeping beyond `admitted` itself (its own
 /// `apply_admitted_operation` insert, right after this call returns).
-/// `MESSAGE_EDITED` records its create's current edit: a plain overwrite,
-/// applied in `reduce_scoped_space`'s canonical operation order, the same
-/// mechanism `CategoryUpdated` uses for its own field overwrites (see that
-/// action's handling in [`apply_admitted_governance`]). That order is a
-/// total, tie-broken order over the whole admitted operation *set*
-/// (module documentation), so whichever edit is applied last for a given
-/// create is unambiguous -- no separate sequence number or comparison is
-/// needed here to decide "latest". `ATTACHMENT` (ADR 0055 plan slice S23,
-/// owner decision 21) records its own origin: a plain first-write, since
-/// `authorize_attachment` already required a fresh `WRITER_LANE` operation
-/// id, which cannot collide with one already admitted.
+/// `MESSAGE_EDITED` records its create's winning edit: the greater of the
+/// current winner's and this edit's `(created_at_ms, operation_id)`, the G9
+/// order (ADR 0055 plan slice S28b). Comparing keys, rather than letting the
+/// last edit applied overwrite the rest the way `CategoryUpdated`'s fields
+/// do, makes the winner the same whatever order the edits fold in -- across
+/// [`extend_scoped_space`] calls as much as within one canonical order.
+/// `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21) records its own
+/// origin: a plain first-write, since `authorize_attachment` already
+/// required a fresh `WRITER_LANE` operation id, which cannot collide with
+/// one already admitted.
 fn apply_admitted_message(
     state: &mut ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -1937,9 +2098,14 @@ fn apply_admitted_message(
     match publication.kind {
         ChannelPublicationKind::MESSAGE_EDITED => {
             if let Some(create_operation_id) = publication.original_create_operation_id {
-                state
+                let key = (body.created_at_ms, operation_id);
+                let winner = state
                     .message_edits
-                    .insert(create_operation_id, operation_id);
+                    .entry(create_operation_id)
+                    .or_insert(key);
+                if key > *winner {
+                    *winner = key;
+                }
             }
         }
         ChannelPublicationKind::ATTACHMENT => {
@@ -1962,11 +2128,10 @@ fn apply_admitted_message(
     }
 }
 
-/// Records a tombstone's target as deleted. `authorize_moderation`'s own
-/// `MessageAlreadyDeleted` guard already keeps this a first-write in
-/// practice, the same terminal shape `CategoryArchived`'s `archived` flag
-/// has, but the insert itself is unconditional here regardless, exactly as
-/// that flag's own assignment is.
+/// Records a tombstone's target as deleted: a set insert, so a second
+/// tombstone for the same create (admitted as an idempotent no-op, see
+/// [`authorize_moderation`]) changes nothing, and the order two tombstones
+/// fold in never matters.
 fn apply_admitted_moderation(state: &mut ScopedSpaceState, operation: &SignedRoomScopedOperation) {
     let Ok(tombstone) = decode_scoped_channel_tombstone(operation) else {
         return;

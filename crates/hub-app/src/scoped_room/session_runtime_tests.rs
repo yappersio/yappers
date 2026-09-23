@@ -834,12 +834,9 @@ async fn redeem_invite_joins_the_space_with_pre_join_history() {
 
     wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
 
-    let invitee_state = authoring::fetch_state(
-        invitee.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("invitee folds its own space state");
+    let invitee_state =
+        authoring::fetch_state(&invitee.app, room_id, &[authoring::space_scope(room_id)])
+            .expect("invitee folds its own space state");
     assert!(
         invitee_state.is_member(invitee_account),
         "invitee's own store must consider it a Space member after redeeming the ticket"

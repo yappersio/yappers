@@ -598,12 +598,9 @@ async fn invitee_joins_over_the_runtimes_and_receives_history() {
     .await
     .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
 
-    let member_state = authoring::fetch_state(
-        member.app.store(),
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )
-    .expect("member folds its own space state");
+    let member_state =
+        authoring::fetch_state(&member.app, room_id, &[authoring::space_scope(room_id)])
+            .expect("member folds its own space state");
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"

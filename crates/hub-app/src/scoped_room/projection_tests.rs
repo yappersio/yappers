@@ -349,7 +349,7 @@ fn channel_grant_id(
     subject_account_id: AccountId,
 ) -> RoomOperationId {
     let state = authoring::fetch_state(
-        account.app.store(),
+        &account.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -1773,10 +1773,13 @@ fn member_cannot_delete_owners_message() {
     );
 }
 
-/// ADR 0055 plan slice S21: delete beats edit unconditionally. An edit
-/// authored after the message is already tombstoned is refused, and the
-/// message keeps reading as deleted -- the failed edit attempt leaves no
-/// trace in the projection.
+/// ADR 0055 plan slice S21, split by S28b: delete beats edit
+/// unconditionally. `edit_text` refuses to author an edit of a message this
+/// device already reads as deleted -- its own user-facing rule,
+/// [`ScopedRoomError::MessageAlreadyDeleted`] -- while the reducer itself
+/// admits such an edit (its fold must not depend on whether the tombstone
+/// arrived first): one built by hand is admitted and becomes the message's
+/// current edit, and the message keeps reading as deleted either way.
 #[test]
 fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
     let owner = TestAccount::create("s21-owner-6");
@@ -1820,27 +1823,156 @@ fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
     assert!(
         matches!(
             error,
-            ScopedRoomError::Rejected(ScopedRejectReason::MessageAlreadyDeleted)
+            ScopedRoomError::MessageAlreadyDeleted { operation_id, .. }
+                if operation_id == sent.operation_id
         ),
         "expected MessageAlreadyDeleted, got {error:?}"
     );
-
-    let page = owner
-        .app
-        .scoped_rooms()
-        .messages(
-            owner.device(),
-            room_id,
-            channel_id,
-            ScopedMessagePageRequest {
-                before: None,
-                limit: 10,
-            },
-        )
-        .unwrap();
+    let read_page = || {
+        owner
+            .app
+            .scoped_rooms()
+            .messages(
+                owner.device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 10,
+                },
+            )
+            .unwrap()
+    };
+    let page = read_page();
     assert_eq!(page.messages.len(), 1);
     assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
     assert!(!page.messages[0].edited);
+
+    let (edit, object) =
+        build_edit_bypassing_edit_text(&owner, room_id, channel_id, sent.operation_id, 1_400);
+    let edit_id = edit.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![edit], vec![object])
+        .unwrap();
+    assert!(
+        report.admitted.contains(&edit_id),
+        "the reducer admits an edit of a deleted message: {report:?}"
+    );
+    let owner_account = owner.account_id();
+    let grant_id = channel_grant_id(&owner, room_id, channel_id, owner_account);
+    let state = authoring::fetch_state(
+        &owner.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+            authoring::writer_scope(room_id, channel_id, owner_account, grant_id),
+        ],
+    )
+    .unwrap();
+    assert!(state.is_message_deleted(sent.operation_id));
+    assert_eq!(state.message_edit(sent.operation_id), Some(edit_id));
+
+    let page = read_page();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
+    assert!(!page.messages[0].edited);
+}
+
+/// Builds (but does not admit) a `MESSAGE_EDITED` publication revising
+/// `create_operation_id` in `owner`'s own writer lane, exactly the shape
+/// [`super::ScopedRoomUseCases::edit_text`] authors, but without that
+/// method's own refusal of an already-deleted message (ADR 0055 plan slice
+/// S28b) -- so a test can hand the reducer an edit that arrives after a
+/// tombstone. Author step computed fresh, as for
+/// [`build_message_with_raw_plaintext`]; the object is sealed with a plain,
+/// freshly drawn key, as for [`build_attachment_origin`], since a deleted
+/// message's content is never opened.
+fn build_edit_bypassing_edit_text(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    let local_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let grant_id = channel_grant_id(owner, room_id, channel_id, account_id);
+    let message = owner
+        .app
+        .scoped_rooms()
+        .channel_message_identity(room_id, channel_id, create_operation_id)
+        .unwrap()
+        .expect("the create is admitted");
+
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
+    let (author_seq, previous) = authoring::next_author_step(
+        owner.app.store(),
+        writer,
+        account_id,
+        owner.device().device_id(),
+        owner.device().generation(),
+    )
+    .unwrap();
+    let causal_parents =
+        authoring::causal_parents_excluding(owner.app.store(), writer, previous).unwrap();
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: ChannelObjectKind::MESSAGE_REVISION,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        object_nonce: [23; 32],
+        message: Some(message),
+    };
+    let mut entropy = OsEntropy;
+    let encrypted = hub_crypto::encrypt_channel_object(&identity, b"edited late", &mut entropy)
+        .expect("encrypt the late edit's object");
+
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::MESSAGE_EDITED,
+        commitment: encrypted.commitment.clone(),
+        original_create_operation_id: Some(create_operation_id),
+    };
+    let authority = authoring::writer_authority(room_id, channel_id, grant_id).unwrap();
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account_id,
+        author_device_id: owner.device().device_id(),
+        author_device_generation: owner.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority,
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let signed = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap();
+    let object = RoomScopedAdmissionObject {
+        commitment: encrypted.commitment,
+        ciphertext: encrypted.ciphertext,
+    };
+    (signed, object)
 }
 
 /// Builds (but does not admit) one `MESSAGE_CREATED` operation in `owner`'s
@@ -2180,7 +2312,7 @@ fn attachment_origin_is_excluded_from_the_message_list() {
     let grant_id = channel_grant_id(&owner, room_id, channel_id, account_id);
     let writer = authoring::writer_scope(room_id, channel_id, account_id, grant_id);
     let state = authoring::fetch_state(
-        owner.app.store(),
+        &owner.app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -2262,7 +2394,7 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
         .unwrap();
     let member_grant = || {
         authoring::fetch_state(
-            owner.app.store(),
+            &owner.app,
             room_id,
             &[
                 authoring::space_scope(room_id),

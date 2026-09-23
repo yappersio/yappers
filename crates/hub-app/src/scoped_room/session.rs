@@ -528,7 +528,7 @@ fn classify_visibility(
     now_ms: u64,
 ) -> Result<ScopedSessionVisibility, ScopedSessionError> {
     let space_scope = authoring::space_scope(room_id);
-    let state = authoring::fetch_state(app.store(), room_id, &[space_scope])?;
+    let state = authoring::fetch_state(app, room_id, &[space_scope])?;
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }

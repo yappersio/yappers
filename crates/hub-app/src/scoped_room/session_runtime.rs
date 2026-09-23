@@ -1497,7 +1497,7 @@ fn reconcile_targets(
     let mut targets = Vec::new();
     for room_id in room_ids {
         let space_scope = authoring::space_scope(room_id);
-        let state = match authoring::fetch_state(store, room_id, &[space_scope]) {
+        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(

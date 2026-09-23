@@ -638,7 +638,7 @@ impl ScopedRoomUseCases {
                     .iter()
                     .map(|channel_id| authoring::channel_scope(room_id, *channel_id)),
             );
-            let state = authoring::fetch_state(store, room_id, &scopes)?;
+            let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
             let Some(name) = state.name() else {
                 continue;
             };
@@ -695,9 +695,8 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<ScopedCategorySummary>, ScopedProjectionError> {
-        let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         let mut categories: Vec<ScopedCategorySummary> = state
             .categories()
             .filter(|(_, category)| !category.archived)
@@ -760,7 +759,7 @@ impl ScopedRoomUseCases {
                 .iter()
                 .map(|channel_id| authoring::channel_scope(room_id, *channel_id)),
         );
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
         let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
         for channel_id in channel_ids {
             let Some(channel) = state.channel(channel_id) else {
@@ -831,7 +830,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -879,7 +878,6 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         page: ScopedMessagePageRequest,
     ) -> Result<ScopedMessagePage, ScopedProjectionError> {
-        let store = self.app.store();
         let local_account_id = self.local_account_id()?;
 
         let space_scope = authoring::space_scope(room_id);
@@ -895,9 +893,9 @@ impl ScopedRoomUseCases {
         // comment).
         let mut scopes = vec![space_scope, channel_scope];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
         if state
             .channel_access_grant(channel_id, local_account_id)
             .is_none()
@@ -977,16 +975,15 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
     ) -> Result<Option<ScopedMessageView>, ScopedProjectionError> {
-        let store = self.app.store();
         let local_account_id = self.local_account_id()?;
 
         let space_scope = authoring::space_scope(room_id);
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let mut scopes = vec![space_scope, channel_scope];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
         if state
             .channel_access_grant(channel_id, local_account_id)
             .is_none()
@@ -1092,7 +1089,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let store = self.app.store();
         let mut operations = Vec::new();
-        for writer_scope in authoring::channel_writer_scopes(store, room_id, channel_id)? {
+        for writer_scope in authoring::channel_writer_scopes(&self.app, room_id, channel_id)? {
             for operation in authoring::fetch_scope_operations(store, writer_scope)? {
                 if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
                     continue;
@@ -1595,9 +1592,9 @@ impl ScopedRoomUseCases {
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let mut scopes = vec![space_scope, channel_scope];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
 
         for create_operation in self.channel_message_operations(room_id, channel_id)? {
             let create_operation_id = create_operation.unsigned.operation_id;

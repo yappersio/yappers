@@ -519,7 +519,7 @@ fn build_message_with_attachment_reference(
     let store = owner.app.store();
     let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(store, room_id, &[space, channel]).unwrap();
+    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
     let grant_id = state
         .channel_access_grant(channel_id, account_id)
         .expect("owner holds channel access");

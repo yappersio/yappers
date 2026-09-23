@@ -213,7 +213,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(store, room_id, &[space, channel])?;
+        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         let grant_id = context_state
             .channel_access_grant(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -327,7 +327,7 @@ impl ScopedRoomUseCases {
 
         let mut attachment_refs = Vec::with_capacity(staged.len());
         for attachment in &staged {
-            let state = authoring::fetch_state(store, room_id, &[space, channel, writer])?;
+            let state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
             let (author_seq, previous) = authoring::next_author_step(
                 store,
                 writer,
@@ -383,7 +383,7 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let full_state = authoring::fetch_state(store, room_id, &[space, channel, writer])?;
+        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             writer,

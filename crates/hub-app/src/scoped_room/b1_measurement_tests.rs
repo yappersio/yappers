@@ -284,7 +284,7 @@ fn channel_grant_id(
     account_id: AccountId,
 ) -> RoomOperationId {
     let state = authoring::fetch_state(
-        app.store(),
+        app,
         room_id,
         &[
             authoring::space_scope(room_id),
@@ -921,7 +921,7 @@ async fn b1_delivery_latency_by_member_count() {
             .expect("open owner's writer lane");
         let owner_grant_id = {
             let state = authoring::fetch_state(
-                owner.app.store(),
+                &owner.app,
                 room_id,
                 &[
                     authoring::space_scope(room_id),

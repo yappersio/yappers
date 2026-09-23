@@ -500,7 +500,7 @@ fn validate_join_request(
         return Err(ScopedJoinError::Unauthorized);
     }
     let space_scope = authoring::space_scope(room_id);
-    let state = authoring::fetch_state(app.store(), room_id, &[space_scope])?;
+    let state = authoring::fetch_state(app, room_id, &[space_scope])?;
     let Some(invite) = state.invite(invite_operation_id) else {
         return Err(ScopedJoinError::Unauthorized);
     };

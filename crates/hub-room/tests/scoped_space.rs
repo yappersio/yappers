@@ -63,16 +63,20 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
-    ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, authorize_scoped_operation,
-    reduce_scoped_space,
+    ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
+    ScopedSpaceReduction, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
 const MEMBER: AccountId = AccountId::from_bytes([2; 32]);
 const OUTSIDER: AccountId = AccountId::from_bytes([3; 32]);
+/// ADR 0055 plan slice S28b's property test Space has a third member.
+const THIRD: AccountId = AccountId::from_bytes([4; 32]);
 const OWNER_MANIFEST: ManifestId = ManifestId::from_bytes([11; 32]);
 const MEMBER_MANIFEST: ManifestId = ManifestId::from_bytes([21; 32]);
 const OUTSIDER_MANIFEST: ManifestId = ManifestId::from_bytes([31; 32]);
+const THIRD_MANIFEST: ManifestId = ManifestId::from_bytes([41; 32]);
 
 struct Entropy(u8);
 
@@ -321,9 +325,31 @@ fn invite_created_operation(
     nonce: [u8; 32],
     issued_at_ms: u64,
 ) -> SignedRoomScopedOperation {
+    invite_created_operation_for(
+        owner_key,
+        room,
+        MEMBER,
+        author_seq,
+        previous,
+        nonce,
+        issued_at_ms,
+    )
+}
+
+/// [`invite_created_operation`] for any target account, not only MEMBER:
+/// ADR 0055 plan slice S28b's property test invites THIRD as well.
+fn invite_created_operation_for(
+    owner_key: &DeviceKeyBundle,
+    room: RoomId,
+    target: AccountId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+    issued_at_ms: u64,
+) -> SignedRoomScopedOperation {
     let action = RoomTargetInviteAction {
         version: WireVersion::new(),
-        target_account_id: MEMBER,
+        target_account_id: target,
         invite_nonce: nonce,
         expires_at_ms: default_room_target_invite_expiry(issued_at_ms).unwrap(),
     };
@@ -381,15 +407,37 @@ fn join_request(
     nonce: [u8; 32],
     requested_at_ms: u64,
 ) -> SignedRoomTargetJoinRequest {
-    member_key
+    join_request_for(
+        member_key,
+        room,
+        invite_operation_id,
+        MEMBER,
+        MEMBER_MANIFEST,
+        nonce,
+        requested_at_ms,
+    )
+}
+
+/// [`join_request`] from any requesting account, not only MEMBER (ADR 0055
+/// plan slice S28b's property test: THIRD joins too).
+fn join_request_for(
+    requester_key: &DeviceKeyBundle,
+    room: RoomId,
+    invite_operation_id: RoomOperationId,
+    requester: AccountId,
+    requester_manifest: ManifestId,
+    nonce: [u8; 32],
+    requested_at_ms: u64,
+) -> SignedRoomTargetJoinRequest {
+    requester_key
         .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
             version: WireVersion::new(),
             room_id: room,
             invite_operation_id,
-            requester_account_id: MEMBER,
-            requester_device_id: member_key.device_id(),
-            requester_device_generation: member_key.generation(),
-            requester_manifest_id: MEMBER_MANIFEST,
+            requester_account_id: requester,
+            requester_device_id: requester_key.device_id(),
+            requester_device_generation: requester_key.generation(),
+            requester_manifest_id: requester_manifest,
             request_nonce: nonce,
             requested_at_ms,
         })
@@ -403,18 +451,40 @@ fn acceptance_operation(
     request: SignedRoomTargetJoinRequest,
     accepted_at_ms: u64,
 ) -> SignedRoomScopedOperation {
+    acceptance_operation_for(
+        member_key,
+        room,
+        invite_operation_id,
+        MEMBER,
+        MEMBER_MANIFEST,
+        request,
+        accepted_at_ms,
+    )
+}
+
+/// [`acceptance_operation`] by any invited account, not only MEMBER (ADR
+/// 0055 plan slice S28b's property test: THIRD accepts too).
+fn acceptance_operation_for(
+    target_key: &DeviceKeyBundle,
+    room: RoomId,
+    invite_operation_id: RoomOperationId,
+    target: AccountId,
+    target_manifest: ManifestId,
+    request: SignedRoomTargetJoinRequest,
+    accepted_at_ms: u64,
+) -> SignedRoomScopedOperation {
     let action = RoomTargetInviteAcceptanceAction {
         version: WireVersion::new(),
         invite_operation_id,
-        target_account_id: MEMBER,
+        target_account_id: target,
         request,
     };
     let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
     build_operation(
         space_scope(room),
-        member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
+        target_key,
+        target,
+        target_manifest,
         1,
         None,
         vec![invite_operation_id],
@@ -1508,9 +1578,11 @@ fn reduce_is_permutation_invariant() {
         expected_with_race
     );
 
-    // The other half of "delete beats edit": once the tombstone has already
-    // folded, a later edit in the same lane is rejected outright, never
-    // silently admitted-but-ignored.
+    // The other half of "delete beats edit" (ADR 0055 plan slice S28b): an
+    // edit authored after the tombstone already folded is admitted like any
+    // other edit -- admission never depends on whether a tombstone folded
+    // first -- and becomes the message's winning edit, yet the message still
+    // reads as deleted, under every arrangement of the same set.
     let late_edit_op = message_edit_operation(
         &world.owner_key,
         OWNER,
@@ -1527,7 +1599,25 @@ fn reduce_is_permutation_invariant() {
     );
     assert_eq!(
         authorize_scoped_operation(&expected_with_race, &late_edit_op),
-        ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
+        ScopedAuthorization::Admit
+    );
+    let with_late_edit = {
+        let mut ops = with_race.clone();
+        ops.push(late_edit_op.clone());
+        ops
+    };
+    let expected_with_late_edit = reduce_scoped_space(world.room, &with_late_edit).unwrap();
+    assert!(expected_with_late_edit.is_admitted(late_edit_op.unsigned.operation_id));
+    assert!(expected_with_late_edit.is_message_deleted(world.owner_message.unsigned.operation_id));
+    assert_eq!(
+        expected_with_late_edit.message_edit(world.owner_message.unsigned.operation_id),
+        Some(late_edit_op.unsigned.operation_id)
+    );
+    let mut late_edit_reversed = with_late_edit.clone();
+    late_edit_reversed.reverse();
+    assert_eq!(
+        reduce_scoped_space(world.room, &late_edit_reversed).unwrap(),
+        expected_with_late_edit
     );
 
     // ADR 0055 plan slice S23, owner decision 21: an attachment origin folds
@@ -3426,7 +3516,7 @@ fn delete_permission_gates_deleting_others_messages() {
 }
 
 #[test]
-fn second_tombstone_for_same_message_is_rejected() {
+fn second_tombstone_for_same_message_is_an_idempotent_admission() {
     let world = build_world();
     let owner_message_identity = RoomScopedMessageIdBody {
         version: WireVersion::new(),
@@ -3458,8 +3548,11 @@ fn second_tombstone_for_same_message_is_rejected() {
             .is_none()
     );
 
-    // A second tombstone for the same create, chained after the first in
-    // OWNER's own writer lane, is redundant: the message is already deleted.
+    // ADR 0055 plan slice S28b: a second tombstone for the same create,
+    // chained after the first in OWNER's own writer lane, is admitted as an
+    // idempotent no-op rather than rejected -- which of two tombstones folds
+    // first must never decide what is admitted -- and the message simply
+    // stays deleted.
     let second_tombstone = tombstone_operation(
         &world.owner_key,
         OWNER,
@@ -3475,8 +3568,17 @@ fn second_tombstone_for_same_message_is_rejected() {
     );
     assert_eq!(
         authorize_scoped_operation(&state, &second_tombstone),
-        ScopedAuthorization::Reject(ScopedRejectReason::MessageAlreadyDeleted)
+        ScopedAuthorization::Admit
     );
+    ops.push(second_tombstone.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_admitted(second_tombstone.unsigned.operation_id));
+    assert!(
+        state
+            .rejection_reason(second_tombstone.unsigned.operation_id)
+            .is_none()
+    );
+    assert!(state.is_message_deleted(world.owner_message.unsigned.operation_id));
 }
 
 // ADR 0055 plan slice S25a, owner decision 23: the Space join policy.
@@ -4481,4 +4583,705 @@ fn concurrent_channel_key_epoch_sealed_grants_keep_smaller_operation_id() {
         .channel_epoch_key_grant(epoch_id, member_key.device_id())
         .unwrap();
     assert_eq!(winner.unsigned.aad.grant_sequence, winner_sequence);
+}
+
+// ADR 0055 plan slice S28b: order-independent message folds, and the
+// incremental extension they make exact.
+
+/// Two edits of one message by two devices of its author -- concurrent,
+/// neither depending on the other -- resolve to the edit with the greatest
+/// `(created_at_ms, operation_id)` whatever order they fold in: the later
+/// clock wins, and an equal clock falls back to the greater operation id.
+#[test]
+fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
+    let world = build_world();
+    let owner_second_device = device(9);
+    let owner_message_id = world.owner_message.unsigned.operation_id;
+    let owner_message_identity = RoomScopedMessageIdBody {
+        version: WireVersion::new(),
+        room_id: world.room,
+        channel_id: world.channel,
+        author_account_id: OWNER,
+        nonce: [61; 32],
+    };
+    for (first_at_ms, second_at_ms) in [(1_090, 1_095), (1_095, 1_090), (1_090, 1_090)] {
+        let first_edit = message_edit_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            world.channel,
+            world.owner_grant_op.unsigned.operation_id,
+            3,
+            Some(owner_message_id),
+            owner_message_identity,
+            owner_message_id,
+            [71; 32],
+            first_at_ms,
+        );
+        let second_edit = message_edit_operation(
+            &owner_second_device,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            world.channel,
+            world.owner_grant_op.unsigned.operation_id,
+            1,
+            None,
+            owner_message_identity,
+            owner_message_id,
+            [72; 32],
+            second_at_ms,
+        );
+        let winner = [&first_edit, &second_edit]
+            .into_iter()
+            .max_by_key(|edit| {
+                (
+                    edit.unsigned.id_body.created_at_ms,
+                    edit.unsigned.operation_id,
+                )
+            })
+            .unwrap()
+            .unsigned
+            .operation_id;
+
+        let mut ops = world.operations();
+        ops.push(first_edit.clone());
+        ops.push(second_edit.clone());
+        let state = reduce_scoped_space(world.room, &ops).unwrap();
+        assert!(state.is_admitted(first_edit.unsigned.operation_id));
+        assert!(state.is_admitted(second_edit.unsigned.operation_id));
+        assert_eq!(state.message_edit(owner_message_id), Some(winner));
+
+        ops.reverse();
+        assert_eq!(reduce_scoped_space(world.room, &ops).unwrap(), state);
+    }
+}
+
+/// A second `OPENED` for a device lane that is already open -- here forked
+/// at `author_seq` 1 beside the first, so the two are concurrent -- is an
+/// idempotent admission: both opens are admitted and the lane is recorded
+/// once, whichever folds first.
+#[test]
+fn reopening_an_open_writer_lane_is_an_idempotent_admission() {
+    let world = build_world();
+    let owner_grant_id = world.owner_grant_op.unsigned.operation_id;
+    let reopen = opened_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        owner_grant_id,
+        1,
+        None,
+        [53; 32],
+        1_061,
+    );
+    let base_state = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&base_state, &reopen),
+        ScopedAuthorization::Admit
+    );
+
+    let mut ops = world.operations();
+    ops.push(reopen.clone());
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_admitted(world.owner_open.unsigned.operation_id));
+    assert!(state.is_admitted(reopen.unsigned.operation_id));
+    let owner_lane = (world.owner_key.device_id(), world.owner_key.generation());
+    let devices = state
+        .writer_lane_devices(world.channel, OWNER, owner_grant_id)
+        .unwrap();
+    assert_eq!(devices.len(), 1);
+    assert!(devices.contains(&owner_lane));
+
+    ops.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &ops).unwrap(), state);
+}
+
+/// [`extend_scoped_space`] declines (`Ok(None)`) every delta it could not
+/// fold exactly -- a governance operation, an operation already admitted,
+/// or any delta at all while the previous reduction still holds an
+/// unadmitted governance operation -- and fails like a full fold on another
+/// room's operation. An empty delta leaves a reduction as it was.
+#[test]
+fn extension_declines_what_it_cannot_fold_exactly() {
+    let world = build_world();
+    let all = world.operations();
+    let without = |excluded: &SignedRoomScopedOperation| -> Vec<SignedRoomScopedOperation> {
+        all.iter()
+            .filter(|operation| operation.unsigned.operation_id != excluded.unsigned.operation_id)
+            .cloned()
+            .collect()
+    };
+    let owner_edit = message_edit_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_grant_op.unsigned.operation_id,
+        3,
+        Some(world.owner_message.unsigned.operation_id),
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: world.room,
+            channel_id: world.channel,
+            author_account_id: OWNER,
+            nonce: [61; 32],
+        },
+        world.owner_message.unsigned.operation_id,
+        [71; 32],
+        1_090,
+    );
+
+    let full = reduce_scoped_space_extensible(world.room, &all).unwrap();
+    assert_eq!(extend_scoped_space(&full, &[]).unwrap(), Some(full.clone()));
+    assert!(
+        extend_scoped_space(&full, std::slice::from_ref(&owner_edit))
+            .unwrap()
+            .is_some()
+    );
+
+    let before_placement =
+        reduce_scoped_space_extensible(world.room, &without(&world.placement_op)).unwrap();
+    assert_eq!(
+        extend_scoped_space(&before_placement, std::slice::from_ref(&world.placement_op)).unwrap(),
+        None
+    );
+
+    assert_eq!(
+        extend_scoped_space(&full, std::slice::from_ref(&world.owner_message)).unwrap(),
+        None
+    );
+
+    // Without MEMBER's acceptance, MEMBER's channel access grant waits.
+    let without_acceptance =
+        reduce_scoped_space_extensible(world.room, &without(&world.accept_op)).unwrap();
+    assert!(
+        !without_acceptance
+            .state()
+            .is_admitted(world.member_grant_op.unsigned.operation_id)
+    );
+    assert_eq!(
+        extend_scoped_space(&without_acceptance, std::slice::from_ref(&owner_edit)).unwrap(),
+        None
+    );
+
+    let (other_room_genesis, _) = genesis_operation(&world.owner_key, [8; 32]);
+    assert_eq!(
+        extend_scoped_space(&full, &[other_room_genesis]),
+        Err(ScopedSpaceError::WrongRoom)
+    );
+}
+
+/// Seeds the property test below runs, and the random message-kind steps it
+/// generates for each.
+const PROPERTY_SEEDS: u64 = 48;
+const PROPERTY_STEPS: usize = 36;
+
+/// SplitMix64: a tiny seeded generator, so the property test needs no new
+/// dependency and a failing seed replays exactly.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ (value >> 31)
+    }
+
+    /// A value in `0..bound`; `bound` must be nonzero.
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+}
+
+/// One device writing into its account's writer lane in the property test:
+/// the key that signs its operations, the account and channel access grant
+/// it writes under, and its own chain's head once the fixed governance is
+/// folded (`Some` only for a device whose `OPENED` is part of it).
+struct PropertyDevice {
+    key: DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    grant: RoomOperationId,
+    opened: Option<(u64, RoomOperationId)>,
+}
+
+/// The property test's fixed governance: OWNER's Space with MEMBER and
+/// THIRD accepted, one channel all three can access, and one opened writer
+/// lane per account. OWNER and MEMBER each have a second device with no
+/// operation yet, whose first `OPENED`, if any, arrives with the random
+/// history instead.
+struct PropertySpace {
+    room: RoomId,
+    channel: RoomChannelId,
+    governance: Vec<SignedRoomScopedOperation>,
+    devices: Vec<PropertyDevice>,
+}
+
+fn build_property_space() -> PropertySpace {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let third_key = device(3);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let genesis_id = genesis_op.unsigned.operation_id;
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let owner_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        OWNER,
+        genesis_id,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    let member_invite_op =
+        invite_created_operation(&owner_key, room, 2, Some(genesis_id), [21; 32], 1_030);
+    let member_request = join_request(
+        &member_key,
+        room,
+        member_invite_op.unsigned.operation_id,
+        [31; 32],
+        1_035,
+    );
+    let member_accept_op = acceptance_operation(
+        &member_key,
+        room,
+        member_invite_op.unsigned.operation_id,
+        member_request,
+        1_040,
+    );
+    let third_invite_op = invite_created_operation_for(
+        &owner_key,
+        room,
+        THIRD,
+        3,
+        Some(member_invite_op.unsigned.operation_id),
+        [22; 32],
+        1_045,
+    );
+    let third_request = join_request_for(
+        &third_key,
+        room,
+        third_invite_op.unsigned.operation_id,
+        THIRD,
+        THIRD_MANIFEST,
+        [32; 32],
+        1_047,
+    );
+    let third_accept_op = acceptance_operation_for(
+        &third_key,
+        room,
+        third_invite_op.unsigned.operation_id,
+        THIRD,
+        THIRD_MANIFEST,
+        third_request,
+        1_050,
+    );
+    let member_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        MEMBER,
+        member_accept_op.unsigned.operation_id,
+        3,
+        Some(owner_grant_op.unsigned.operation_id),
+        1_055,
+    );
+    let third_grant_op = grant_operation(
+        &owner_key,
+        room,
+        channel,
+        THIRD,
+        third_accept_op.unsigned.operation_id,
+        4,
+        Some(member_grant_op.unsigned.operation_id),
+        1_060,
+    );
+    let owner_grant = owner_grant_op.unsigned.operation_id;
+    let member_grant = member_grant_op.unsigned.operation_id;
+    let third_grant = third_grant_op.unsigned.operation_id;
+    let mut governance = vec![
+        genesis_op,
+        channel_op,
+        owner_grant_op,
+        member_invite_op,
+        member_accept_op,
+        third_invite_op,
+        third_accept_op,
+        member_grant_op,
+        third_grant_op,
+    ];
+
+    let mut devices = Vec::new();
+    let first_devices = [
+        (owner_key, OWNER, OWNER_MANIFEST, owner_grant),
+        (member_key, MEMBER, MEMBER_MANIFEST, member_grant),
+        (third_key, THIRD, THIRD_MANIFEST, third_grant),
+    ];
+    for (index, (key, account, manifest, grant)) in first_devices.into_iter().enumerate() {
+        let marker = 51 + index as u8;
+        let opened = opened_operation(
+            &key,
+            account,
+            manifest,
+            room,
+            channel,
+            grant,
+            1,
+            None,
+            [marker; 32],
+            1_070 + u64::from(marker),
+        );
+        devices.push(PropertyDevice {
+            key,
+            account,
+            manifest,
+            grant,
+            opened: Some((1, opened.unsigned.operation_id)),
+        });
+        governance.push(opened);
+    }
+    devices.push(PropertyDevice {
+        key: device(21),
+        account: OWNER,
+        manifest: OWNER_MANIFEST,
+        grant: owner_grant,
+        opened: None,
+    });
+    devices.push(PropertyDevice {
+        key: device(22),
+        account: MEMBER,
+        manifest: MEMBER_MANIFEST,
+        grant: member_grant,
+        opened: None,
+    });
+    PropertySpace {
+        room,
+        channel,
+        governance,
+        devices,
+    }
+}
+
+/// What one step of the property test's random history authors.
+#[derive(Clone, Copy)]
+enum PropertyAction {
+    Open,
+    Create,
+    Attach,
+    /// An edit of this message by one of its author's own devices.
+    Edit(usize),
+    /// A tombstone for this message, by any member.
+    Delete(usize),
+    /// An edit of this message claiming the editing account as its author,
+    /// which binds the create it names only if that account wrote it.
+    ForeignEdit(usize),
+}
+
+/// One message create a later step can edit or delete.
+struct PropertyMessage {
+    create_operation_id: RoomOperationId,
+    identity: RoomScopedMessageIdBody,
+}
+
+/// A 32-byte nonce unique to one (seed, step) pair and never all-zero, as
+/// every nonce these fixtures carry must be.
+fn property_nonce(seed: u64, step: usize) -> [u8; 32] {
+    let mut nonce = [0xA5; 32];
+    nonce[..8].copy_from_slice(&seed.to_le_bytes());
+    nonce[8..16].copy_from_slice(&(step as u64).to_le_bytes());
+    nonce
+}
+
+/// [`PROPERTY_STEPS`] random message-kind operations over `space`'s fixed
+/// governance, each continuing its own device's chain: writer lane opens
+/// (including a second open of a lane already open), creates, attachments,
+/// edits by either of the author's devices (so two devices edit one message
+/// concurrently), tombstones by any member (double deletes, and deletes of
+/// someone else's message with and without permission), edits after a
+/// delete, and edits by a non-author, which are rejected. Timestamps never
+/// decrease from one step to the next -- nothing is older than what it
+/// depends on -- and two consecutive steps share one, so equal
+/// `created_at_ms` ties occur. A refused operation continues its device's
+/// chain only half the time; otherwise the device forks from its last
+/// operation rather than leave everything after it pending.
+fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomScopedOperation> {
+    let mut rng = SplitMix64(seed);
+    let mut chains: Vec<Option<(u64, RoomOperationId)>> =
+        space.devices.iter().map(|lane| lane.opened).collect();
+    let mut messages: Vec<PropertyMessage> = Vec::new();
+    let mut history: Vec<SignedRoomScopedOperation> = Vec::with_capacity(PROPERTY_STEPS);
+    for step in 0..PROPERTY_STEPS {
+        let index = rng.below(space.devices.len());
+        let lane = &space.devices[index];
+        let (author_seq, previous) = match chains[index] {
+            Some((author_seq, operation_id)) => (author_seq + 1, Some(operation_id)),
+            None => (1, None),
+        };
+        let created_at_ms = 2_000 + step as u64 / 2;
+        let nonce = property_nonce(seed, step);
+        let own_messages: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| message.identity.author_account_id == lane.account)
+            .map(|(position, _)| position)
+            .collect();
+        let action = match rng.below(12) {
+            0 => PropertyAction::Open,
+            1 => PropertyAction::Attach,
+            2..=4 if !own_messages.is_empty() => {
+                PropertyAction::Edit(own_messages[rng.below(own_messages.len())])
+            }
+            5..=7 if !messages.is_empty() => PropertyAction::Delete(rng.below(messages.len())),
+            8 if !messages.is_empty() => PropertyAction::ForeignEdit(rng.below(messages.len())),
+            _ => PropertyAction::Create,
+        };
+        let refused = match action {
+            PropertyAction::Delete(target) => {
+                lane.account != OWNER && messages[target].identity.author_account_id != lane.account
+            }
+            PropertyAction::ForeignEdit(target) => {
+                messages[target].identity.author_account_id != lane.account
+            }
+            _ => false,
+        };
+        let operation = match action {
+            PropertyAction::Open => opened_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.grant,
+                author_seq,
+                previous,
+                nonce,
+                created_at_ms,
+            ),
+            PropertyAction::Create => {
+                let operation = message_operation(
+                    &lane.key,
+                    lane.account,
+                    lane.manifest,
+                    space.room,
+                    space.channel,
+                    lane.grant,
+                    author_seq,
+                    previous,
+                    nonce,
+                    created_at_ms,
+                );
+                messages.push(PropertyMessage {
+                    create_operation_id: operation.unsigned.operation_id,
+                    identity: RoomScopedMessageIdBody {
+                        version: WireVersion::new(),
+                        room_id: space.room,
+                        channel_id: space.channel,
+                        author_account_id: lane.account,
+                        nonce,
+                    },
+                });
+                operation
+            }
+            PropertyAction::Attach => attachment_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.grant,
+                author_seq,
+                previous,
+                nonce,
+                created_at_ms,
+            ),
+            PropertyAction::Edit(target) => message_edit_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.grant,
+                author_seq,
+                previous,
+                messages[target].identity,
+                messages[target].create_operation_id,
+                nonce,
+                created_at_ms,
+            ),
+            PropertyAction::Delete(target) => tombstone_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.grant,
+                author_seq,
+                previous,
+                messages[target].identity,
+                messages[target].create_operation_id,
+                created_at_ms,
+            ),
+            PropertyAction::ForeignEdit(target) => message_edit_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.grant,
+                author_seq,
+                previous,
+                RoomScopedMessageIdBody {
+                    author_account_id: lane.account,
+                    ..messages[target].identity
+                },
+                messages[target].create_operation_id,
+                nonce,
+                created_at_ms,
+            ),
+        };
+        if !refused || rng.below(2) == 0 {
+            chains[index] = Some((author_seq, operation.unsigned.operation_id));
+        }
+        // A refused tombstone repeated from the same fork point on the same
+        // clock tick is byte-identical to the first; keep one copy.
+        let operation_id = operation.unsigned.operation_id;
+        if !history
+            .iter()
+            .any(|earlier| earlier.unsigned.operation_id == operation_id)
+        {
+            history.push(operation);
+        }
+    }
+    history
+}
+
+/// Asserts that extending the reduction of `space`'s governance plus
+/// `prefix` by `delta` equals `full`, the reduction of everything at once.
+fn assert_extends_to(
+    space: &PropertySpace,
+    prefix: &[SignedRoomScopedOperation],
+    delta: &[SignedRoomScopedOperation],
+    full: &ScopedSpaceReduction,
+    context: &str,
+) {
+    let mut prefix_operations = space.governance.clone();
+    prefix_operations.extend_from_slice(prefix);
+    let previous = reduce_scoped_space_extensible(space.room, &prefix_operations).unwrap();
+    let extended = extend_scoped_space(&previous, delta)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{context}: a message-kind delta extends"));
+    assert_eq!(&extended, full, "{context}");
+}
+
+/// The property [`extend_scoped_space`] promises, over random message-kind
+/// histories: extending the reduction of any prefix by the rest equals
+/// reducing everything at once -- the whole state, every unadmitted
+/// operation and every rejection alike -- however the history is split: at
+/// a random point; as a random subset, so prefix operations depend on delta
+/// operations and delta operations sort before prefix ones in canonical
+/// order; with only the smallest operation id arriving last; and as a chain
+/// of extensions, the reduced-state cache's own shape.
+#[test]
+fn extension_equals_a_full_reduction_for_random_message_histories() {
+    let space = build_property_space();
+    let mut saw_edited_and_deleted_message = false;
+    let mut saw_rejection = false;
+    for seed in 1..=PROPERTY_SEEDS {
+        let history = random_message_history(&space, seed);
+        let mut all = space.governance.clone();
+        all.extend_from_slice(&history);
+        let full = reduce_scoped_space_extensible(space.room, &all).unwrap();
+
+        let mut reversed = all.clone();
+        reversed.reverse();
+        assert_eq!(
+            reduce_scoped_space_extensible(space.room, &reversed).unwrap(),
+            full,
+            "seed {seed}: reversed input"
+        );
+
+        let mut rng = SplitMix64(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let split = rng.below(history.len() + 1);
+        assert_extends_to(
+            &space,
+            &history[..split],
+            &history[split..],
+            &full,
+            &format!("seed {seed}: suffix from step {split}"),
+        );
+
+        let (prefix, delta): (Vec<_>, Vec<_>) =
+            history.iter().cloned().partition(|_| rng.below(2) == 0);
+        assert_extends_to(
+            &space,
+            &prefix,
+            &delta,
+            &full,
+            &format!("seed {seed}: random subset"),
+        );
+
+        if let Some(smallest) = history
+            .iter()
+            .min_by_key(|operation| operation.unsigned.operation_id)
+        {
+            let smallest_id = smallest.unsigned.operation_id;
+            let rest: Vec<SignedRoomScopedOperation> = history
+                .iter()
+                .filter(|operation| operation.unsigned.operation_id != smallest_id)
+                .cloned()
+                .collect();
+            assert_extends_to(
+                &space,
+                &rest,
+                std::slice::from_ref(smallest),
+                &full,
+                &format!("seed {seed}: smallest id last"),
+            );
+        }
+
+        let mut chunks: [Vec<SignedRoomScopedOperation>; 3] = Default::default();
+        for operation in &history {
+            chunks[rng.below(3)].push(operation.clone());
+        }
+        let mut folded = space.governance.clone();
+        folded.extend_from_slice(&chunks[0]);
+        let mut reduction = reduce_scoped_space_extensible(space.room, &folded).unwrap();
+        for (position, chunk) in chunks.iter().enumerate().skip(1) {
+            reduction = extend_scoped_space(&reduction, chunk)
+                .unwrap()
+                .unwrap_or_else(|| panic!("seed {seed}: chunk {position} extends"));
+            folded.extend_from_slice(chunk);
+            assert_eq!(
+                reduction,
+                reduce_scoped_space_extensible(space.room, &folded).unwrap(),
+                "seed {seed}: chained extension through chunk {position}"
+            );
+        }
+
+        let state = full.state();
+        saw_edited_and_deleted_message |= history.iter().any(|operation| {
+            let create_operation_id = operation.unsigned.operation_id;
+            state.is_message_deleted(create_operation_id)
+                && state.message_edit(create_operation_id).is_some()
+        });
+        saw_rejection |= history.iter().any(|operation| {
+            state
+                .rejection_reason(operation.unsigned.operation_id)
+                .is_some()
+        });
+    }
+    assert!(
+        saw_edited_and_deleted_message,
+        "no seed produced a deleted message with an admitted edit"
+    );
+    assert!(saw_rejection, "no seed produced a rejected operation");
 }

@@ -110,9 +110,9 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let mut scopes = vec![space, channel];
         scopes.extend(authoring::channel_writer_scopes(
-            store, room_id, channel_id,
+            &self.app, room_id, channel_id,
         )?);
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
 
         let origin = state
             .attachment_origin(origin_operation_id)

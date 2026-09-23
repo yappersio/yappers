@@ -152,7 +152,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let space = authoring::space_scope(room_id);
 
-        let precheck_state = authoring::fetch_state(store, room_id, &[space])?;
+        let precheck_state = authoring::fetch_state(&self.app, room_id, &[space])?;
         match precheck_state.permission_of(account_id) {
             Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {}
             _ => {
@@ -204,7 +204,7 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -282,7 +282,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -349,9 +349,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<Option<ScopedSpaceAvatarImage>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        let store = self.app.store();
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -413,7 +412,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,

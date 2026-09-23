@@ -148,7 +148,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             space,
@@ -213,9 +213,8 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<RoomScopedJoinPolicy, ScopedJoinRequestError> {
         let local_account_id = self.local_account_id()?;
-        let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -253,7 +252,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         if state.is_member(requester_account_id) {
             return Err(ScopedJoinRequestError::AlreadyMember {
                 room_id,
@@ -289,7 +288,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         require_invite_permission(&state, room_id, local_account_id)?;
         let requests = store.room_scoped_join_requests(room_id)?;
         Ok(requests
@@ -322,7 +321,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedInviteTicket, ScopedJoinRequestError> {
         let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         if state.join_policy() != RoomScopedJoinPolicy::OPEN {
             let existing = store.room_scoped_join_request(room_id, requester_account_id)?;
             if existing.is_none() {
@@ -352,7 +351,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope])?;
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
         require_invite_permission(&state, room_id, local_account_id)?;
         Ok(store.remove_room_scoped_join_request(room_id, requester_account_id)?)
     }

@@ -5,7 +5,10 @@
 //! enumeration. Nothing here signs, authorizes or commits an operation --
 //! that stays in `mod.rs`, next to the per-action shape it produces.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -39,7 +42,8 @@ use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedSpaceState;
 use hub_store::Store;
 
-use super::{ScopedChannelNeighbors, ScopedRoomError, require_admit};
+use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
+use crate::HubApp;
 
 /// Every read this module performs against the durable admission store uses
 /// this bound, matching `hub_room::MAX_SCOPED_LOG_ACTIONS`: the S3 reducer's
@@ -228,29 +232,64 @@ pub(super) fn find_scope_operation(
 /// needs to decide a candidate operation touching any of them. Callers name
 /// only the scopes relevant to the action they are about to author or
 /// import; see each call site for which scopes that is.
+///
+/// Served by `app`'s reduced-state cache (ADR 0055 plan slice S28b; see
+/// [`super::reduced_state_cache`]): unchanged heads return the cached state
+/// itself -- hence the shared `Arc` -- and new message-kind operations extend
+/// it rather than refolding the scopes' whole history.
 pub(super) fn fetch_state(
-    store: &Store,
+    app: &HubApp,
     room_id: RoomId,
     scopes: &[RoomScopeIdBody],
-) -> Result<ScopedSpaceState, ScopedRoomError> {
-    fetch_state_with(store, room_id, scopes, &[])
+) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
+    let reduction = reduced_state_cache::reduce_scopes(
+        app.scoped_room_runtime.reduced_states(),
+        app.store(),
+        room_id,
+        scopes,
+    )?;
+    Ok(Arc::clone(reduction.state()))
 }
 
-/// [`fetch_state`], plus `extra`: operations already authored and signed
-/// earlier in the same atomic batch, but not yet committed to the store
-/// (ADR 0055 plan slice S27b2). A caller chaining several operations in one
+/// [`fetch_state`], plus `extra`: operations already signed but not yet
+/// committed to the store. A caller chaining several operations in one
 /// author lane -- [`author_channel_key_epoch_sealed_operations`]'s own
-/// per-chunk `require_admit` check -- needs each one checked against a
-/// state that already includes every operation this batch itself authored
-/// so far, since the store does not hold any of them yet. `extra` wins over
-/// a same-id durable row (unreachable in practice: a freshly authored
-/// operation's content-derived id can never already be durable).
+/// per-chunk `require_admit` check (ADR 0055 plan slice S27b2) -- needs each
+/// one checked against a state that already includes every operation its
+/// batch authored so far, and admission (`super::admission`) folds its
+/// candidates the same way. The committed operations come from the
+/// reduced-state cache exactly as for [`fetch_state`], and `extra` extends
+/// that reduction whenever `hub_room::extend_scoped_space` can do so exactly
+/// (ADR 0055 plan slice S28b); otherwise everything is folded from scratch.
+/// The result is never cached: the store does not hold `extra`. `extra` wins
+/// over a same-id durable row (unreachable in practice: a freshly authored
+/// operation's content-derived id can never already be durable, and
+/// admission never folds a candidate that already is).
 pub(super) fn fetch_state_with(
-    store: &Store,
+    app: &HubApp,
     room_id: RoomId,
     scopes: &[RoomScopeIdBody],
     extra: &[SignedRoomScopedOperation],
-) -> Result<ScopedSpaceState, ScopedRoomError> {
+) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
+    let store = app.store();
+    let committed = reduced_state_cache::reduce_scopes(
+        app.scoped_room_runtime.reduced_states(),
+        store,
+        room_id,
+        scopes,
+    )?;
+    if extra.is_empty() {
+        return Ok(Arc::clone(committed.state()));
+    }
+    #[cfg(test)]
+    let _extend_timer = super::metrics::Timer::start(super::metrics::Phase::ExtendScopedSpace);
+    let extended = hub_room::extend_scoped_space(&committed, extra)?;
+    #[cfg(test)]
+    drop(_extend_timer);
+    if let Some(extended) = extended {
+        return Ok(Arc::clone(extended.state()));
+    }
+
     let mut by_id: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
     for scope in scopes {
         for operation in fetch_scope_operations(store, *scope)? {
@@ -265,7 +304,10 @@ pub(super) fn fetch_state_with(
     let operations: Vec<_> = by_id.into_values().collect();
     #[cfg(test)]
     let _timer = super::metrics::Timer::start(super::metrics::Phase::ReduceScopedSpace);
-    Ok(hub_room::reduce_scoped_space(room_id, &operations)?)
+    Ok(Arc::new(hub_room::reduce_scoped_space(
+        room_id,
+        &operations,
+    )?))
 }
 
 /// Resolves `channel_id`'s current placement to the exact `(bucket,
@@ -512,16 +554,16 @@ pub(super) fn channel_member_accounts(
 /// operation can reference *any* member's create, not only the acting
 /// account's -- see each method's own doc) all need exactly this set.
 pub(super) fn channel_writer_scopes(
-    store: &Store,
+    app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
     let context_state = fetch_state(
-        store,
+        app,
         room_id,
         &[space_scope(room_id), channel_scope(room_id, channel_id)],
     )?;
-    let member_accounts = channel_member_accounts(store, room_id, channel_id)?;
+    let member_accounts = channel_member_accounts(app.store(), room_id, channel_id)?;
     let mut scopes = Vec::with_capacity(member_accounts.len());
     for account_id in member_accounts {
         if let Some(grant_id) = context_state.channel_access_grant(channel_id, account_id) {
@@ -620,7 +662,7 @@ pub(super) fn group_and_chunk_epoch_key_grants(
 /// `grants` list simply returns no operations.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn author_channel_key_epoch_sealed_operations(
-    store: &Store,
+    app: &HubApp,
     device: &DeviceKeyBundle,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -677,7 +719,7 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
         let mut extra = Vec::with_capacity(operations.len() + 1);
         extra.push(predecessor.clone());
         extra.extend(operations.iter().cloned());
-        let state = fetch_state_with(store, room_id, &[space, channel], &extra)?;
+        let state = fetch_state_with(app, room_id, &[space, channel], &extra)?;
         require_admit(&state, &signed)?;
 
         previous_operation_id = operation_id;

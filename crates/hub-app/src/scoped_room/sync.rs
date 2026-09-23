@@ -1889,9 +1889,8 @@ pub(super) async fn serve_authority_request(
     account_id: AccountId,
     nonce: RoomScopedAuthorityRequestNonce,
 ) -> Result<(), ScopedSyncError> {
-    let store = app.store();
     let space_scope = authoring::space_scope(room_id);
-    let space_state = authoring::fetch_state(store, room_id, &[space_scope])?;
+    let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
     if !space_state.is_member(peer_account_id) || !space_state.is_member(account_id) {
         return send_authority_unavailable(queue, account_id, nonce);
     }
@@ -2219,12 +2218,13 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// Empty when the peer is not (per local state) a current Space member at
 /// all. `pub(super)` so `sync_tests` can assert the filter directly.
 pub(super) fn visible_scopes_for_peer(
-    store: &Store,
+    app: &HubApp,
     room_id: RoomId,
     peer_account_id: AccountId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    let store = app.store();
     let space_scope = authoring::space_scope(room_id);
-    let space_state = authoring::fetch_state(store, room_id, &[space_scope])?;
+    let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
     if !space_state.is_member(peer_account_id) {
         return Ok(Vec::new());
     }
@@ -2232,7 +2232,7 @@ pub(super) fn visible_scopes_for_peer(
     let mut scopes = vec![space_scope];
     for channel_id in super::projection::known_channel_ids(store, room_id)? {
         let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(store, room_id, &[space_scope, channel_scope])?;
+        let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
         if state
             .channel_access_grant(channel_id, peer_account_id)
             .is_none()
@@ -2268,7 +2268,7 @@ async fn send_all_heads(
     known_visible_scopes: &mut BTreeSet<RoomScopeId>,
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
-    let scopes = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     *known_visible_scopes = scope_id_set(&scopes)?;
     send_heads_for_scopes(store, &scopes, queue).await
 }
@@ -2449,7 +2449,7 @@ async fn serve_want_ops(
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
-    let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     let mut scope_ids = Vec::with_capacity(visible.len());
     for scope in &visible {
         scope_ids.push(derive_room_scope_id(scope)?);
@@ -2777,7 +2777,7 @@ async fn send_live_admission(
     }
 
     let store = app.store();
-    let visible = visible_scopes_for_peer(store, room_id, peer_account_id)?;
+    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     let visible_ids = scope_id_set(&visible)?;
 
     if note_visible_scopes_grew(known_visible_scopes, &visible_ids) {

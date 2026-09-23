@@ -23,17 +23,20 @@
 //! 3. **Direct dependencies and S3 authorization** -- every operation that
 //!    passed steps 1-2 is folded, together with every durably admitted
 //!    operation across the scopes those candidates touch, into exactly one
-//!    [`hub_room::reduce_scoped_space`] call. That reducer's own internal
-//!    fixed point (admit what it can, retry the rest, and only mark a
-//!    `Reject` verdict final once no further admission is possible) is what
-//!    lets a batch delivered in an arbitrary or fully reversed dependency
-//!    order still admit everything it can in this one call, without this
-//!    module re-running its own multi-round loop: calling
-//!    `reduce_scoped_space` per candidate against a minimal, growing state
-//!    (as a hand-rolled outer loop would have to) would treat an
-//!    intermediate `Reject` verdict as final before the rest of the batch
-//!    had a chance to supply the missing context, which is exactly the
-//!    ordering bug this design avoids. A same-scope previous operation or
+//!    reduction (`authoring::fetch_state_with`: since ADR 0055 plan slice
+//!    S28b, the scopes' cached reduction extended by the candidates
+//!    whenever [`hub_room::extend_scoped_space`] can do so exactly, else one
+//!    [`hub_room::reduce_scoped_space`] call over everything). The
+//!    reducer's own internal fixed point (admit what it can, retry the rest,
+//!    and only mark a `Reject` verdict final once no further admission is
+//!    possible) is what lets a batch delivered in an arbitrary or fully
+//!    reversed dependency order still admit everything it can in this one
+//!    fold, without this module re-running its own multi-round loop:
+//!    reducing per candidate against a minimal, growing state (as a
+//!    hand-rolled outer loop would have to) would treat an intermediate
+//!    `Reject` verdict as final before the rest of the batch had a chance
+//!    to supply the missing context, which is exactly the ordering bug this
+//!    design avoids. A same-scope previous operation or
 //!    causal parent, or a cross-scope reference (a target-invite acceptance,
 //!    a channel-access grant's membership reference, a writer scope's
 //!    access-grant selector) that resolves to nothing admitted anywhere in
@@ -379,10 +382,10 @@ impl ScopedRoomUseCases {
             signature_passed.insert(operation_id, operation);
         }
 
-        // Step 3: one reducer call over every scope any surviving candidate
-        // touches, folding in that scope's durable operations. See the
-        // module documentation for why this must be one call over the
-        // whole surviving batch rather than a per-operation, per-round loop.
+        // Step 3: one fold over every scope any surviving candidate touches,
+        // their durable operations plus the whole surviving batch. See the
+        // module documentation for why this must be one fold over the whole
+        // batch rather than a per-operation, per-round loop.
         if !signature_passed.is_empty() {
             let mut scopes_by_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
             for operation in signature_passed.values() {
@@ -390,26 +393,10 @@ impl ScopedRoomUseCases {
                     scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
                 }
             }
-
-            let mut combined: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
-                BTreeMap::new();
-            for scope in scopes_by_id.into_values() {
-                for operation in authoring::fetch_scope_operations(store, scope)? {
-                    combined
-                        .entry(operation.unsigned.operation_id)
-                        .or_insert(operation);
-                }
-            }
-            for operation in signature_passed.values() {
-                combined
-                    .entry(operation.unsigned.operation_id)
-                    .or_insert_with(|| operation.clone());
-            }
-            let ops_vec: Vec<_> = combined.into_values().collect();
-            #[cfg(test)]
-            let _reduce_scoped_space_timer =
-                super::metrics::Timer::start(super::metrics::Phase::ReduceScopedSpace);
-            let state = hub_room::reduce_scoped_space(room_id, &ops_vec)?;
+            let scopes: Vec<RoomScopeIdBody> = scopes_by_id.into_values().collect();
+            let candidates: Vec<SignedRoomScopedOperation> =
+                signature_passed.values().cloned().collect();
+            let state = authoring::fetch_state_with(&self.app, room_id, &scopes, &candidates)?;
 
             for (operation_id, operation) in signature_passed {
                 if state.is_admitted(operation_id) {
@@ -424,8 +411,8 @@ impl ScopedRoomUseCases {
                 } else {
                     let missing = match hub_room::authorize_scoped_operation(&state, &operation) {
                         ScopedAuthorization::Pending { missing } => missing,
-                        // Unreachable given `reduce_scoped_space`'s own
-                        // fixed-point invariant (a leftover operation's
+                        // Unreachable given the reducer's own fixed-point
+                        // invariant, extended or not (a leftover operation's
                         // final verdict is always `Pending` or `Reject`,
                         // never `Admit`); kept total rather than panicking.
                         ScopedAuthorization::Admit | ScopedAuthorization::Reject(_) => Vec::new(),

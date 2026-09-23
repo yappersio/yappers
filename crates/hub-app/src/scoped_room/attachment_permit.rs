@@ -130,10 +130,10 @@ impl ScopedRoomUseCases {
         for channel_id in super::projection::known_channel_ids(store, room_id)? {
             scopes.push(authoring::channel_scope(room_id, channel_id));
             scopes.extend(authoring::channel_writer_scopes(
-                store, room_id, channel_id,
+                &self.app, room_id, channel_id,
             )?);
         }
-        let state = authoring::fetch_state(store, room_id, &scopes)?;
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
 
         let Some(origin) = state.attachment_origin(origin_operation_id) else {
             // ADR 0055 plan slice S24b, owner decision 22: not an admitted
@@ -177,7 +177,7 @@ impl ScopedRoomUseCases {
         let binding = &publication.commitment.binding;
 
         // Step 2: visibility, the sync loop's own predicate, reused.
-        let visible = sync::visible_scopes_for_peer(store, room_id, peer_account_id)?;
+        let visible = sync::visible_scopes_for_peer(&self.app, room_id, peer_account_id)?;
         if !visible.contains(&writer_scope) {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,
@@ -286,7 +286,7 @@ impl ScopedRoomUseCases {
             return Ok(ScopedAttachmentPermitOutcome::Refused(refusal));
         };
 
-        let visible = sync::visible_scopes_for_peer(self.app.store(), room_id, peer_account_id)?;
+        let visible = sync::visible_scopes_for_peer(&self.app, room_id, peer_account_id)?;
         if !visible.contains(&space_scope) {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::SCOPE_NOT_VISIBLE,

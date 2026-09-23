@@ -3,7 +3,8 @@
 //! importing into, a small bounded pending buffer for
 //! [`super::ScopedRoomUseCases::import_operations`], and (K2b, owner
 //! decision 20) a process-local cache of this device's own already-opened
-//! channel epoch keys.
+//! channel epoch keys, and (ADR 0055 plan slice S28b) the reduced-state
+//! cache behind `authoring::fetch_state` (see `super::reduced_state_cache`).
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -177,6 +178,11 @@ pub(crate) struct ScopedRoomRuntime {
     /// never needs replacing, only cloning out to a caller that wants its
     /// own handle.
     attachment_permits: hub_net::ScopedAttachmentPermitBook,
+    /// ADR 0055 plan slice S28b: this app's reduced Space states, one per
+    /// (room, exact scope set) folded -- a pure performance amortization
+    /// like `channel_epoch_keys`, never the record of anything: every entry
+    /// is a fold of operations the store holds durably.
+    reduced_states: super::reduced_state_cache::ReducedStateCache,
 }
 
 impl ScopedRoomRuntime {
@@ -340,5 +346,11 @@ impl ScopedRoomRuntime {
     /// grant reserved.
     pub(crate) const fn attachment_permits(&self) -> &hub_net::ScopedAttachmentPermitBook {
         &self.attachment_permits
+    }
+
+    /// ADR 0055 plan slice S28b: the reduced-state cache
+    /// `authoring::fetch_state` folds through.
+    pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
+        &self.reduced_states
     }
 }
