@@ -145,6 +145,10 @@ fn sync_status(output: OutputMode) -> Result<(), DeviceCommandError> {
 
 async fn sync_listen(mode: EndpointMode) -> Result<(), DeviceCommandError> {
     let app = Arc::new(HubApp::open(None)?);
+    // Device sync authorizes peers through the activated account authority, as the desktop
+    // runtime activates the account before it serves.
+    app.activate_local_account()?
+        .ok_or(DeviceCommandError::AccountNotInitialized)?;
     let server = AccountProtocolServer::start(app, mode).await?;
     let identity = server.identity();
     let address = server.endpoint_addr();
@@ -450,6 +454,8 @@ const fn mode(local: bool) -> EndpointMode {
 pub enum DeviceCommandError {
     #[error("device pairing commands do not support --json")]
     JsonUnsupported,
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
     #[error("device id must be exactly 64 lowercase hexadecimal characters")]
     InvalidDeviceId,
     #[error("local wall clock is before Unix epoch")]
@@ -476,6 +482,8 @@ pub enum DeviceCommandError {
     AccountSync(Box<hub_app::AccountSyncError>),
     #[error(transparent)]
     AccountProtocolServer(Box<hub_app::AccountProtocolServerError>),
+    #[error(transparent)]
+    Activation(#[from] hub_app::LocalAccountActivationError),
     #[error(transparent)]
     RootUnlock(#[from] hub_app::LocalRootUnlockError),
     #[error(transparent)]

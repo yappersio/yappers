@@ -39,8 +39,8 @@ use crate::{
 
 const REQUESTER_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
 const RESPONDER_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([32; 32]);
-const DYNAMIC_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([33; 32]);
-const CONFLICT_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([34; 32]);
+const MAILBOX_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([80; 32]);
+const MOVED_MAILBOX_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([82; 32]);
 
 struct PatternEntropy(u8);
 
@@ -105,7 +105,7 @@ impl Fixture {
         target_governance.push(authorize_added);
         let initial_manifest = authority(&initial_governance).manifest().clone();
         let target_manifest = authority(&target_governance).manifest().clone();
-        let initial_responder = binding(&root, &responder, RESPONDER_ENDPOINT, 1);
+        let initial_responder = device_route(&root, &responder, 1);
         Self {
             root,
             requester,
@@ -135,7 +135,12 @@ impl Fixture {
             store.manifests().put_trusted(&validated).unwrap(),
             ManifestPutOutcome::Inserted
         );
-        let initial_card = self.card(self.initial_responder.clone(), &self.initial_manifest, 1);
+        let initial_card = self.card(
+            self.initial_responder.clone(),
+            &self.initial_manifest,
+            1,
+            MAILBOX_ENDPOINT,
+        );
         let verified = verify_hub_card(&initial_card, &self.initial_manifest).unwrap();
         store
             .hub_cards()
@@ -145,18 +150,25 @@ impl Fixture {
         put_checkpoint_bytes(store, &[9, 8, 7, 6]);
     }
 
-    fn case(&self, endpoint: IrohEndpointId, route_generation: u64) -> AdoptionCase {
-        self.case_with_requester_endpoint(endpoint, route_generation, REQUESTER_ENDPOINT)
+    fn case(&self, route_generation: u64) -> AdoptionCase {
+        self.case_with_route_card(route_generation, 2, MAILBOX_ENDPOINT)
     }
 
-    fn case_with_requester_endpoint(
+    /// The responder keeps its stable manifest endpoint; only its signed route and the
+    /// refreshed card's rotation epoch and mailbox service vary between cases.
+    fn case_with_route_card(
         &self,
-        endpoint: IrohEndpointId,
         route_generation: u64,
-        requester_endpoint: IrohEndpointId,
+        rotation_epoch: u32,
+        mailbox_endpoint: IrohEndpointId,
     ) -> AdoptionCase {
-        let advertised = binding(&self.root, &self.responder, endpoint, route_generation);
-        let route_card = self.card(advertised, &self.target_manifest, 2);
+        let advertised = device_route(&self.root, &self.responder, route_generation);
+        let route_card = self.card(
+            advertised,
+            &self.target_manifest,
+            rotation_epoch,
+            mailbox_endpoint,
+        );
         let mut envelopes = self.target_governance.clone();
         envelopes.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let evidence = ManifestRefreshEvidenceSetHashBody::new(
@@ -191,11 +203,11 @@ impl Fixture {
                 requester_device_id: self.requester.device_id(),
                 requester_device_generation: self.requester.generation(),
                 requester_manifest_id: self.initial_manifest.manifest_id,
-                initiator_endpoint_id: requester_endpoint,
+                initiator_endpoint_id: REQUESTER_ENDPOINT,
                 responder_account: self.account_id(),
                 responder_device_id: self.responder.device_id(),
                 responder_device_generation: self.responder.generation(),
-                responder_endpoint_id: endpoint,
+                responder_endpoint_id: RESPONDER_ENDPOINT,
                 request_nonce: ManifestRefreshRequestNonce::from_bytes([44; 32]),
                 limit: 512,
             })
@@ -208,6 +220,7 @@ impl Fixture {
         route: DeviceRouteEnvelope,
         manifest: &DeviceManifest,
         rotation_epoch: u32,
+        mailbox_endpoint: IrohEndpointId,
     ) -> HubCard {
         self.responder
             .sign_hub_card(HubCardUnsigned {
@@ -229,7 +242,7 @@ impl Fixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([80; 32]),
+                mailbox_service_endpoint_id: mailbox_endpoint,
                 mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
                 mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
@@ -308,12 +321,12 @@ struct RawState {
 }
 
 #[test]
-fn dynamic_responder_binding_adopts_atomically_and_installs_route() {
+fn newer_responder_route_adopts_atomically_and_installs_route() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
-    let case = fixture.case(DYNAMIC_ENDPOINT, 2);
+    let case = fixture.case(2);
     let before = raw_state(&store);
 
     let result = store
@@ -334,26 +347,35 @@ fn dynamic_responder_binding_adopts_atomically_and_installs_route() {
     assert_ne!(after.pairing, before.pairing);
     assert_ne!(after.routes, before.routes);
     assert!(after.checkpoints.is_empty());
+    let routes = store
+        .hub_cards()
+        .mailbox_poll_routes(fixture.account_id(), 2)
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        store
-            .hub_cards()
-            .mailbox_poll_routes(fixture.account_id(), 2)
-            .unwrap()
-            .unwrap()
+        routes.current().unsigned.iroh_endpoint_id,
+        RESPONDER_ENDPOINT
+    );
+    assert_eq!(
+        routes
             .current()
             .unsigned
-            .iroh_endpoint_id,
-        DYNAMIC_ENDPOINT
+            .route
+            .as_ref()
+            .map(|route| route.unsigned.route_generation),
+        Some(2)
     );
 }
 
 #[test]
-fn equal_responder_binding_conflict_commits_authority_and_removes_route() {
+fn equal_epoch_route_conflict_commits_authority_and_removes_route() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
-    let case = fixture.case(CONFLICT_ENDPOINT, 1);
+    // The installed card holds rotation epoch 1, so a refreshed card naming another mailbox
+    // service at that epoch conflicts: the authority commits and the local route is removed.
+    let case = fixture.case_with_route_card(2, 1, MOVED_MAILBOX_ENDPOINT);
     let result = store
         .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
@@ -381,7 +403,7 @@ fn exact_replay_preserves_checkpoint_and_reports_unchanged() {
     let fixture = Fixture::new();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
-    let case = fixture.case(DYNAMIC_ENDPOINT, 2);
+    let case = fixture.case(2);
     store
         .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
@@ -413,7 +435,7 @@ fn injected_adoption_fault_reopens_all_state_unchanged() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
     remove_checkpoint(&store, fixture.account_id());
-    let case = fixture.case(DYNAMIC_ENDPOINT, 2);
+    let case = fixture.case(2);
     let prepared =
         prepare_same_account_manifest_adoption(&store, &case.request, &case.refresh, 2).unwrap();
     let before = raw_state(&store);
@@ -460,7 +482,7 @@ fn adoption_guard_races_have_no_effects() {
         let fixture = Fixture::new();
         let store = Store::open(Some(directory.path())).unwrap();
         fixture.setup(&store);
-        let case = fixture.case(DYNAMIC_ENDPOINT, 2);
+        let case = fixture.case(2);
         let prepared =
             prepare_same_account_manifest_adoption(&store, &case.request, &case.refresh, 2)
                 .unwrap();
@@ -552,10 +574,9 @@ fn mutate_existing(
     table.insert(key, value.as_slice()).unwrap();
 }
 
-fn binding(
+fn device_route(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
-    _endpoint: IrohEndpointId,
     route_generation: u64,
 ) -> DeviceRouteEnvelope {
     device

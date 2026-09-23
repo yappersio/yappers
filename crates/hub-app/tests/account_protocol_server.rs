@@ -28,6 +28,7 @@ use hub_net::{
     FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder, PreparedFriendReceipt,
 };
 use hub_store::OutboxState;
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 use tokio::time::timeout;
 
@@ -139,11 +140,23 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
             1,
         )
         .unwrap();
+    // The restarted runtime reinstalls the local HubCard, which needs the advanced manifest to
+    // be trusted, so the authorization commits together with it as the approver path does.
+    let mut operations = proof.governance_operations.as_slice().to_vec();
+    operations.push(authorization.clone());
+    let advanced = validate_complete_governance(proof.manifest.id_body.account_id, &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&advanced, &operations).unwrap();
     app.store()
-        .governance()
-        .append(
+        .append_governance_with_manifest(
             &authorization,
             proof.manifest.id_body.governance_heads.as_slice(),
+            &catalog.validated_manifest(advanced.manifest_id).unwrap(),
         )
         .unwrap();
     let refresh = supervisor.refresh_after_mutation().await.unwrap();

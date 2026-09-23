@@ -20,7 +20,7 @@ use hub_core::{
     friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, PacketId},
     mailbox::{
         MailboxAuthorizedRequest, MailboxDeviceCommandUnsigned, MailboxResolverUpdateIntent,
         derive_mailbox_payload_hash,
@@ -544,13 +544,18 @@ pub async fn run(data_root: &Path) -> Result<()> {
         MailboxPollRuntimeConfig::new(Duration::from_secs(3_600), 16)?,
     )?;
     let mailbox_received = node_b_poll.wait_startup().await?;
+    let receipt_returned =
+        wait_for_receipt_return(&node_b_app, mailbox_packet.envelope.packet_id).await?;
     node_b_poll.shutdown().await?;
     require(
         mailbox_received.fetched == 1
             && mailbox_received.packets_admitted == 1
-            && mailbox_received.receipt_returns_acknowledged == 1
             && mailbox_received.lease_items_acknowledged == 1,
         "recipient mailbox runtime did not durably admit and acknowledge packet",
+    )?;
+    require(
+        receipt_returned,
+        "recipient mailbox runtime did not return the packet receipt",
     )?;
 
     let receipt_received = node_a_poll.poll_now().await?;
@@ -636,6 +641,26 @@ fn prepare_node_dir(path: &Path) -> Result<()> {
 
 fn pending_count(app: &HubApp) -> Result<usize> {
     Ok(app.deliveries().pending_due(u64::MAX, 100)?.len())
+}
+
+/// The poll records a packet's receipt as a durable obligation and the poll runtime returns it
+/// afterwards, retiring the obligation once the sender's mailbox accepts the receipt.
+async fn wait_for_receipt_return(app: &HubApp, packet_id: PacketId) -> Result<bool> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if app
+            .store()
+            .mailbox_receipt_obligations()
+            .get(packet_id)?
+            .is_none()
+        {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn contact_is_accepted(app: &HubApp, local: AccountId, peer: AccountId) -> Result<bool> {

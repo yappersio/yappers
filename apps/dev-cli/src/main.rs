@@ -64,9 +64,37 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match run().await {
+/// Unoptimized builds keep large command futures on the polling thread's stack, and the
+/// Windows main thread has only 1 MiB, so the runtime is driven from a thread with an explicit
+/// stack, as the desktop drives its commands from runtime threads.
+const MAIN_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let main_thread = std::thread::Builder::new()
+        .name("hub-dev".to_owned())
+        .stack_size(MAIN_THREAD_STACK_BYTES)
+        .spawn(run_main);
+    match main_thread {
+        Ok(handle) => match handle.join() {
+            Ok(code) => code,
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        Err(error) => {
+            eprintln!("error: cannot start the CLI thread: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");

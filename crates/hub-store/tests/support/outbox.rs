@@ -40,6 +40,8 @@ use redb::TableDefinition;
 
 const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
+const ACCOUNT_VIEW_VALIDATED_EVIDENCE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_validated_evidence");
 
 #[derive(Clone)]
 pub(crate) struct TwoFillEntropy {
@@ -174,15 +176,36 @@ pub(crate) fn open_store_with_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Store {
-    drop(Store::open(Some(path)).unwrap());
+    // The startup audit requires every checkpoint to carry the validated-evidence row that binds
+    // it to the evidence it was built from; this store holds no evidence for the account yet.
+    let evidence_token = Store::open(Some(path))
+        .unwrap()
+        .account_views()
+        .load_checkpoint_candidate(local_account)
+        .unwrap()
+        .evidence_token();
     let checkpoint = accepted_checkpoint(local_account, peer_account);
     let encoded = encode_canonical_body(&checkpoint).unwrap();
+    let mut validated_evidence = [0_u8; 64];
+    validated_evidence[..32].copy_from_slice(&evidence_token);
+    validated_evidence[32..].copy_from_slice(&blake3::derive_key(
+        "hub.account-view-validated-checkpoint.v1",
+        &encoded,
+    ));
     let database = redb::Database::create(path.join("hub.redb")).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(ACCOUNT_VIEW_CHECKPOINTS)
         .unwrap()
         .insert(local_account.as_bytes().as_slice(), encoded.as_slice())
+        .unwrap();
+    write
+        .open_table(ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+        .unwrap()
+        .insert(
+            local_account.as_bytes().as_slice(),
+            validated_evidence.as_slice(),
+        )
         .unwrap();
     write.commit().unwrap();
     drop(database);

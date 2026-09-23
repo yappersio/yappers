@@ -40,6 +40,8 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
     };
 
     let app = HubApp::open(Some(temp.path())).unwrap();
+    // A GENERIC packet needs an accepted contact in the sender's account view; this bare store
+    // has none, so the restart path is exercised with a friend request.
     let queued = app
         .deliveries()
         .enqueue(
@@ -57,7 +59,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 1_000,
                         expires_at_ms: None,
-                        kind: PacketKind::GENERIC,
+                        kind: PacketKind::FRIEND_REQUEST,
                         content_type: ContentType::new("application/octet-stream".to_owned())
                             .unwrap(),
                         schema_version: 1,

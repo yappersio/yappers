@@ -1,12 +1,9 @@
 use hub_core::{
-    bounded::{BoundedString, BoundedVec},
-    codec::encode_canonical_body,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    bounded::BoundedString,
+    governance::GovernanceRefs,
+    ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
-    manifest::{
-        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, derive_manifest_id,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
@@ -17,15 +14,20 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret, open_pairing_confirmation,
-    seal_pairing_confirmation,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
+    open_pairing_confirmation, seal_pairing_confirmation,
 };
+use hub_viewbase::validate_complete_governance;
 
 use super::prepare_validated_pairing_claim;
+use crate::pairing_service::tests::pairing_manifest_authority;
 use crate::{
     PAIRING_PROVISIONAL_CLAIM_TTL_MS, PairingClaimReservation, PairingClaimToken,
     PairingSessionRegistry, PairingSessionRegistryError,
 };
+
+const MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 struct PatternEntropy(u8);
 
@@ -137,32 +139,33 @@ impl Fixture {
     fn new() -> Self {
         let initiator = DeviceKeyBundle::generate(2, &mut PatternEntropy(10)).unwrap();
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let account_id = AccountId::from_bytes([30; 32]);
+        // A pairing carrier commits to the approver's exact, root-signed governance closure.
+        let root = AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let account_id = root.account_id();
         let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
-        let id_body = ManifestIdBody {
-            version: WireVersion::new(),
-            account_id,
-            generation: 1,
-            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
-            active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
-                device_id: approver.device_id(),
-                device_generation: approver.generation(),
-                signing_public_key: approver.signing_key().public_key(),
-                encryption_public_key: approver.encryption_key().public_key(),
-                iroh_endpoint_id: approver_endpoint_id,
-            }])
-            .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
-        };
-        let manifest_id = derive_manifest_id(&id_body).unwrap();
+        let authorize = root
+            .authorize_device(
+                &approver,
+                approver_endpoint_id,
+                MailboxInboxId::from_bytes([33; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let manifest = validate_complete_governance(account_id, std::slice::from_ref(&authorize))
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let manifest_id = manifest.manifest_id;
         let proof = ManifestGovernanceProof {
             version: WireVersion::new(),
-            manifest: DeviceManifest {
-                version: WireVersion::new(),
-                manifest_id,
-                id_body,
-            },
-            governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+            manifest,
+            governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
             checkpoint: None,
         };
         let session_id = PairingSessionId::from_bytes([40; 16]);
@@ -198,15 +201,7 @@ impl Fixture {
             approver_encryption_public_key: approver.encryption_key().public_key(),
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
-            manifest_authority:
-                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
-                    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
-                    session_id,
-                    approver.device_id(),
-                    approver.generation(),
-                    hub_core::wire::Ed25519Signature::from_bytes([44; 64]),
-                )
-                .unwrap(),
+            manifest_authority: pairing_manifest_authority(&proof, &approver, session_id),
         };
         Self {
             initiator,

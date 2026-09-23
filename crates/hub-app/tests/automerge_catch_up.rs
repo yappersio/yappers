@@ -94,8 +94,14 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
         .unwrap();
     }
 
-    let operation_a =
-        profile_operation(&device_a, &descriptor, manifest.manifest_id, "profile-a", 1);
+    let operation_a = profile_operation(
+        &device_a,
+        &descriptor,
+        manifest.manifest_id,
+        "profile-a",
+        1,
+        None,
+    );
     let blocked_peer = AccountId::from_bytes([77; 32]);
     let operation_b = contact_blocked_operation(
         &device_b,
@@ -182,8 +188,15 @@ fn three_devices_converge_profile_and_block_after_empty_multi_peer_catch_up() {
         );
     }
 
-    let operation_c =
-        profile_operation(&device_c, &descriptor, manifest.manifest_id, "profile-c", 3);
+    // C edits the profile it caught up from A, so its edit supersedes A's rather than racing it.
+    let operation_c = profile_operation(
+        &device_c,
+        &descriptor,
+        manifest.manifest_id,
+        "profile-c",
+        3,
+        Some(&operation_a),
+    );
     publish(&app_c, &device_c, &descriptor, &operation_c);
 
     exchange(
@@ -480,17 +493,23 @@ fn assert_operation_set(
     assert_eq!(document_operation_ids(app, device, descriptor), expected);
 }
 
+/// A profile set supersedes `parent` by naming it as both profile and causal parent at the
+/// next revision; without a parent it starts the profile at revision 1.
 fn profile_operation(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
     display_name: &str,
     created_at_ms: u64,
+    parent: Option<&SignedOp>,
 ) -> SignedOp {
+    let parents = parent
+        .map(|parent| vec![parent.unsigned.operation_id])
+        .unwrap_or_default();
     let profile = ProfileSet {
         version: WireVersion::new(),
-        revision: 1,
-        profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        revision: if parent.is_some() { 2 } else { 1 },
+        profile_parents: OperationCausalParents::new(parents.clone()).unwrap(),
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: None,
         status: None,
@@ -502,6 +521,7 @@ fn profile_operation(
         manifest_id,
         AccountOperationKind::PROFILE_SET,
         encode_canonical_body(&profile).unwrap(),
+        &parents,
         created_at_ms,
     )
 }
@@ -524,6 +544,7 @@ fn contact_blocked_operation(
         manifest_id,
         AccountOperationKind::CONTACT_BLOCKED,
         encode_canonical_body(&blocked).unwrap(),
+        &[],
         created_at_ms,
     )
 }
@@ -534,12 +555,13 @@ fn account_operation(
     manifest_id: ManifestId,
     operation_kind: AccountOperationKind,
     operation_body: Vec<u8>,
+    causal_parents: &[OperationId],
     created_at_ms: u64,
 ) -> SignedOp {
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
         operation_kind,
-        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        causal_parents: OperationCausalParents::new(causal_parents.to_vec()).unwrap(),
         operation_body: AccountOperationBody::new(operation_body).unwrap(),
     };
     let id_body = OperationIdBody {

@@ -925,7 +925,8 @@ impl Fixture {
 
 mod bootstrap;
 
-fn pairing_manifest_authority(
+/// The approver's signed pairing binding over its inline manifest proof.
+pub(crate) fn pairing_manifest_authority(
     proof: &ManifestGovernanceProof,
     approver: &DeviceKeyBundle,
     session_id: PairingSessionId,

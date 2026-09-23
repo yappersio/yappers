@@ -229,7 +229,17 @@ async fn stale_friend_request_is_rejected_before_decrypt_or_durable_effects() {
     .unwrap()
     .receive_test(sender_live.peer(), FriendControlBody::Request(body))
     .unwrap_err();
-    assert!(matches!(error, FriendIngressError::PeerManifestNotCurrent));
+    assert!(
+        matches!(
+            &error,
+            FriendIngressError::ArtifactAuthority(
+                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
+                    hub_viewbase::ArtifactAuthorityEvaluationError::AuthorityRefreshRequired
+                )
+            )
+        ),
+        "unexpected stale-request error: {error:?}"
+    );
     assert_eq!(app.store().inbox().lookup_packet(packet_id).unwrap(), None);
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
     assert!(
@@ -325,7 +335,17 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
         FriendControlBody::Decision(accepted.decision),
     )
     .unwrap_err();
-    assert!(matches!(error, FriendIngressError::PeerManifestNotCurrent));
+    assert!(
+        matches!(
+            &error,
+            FriendIngressError::ArtifactAuthority(
+                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
+                    hub_viewbase::ArtifactAuthorityEvaluationError::AuthorityRefreshRequired
+                )
+            )
+        ),
+        "unexpected stale-decision error: {error:?}"
+    );
     assert_eq!(
         receiver_app
             .store()

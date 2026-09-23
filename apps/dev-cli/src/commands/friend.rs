@@ -199,9 +199,10 @@ async fn poll(
             .clone()
             .ok_or(FriendCommandError::LocalManifestProofUnavailable)?;
         let inbox = MailboxInbox::new(Arc::clone(&app), node.shared_signing_device(), proof)?;
+        let inbox = Arc::new(inbox);
         let mut ids = [0_u8; 32];
         OsEntropy.fill(&mut ids)?;
-        inbox
+        let mut report = inbox
             .poll(
                 node.endpoint(),
                 route.destination(),
@@ -216,8 +217,16 @@ async fn poll(
                 now_ms,
                 16,
             )
-            .await
-            .map_err(FriendCommandError::from)
+            .await?;
+        // Admitted packets owe their receipts through durable obligations. Return them before
+        // the node shuts down, as the desktop's poll runtime does after each poll.
+        let sent = inbox
+            .retry_receipt_obligations(node.endpoint(), super::hub_key::current_time_ms()?)
+            .await;
+        report.receipt_returns_acknowledged =
+            report.receipt_returns_acknowledged.saturating_add(sent);
+        report.receipt_returns_failed = report.receipt_returns_failed.saturating_sub(sent);
+        Ok::<_, FriendCommandError>(report)
     }
     .await;
     node.shutdown().await;

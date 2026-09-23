@@ -542,11 +542,13 @@ impl MailboxInbox {
         }
     }
 
-    pub(crate) async fn retry_receipt_obligations(
+    /// Returns one page of due receipt obligations to their senders' mailboxes, as the poll
+    /// runtime does after polling, and reports how many receipts were delivered.
+    pub async fn retry_receipt_obligations(
         self: &Arc<Self>,
         endpoint: &IrohEndpoint,
         now_ms: u64,
-    ) {
+    ) -> u16 {
         if self
             .app
             .store()
@@ -554,7 +556,7 @@ impl MailboxInbox {
             .sweep_expired(now_ms, hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE)
             .is_err()
         {
-            return;
+            return 0;
         }
         let Ok(obligations) = self
             .app
@@ -562,8 +564,9 @@ impl MailboxInbox {
             .mailbox_receipt_obligations()
             .due(now_ms, hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE)
         else {
-            return;
+            return 0;
         };
+        let mut delivered = 0_u16;
         for wave in obligations.chunks(4) {
             let mut attempts = tokio::task::JoinSet::new();
             for obligation in wave {
@@ -573,11 +576,16 @@ impl MailboxInbox {
                 attempts.spawn(async move {
                     inbox
                         .retry_receipt_obligation(&endpoint, obligation, now_ms)
-                        .await;
+                        .await
                 });
             }
-            while attempts.join_next().await.is_some() {}
+            while let Some(attempt) = attempts.join_next().await {
+                if matches!(attempt, Ok(true)) {
+                    delivered = delivered.saturating_add(1);
+                }
+            }
         }
+        delivered
     }
 
     async fn retry_receipt_obligation(
@@ -585,7 +593,7 @@ impl MailboxInbox {
         endpoint: &IrohEndpoint,
         obligation: hub_store::MailboxReceiptObligation,
         now_ms: u64,
-    ) {
+    ) -> bool {
         let packet_id = obligation.receipt.unsigned.packet_id;
         let prepared = self
             .app
@@ -615,7 +623,7 @@ impl MailboxInbox {
                 .store()
                 .mailbox_receipt_obligations()
                 .retire(packet_id);
-            return;
+            return true;
         }
         let next_retry_at_ms = RetryPolicy::default().next_retry_at(
             now_ms,
@@ -627,6 +635,7 @@ impl MailboxInbox {
             .store()
             .mailbox_receipt_obligations()
             .record_attempt(packet_id, now_ms, next_retry_at_ms);
+        false
     }
 
     fn authorized_request<T: CanonicalBody>(

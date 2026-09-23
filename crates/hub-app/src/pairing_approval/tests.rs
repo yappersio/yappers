@@ -104,7 +104,8 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
             calls: 0,
             fail_at: 2,
         },
-        FixedClock::new(PairingNow::new(0, 0)),
+        // The joiner signs its initial route at the pairing wall clock, which must be nonzero.
+        FixedClock::new(PairingNow::new(1, 0)),
         Arc::clone(&new_device_store),
     );
     service.create_local(fixture.qr_payload()).unwrap();

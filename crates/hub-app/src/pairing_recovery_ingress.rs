@@ -336,7 +336,8 @@ mod tests {
                 initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
                 responder_endpoint_id: endpoint,
                 request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),
-                limit: 1,
+                // The source serves exactly the page size its bootstrap bundle planned.
+                limit: source.bundle().catch_up.governance_page_records,
             })
             .unwrap()
     }

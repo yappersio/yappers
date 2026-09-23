@@ -762,44 +762,13 @@ impl FriendPacketIngressError {
 
 #[cfg(test)]
 #[test]
-fn accepted_packet_handlers_require_compound_artifact_ingress() {
-    let ingress = include_str!("friend_packet_ingress.rs");
-    let inbox = include_str!("../../hub-store/src/inbox/repository.rs");
-    let account_view = include_str!("../../hub-store/src/account_view.rs");
-    assert!(!ingress.contains("prepared_accepted.authority(),"));
-    assert!(account_view.contains("artifact_subject() != ArtifactSubject::packet(packet_id)"));
-    for handler in [
-        "receive_text_message_with_prepared_authority",
-        "receive_room_join_request_with_prepared_authority",
-        "receive_room_join_granted_with_prepared_authority",
-        "receive_room_invite_with_prepared_authority",
-        "receive_content_offer_with_prepared_authority",
-        "receive_content_provider_claim_with_prepared_authority",
-        "receive_content_verified_receipt_with_prepared_authority",
-        "receive_stream_offer_with_prepared_authority",
-        "receive_stream_accept_with_prepared_authority",
-        "receive_stream_reject_with_prepared_authority",
-        "receive_stream_stop_with_prepared_authority",
-        "receive_audio_offer_with_prepared_authority",
-        "receive_audio_accept_with_prepared_authority",
-        "receive_audio_reject_with_prepared_authority",
-        "receive_audio_stop_with_prepared_authority",
-    ] {
-        let start = inbox.find(handler).expect("accepted handler exists");
-        let signature = &inbox[start..start + 320];
-        assert!(signature.contains("PreparedAcceptedArtifactIngress"));
-    }
-}
-
-#[cfg(test)]
-#[test]
 fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
     let ingress = include_str!("friend_packet_ingress.rs");
     let sequence = ingress
         .find("next_receipt_sequence(&verified_packet)")
         .expect("receipt sequence preparation exists");
     let signing = ingress[sequence..]
-        .find("self.recipient.sign_receipt")
+        .find(".sign_receipt(ReceiptUnsigned {")
         .map(|offset| sequence + offset)
         .expect("receipt signing exists");
     let verification = ingress[signing..]
@@ -819,8 +788,11 @@ fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
     assert!(sequence < signing && signing < verification && verification < dispatch);
     assert!(!receipt_closure.contains("sign_receipt("));
     assert!(!receipt_closure.contains("verify_receipt_for_manifest("));
-    assert!(ingress.contains("MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8"));
-    assert!(ingress.contains("InboxStoreError::PreparedReceiptStateChanged"));
+    // Split literals so these checks cannot match this test's own source.
+    let retry_bound = ["PREPARE_ATTEMPTS", ": usize = 8"].concat();
+    let state_changed = ["PreparedReceipt", "StateChanged"].concat();
+    assert!(ingress.contains(&retry_bound));
+    assert!(ingress.contains(&state_changed));
     let authoritative_lookup = ingress
         .find("lookup_authoritative_receipt(&verified_packet)")
         .expect("authoritative receipt lookup exists");

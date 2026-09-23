@@ -6,8 +6,6 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapRequest, HubCardGovernanceBootstrapRequestUnsigned,
-        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
@@ -23,6 +21,10 @@ use hub_net::{
     ManifestRefreshClient, ManifestRefreshHandler,
 };
 use hub_viewbase::validate_hub_card_governance_bootstrap;
+
+/// Stable EndpointIds shrank authorizations so far that no governance within the inline
+/// proof operation limit fills a page body, so the request limit splits the closure instead.
+const BOOTSTRAP_PAGE_RECORDS: u16 = 64;
 
 fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
@@ -98,11 +100,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
     let second_endpoint = endpoint_id(&second_secret);
     let fixture = bulky_governance_fixture(first_endpoint, second_endpoint);
     assert!(fixture.governance.len() <= MANIFEST_PROOF_OPERATIONS);
-    assert!(
-        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count(&fixture.governance)
-            .unwrap() as usize
-            > MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES
-    );
+    assert!(fixture.governance.len() > usize::from(BOOTSTRAP_PAGE_RECORDS));
 
     let responder_directory = tempfile::tempdir().unwrap();
     let responder_app = Arc::new(HubApp::open(Some(responder_directory.path())).unwrap());
@@ -195,7 +193,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         responder_endpoint_id: first_endpoint,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([92; 32]),
-        limit: 512,
+        limit: BOOTSTRAP_PAGE_RECORDS,
     };
     let request = HubCardGovernanceBootstrapRequest {
         version: WireVersion::new(),
@@ -212,7 +210,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         response
             .pages()
             .iter()
-            .all(|page| page.unsigned.envelopes.len() < usize::from(request.unsigned.limit))
+            .all(|page| page.unsigned.envelopes.len() <= usize::from(request.unsigned.limit))
     );
     assert_eq!(
         response

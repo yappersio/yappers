@@ -2,14 +2,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hub_app::{HubApp, InitialVaultProtector};
 use hub_core::{
+    codec::decode_canonical_body,
     governance::GovernanceRefs,
     ids::{IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
+    manifest::ManifestGovernanceProof,
     wire::MailboxOutcome,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{EndpointMode, MailboxClient};
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -136,13 +139,21 @@ fn grow_governance_past_inline_limit(app: &HubApp) {
         .manifest
         .id_body
         .mailbox_inbox_id;
+    let proof = app.current_manifest_proof(account_id).unwrap();
+    let mut operations = decode_canonical_body::<ManifestGovernanceProof>(proof.as_slice())
+        .unwrap()
+        .governance_operations
+        .as_slice()
+        .to_vec();
     let mut frontier = app.store().governance().frontier(account_id).unwrap();
     let mut logical_height = 1_u64;
     let mut entropy = OsEntropy;
     for marker in 0_u16..256 {
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-        let endpoint_marker = marker.to_le_bytes()[0].wrapping_add(80);
-        let endpoint_id = IrohEndpointId::from_bytes([endpoint_marker; 32]);
+        // Manifest shape rejects the zero EndpointId, so no marker may wrap to it.
+        let mut endpoint_bytes = [80; 32];
+        endpoint_bytes[..2].copy_from_slice(&marker.to_le_bytes());
+        let endpoint_id = IrohEndpointId::from_bytes(endpoint_bytes);
         let authorize = root
             .authorize_device(
                 &device,
@@ -157,6 +168,7 @@ fn grow_governance_past_inline_limit(app: &HubApp) {
             .governance()
             .append(&authorize, &frontier)
             .unwrap();
+        operations.push(authorize);
         logical_height += 1;
         let revoke = root
             .revoke_device(
@@ -169,8 +181,20 @@ fn grow_governance_past_inline_limit(app: &HubApp) {
             )
             .unwrap();
         frontier = app.store().governance().append(&revoke, &frontier).unwrap();
+        operations.push(revoke);
         logical_height += 1;
     }
+    // Installing the local HubCard requires the grown manifest to be trusted as well.
+    let manifest = validate_complete_governance(account_id, &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    app.persist_validated_manifest(&catalog, manifest.manifest_id)
+        .unwrap();
     app.rebuild_current_account_authority(account_id).unwrap();
 }
 

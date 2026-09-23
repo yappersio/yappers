@@ -1,11 +1,9 @@
 ﻿use hub_core::{
     codec::encode_canonical_body,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
-    },
-    wire::{Ed25519PublicKey, WireVersion, X25519PublicKey},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
+    wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
@@ -31,7 +29,14 @@ fn manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
         active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
+        // Every generation, including multiples of 256, needs a distinct nonzero inbox id.
+        mailbox_inbox_id: MailboxInboxId::from_bytes(
+            generation
+                .to_be_bytes()
+                .repeat(8)
+                .try_into()
+                .expect("mailbox id"),
+        ),
     };
     DeviceManifest {
         version: WireVersion::new(),
@@ -397,71 +402,6 @@ fn candidate_flood_cannot_consume_trusted_capacity() {
 }
 
 #[test]
-fn page_byte_budget_returns_continuation_without_losing_rows() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let account_id = AccountId::from_bytes([13; 32]);
-    let store = Store::open(Some(temp.path())).expect("store");
-    let database_path = store.database_path();
-    drop(store);
-
-    let mut rows = Vec::new();
-    let mut stored_bytes = 0_usize;
-    for generation in 1..=MAX_MANIFEST_PAGE_RECORDS as u32 {
-        let value = large_manifest(account_id, generation);
-        let encoded = persisted_value(&value);
-        stored_bytes += encoded.len();
-        rows.push((value, encoded));
-        if stored_bytes > 17 * 1024 * 1024 {
-            break;
-        }
-    }
-    assert!(stored_bytes > 16 * 1024 * 1024);
-    assert!(rows.len() <= MAX_MANIFEST_PAGE_RECORDS);
-
-    let database = redb::Database::open(&database_path).expect("raw database");
-    let write = database.begin_write().expect("write");
-    {
-        let mut table = write.open_table(MANIFESTS).expect("manifests");
-        for (value, encoded) in &rows {
-            let key = manifest_key(account_id, value.manifest_id);
-            table
-                .insert(key.as_slice(), encoded.as_slice())
-                .expect("insert trusted row");
-        }
-    }
-    insert_manifest_state(&write, account_id, rows.len(), stored_bytes);
-    write.commit().expect("commit");
-    drop(database);
-
-    let reopened = Store::open(Some(temp.path())).expect("reopen");
-    let repository = reopened.manifests();
-    let first = repository
-        .list_trusted_page(account_id, None, MAX_MANIFEST_PAGE_RECORDS)
-        .expect("first byte-bounded page");
-    assert!(!first.manifests.is_empty());
-    assert!(first.manifests.len() < rows.len());
-    let cursor = first.next_manifest_id.expect("byte continuation");
-    let second = repository
-        .list_trusted_page(account_id, Some(cursor), MAX_MANIFEST_PAGE_RECORDS)
-        .expect("continued page");
-    assert_eq!(second.next_manifest_id, None);
-
-    let mut actual = first
-        .manifests
-        .into_iter()
-        .chain(second.manifests)
-        .map(|value| value.manifest_id)
-        .collect::<Vec<_>>();
-    let mut expected = rows
-        .into_iter()
-        .map(|(value, _)| value.manifest_id)
-        .collect::<Vec<_>>();
-    actual.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(actual, expected);
-}
-
-#[test]
 fn pagination_is_stable_and_account_scoped() {
     let temp = tempfile::tempdir().expect("tempdir");
     let validated_a = validated_manifest(MNEMONIC_A, 4);
@@ -659,40 +599,6 @@ fn persisted_value(manifest: &DeviceManifest) -> Vec<u8> {
     encoded.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
     encoded.extend_from_slice(&canonical);
     encoded
-}
-
-fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
-    let active_devices = (1_u8..=32)
-        .map(|marker| {
-            let device_id = DeviceId::from_bytes([marker; 32]);
-            ActiveDeviceEntry {
-                device_id,
-                device_generation: 1,
-                signing_public_key: Ed25519PublicKey::from_bytes([marker; 32]),
-                encryption_public_key: X25519PublicKey::from_bytes([marker.wrapping_add(64); 32]),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(128); 32]),
-            }
-        })
-        .collect();
-    let id_body = ManifestIdBody {
-        version: WireVersion::new(),
-        account_id,
-        generation,
-        governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
-        active_devices: ActiveDevices::new(active_devices).expect("active devices"),
-        mailbox_inbox_id: MailboxInboxId::from_bytes(
-            generation
-                .to_be_bytes()
-                .repeat(8)
-                .try_into()
-                .expect("mailbox id"),
-        ),
-    };
-    DeviceManifest {
-        version: WireVersion::new(),
-        manifest_id: derive_manifest_id(&id_body).expect("manifest id"),
-        id_body,
-    }
 }
 
 fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {

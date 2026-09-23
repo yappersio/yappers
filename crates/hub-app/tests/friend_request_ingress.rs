@@ -609,6 +609,13 @@ fn later_time() -> u64 {
     3_000
 }
 
+fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 const ACTIVITY_BASE_MS: u64 = 1_735_689_600_000;
 
 fn activity_receive_time() -> u64 {
@@ -1121,7 +1128,17 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
         .receive_test(wrong.peer(), FriendControlBody::Request(body))
         .unwrap_err();
 
-    assert!(matches!(error, FriendIngressError::DeviceRouteMismatch));
+    assert!(
+        matches!(
+            &error,
+            FriendIngressError::ArtifactAuthority(
+                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
+                    hub_viewbase::ArtifactAuthorityEvaluationError::EndpointMismatch
+                )
+            )
+        ),
+        "unexpected wrong-peer error: {error:?}"
+    );
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
     let diagnostic = app
         .activity()
@@ -1241,10 +1258,11 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
 
     let error = ingress.receive_test(live.peer(), body).unwrap_err();
 
-    assert!(matches!(
-        error,
-        FriendPacketIngressError::SenderAuthorityUnavailable
-    ));
+    // The accepted-contact gate rejects the packet before decryption or durable effects.
+    assert!(
+        matches!(error, FriendPacketIngressError::AcceptedArtifactIngress(_)),
+        "unexpected non-contact error: {error:?}"
+    );
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
     let diagnostic = app
         .activity()
@@ -2550,18 +2568,13 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         .unwrap();
     let receipt_invalidation = sender_invalidations.try_recv().unwrap();
     assert_eq!(receipt_invalidation.account_id, sender_account);
+    // Receipt application publishes only the scope of the delivery it settled.
     assert_eq!(
         receipt_invalidation.scopes.as_slice(),
-        [
-            StateInvalidationScope::Conversation {
-                peer_account_id: receiver_account,
-            },
-            StateInvalidationScope::Activity,
-            StateInvalidationScope::Delivery {
-                peer_account_id: receiver_account,
-                delivery_id: text_receipt.receipt.unsigned.delivery_id,
-            },
-        ]
+        [StateInvalidationScope::Delivery {
+            peer_account_id: receiver_account,
+            delivery_id: text_receipt.receipt.unsigned.delivery_id,
+        }]
     );
     sender_app
         .deliveries()
@@ -2609,16 +2622,10 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     assert_eq!(mailbox_receipt_invalidation.account_id, sender_account);
     assert_eq!(
         mailbox_receipt_invalidation.scopes.as_slice(),
-        [
-            StateInvalidationScope::Conversation {
-                peer_account_id: receiver_account,
-            },
-            StateInvalidationScope::Activity,
-            StateInvalidationScope::Delivery {
-                peer_account_id: receiver_account,
-                delivery_id: mailbox_text_receipt.receipt.unsigned.delivery_id,
-            },
-        ]
+        [StateInvalidationScope::Delivery {
+            peer_account_id: receiver_account,
+            delivery_id: mailbox_text_receipt.receipt.unsigned.delivery_id,
+        }]
     );
     sender_app
         .deliveries()
@@ -3024,6 +3031,32 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .persist_validated_manifest(&current_catalog, receiver_new_proof.manifest.manifest_id)
         .unwrap();
     receiver_app.rebuild_account_view(receiver_account).unwrap();
+    // The refresh responder signs its card around its own stored route, selected at the wall
+    // clock, so the receiver holds a fresh signed route like a running device does.
+    let route_now_ms = wall_clock_ms();
+    let receiver_route = receiver_device
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: receiver_account,
+            device_id: receiver_device.device_id(),
+            device_generation: receiver_device.generation(),
+            route_generation: 1,
+            issued_at_ms: route_now_ms,
+            expires_at_ms: route_now_ms + 600_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    receiver_app
+        .store()
+        .device_routes()
+        .admit(
+            &new_governance.authority_snapshot().unwrap(),
+            &receiver_route,
+            route_now_ms,
+        )
+        .unwrap();
 
     drop(receiver_live);
     drop(sender_live);
@@ -3120,12 +3153,15 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
             },
         )
         .unwrap();
+    // The adopted card carries the receiver's wall-clock route, so the retry phase observes
+    // the wall clock as well.
+    let retry_now_ms = wall_clock_ms();
     let retry_route = DeliveryRetryRoute::new(
         &reopened,
         Arc::clone(&sender_device),
         sender_account,
         receiver_account,
-        3_400,
+        retry_now_ms,
     )
     .unwrap()
     .with_manifest_refresh(
@@ -3152,7 +3188,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         Default::default()
     );
     retry_runtime.upsert_route(retry_route).await.unwrap();
-    let retry_report = retry_runtime.flush_now(5_000).await.unwrap();
+    let retry_report = retry_runtime.flush_now(retry_now_ms).await.unwrap();
     assert_eq!(retry_report.attempted, 1);
     assert_eq!(retry_report.delivered, 1);
     assert_eq!(retry_report.failed_routes, 0);
@@ -3164,7 +3200,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .unwrap();
     assert_eq!(refreshed_status.state, hub_store::OutboxState::Delivered);
     assert_eq!(refreshed_status.attempt_count, 1);
-    assert_eq!(refreshed_status.last_attempt_at_ms, Some(5_000));
+    assert_eq!(refreshed_status.last_attempt_at_ms, Some(retry_now_ms));
     let attempts = reopened
         .store()
         .outbox()
@@ -3172,7 +3208,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .unwrap();
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].attempt_number, 1);
-    assert_eq!(attempts[0].attempted_at_ms, 5_000);
+    assert_eq!(attempts[0].attempted_at_ms, retry_now_ms);
     let received_identity = reopened
         .store()
         .outbox()

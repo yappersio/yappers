@@ -6,9 +6,8 @@
 use hub_core::{
     account_view::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
-        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
-        AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
-        derive_account_view_id,
+        AccountPeerGovernanceFrontiers, AccountViewCheckpoint, AccountViewIdBody,
+        AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     audio::{
         AUDIO_OFFER_CONTENT_TYPE, AudioCodecProfile, AudioOffer, AudioParticipant, AudioScope,
@@ -25,6 +24,10 @@ use hub_core::{
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
+    },
+    peer_governance::{
+        PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
+        derive_peer_governance_evidence_set_hash,
     },
     receipt::ReceiptUnsigned,
     relationship_store::RelationshipQuarantineFrontier,
@@ -309,6 +312,7 @@ fn outbound_conflict_rolls_back_allocator_and_delivery() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let fixture = Fixture::new();
+    install_outbound_accepted_checkpoint(&store, &fixture);
     let offer = fixture.offer(10, 1_000, 20_000);
     let first = enqueue_offer(&store, &fixture, &offer, &mut PatternEntropy(70)).unwrap();
     assert_eq!(first.envelope.packet_seq, 1);
@@ -637,6 +641,7 @@ fn audio_inbox_duplicate_expiry_restart_and_outbox_atomicity() {
 
     let outgoing_directory = tempfile::tempdir().unwrap();
     let outgoing = Store::open(Some(outgoing_directory.path())).unwrap();
+    install_outbound_accepted_checkpoint(&outgoing, &fixture);
     let first = enqueue_audio_offer(&outgoing, &fixture, &offer, &mut PatternEntropy(70)).unwrap();
     assert_eq!(first.envelope.packet_seq, 1);
     let error =
@@ -757,6 +762,49 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
         .peer_governance()
         .merge_verified_closure(local, peer, &fixture.offerer_governance)
         .unwrap();
+    put_accepted_checkpoint(
+        store,
+        &fixture.answerer_manifest,
+        peer_frontier,
+        provenance(51, peer, fixture.offerer_manifest.manifest_id),
+        provenance(52, local, fixture.answerer_manifest.manifest_id),
+    );
+}
+
+/// Outbound GENERIC controls require the offerer's own view of the answerer as an accepted
+/// contact. The answerer has no signed governance here, so its peer frontier is empty.
+fn install_outbound_accepted_checkpoint(store: &Store, fixture: &Fixture) {
+    let local = fixture.offerer_account;
+    let peer = fixture.answerer_account;
+    let evidence = PeerGovernanceEvidenceSetHashBody::new(local, peer, Vec::new()).unwrap();
+    let peer_frontier = PeerGovernanceFrontier {
+        version: WireVersion::new(),
+        local_account: local,
+        peer_account: peer,
+        revision: 0,
+        evidence_set_hash: derive_peer_governance_evidence_set_hash(&evidence).unwrap(),
+        record_count: 0,
+        canonical_bytes: 0,
+        refresh_required: false,
+    };
+    put_accepted_checkpoint(
+        store,
+        &fixture.offerer_manifest,
+        peer_frontier,
+        provenance(53, peer, fixture.answerer_manifest.manifest_id),
+        provenance(54, local, fixture.offerer_manifest.manifest_id),
+    );
+}
+
+fn put_accepted_checkpoint(
+    store: &Store,
+    local_manifest: &DeviceManifest,
+    peer_frontier: PeerGovernanceFrontier,
+    requested: RelationshipEventProvenance,
+    accepted: RelationshipEventProvenance,
+) {
+    let local = local_manifest.id_body.account_id;
+    let peer = peer_frontier.peer_account;
     let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: local,
@@ -766,7 +814,7 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
     let id_body = AccountViewIdBody {
         version: WireVersion::new(),
         account_id: local,
-        manifest: fixture.answerer_manifest.clone(),
+        manifest: local_manifest.clone(),
         source_heads: BoundedVec::new(Vec::new()).unwrap(),
         relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
         profile: None,
@@ -775,8 +823,8 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
             peer_account: peer,
             state: ContactState::ACCEPTED,
             request_id: Some(FriendRequestId::from_bytes([50; 16])),
-            requested: Some(provenance(51, peer, fixture.offerer_manifest.manifest_id)),
-            accepted: Some(provenance(52, local, fixture.answerer_manifest.manifest_id)),
+            requested: Some(requested),
+            accepted: Some(accepted),
             private_policy_operation_id: None,
         }])
         .unwrap(),
@@ -791,7 +839,7 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
         frontier: AccountEvidenceFrontier {
             version: WireVersion::new(),
             account_id: local,
-            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
+            governance_heads: local_manifest.id_body.governance_heads.clone(),
             source_heads: BoundedVec::new(Vec::new()).unwrap(),
             quarantine: RelationshipQuarantineFrontier::empty(local).unwrap(),
             documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {

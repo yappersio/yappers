@@ -474,8 +474,8 @@ fn authored_relationship_and_outbox_enqueue_commit_together() {
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 3_000,
                         expires_at_ms: None,
-                        kind: PacketKind::GENERIC,
-                        content_type: ContentType::new("application/octet-stream".to_owned())
+                        kind: PacketKind::FRIEND_REQUEST,
+                        content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned())
                             .unwrap(),
                         schema_version: 2,
                         payload_class: PayloadClass::INLINE,
@@ -551,8 +551,8 @@ fn authored_relationship_failure_rolls_back_outbox_allocation() {
                     packet_seq: allocation.packet_seq,
                     created_at_ms: 4_000,
                     expires_at_ms: None,
-                    kind: PacketKind::GENERIC,
-                    content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                    kind: PacketKind::FRIEND_REQUEST,
+                    content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
                     schema_version: 2,
                     payload_class: PayloadClass::INLINE,
                 },
@@ -1271,7 +1271,8 @@ fn stale_manifest_candidate_keeps_publication_marker_and_gate() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     fixture.persist_account_view_evidence(&store, false);
-    let (_event, reduction, packet_id) = fixture.publish_staged_relationship(&store, 142);
+    // Staging under the full governance would already trust the alternate manifest below.
+    let (reduction, packet_id) = fixture.publish_initially_staged_relationship(&store, 142);
     let candidate = store
         .account_views()
         .load_publication_candidate(fixture.peer, packet_id)
@@ -3363,6 +3364,49 @@ impl Fixture {
             .publish_staged_relationship(&candidate, &reduction, &publication)
             .unwrap();
         (event, reduction, packet_id)
+    }
+
+    /// Stages and publishes one relationship carried under the sender's initial governance, so
+    /// its later manifest stays untrusted.
+    fn publish_initially_staged_relationship(
+        &self,
+        store: &Store,
+        marker: u8,
+    ) -> (RelationshipLaneReduction, hub_core::ids::PacketId) {
+        let event = self.event(1, None, marker);
+        let reduction =
+            self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
+        let (packet, plaintext) = self.relationship_packet_with_manifest(
+            &event,
+            1,
+            marker,
+            &self.initial_sender_manifest,
+        );
+        let staging =
+            self.staging_with_governance(&packet, &event, self.initial_sender_governance.clone());
+        let packet_id = packet.envelope().packet_id;
+        store
+            .relationships()
+            .receive_staged_relationship(&packet, &plaintext, &staging, &reduction, |context| {
+                Ok(self.verified_receipt(context))
+            })
+            .unwrap();
+        let candidate = store
+            .relationships()
+            .load_staged_publication(self.peer, packet_id)
+            .unwrap()
+            .unwrap();
+        let publication = prepare_relationship_document_publication(
+            staging.relationship_descriptor.clone(),
+            None,
+            staging.records.as_slice(),
+        )
+        .unwrap();
+        store
+            .relationships()
+            .publish_staged_relationship(&candidate, &reduction, &publication)
+            .unwrap();
+        (reduction, packet_id)
     }
 
     fn stage_relationship(

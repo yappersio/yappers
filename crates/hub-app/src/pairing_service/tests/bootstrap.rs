@@ -112,7 +112,8 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
     let account_id = bundle.manifest.id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
-    let clock = FixedClock::new(PairingNow::new(0, 0));
+    // The joiner signs its initial route at the pairing wall clock, which must be nonzero.
+    let clock = FixedClock::new(PairingNow::new(1, 0));
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
         IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),

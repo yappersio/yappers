@@ -3120,7 +3120,7 @@ mod tests {
                 IrohEndpointId::from_bytes([marker; 32]),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).expect("parents"),
-                1,
+                0,
             )
             .expect("authorization");
         let manifest =
@@ -3896,9 +3896,12 @@ mod tests {
             )
             .expect("revoke race");
 
+        // The device-route admission rechecks current authority first and names the race.
         assert!(matches!(
             apply_local_transport_route_install(&store, &prepared, false),
-            Err(HubCardStoreError::PreparedStateChanged)
+            Err(HubCardStoreError::DeviceRoute(
+                crate::DeviceRouteStoreError::GovernanceChanged
+            ))
         ));
         assert_eq!(fixture.selected(&store), old_binding);
         assert_eq!(fixture.raw_route(&store), old_route);

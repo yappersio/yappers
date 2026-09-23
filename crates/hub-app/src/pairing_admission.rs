@@ -268,11 +268,10 @@ mod tests {
 
     use hub_core::{
         bounded::BoundedString,
-        codec::encode_canonical_body,
         governance::GovernanceRefs,
         ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
         limits::DIRECT_ADDRESS_STRING_BYTES,
-        manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
+        manifest::{GovernanceProofOperations, ManifestGovernanceProof},
         pairing::{
             PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
             PairingRelayUrls, PairingSessionOffer,
@@ -288,6 +287,7 @@ mod tests {
     use hub_viewbase::validate_complete_governance;
 
     use super::{PairingApproverAdmissionError, verified_staged_recovery_sources};
+    use crate::pairing_service::tests::pairing_manifest_authority;
     use crate::{HubApp, PendingPairingRecovery};
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -395,15 +395,11 @@ mod tests {
                     approver_encryption_public_key: approver.encryption_public_key,
                     approver_route: None,
                     approver_nonce: PairingNonce::from_bytes([72; 32]),
-                    manifest_authority:
-                        hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
-                            ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
-                            session_id,
-                            approver.device_id,
-                            approver.device_generation,
-                            hub_core::wire::Ed25519Signature::from_bytes([73; 64]),
-                        )
-                        .unwrap(),
+                    manifest_authority: pairing_manifest_authority(
+                        proof,
+                        &self.approver,
+                        session_id,
+                    ),
                 },
             }
         }
@@ -441,6 +437,7 @@ mod tests {
 
     #[test]
     fn staged_recovery_sources_reject_tampered_root_signature() {
+        // The approver's binding is genuine; only the root signature inside its proof is not.
         let fixture = Fixture::new();
         let mut proof = fixture.proof.clone();
         let mut operations = proof.governance_operations.into_inner();
@@ -457,7 +454,7 @@ mod tests {
                 fixture.requester.device_id(),
                 fixture.requester.generation(),
             ),
-            Err(PairingApproverAdmissionError::Crypto(_))
+            Err(PairingApproverAdmissionError::ManifestDoesNotMatchCompleteProof)
         ));
     }
 

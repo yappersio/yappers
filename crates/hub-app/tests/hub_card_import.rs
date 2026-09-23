@@ -13,7 +13,7 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{HubCardPutOutcome, HubCardStoreError};
-use hub_viewbase::ManifestCatalogError;
+use hub_viewbase::{ManifestCatalog, ManifestCatalogError, validate_complete_governance};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -93,6 +93,27 @@ impl Fixture {
         }
     }
 
+    /// A local route install requires the current manifest to be trusted, not only derivable
+    /// from governance, so the authorization lands together with its manifest.
+    fn install_governance(&self, app: &HubApp) {
+        let operations = [self.authorize.clone()];
+        let manifest = validate_complete_governance(self.root.account_id(), &operations)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
+        let mut catalog = ManifestCatalog::new();
+        catalog.validate_and_insert(&manifest, &operations).unwrap();
+        app.store()
+            .append_governance_with_manifest(
+                &self.authorize,
+                &[],
+                &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+            )
+            .unwrap();
+    }
+
     fn card(
         &self,
         proof: &ManifestGovernanceProof,
@@ -151,10 +172,7 @@ fn local_route_install_resolves_current_and_grace_across_restart_and_expiry() {
             app.install_local_hub_card(&first, NOW_MS),
             Err(ImportHubCardError::LocalAuthorityMismatch)
         ));
-        app.store()
-            .governance()
-            .append(&fixture.authorize, &[])
-            .unwrap();
+        fixture.install_governance(&app);
         app.install_local_hub_card(&first, NOW_MS).unwrap();
         assert!(matches!(
             app.import_hub_card(&second),
@@ -212,10 +230,7 @@ fn proofless_local_route_uses_trusted_governance_and_survives_restart() {
     {
         let app = HubApp::open(Some(temp.path())).unwrap();
         assert!(app.install_local_hub_card(&proofless, NOW_MS).is_err());
-        app.store()
-            .governance()
-            .append(&fixture.authorize, &[])
-            .unwrap();
+        fixture.install_governance(&app);
         let installed = app.install_local_hub_card(&proofless, NOW_MS).unwrap();
         assert_eq!(installed.put_outcome(), HubCardPutOutcome::Inserted);
         let routes = app

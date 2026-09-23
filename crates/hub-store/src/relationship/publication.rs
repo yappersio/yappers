@@ -2411,7 +2411,7 @@ mod prepared_authority_source_tests {
             .find("lookup_indexed_receipt")
             .expect("sequence duplicate receipt lookup");
         let sequence_receipt_at = sequence_duplicate
-            .find("allocate_receipt_sequence")
+            .find("next_receipt_sequence(&write, receiver)")
             .expect("sequence duplicate receipt allocation");
         let prepared_start = receive
             .find("let prepared_effect = prepare_effect(write, kind)")
@@ -2421,7 +2421,7 @@ mod prepared_authority_source_tests {
             .find("prepare_effect(write, kind)")
             .expect("new or delivery-duplicate effect preparation");
         let receipt_at = prepared_path
-            .find("allocate_receipt_sequence")
+            .find("next_receipt_sequence(&write, receiver)")
             .expect("receipt allocation");
         let inbox_mutation_at = prepared_path
             .find("packet_key.as_slice(), complete.as_slice()")

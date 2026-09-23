@@ -445,10 +445,12 @@ fn corrupt_persisted_bootstrap_fails_startup_audit() {
     write.commit().unwrap();
     drop(database);
 
+    // Startup recovers the staged paired identity from its bootstrap before the state audit
+    // runs, so the corrupt row is reported there first.
     assert!(matches!(
         Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap state mismatches rows"
+        Err(StoreError::IdentityInitCorrupt(
+            "paired bootstrap is invalid"
         ))
     ));
 }
