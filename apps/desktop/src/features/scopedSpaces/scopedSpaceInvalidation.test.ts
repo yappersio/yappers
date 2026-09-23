@@ -162,6 +162,17 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
   });
 
+  it("space also refetches the Space's pending join requests, only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "space", spaceId: SPACE_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
+  });
+
   it("spaceChannel refetches that channel's message page only when cached", () => {
     const store = createScopedSpaceQueryStore();
     const scope: InvalidationScope = { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID };
@@ -173,17 +184,6 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
-  it("spaceJoinRequests refetches pending requests only when cached", () => {
-    const store = createScopedSpaceQueryStore();
-    const scope: InvalidationScope = { kind: "spaceJoinRequests", spaceId: SPACE_ID };
-    applyScopedInvalidation(store, [scope]);
-    expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
-
-    store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
-    applyScopedInvalidation(store, [scope]);
-    expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
-  });
-
   it("ignores scope kinds this store caches no data for", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
@@ -192,8 +192,6 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
       { kind: "activity" },
       { kind: "conversation", peerAccountId: SPACE_ID },
       { kind: "delivery", peerAccountId: SPACE_ID, deliveryId: CHANNEL_ID },
-      { kind: "spaceLifecycle", spaceId: SPACE_ID },
-      { kind: "spaceRuntime", spaceId: SPACE_ID },
     ];
     applyScopedInvalidation(store, nonScopedScopes);
     expect(fetchScopedSpaceList).not.toHaveBeenCalled();

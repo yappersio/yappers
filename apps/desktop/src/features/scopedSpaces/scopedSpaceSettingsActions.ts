@@ -3,7 +3,7 @@
 // deny both refetch this Space's cached join-requests entry afterward, the
 // same "call the bridge, then re-run the already-tested fetch" rule every
 // other scoped action in this feature follows -- `scopedSpaceInvalidation.ts`
-// already refetches that same entry on the `spaceJoinRequests` invalidation
+// already refetches that same entry on the Space's `space` invalidation
 // scope, so a still-open requests panel gets the settled state twice
 // (immediately here, and again once the scope's own event arrives) rather
 // than depending on event timing alone. Reading the current policy and

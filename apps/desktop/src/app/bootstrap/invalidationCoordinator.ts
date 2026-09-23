@@ -244,21 +244,17 @@ function routeScope(
         );
       }
       break;
-    // The legacy room protocol's own space/spaceList/spaceChannel/
-    // spaceLifecycle/spaceJoinRequests/spaceRuntime scopes are intentionally
-    // unhandled here: the frontend Space cutover (plan slice S7b2e) removed
-    // the legacy query cache (`features/spaces/SpaceQueryAdapter.ts`) those
-    // scopes only ever routed into. The backend commands and events that
-    // produce these scopes stay (legacy backend commands are unaffected by
-    // this frontend cutover), so `InvalidationScope` itself keeps every
-    // variant; an event carrying one of them here now simply has no
-    // frontend cache left to invalidate.
+    // spaceList/space/spaceChannel scopes are intentionally unhandled here:
+    // the scoped Space feature owns its own invalidation dispatch for them
+    // (`features/scopedSpaces/scopedSpaceInvalidation.ts`), routed from that
+    // feature's own effect rather than through this coordinator. The legacy
+    // room protocol's query cache (`features/spaces/SpaceQueryAdapter.ts`)
+    // these scopes used to route into here was removed by the frontend
+    // Space cutover (plan slice S7b2e), so an event carrying one of them
+    // still has no cache in this coordinator to invalidate.
     case "spaceList":
     case "space":
     case "spaceChannel":
-    case "spaceLifecycle":
-    case "spaceJoinRequests":
-    case "spaceRuntime":
       break;
   }
 }
@@ -274,9 +270,6 @@ function scopeKey(scope: InvalidationScope): string {
     case "delivery":
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
-    case "spaceLifecycle":
-    case "spaceJoinRequests":
-    case "spaceRuntime":
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;

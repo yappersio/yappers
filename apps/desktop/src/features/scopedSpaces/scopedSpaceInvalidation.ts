@@ -70,15 +70,17 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * refetches every currently cached entry regardless of `scopes` -- mirroring
  * how a full snapshot event refreshes every mounted query on the legacy
  * path. `space {spaceId}` refetches the channels/categories entry, the
- * members entry, (ADR 0055 plan slice S36a) the moderation entry and (ADR
- * 0055 plan slice S36b) the roles entry for that Space: every scoped mutation
- * that changes any of them (channel/category authoring, membership, a kick,
- * ban, unban or leave, a role write, an assignment or an Admin appointment)
+ * members entry, the join-requests entry, (ADR 0055 plan slice S36a) the
+ * moderation entry and (ADR 0055 plan slice S36b) the roles entry for that
+ * Space: every scoped mutation that changes any of them (channel/category
+ * authoring, membership, a kick, ban, unban or leave, a join request's
+ * approval or denial, a role write, an assignment or an Admin appointment)
  * publishes the Space's own general scope, and the wire protocol has no
- * separate member-list scope
- * (see `src-tauri/src/invalidation.rs`'s `map_scope` -- every
- * `StateInvalidationScope` variant a membership or channel/category change
- * can produce folds to `InvalidationScope::Space`).
+ * separate member-list or join-requests scope
+ * (see `src-tauri/src/invalidation.rs`'s `map_scope` and
+ * `hub_app::scoped_room::join_request` -- every `StateInvalidationScope`
+ * variant a membership, channel/category or join-request change can produce
+ * folds to `InvalidationScope::Space`).
  */
 export function applyScopedInvalidation(
   store: ScopedSpaceQueryStore,
@@ -99,14 +101,12 @@ export function applyScopedInvalidation(
       case "space":
         refetchCachedEntry(store, scopedChannelsKey(scope.spaceId));
         refetchCachedEntry(store, scopedMembersKey(scope.spaceId));
+        refetchCachedEntry(store, scopedJoinRequestsKey(scope.spaceId));
         refetchCachedEntry(store, scopedModerationKey(scope.spaceId));
         refetchCachedEntry(store, scopedRolesKey(scope.spaceId));
         break;
       case "spaceChannel":
         refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));
-        break;
-      case "spaceJoinRequests":
-        refetchCachedEntry(store, scopedJoinRequestsKey(scope.spaceId));
         break;
       default:
         break;

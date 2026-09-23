@@ -15,7 +15,7 @@ import { fetchScopedJoinRequests } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
-/** Pending join requests under an approval policy, with approve/deny actions (ADR 0055 plan slice S7b2c, brief item 3). `entry` is read by `ScopedSpacesRoute` (`scopedJoinRequestsKey`) and passed down, matching every other list in this feature; its own refetch on the `spaceJoinRequests` invalidation scope is already wired in `scopedSpaceInvalidation.ts`. */
+/** Pending join requests under an approval policy, with approve/deny actions (ADR 0055 plan slice S7b2c, brief item 3). `entry` is read by `ScopedSpacesRoute` (`scopedJoinRequestsKey`) and passed down, matching every other list in this feature; its own refetch on the Space's `space` invalidation scope is already wired in `scopedSpaceInvalidation.ts`. */
 export function ScopedJoinRequestsList({
   spaceId,
   entry,

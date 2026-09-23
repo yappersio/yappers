@@ -128,7 +128,7 @@ describe("invalidation coordinator", () => {
     ]);
   });
 
-  it("routes the account selector and silently ignores legacy Space scopes", async () => {
+  it("routes the account selector and leaves Space scopes for the scoped Space feature", async () => {
     const test = harness();
     await test.coordinator.start();
     test.emit(
@@ -137,16 +137,14 @@ describe("invalidation coordinator", () => {
         { kind: "spaceList" },
         { kind: "space", spaceId: "space" },
         { kind: "spaceChannel", spaceId: "space", channelId: "channel" },
-        { kind: "spaceLifecycle", spaceId: "space" },
-        { kind: "spaceJoinRequests", spaceId: "space" },
-        { kind: "spaceRuntime", spaceId: "space" },
       ]),
     );
     test.flush();
 
-    // The legacy room protocol's own space scopes have no frontend cache
-    // left to route into since the S7b2e cutover (`invalidationCoordinator.ts`'s
-    // own `routeScope` doc); only the account scope still does anything.
+    // spaceList/space/spaceChannel scopes are routed by the scoped Space
+    // feature's own invalidation dispatch instead of this coordinator's
+    // `routeScope` (see that function's doc comment); only the account
+    // scope still does anything here.
     expect(test.snapshotInvalidations).toEqual([8]);
     expect(test.calls).toEqual([]);
   });
