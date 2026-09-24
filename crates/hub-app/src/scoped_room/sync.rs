@@ -46,9 +46,26 @@
 //!    still `Pending` on a named missing reference are chased with one more
 //!    `WantOps` naming exactly those ids; see "Unknown-reference rounds"
 //!    below for the bound on this.
-//! 5. **Anti-entropy:** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
-//!    [`tokio::time::interval`], so a paused-clock test can drive it), redo
-//!    step 1 unconditionally.
+//! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, owner decisions
+//!    37 and 39):** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
+//!    [`tokio::time::interval`], so a paused-clock test can drive it), send
+//!    one [`RoomScopedFrameKind::HeadsDigest`] with `request` unset per topic
+//!    -- the Space's governance scope, or one channel with its writer lanes
+//!    -- the peer may see by step 1's filter, instead of step 1's per-scope
+//!    heads ([`send_all_digests`]). A receiver compares a digest with its own
+//!    of the same topic ([`handle_heads_digest`]): equal, nothing; different,
+//!    it sends its per-scope heads for the topic and, unless the digest was
+//!    itself a request, its own digest with `request` set, which the other
+//!    side answers with its per-scope heads; steps 2-4 then converge both. A
+//!    digest for a topic the receiver does not know, or judges its peer may
+//!    not read, gets no answer, so it never shows that the topic exists.
+//!    Each side answers one topic at most once per interval of its own. The
+//!    digests travel on the control class and the heads answering them are
+//!    must-deliver (see "Writer task" below); a topic's digest comes from the
+//!    heads the store indexes, cached per room by the gossip driver until an
+//!    admission in the topic ([`gossip`]'s "Heads digests"). Step 1's round
+//!    as a session starts, the driver's heads nudge after a pull and plan
+//!    slice S16's round for grown visibility (step 6) stay per-scope heads.
 //! 6. **Live fan-out (ADR 0055 plan slices M11c and M11d):** before its loop
 //!    reads a frame, every session registers with its room's gossip driver
 //!    (see [`gossip`]'s module doc), the only live fan-out: it pushes,
@@ -65,8 +82,7 @@
 //!    which keeps every operation this device already knows away from
 //!    admission, and the rest are admitted as in step 4, chase and authority
 //!    relay included ([`handle_gossip_push`]); a `GossipIHave`, `GossipGraft`
-//!    or `GossipPrune` goes to the driver as it is. A `HeadsDigest` is a
-//!    protocol step this device does not run until plan slice M11e.
+//!    or `GossipPrune` goes to the driver as it is.
 //!
 //! ## Writer task: the loop never stops reading while it writes
 //!
@@ -110,8 +126,9 @@
 //!   dropping one would look to the peer exactly like a round that made no
 //!   progress at all, eating into a budget that exists to catch a genuinely
 //!   stuck peer, not a slow one. `WriterQueue::enqueue_required` -- used for
-//!   every `WantOps` response, every `Heads` round, and every `WantOps`
-//!   *request* this side issues -- therefore never drops anything, but is
+//!   every `WantOps` response, every `Heads` round (the heads answering a
+//!   digest mismatch included), and every `WantOps` *request* this side
+//!   issues -- therefore never drops anything, but is
 //!   still bounded: past the much larger [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`],
 //!   it refuses instead of enqueueing, and every caller maps that refusal to
 //!   [`ScopedSyncError::QueueLimitExceeded`] (closed `LIMIT`) rather than
@@ -121,12 +138,17 @@
 //!   and every shutdown path below needs it to actually reach the peer.
 //! - Gossip control frames (ADR 0055 plan slices M11c and M11d) --
 //!   announcements, grafts, prunes and the driver's heads nudges after a
-//!   pull -- are droppable like a live push, but counted on a class of their
-//!   own ([`WriterQueue::enqueue_control`], bounded by
+//!   pull -- and the heads digests of step 5 (plan slice M11e) are droppable
+//!   like a live push, but counted on a class of their own
+//!   ([`WriterQueue::enqueue_control`], bounded by
 //!   [`SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES`]), so a backlog of pushes
-//!   never gets one dropped. A peer whose control frames keep being dropped
-//!   leaves every gossip topic until this queue drains ([`gossip`]'s "Slow
-//!   peers"); its session carries on.
+//!   never gets one dropped; a dropped digest only waits for the next round.
+//!   A peer whose control frames keep being dropped leaves every gossip
+//!   topic until this queue drains ([`gossip`]'s "Slow peers"); its session,
+//!   anti-entropy included, carries on. The heads answering a digest
+//!   mismatch are must-deliver instead: one channel's writer lanes at 500
+//!   members make a burst past the control budget, and a drop there would
+//!   cut the same lanes out of every round.
 //!
 //! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`] keeps exactly its old meaning: the
 //! writer task itself still bounds every single write by it, so a peer that
@@ -409,9 +431,10 @@ use hub_core::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult, RoomScopedAuthorityEnvelopes,
         RoomScopedAuthorityRequestNonce, RoomScopedAuthorityResponsePage, RoomScopedCloseCode,
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsList,
-        RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList, RoomScopedSessionRole,
-        RoomScopedWantOpsList,
+        RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipPushEntry, RoomScopedHeadsDigest,
+        RoomScopedHeadsList, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
+        RoomScopedSessionRole, RoomScopedWantOpsList, derive_room_scoped_gossip_topic,
+        derive_room_scoped_heads_digest,
     },
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
@@ -1385,6 +1408,8 @@ fn spawn_frame_writer(
         while let Some(queued) = queue_rx.recv().await {
             let result =
                 write_frame(&mut send, &queued.frame, SCOPED_SYNC_FRAME_WRITE_TIMEOUT).await;
+            #[cfg(test)]
+            count_written(&queued.frame.kind, result.is_ok());
             let charged = if queued.control {
                 &control_bytes
             } else {
@@ -1397,6 +1422,52 @@ fn spawn_frame_writer(
             }
         }
     })
+}
+
+/// Test-only (ADR 0055 plan slice M11e): the frames every writer task on
+/// this thread has written, by kind, since the last [`take_written_frames`].
+/// A paused-clock test runs every task it spawns on its own thread, so this
+/// counts exactly that test's sessions, every device of it included.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WrittenFrames {
+    pub(super) total: u64,
+    pub(super) heads: u64,
+    pub(super) digests: u64,
+    /// Of `digests`, those with `request` set.
+    pub(super) digest_requests: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WRITTEN_FRAMES: std::cell::Cell<WrittenFrames> =
+        std::cell::Cell::new(WrittenFrames::default());
+}
+
+/// Test-only: counts one frame of `kind` a writer task wrote, when `written`.
+#[cfg(test)]
+fn count_written(kind: &RoomScopedFrameKind, written: bool) {
+    if !written {
+        return;
+    }
+    let mut frames = WRITTEN_FRAMES.get();
+    frames.total += 1;
+    match kind {
+        RoomScopedFrameKind::Heads { .. } => frames.heads += 1,
+        RoomScopedFrameKind::HeadsDigest { request, .. } => {
+            frames.digests += 1;
+            frames.digest_requests += u64::from(*request);
+        }
+        _ => {}
+    }
+    WRITTEN_FRAMES.set(frames);
+}
+
+/// Test-only: what [`WrittenFrames`] counted on this thread since the last
+/// call, starting the count afresh.
+#[cfg(test)]
+pub(super) fn take_written_frames() -> WrittenFrames {
+    WRITTEN_FRAMES.take()
 }
 
 /// One `run_scoped_sync_loop_body` iteration's outcome, produced *inside*
@@ -1536,8 +1607,9 @@ async fn run_scoped_sync_loop_body(
     // convention instead.
     send_all_heads(app, room_id, peer_account_id, queue).await?;
 
-    // The *next* anti-entropy round is one full interval from now: the first
-    // round already ran, unconditionally, immediately above. `interval_at`
+    // The first anti-entropy round (ADR 0055 plan slice M11e: digests) is one
+    // full interval from now: the heads round immediately above already
+    // reconciles everything this side holds now. `interval_at`
     // (rather than `interval`) makes this deliberate -- this interval's own
     // first tick is never meant to fire immediately, sidestepping the
     // ambiguity above entirely instead of merely working around it.
@@ -1569,6 +1641,10 @@ async fn run_scoped_sync_loop_body(
     // are: it lives for exactly this session's own lifetime, threaded
     // through `handle_inbound_frame`/`handle_ops_push` by reference.
     let mut authority_relay = AuthorityRelayState::default();
+    // ADR 0055 plan slice M11e: the topics this session answered a digest
+    // mismatch for with its heads since its own last anti-entropy round --
+    // see `handle_heads_digest`. Cleared by every round.
+    let mut answered_digests: BTreeSet<RoomScopeId> = BTreeSet::new();
     // Set once every sender for `permit_commands` has been dropped, which
     // disables that arm below for the rest of this session. It must: a
     // closed `mpsc` channel's `recv()` resolves to `None` immediately on
@@ -1628,7 +1704,8 @@ async fn run_scoped_sync_loop_body(
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
             LoopStep::WriterFailed(error) => return Err(error),
             LoopStep::Tick => {
-                send_all_heads(app, room_id, peer_account_id, queue).await?;
+                answered_digests.clear();
+                send_all_digests(app, room_id, peer_account_id, queue, gossip)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing
                 // anti-entropy tick rather than a dedicated timer -- see
                 // the module doc's "Account authority relay".
@@ -1649,6 +1726,7 @@ async fn run_scoped_sync_loop_body(
                     device,
                     &mut pending_permit_requests,
                     &mut authority_relay,
+                    &mut answered_digests,
                     gossip,
                 )
                 .await?;
@@ -1718,6 +1796,7 @@ async fn handle_inbound_frame(
     device: &Arc<DeviceKeyBundle>,
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
     authority_relay: &mut AuthorityRelayState,
+    answered_digests: &mut BTreeSet<RoomScopeId>,
     gossip: &gossip::SessionGossip,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
@@ -1875,12 +1954,27 @@ async fn handle_inbound_frame(
             gossip.pruned(topic).await;
             Ok(LoopControl::Continue)
         }
-        // ADR 0055 plan slice M11b: digest anti-entropy is plan slice M11e's;
-        // until it lands one arriving is a protocol step this device does not
-        // run.
-        RoomScopedFrameKind::HeadsDigest { .. } => Err(ScopedSyncError::Protocol(
-            "heads digests are not served before plan slice M11e",
-        )),
+        // ADR 0055 plan slice M11e: digest anti-entropy (see the module
+        // doc's step 5).
+        RoomScopedFrameKind::HeadsDigest {
+            topic,
+            digest,
+            request,
+        } => {
+            handle_heads_digest(
+                app,
+                room_id,
+                peer_account_id,
+                queue,
+                gossip,
+                answered_digests,
+                topic,
+                digest,
+                request,
+            )
+            .await?;
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }
@@ -2349,8 +2443,8 @@ pub(super) fn visible_scopes_for_peer(
     Ok(scopes)
 }
 
-/// Sends one full heads round (module doc step 1/5) for every scope the
-/// peer may see.
+/// Sends one full heads round (module doc step 1) for every scope the peer
+/// may see.
 async fn send_all_heads(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2359,6 +2453,155 @@ async fn send_all_heads(
 ) -> Result<(), ScopedSyncError> {
     let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     send_heads_for_scopes(app.store(), &scopes, queue).await
+}
+
+/// ADR 0055 plan slice M11e: one anti-entropy round (module doc step 5) --
+/// one `HeadsDigest`, `request` unset, per topic of the scopes the peer may
+/// see, each digest from the room's cache ([`gossip::SessionGossip::heads_digest`]).
+/// On the control class: a digest the class drops only waits for the next
+/// round.
+fn send_all_digests(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    gossip: &gossip::SessionGossip,
+) -> Result<(), ScopedSyncError> {
+    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
+    let mut topics = BTreeSet::new();
+    for scope in &visible {
+        topics.extend(derive_room_scoped_gossip_topic(scope)?);
+    }
+    for topic in topics {
+        let digest = gossip.heads_digest(app.store(), room_id, topic)?;
+        queue.enqueue_control(heads_digest_frame(topic, digest, false))?;
+    }
+    Ok(())
+}
+
+/// ADR 0055 plan slice M11e: answers one inbound `HeadsDigest` (module doc
+/// step 5). Nothing when this session's peer may not read `topic` by this
+/// device's state -- which covers a topic this device does not know -- so
+/// the answer never shows that a topic exists; nothing when `digest` equals
+/// this device's own digest of `topic`, or when this session already
+/// answered `topic` since its own last round (`answered_digests`: the peer
+/// then has this side's heads, and has sent or is sending its own). Else
+/// this side's per-scope heads for the scopes of `topic` the peer may see,
+/// read afresh (ADR 0055 plan slice S34e), must-deliver like every heads
+/// round, and, when `digest` was no request itself, this side's digest with
+/// `request` set, which the peer answers with its own heads.
+async fn handle_heads_digest(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    gossip: &gossip::SessionGossip,
+    answered_digests: &mut BTreeSet<RoomScopeId>,
+    topic: RoomScopeId,
+    digest: RoomScopedHeadsDigest,
+    request: bool,
+) -> Result<(), ScopedSyncError> {
+    if !gossip.peer_may_read(&topic) || answered_digests.contains(&topic) {
+        return Ok(());
+    }
+    let own = gossip.heads_digest(app.store(), room_id, topic)?;
+    if own == digest {
+        return Ok(());
+    }
+    let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
+    let mut scopes = Vec::new();
+    for scope in visible {
+        if derive_room_scoped_gossip_topic(&scope)? == Some(topic) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    answered_digests.insert(topic);
+    send_heads_for_scopes(app.store(), &scopes, queue).await?;
+    if !request {
+        queue.enqueue_control(heads_digest_frame(topic, own, true))?;
+    }
+    Ok(())
+}
+
+fn heads_digest_frame(
+    topic: RoomScopeId,
+    digest: RoomScopedHeadsDigest,
+    request: bool,
+) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::HeadsDigest {
+            topic,
+            digest,
+            request,
+        },
+    }
+}
+
+/// ADR 0055 plan slice M11e: `topic`'s heads digest in `room_id`
+/// ([`derive_room_scoped_heads_digest`]) over the heads this device's store
+/// indexes for the topic's scopes -- the Space's governance scope, or a
+/// channel's authority scope and every writer lane this device knows in it
+/// -- without reading a single operation. A topic this device does not know
+/// digests as one without heads. The same for every peer that may read the
+/// topic, since a peer reads a topic whole (see
+/// [`visible_scopes_for_peer`]), and a scope without heads adds nothing, so
+/// both sides of a session agree once they hold the same heads.
+/// `pub(super)` for the room's digest cache ([`gossip`]'s "Heads digests"),
+/// which calls it on a miss.
+pub(super) fn topic_heads_digest(
+    store: &Store,
+    room_id: RoomId,
+    topic: RoomScopeId,
+) -> Result<RoomScopedHeadsDigest, ScopedSyncError> {
+    let mut scope_heads = Vec::new();
+    for scope in known_topic_scopes(store, room_id, topic)? {
+        let scope_id = derive_room_scope_id(&scope)?;
+        let generation_id = authoring::genesis_generation_id(scope_id)?;
+        let heads = store
+            .room_scoped_heads(scope_id, generation_id)
+            .map_err(ScopedRoomError::from)?;
+        scope_heads.push((scope_id, heads));
+    }
+    let pairs = scope_heads
+        .iter()
+        .map(|(scope_id, heads)| (*scope_id, heads.as_slice()));
+    Ok(derive_room_scoped_heads_digest(topic, pairs))
+}
+
+/// The scopes of `topic` this device knows in `room_id`: the Space's
+/// governance scope for the Space's topic, or a channel's authority scope
+/// with every writer lane known in the channel; none for a topic it does not
+/// know. Hashes the Space scope and the channel authority scopes only, never
+/// a writer lane.
+fn known_topic_scopes(
+    store: &Store,
+    room_id: RoomId,
+    topic: RoomScopeId,
+) -> Result<Vec<RoomScopeIdBody>, ScopedSyncError> {
+    let space_scope = authoring::space_scope(room_id);
+    if derive_room_scope_id(&space_scope)? == topic {
+        return Ok(vec![space_scope]);
+    }
+    let known = store
+        .room_scoped_known_scopes(room_id)
+        .map_err(ScopedRoomError::from)?;
+    let channel_ids = known
+        .iter()
+        .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+        .filter_map(|scope| scope.channel_id);
+    for channel_id in channel_ids {
+        let channel_scope = authoring::channel_scope(room_id, channel_id);
+        if derive_room_scope_id(&channel_scope)? == topic {
+            let mut scopes = vec![channel_scope];
+            scopes.extend(authoring::channel_writer_scopes_in(&known, channel_id));
+            return Ok(scopes);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Sends one [`RoomScopedFrameKind::Heads`] round for exactly `scopes`,

@@ -61,7 +61,22 @@
 //! one until it ends joins the same nudge, so a room nudges at most once per
 //! wait. The one peer a scope's operations were all pulled from already
 //! holds them and is left out of that scope's Heads. The Heads travel on the
-//! control class; plan slice M11e replaces them with a digest.
+//! control class.
+//!
+//! ## Heads digests
+//!
+//! A session's anti-entropy round sends one digest per topic (plan slice
+//! M11e, `super::sync`'s step 5) rather than one Heads frame per scope. A
+//! topic's digest ([`super::sync::topic_heads_digest`]) is read from the
+//! heads the store indexes, never from its operations, and the room caches
+//! it by topic, shared by the driver and every session, so an idle room
+//! computes each digest once however many sessions send or compare it. The
+//! driver drops a topic's digest the moment it takes an admission in the
+//! topic off the broadcast, before anything else it does with it, and every
+//! digest when it falls behind the broadcast. A digest computed from the
+//! store while an admission was dropped is never cached. Between an
+//! admission's commit and the driver taking it, a cached digest may be one
+//! admission old; the next round, or the peer's request, catches up.
 //!
 //! ## Duplicates before verification
 //!
@@ -120,7 +135,8 @@ use hub_core::{
     room_scoped_session::{
         RoomScopedFrame, RoomScopedFrameKind, RoomScopedGossipAnnouncement,
         RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries, RoomScopedGossipPushEntry,
-        RoomScopedObjectBatch, RoomScopedObjectPush, derive_room_scoped_gossip_topic,
+        RoomScopedHeadsDigest, RoomScopedObjectBatch, RoomScopedObjectPush,
+        derive_room_scoped_gossip_topic,
     },
     wire::WireVersion,
 };
@@ -283,10 +299,38 @@ impl GossipSeen {
     }
 }
 
+/// One room's heads digests by topic (see the module doc's "Heads
+/// digests"), at most one per topic the room holds.
+#[derive(Debug, Default)]
+struct DigestCache {
+    digests: HashMap<RoomScopeId, RoomScopedHeadsDigest>,
+    /// How many times anything was dropped: a digest computed while this
+    /// changed may predate an admission, and is not cached.
+    invalidations: u64,
+}
+
+impl DigestCache {
+    /// Drops the digests of `topics`.
+    fn invalidate(&mut self, topics: impl IntoIterator<Item = RoomScopeId>) {
+        for topic in topics {
+            self.digests.remove(&topic);
+        }
+        self.invalidations += 1;
+    }
+
+    /// Drops every digest.
+    fn clear(&mut self) {
+        self.digests.clear();
+        self.invalidations += 1;
+    }
+}
+
 /// What one room's driver and sessions share.
 #[derive(Default)]
 struct GossipShared {
     seen: Mutex<GossipSeen>,
+    /// The room's heads digests (ADR 0055 plan slice M11e).
+    digests: Mutex<DigestCache>,
     /// Woken whenever a session records verdicts, for a session waiting on
     /// another's ([`SessionGossip::report_duplicates`]).
     verdicts: Notify,
@@ -305,6 +349,34 @@ struct GossipShared {
 impl GossipShared {
     fn seen(&self) -> MutexGuard<'_, GossipSeen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn digests(&self) -> MutexGuard<'_, DigestCache> {
+        self.digests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `topic`'s heads digest in `room_id`, cached, or else computed from
+    /// `store` and cached unless something was dropped meanwhile. The store
+    /// is read without holding the cache.
+    fn heads_digest(
+        &self,
+        store: &Store,
+        room_id: RoomId,
+        topic: RoomScopeId,
+    ) -> Result<RoomScopedHeadsDigest, ScopedSyncError> {
+        let invalidations = {
+            let digests = self.digests();
+            if let Some(digest) = digests.digests.get(&topic) {
+                return Ok(*digest);
+            }
+            digests.invalidations
+        };
+        let digest = sync::topic_heads_digest(store, room_id, topic)?;
+        let mut digests = self.digests();
+        if digests.invalidations == invalidations {
+            digests.digests.insert(topic, digest);
+        }
+        Ok(digest)
     }
 
     fn peer_topics(&self) -> MutexGuard<'_, BTreeMap<AccountId, BTreeSet<RoomScopeId>>> {
@@ -424,6 +496,12 @@ impl ScopedGossipRoom {
     pub(super) fn seen(&self, operation: RoomOperationId) -> Option<SeenState> {
         self.shared.seen().peek(&operation)
     }
+
+    /// Test-only: the heads digest the room caches for `topic`, if any.
+    #[cfg(test)]
+    pub(super) fn cached_digest(&self, topic: RoomScopeId) -> Option<RoomScopedHeadsDigest> {
+        self.shared.digests().digests.get(&topic).copied()
+    }
 }
 
 /// One session's part in its room's gossip (ADR 0055 plan slice M11c): its
@@ -495,6 +573,17 @@ impl SessionGossip {
             .peer_topics()
             .get(&self.peer)
             .is_some_and(|topics| topics.contains(topic))
+    }
+
+    /// ADR 0055 plan slice M11e: `topic`'s heads digest in `room_id`, from
+    /// the room's cache (see the module doc's "Heads digests").
+    pub(super) fn heads_digest(
+        &self,
+        store: &Store,
+        room_id: RoomId,
+        topic: RoomScopeId,
+    ) -> Result<RoomScopedHeadsDigest, ScopedSyncError> {
+        self.room.shared.heads_digest(store, room_id, topic)
     }
 
     /// Whether this session's peer may read `scope`, by this device's state:
@@ -798,7 +887,8 @@ impl GossipDriver {
                 DriverStep::Admission(Ok(admission)) => self.admitted(admission).await,
                 DriverStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
                     // The missed admissions travel by anti-entropy alone, but
-                    // they may have changed who reads what.
+                    // they may have changed who reads what, and any digest.
+                    self.shared.digests().clear();
                     let mut actions = Vec::new();
                     self.refresh_peers(&mut actions).await;
                     self.perform(actions, &InHand::new());
@@ -871,8 +961,15 @@ impl GossipDriver {
     /// recomputing who reads what when it admitted a Space-scope or
     /// channel-authority-scope operation: a new member then hears of it, a
     /// removed one does not. Pulled operations are gathered for the next
-    /// nudge instead.
+    /// nudge instead. The digest of every topic it admitted in is dropped
+    /// first (see the module doc's "Heads digests").
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
+        let topics = admission.operations.iter().filter_map(|live| {
+            derive_room_scoped_gossip_topic(&live.operation.unsigned.id_body.scope)
+                .ok()
+                .flatten()
+        });
+        self.shared.digests().invalidate(topics);
         let mut actions = Vec::new();
         let readers_may_change = admission
             .operations

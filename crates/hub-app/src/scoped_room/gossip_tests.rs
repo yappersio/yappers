@@ -1,13 +1,18 @@
 //! In-process tests for ADR 0055 plan slices M11c and M11d: live fan-out by
 //! gossip ([`super::gossip`]) over `hub_net::scoped_link::MemoryNetwork`
-//! with a paused clock. Most tests drive one member's side of a session by
-//! hand ([`ManualPeer`]): a real S11a handshake with the owner, whose own
-//! session runs the real sync loop, then frames written straight onto the
-//! sync stream and every frame the owner sends read back, so a test sees
-//! exactly what the owner's gossip driver answers. The slow-peer test
-//! registers stand-in sessions with the owner's driver directly, over writer
-//! queues it drains itself. The twenty-member and partition tests run full
-//! session runtimes instead.
+//! with a paused clock, and for plan slice M11e, anti-entropy by heads
+//! digest (`super::sync`'s step 5) and the room's digest cache; the digest
+//! tests count what every session writes with `sync::take_written_frames`.
+//! Most tests drive one member's side of a session by hand ([`ManualPeer`]):
+//! a real S11a handshake with the owner, whose own session runs the real
+//! sync loop, then frames written straight onto the sync stream and every
+//! frame the owner sends read back, so a test sees exactly what the owner's
+//! gossip driver answers. The slow-peer and digest-cache tests register
+//! stand-in sessions with the owner's driver directly, over writer queues
+//! they drain themselves. The twenty-member and partition tests run full
+//! session runtimes instead, bar the idle-digest test, whose members each
+//! hold one session with the owner and nothing else, so no session rotation
+//! adds a heads round to what it counts.
 //!
 //! `TestAccount`, `dial_pair`, `invite_and_join`, `join_space_with_members`,
 //! `channel_lane`, `settle` and `test_now_ms` are trimmed copies of
@@ -38,8 +43,8 @@ use hub_core::{
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
-        RoomScopedGossipPushEntry, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
-        RoomScopedWantOpsList,
+        RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedObjectBatch,
+        RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -48,7 +53,7 @@ use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
     read_frame_generic, write_frame_generic,
 };
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use tokio::sync::mpsc;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -1425,7 +1430,7 @@ async fn partitioned_space_converges_once_healed() {
 
 /// Whether `kind` shows anything of `channel_id`, whose topic is `topic`: a
 /// heads round of its scope or of one of its writer lanes, one of its
-/// operations, or its topic.
+/// operations, or its topic, a heads digest's included.
 fn touches_channel(
     kind: &RoomScopedFrameKind,
     channel_id: RoomChannelId,
@@ -1453,6 +1458,9 @@ fn touches_channel(
         } => *announced == topic,
         RoomScopedFrameKind::GossipGraft { topic: grafted, .. } => *grafted == topic,
         RoomScopedFrameKind::GossipPrune { topic: pruned } => *pruned == topic,
+        RoomScopedFrameKind::HeadsDigest {
+            topic: digested, ..
+        } => *digested == topic,
         _ => false,
     }
 }
@@ -1461,12 +1469,13 @@ fn touches_channel(
 /// a reader whose grant is revoked hears nothing more of it from the revoke
 /// on. The owner holds a session with a reader of the channel and one with a
 /// member outside it, each driven by hand. The member hears nothing of the
-/// channel past an anti-entropy round -- no heads round, push or
-/// announcement, and no answer to a `WantOps` or a graft naming its message
-/// -- while the reader is pushed what the owner sends there. Once the owner
-/// revokes the reader's grant, nothing of the channel reaches the reader
-/// either, past another anti-entropy round: not the revoke, not the key
-/// rotation, not the next message, not a heads round.
+/// channel past an anti-entropy round -- no heads round, heads digest
+/// (ADR 0055 plan slice M11e), push or announcement, and no answer to a
+/// `WantOps` or a graft naming its message -- while the reader is pushed
+/// what the owner sends there. Once the owner revokes the reader's grant,
+/// nothing of the channel reaches the reader either, past another
+/// anti-entropy round: not the revoke, not the key rotation, not the next
+/// message, not a heads round or digest.
 #[tokio::test(start_paused = true)]
 async fn private_channel_reaches_only_its_readers_and_stops_at_a_revoke() {
     let owner = TestAccount::create("s34e-private-owner").await;
@@ -1755,4 +1764,346 @@ async fn twenty_member_space_keeps_a_private_channels_readers_connected() {
     for runtime in runtimes {
         let _ = runtime.shutdown().await;
     }
+}
+
+/// The topic `room_id`'s Space governance operations travel on: its scope's
+/// id.
+fn space_topic(room_id: RoomId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic")
+}
+
+/// `account`'s heads digest of `topic` in `room_id`, read afresh from its
+/// store rather than any cache.
+fn digest_of(account: &TestAccount, room_id: RoomId, topic: RoomScopeId) -> RoomScopedHeadsDigest {
+    sync::topic_heads_digest(account.app.store(), room_id, topic).expect("digest a topic's heads")
+}
+
+/// ADR 0055 plan slice M11e: an idle Space's anti-entropy rounds carry heads
+/// digests alone. Nineteen members each hold one session with the owner,
+/// both sides running the real sync loop and no runtime, so no session
+/// rotation starts a session, and its heads round, while the test counts.
+/// Once every member's digests match the owner's, three rounds pass: every
+/// frame written in them is a digest without request, one per session side
+/// and topic -- the Space's and the channel's -- per round, where each round
+/// used to send one Heads frame per scope.
+#[tokio::test(start_paused = true)]
+async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
+    const MEMBERS: u8 = 19;
+    const ROUNDS: u32 = 3;
+    let owner = TestAccount::create("m11e-idle-owner").await;
+    let mut members = Vec::new();
+    for index in 0..MEMBERS {
+        members.push(TestAccount::create(&format!("m11e-idle-member-{index}")).await);
+    }
+    let member_refs: Vec<&TestAccount> = members.iter().collect();
+    let (room_id, channel_id) = join_space_with_members(&owner, &member_refs, 1_000);
+    let topics = [space_topic(room_id), channel_topic(room_id, channel_id)];
+
+    let network = MemoryNetwork::new();
+    // Each session's first round falls due one interval after it starts, and
+    // they all start now: nothing here waits on a timer while they do.
+    let interval = sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
+    let first_round = tokio::time::Instant::now() + interval;
+    let mut sessions = Vec::new();
+    for (index, member) in (0..MEMBERS).zip(&members) {
+        let seeds = (100 + 2 * index, 101 + 2 * index);
+        let (member_session, owner_session) =
+            session_with_owner(&network, member, &owner, room_id, seeds).await;
+        sessions.push(member_session);
+        sessions.push(owner_session);
+    }
+
+    // The heads rounds the sessions started with catch every member up.
+    loop {
+        let caught_up = members.iter().all(|member| {
+            topics.iter().all(|topic| {
+                digest_of(member, room_id, *topic) == digest_of(&owner, room_id, *topic)
+            })
+        });
+        if caught_up {
+            break;
+        }
+        assert!(
+            sessions.iter().all(|session| !session.is_finished()),
+            "a session ended before the members caught up"
+        );
+        assert!(
+            tokio::time::Instant::now() + Duration::from_secs(5) < first_round,
+            "the members never caught up before the first anti-entropy round"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Whatever catching up set off settles before anything is counted.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        tokio::time::Instant::now() < first_round,
+        "the first anti-entropy round ran before the count started"
+    );
+    let _ = sync::take_written_frames();
+    tokio::time::sleep_until(first_round + interval * (ROUNDS - 1) + interval / 2).await;
+
+    let written = sync::take_written_frames();
+    let topic_count = u64::try_from(topics.len()).expect("two topics");
+    let digests = u64::from(MEMBERS) * 2 * topic_count * u64::from(ROUNDS);
+    let expected = sync::WrittenFrames {
+        total: digests,
+        heads: 0,
+        digests,
+        digest_requests: 0,
+    };
+    assert_eq!(
+        written, expected,
+        "an idle Space's rounds wrote more than one digest per session side and topic"
+    );
+    assert!(
+        sessions.iter().all(|session| !session.is_finished()),
+        "a session ended while the Space was idle"
+    );
+
+    for session in sessions {
+        let _ = session.stop().await;
+    }
+}
+
+/// ADR 0055 plan slice M11e: a device that missed an operation while its
+/// session stayed up catches up through a digest mismatch. The owner admits
+/// a third member's message as pulled from the member it holds a session
+/// with, so gossip never pushes it and the pull nudge leaves that member
+/// out: nothing tells the member of it before the session's first
+/// anti-entropy round, whose digests differ, and the member holds it within
+/// [`LIVE_BOUND`] of that round, a digest request and a heads round written
+/// on the way.
+#[tokio::test(start_paused = true)]
+async fn missed_operation_converges_through_a_digest_mismatch() {
+    let owner = TestAccount::create("m11e-missed-owner").await;
+    let member = TestAccount::create("m11e-missed-member").await;
+    let third = TestAccount::create("m11e-missed-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let opened = open_member_lane(&owner, &third, room_id, channel_id, 2_500);
+    let (message, objects) = authored(&third, room_id, channel_id, "missed", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let third_lane = lane_id(&owner, room_id, channel_id, third.account_id());
+
+    let network = MemoryNetwork::new();
+    let first_round = tokio::time::Instant::now() + sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (90, 91)).await;
+    let sessions = [&member_session, &owner_session];
+    assert!(
+        arrives(&member, third_lane, opened, LIVE_BOUND, &sessions).await,
+        "the member never caught up on the third member's writer lane"
+    );
+    settle().await;
+
+    let objects = objects
+        .into_iter()
+        .map(|object| RoomScopedAdmissionObject {
+            commitment: object.commitment,
+            ciphertext: object.ciphertext.into_inner(),
+        })
+        .collect();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch_from_peer(room_id, vec![message], objects, member.account_id())
+        .expect("the owner admits the message as pulled from the member");
+    assert_eq!(report.admitted, vec![message_id], "{report:?}");
+    let _ = sync::take_written_frames();
+
+    let before_round = first_round
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(Duration::from_secs(1));
+    assert!(
+        !arrives(&member, third_lane, message_id, before_round, &sessions).await,
+        "the member heard of the message before an anti-entropy round"
+    );
+    let through_round = Duration::from_secs(1) + LIVE_BOUND;
+    assert!(
+        arrives(&member, third_lane, message_id, through_round, &sessions).await,
+        "the member never caught up on the message through the digest round"
+    );
+    let written = sync::take_written_frames();
+    assert!(
+        written.digest_requests >= 1 && written.heads >= 1,
+        "the member caught up without a digest mismatch: {written:?}"
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice M11e: a heads digest never shows a topic to a peer
+/// that may not read it. A member outside a private channel sends the owner
+/// digests of that channel's topic, with and without request, and of a
+/// topic nobody holds: the owner answers none of them, and the session goes
+/// on. A digest of the Space's topic that differs from the owner's is
+/// answered with the Space's heads and the owner's digest as a request, once
+/// per round: the same digest sent again gets no answer.
+#[tokio::test(start_paused = true)]
+async fn heads_digest_of_an_unreadable_or_unknown_topic_gets_no_answer() {
+    let owner = TestAccount::create("m11e-unreadable-owner").await;
+    let outsider = TestAccount::create("m11e-unreadable-outsider").await;
+    let (room_id, _general) = join_space_with_members(&owner, &[&outsider], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "secret", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane in the private channel");
+    rooms
+        .send_text(&owner.device, room_id, secret, "private", 1_520)
+        .expect("the owner sends to the private channel");
+    let secret_topic = channel_topic(room_id, secret);
+    let unknown_topic = RoomScopeId::from_bytes([0x5A; 32]);
+    let space = space_topic(room_id);
+    let stale = RoomScopedHeadsDigest::from_bytes([0xC3; 32]);
+
+    let network = MemoryNetwork::new();
+    let mut outside = ManualPeer::connect(&network, &outsider, &owner, room_id, (84, 85)).await;
+    outside.write(graft(space, None)).await;
+    let started = outside
+        .next_frame(LIVE_BOUND, |kind| {
+            matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+        })
+        .await;
+    assert!(started.is_some(), "the owner's session never started");
+    while outside
+        .next_frame(Duration::from_millis(500), |_| Some(()))
+        .await
+        .is_some()
+    {}
+
+    let unanswerable = [
+        (secret_topic, false),
+        (secret_topic, true),
+        (unknown_topic, false),
+        (unknown_topic, true),
+    ];
+    for (topic, request) in unanswerable {
+        let digest = RoomScopedFrameKind::HeadsDigest {
+            topic,
+            digest: stale,
+            request,
+        };
+        outside.write(digest).await;
+    }
+    let answered = outside
+        .next_frame(Duration::from_secs(5), |kind| Some(kind.clone()))
+        .await;
+    assert_eq!(
+        answered, None,
+        "the owner answered a digest of a topic the member may not read"
+    );
+    assert!(
+        !outside.owner_session.is_finished(),
+        "the owner's session ended over a digest"
+    );
+
+    let differing = RoomScopedFrameKind::HeadsDigest {
+        topic: space,
+        digest: stale,
+        request: false,
+    };
+    outside.write(differing.clone()).await;
+    let heads = outside
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::Heads { scope, .. } => {
+                (derive_room_scope_id(scope).ok() == Some(space)).then_some(())
+            }
+            _ => None,
+        })
+        .await;
+    assert!(
+        heads.is_some(),
+        "the owner never answered a differing digest with its heads"
+    );
+    let request = outside
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::HeadsDigest {
+                topic,
+                request: true,
+                ..
+            } => (*topic == space).then_some(()),
+            _ => None,
+        })
+        .await;
+    assert!(
+        request.is_some(),
+        "the owner never asked for the member's heads"
+    );
+    outside.write(differing).await;
+    let again = outside
+        .next_frame(Duration::from_secs(5), |kind| Some(kind.clone()))
+        .await;
+    assert_eq!(
+        again, None,
+        "the owner answered the same topic twice in one round"
+    );
+
+    outside.stop().await;
+}
+
+/// ADR 0055 plan slice M11e: the room's digest cache follows admissions. A
+/// stand-in session reads the owner's digests of the Space's and the
+/// channel's topics, each equal to one read afresh from the store, and the
+/// room caches both; a message the owner sends in the channel drops the
+/// channel's digest once the driver takes its admission, and keeps the
+/// Space's, and the channel's next digest is the new one.
+#[tokio::test(start_paused = true)]
+async fn heads_digest_cache_follows_admissions() {
+    let owner = TestAccount::create("m11e-cache-owner").await;
+    let member = TestAccount::create("m11e-cache-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    let session = SessionGossip::join(&owner.app, room_id, member.account_id(), &queue)
+        .expect("register the member's stand-in session");
+    let room = owner
+        .app
+        .scoped_room_runtime
+        .gossip_room(&owner.app, room_id)
+        .expect("the room's gossip driver");
+    settle().await;
+    let store = owner.app.store();
+    let space = space_topic(room_id);
+    let channel = channel_topic(room_id, channel_id);
+
+    let space_digest = session
+        .heads_digest(store, room_id, space)
+        .expect("digest the Space's topic");
+    let channel_digest = session
+        .heads_digest(store, room_id, channel)
+        .expect("digest the channel's topic");
+    assert_eq!(space_digest, digest_of(&owner, room_id, space));
+    assert_eq!(channel_digest, digest_of(&owner, room_id, channel));
+    assert_eq!(room.cached_digest(space), Some(space_digest));
+    assert_eq!(room.cached_digest(channel), Some(channel_digest));
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "cached", 2_000)
+        .expect("the owner sends text");
+    settle().await;
+    assert_eq!(
+        room.cached_digest(channel),
+        None,
+        "an admission in the channel left its digest cached"
+    );
+    assert_eq!(
+        room.cached_digest(space),
+        Some(space_digest),
+        "an admission in the channel dropped the Space's digest"
+    );
+    let after = session
+        .heads_digest(store, room_id, channel)
+        .expect("digest the channel's topic again");
+    assert_ne!(
+        after, channel_digest,
+        "the channel's digest missed the message"
+    );
+    assert_eq!(after, digest_of(&owner, room_id, channel));
+    assert_eq!(room.cached_digest(channel), Some(after));
+
+    drop(session);
 }

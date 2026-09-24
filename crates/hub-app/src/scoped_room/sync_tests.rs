@@ -840,10 +840,11 @@ async fn partition_then_heal_recovers_via_anti_entropy() {
         owner.device_arc(),
     );
 
-    // Exercises the same reconciliation `send_all_heads` runs for the new
-    // session's own "on start" round and for every anti-entropy tick;
-    // advancing past one full interval proves the periodic path itself
-    // never panics or stalls, on top of the convergence `wait_for` checks.
+    // The new session's own "on start" heads round reconciles both sides;
+    // advancing past one full interval also runs an anti-entropy round of
+    // heads digests (ADR 0055 plan slice M11e), proving the periodic path
+    // itself never panics or stalls, on top of the convergence `wait_for`
+    // checks.
     tokio::time::advance(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + Duration::from_millis(1)).await;
     wait_for(|| has_message_text(&member, room_id, channel_id, "during partition")).await;
 
