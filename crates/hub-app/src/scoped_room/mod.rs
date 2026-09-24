@@ -90,6 +90,7 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
+pub(crate) mod mailbox_ingress;
 // Plan slice M07d, owner decision 41: the local account's Space mailbox
 // routes, kept beside its session runtime while it receives at a hosted
 // mailbox.

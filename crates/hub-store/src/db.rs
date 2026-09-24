@@ -134,6 +134,7 @@ impl Store {
         crate::message_archive::audit(&store.database)?;
         crate::room_scoped_read_marker::audit(&store.database)?;
         crate::room_scoped_join_request::audit(&store.database)?;
+        crate::room_scoped_mailbox_intake::audit(&store.database)?;
         Ok(store)
     }
 

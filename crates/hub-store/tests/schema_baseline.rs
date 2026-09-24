@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 114] = [
+const EXPECTED_TABLES: [&str; 115] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -91,6 +91,7 @@ const EXPECTED_TABLES: [&str; 114] = [
     "room_scoped_admission_revision",
     "room_scoped_read_markers",
     "room_scoped_join_requests",
+    "room_scoped_mailbox_intake",
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -189,7 +190,7 @@ const EXPECTED_TABLES: [&str; 114] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 62);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 63);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -873,6 +874,42 @@ fn baseline_fifty_nine_with_legacy_room_tables_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema59-test-vault");
+}
+
+#[test]
+fn baseline_sixty_two_without_mailbox_intake_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema62-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 62)
+        .unwrap();
+    // Schema 62 predates the Space mailbox intake table (ADR 0055 plan
+    // slice M07f); a genuine schema-62 database has none of it.
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_scoped_mailbox_intake"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema62-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

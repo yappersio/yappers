@@ -161,8 +161,8 @@ pub use space_avatar::{
 pub use space_mailbox::{
     SealedSpaceMailboxObject, SpaceMailboxBundleKey, SpaceMailboxCryptoError,
     SpaceMailboxHandleKey, derive_space_mailbox_channel_handle, derive_space_mailbox_space_handle,
-    open_space_mailbox_body, open_space_mailbox_header, open_space_mailbox_key_slot,
-    seal_space_mailbox_key_slot, seal_space_mailbox_object,
+    open_space_mailbox_body, open_space_mailbox_fetch_item, open_space_mailbox_header,
+    open_space_mailbox_key_slot, seal_space_mailbox_key_slot, seal_space_mailbox_object,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

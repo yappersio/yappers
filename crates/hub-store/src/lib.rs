@@ -55,6 +55,11 @@ pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
     RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
+mod room_scoped_mailbox_intake;
+pub use room_scoped_mailbox_intake::{
+    MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,
+    RoomScopedMailboxIntake, RoomScopedMailboxIntakeError,
+};
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,

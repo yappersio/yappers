@@ -42,6 +42,10 @@ pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_join_requests");
+// ADR 0055 plan slice M07f: operations a Space mailbox delivered, staged
+// until admission takes them (schema 63).
+pub(crate) const ROOM_SCOPED_MAILBOX_INTAKE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_intake");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -256,7 +260,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 114] = [
+pub(crate) const TABLE_NAMES: [&str; 115] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -277,6 +281,7 @@ pub(crate) const TABLE_NAMES: [&str; 114] = [
     "room_scoped_admission_revision",
     "room_scoped_read_markers",
     "room_scoped_join_requests",
+    "room_scoped_mailbox_intake",
     "meta",
     "local_source_log",
     "local_source_heads",

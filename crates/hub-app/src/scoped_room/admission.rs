@@ -68,6 +68,15 @@
 //! admitting that operation later would leave its ciphertext permanently
 //! unrecoverable even though the operation itself is durably admitted.
 //!
+//! Operations a Space mailbox delivered (ADR 0055 plan slice M07f, see
+//! `super::mailbox_ingress`) join the same pool from their durable intake
+//! table ([`hub_store::Store::room_scoped_mailbox_intake`]), with their
+//! objects, on every call for their room, whatever that call was handed.
+//! They count against the intake's own per-room bound, not the in-memory
+//! buffer's, and one still pending stays in the intake rather than moving to
+//! the buffer; one admitted, durable already or rejected leaves the intake
+//! after the commit.
+//!
 //! No Automerge/CRDT document is built anywhere on this path (the
 //! "quadratic staging" risk this slice's plan calls out): every dependency
 //! and authorization decision above is either a direct point lookup or a
@@ -383,6 +392,22 @@ impl ScopedRoomUseCases {
         if candidates.len() > registry::MAX_PENDING_IMPORT_OPERATIONS {
             return Err(ScopedRoomError::PendingBufferOverflow { room_id });
         }
+        // ADR 0055 plan slice M07f: the room's staged mailbox intake, bounded
+        // on its own (see the module doc), so it is counted apart from the
+        // in-memory buffer above.
+        let mut staged = BTreeSet::new();
+        for intake in store.room_scoped_mailbox_intake(room_id)? {
+            let operation_id = intake.operation.unsigned.operation_id;
+            if let Some(object) = intake.object
+                && let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment)
+            {
+                carried_objects.entry(digest).or_insert(object);
+            }
+            staged.insert(operation_id);
+            if seen.insert(operation_id) {
+                candidates.push(intake.operation);
+            }
+        }
 
         let mut report = ScopedAdmissionReport::default();
         let mut pending_operations = Vec::new();
@@ -630,12 +655,43 @@ impl ScopedRoomUseCases {
             self.publish_admission_invalidations(room_id, batch.operations.as_slice());
         }
 
+        // ADR 0055 plan slice M07f: a staged operation this call settled
+        // leaves the intake. Best-effort, like the publishes above: the
+        // commit has landed, and a row left behind is settled again, and
+        // removed, by the next call for this room.
+        let settled: Vec<RoomOperationId> = report
+            .admitted
+            .iter()
+            .chain(
+                report
+                    .rejected
+                    .iter()
+                    .map(|rejection| &rejection.operation_id),
+            )
+            .filter(|operation_id| staged.contains(*operation_id))
+            .copied()
+            .collect();
+        if !settled.is_empty()
+            && let Err(error) = store.remove_room_scoped_mailbox_intake(room_id, &settled)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped admission: settled mailbox intake was not removed; the next admission \
+                 removes it"
+            );
+        }
+
         // Bundle each still-pending operation with its own companion
         // object (looked up from the full carried pool, never only this
         // call's own freshly supplied ones) before buffering it, exactly
-        // the fix this module doc describes.
+        // the fix this module doc describes. A staged one stays in the
+        // intake instead.
         let mut pending_entries = Vec::with_capacity(pending_operations.len());
         for operation in pending_operations {
+            if staged.contains(&operation.unsigned.operation_id) {
+                continue;
+            }
             let pending_objects = object_for_operation(&operation, &carried_objects);
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
