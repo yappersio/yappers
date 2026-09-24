@@ -55,7 +55,8 @@
 //! channel's access list and private channels (plan slice S34c, owner
 //! decision 32): see "Channel access" below. So are voice channels (plan
 //! milestone M12): see "Voice channels" below. So are Space mailbox routes
-//! (plan milestone M07): see "Space mailbox routes" below.
+//! (plan milestone M07): see "Space mailbox routes" below. So is history
+//! entitlement (plan slice S35): see "History entitlement" below.
 //!
 //! # Two phases
 //!
@@ -314,6 +315,35 @@
 //! last is live ([`ScopedSpaceState::mailbox_route`]): a route is applied
 //! after every operation it follows, and of concurrent ones canonical order
 //! decides, as it does for the Space avatar.
+//!
+//! # History entitlement
+//!
+//! What of a channel's history an account reads (ADR 0055 plan slice S35)
+//! is [`ScopedSpaceState::channel_history`]: all of it for the owner and the
+//! Admin class, and otherwise the most a live access source reaching it
+//! gives. A grant to a member or a role gives what its own `history` field
+//! says; a grant to everyone -- an open channel -- gives what the member's
+//! join gives, and no more than the grant's own field. A join gives the
+//! Space's history policy in its own acceptance's causal past: of the
+//! `SPACE_HISTORY_POLICY_SET`s with effect there, the one the fold applied
+//! last, and `ALL_RETAINED` when there is none, so a join concurrent with a
+//! policy change follows only what it had seen, and a rejoin is judged
+//! afresh ([`ScopedSpaceState::join_history`]). The policy itself needs
+//! `manage_space` and folds by the plain overwrite the join policy does
+//! ([`ScopedSpaceState::history_policy`]).
+//!
+//! `ALL_RETAINED` reads every retained epoch; `FROM_GRANT` is shown only the
+//! channel content from its anchor -- the join acceptance or the grant it
+//! reads under -- on ([`ScopedChannelHistory::shows`]), and nothing before
+//! is hidden from admission, which dependencies still need. No content
+//! operation can causally include its anchor: a writer lane's operations
+//! name only operations of their own lane as dependencies (see
+//! [`validate_direct_dependencies`]), so nothing places content relative to a
+//! join or a grant, and the content's signed creation time against the
+//! anchor's decides instead. Neither is a cryptographic boundary inside the
+//! epoch current at the anchor, whose key the reader holds: like Matrix's
+//! `joined` history visibility it relies on honest clients, and any member
+//! can hand history on anyway.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -338,7 +368,7 @@ use hub_core::{
     room_category::derive_room_category_id,
     room_channel::RoomChannelName,
     room_operation::RoomOperationKind,
-    room_permissions::RoomPermissions,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochSealedAction,
@@ -410,6 +440,44 @@ pub enum ScopedVoiceStanding {
     Listen,
     /// Joins the channel, hears it and is heard.
     Speak,
+}
+
+/// How much of a channel's history an account reads (ADR 0055 plan slice
+/// S35; see [`ScopedSpaceState::channel_history`] and "History entitlement"
+/// in the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedChannelHistory {
+    /// Every epoch and every message the channel retains.
+    AllRetained,
+    /// Only what its anchor's epoch and later ones carry, and of their
+    /// content only what [`ScopedChannelHistory::shows`] shows.
+    FromAnchor(ScopedHistoryAnchor),
+}
+
+impl ScopedChannelHistory {
+    /// Whether channel content signed at `created_at_ms` shows: always for
+    /// `AllRetained`, from the anchor's own creation time on for
+    /// `FromAnchor`. A content operation names no operation outside its own
+    /// writer lane, so no causal fact places it against a join or a grant,
+    /// and the signed times decide; an author misstating its clock only moves
+    /// its own content, which it could hand on anyway.
+    #[must_use]
+    pub fn shows(&self, created_at_ms: u64) -> bool {
+        match self {
+            Self::AllRetained => true,
+            Self::FromAnchor(anchor) => created_at_ms >= anchor.created_at_ms,
+        }
+    }
+}
+
+/// Where a `FROM_GRANT` reader's history of a channel starts (ADR 0055 plan
+/// slice S35): the join acceptance or access grant it reads under, and that
+/// operation's signed creation time. Of two anchors the earlier one, by
+/// `(created_at_ms, operation_id)`, shows more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScopedHistoryAnchor {
+    pub created_at_ms: u64,
+    pub operation_id: RoomOperationId,
 }
 
 /// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
@@ -748,14 +816,15 @@ impl ScopedRoleRemoval {
     }
 }
 
-/// One effective `CHANNEL_ACCESS_GRANTED` (ADR 0055 plan slices S34b and
-/// S34c): its channel, whom it grants access there and how far that access
-/// goes.
+/// One effective `CHANNEL_ACCESS_GRANTED` (ADR 0055 plan slices S34b, S34c
+/// and S35): its channel, whom it grants access there, how far that access
+/// goes and how much of the channel's history it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScopedAccessGrant {
     channel_id: RoomChannelId,
     grantee: RoomChannelAccessGrantee,
     mode: RoomChannelAccessMode,
+    history: RoomHistoryEntitlement,
 }
 
 /// One effective `CHANNEL_ACCESS_REVOKED` (ADR 0055 plan slice S34c): its
@@ -846,6 +915,16 @@ pub struct ScopedSpaceState {
     /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
     /// still holds -- see [`ScopedSpaceState::join_policy`].
     join_policy: Option<ScopedSpaceJoinPolicyState>,
+    /// Every admitted `SPACE_HISTORY_POLICY_SET` with effect, keyed by its own
+    /// operation id, to the position the fold applied it at and the history
+    /// it sets (ADR 0055 plan slice S35): the one applied last is the Space's
+    /// policy ([`ScopedSpaceState::history_policy`]), and a join reads the one
+    /// applied last of those in its own causal past.
+    history_policies: BTreeMap<RoomOperationId, (usize, RoomHistoryEntitlement)>,
+    /// Every effective join's `TARGET_INVITE_ACCEPTED` to the history policy
+    /// in its causal past (ADR 0055 plan slice S35; see
+    /// [`ScopedSpaceState::join_history`]).
+    join_histories: BTreeMap<RoomOperationId, RoomHistoryEntitlement>,
     /// (account, membership incarnation) to the route the fold applied last
     /// among that incarnation's admitted `SPACE_MAILBOX_ROUTE`s with effect
     /// (plan slice M07d), ended or not: only the current incarnation's is
@@ -957,6 +1036,8 @@ impl ScopedSpaceState {
             channel_placements: BTreeMap::new(),
             space_avatar: None,
             join_policy: None,
+            history_policies: BTreeMap::new(),
+            join_histories: BTreeMap::new(),
             mailbox_routes: BTreeMap::new(),
             channel_epoch_key_grants: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
@@ -1574,6 +1655,90 @@ impl ScopedSpaceState {
         level.mode()
     }
 
+    /// How much of the channel's history the account reads now (ADR 0055
+    /// plan slice S35; see "History entitlement" in the module
+    /// documentation): all of it for the owner and an effective Admin, and
+    /// for any other current member the most any live source
+    /// [`ScopedSpaceState::channel_access`] counts gives it -- a member or
+    /// role grant its own `history`, a grant to everyone the member's join
+    /// history ([`ScopedSpaceState::join_history`]) and never more than that
+    /// grant's own `history`. `ALL_RETAINED` from any source reads everything;
+    /// of `FROM_GRANT` sources the earliest anchor shows most. `None` exactly
+    /// when `channel_access` is.
+    #[must_use]
+    pub fn channel_history(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<ScopedChannelHistory> {
+        if !self.channels.contains_key(&channel_id) {
+            return None;
+        }
+        let membership = self.membership(account_id)?;
+        if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
+            return Some(ScopedChannelHistory::AllRetained);
+        }
+        let roles = self.member_roles(account_id);
+        let member_grants = self
+            .channel_access_grants
+            .get(&(channel_id, account_id))
+            .into_iter()
+            .flatten();
+        let shared_grants = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten();
+        let mut earliest: Option<ScopedHistoryAnchor> = None;
+        for grant_id in member_grants.chain(shared_grants) {
+            let Some(grant) = self.access_grants.get(grant_id) else {
+                continue;
+            };
+            let reaches = match grant.grantee {
+                RoomChannelAccessGrantee::Member {
+                    membership_operation_id,
+                    ..
+                } => membership_operation_id == membership,
+                RoomChannelAccessGrantee::Role { role_id } => roles.contains(&role_id),
+                RoomChannelAccessGrantee::Everyone => true,
+            };
+            if !reaches || !self.grant_live(*grant_id) {
+                continue;
+            }
+            let granted = (grant.history == RoomHistoryEntitlement::FROM_GRANT)
+                .then(|| self.history_anchor(*grant_id));
+            // Of an open channel's two anchors, the later one: the member
+            // reads what both its join and the grant give it.
+            let anchor = if grant.grantee == RoomChannelAccessGrantee::Everyone {
+                let joined = self.join_history(membership);
+                let joined = (joined == Some(RoomHistoryEntitlement::FROM_GRANT))
+                    .then(|| self.history_anchor(membership));
+                joined.max(granted)
+            } else {
+                granted
+            };
+            let Some(anchor) = anchor else {
+                return Some(ScopedChannelHistory::AllRetained);
+            };
+            earliest = Some(earliest.map_or(anchor, |current| current.min(anchor)));
+        }
+        earliest.map(ScopedChannelHistory::FromAnchor)
+    }
+
+    /// `operation_id`'s anchor: its own signed creation time, or -- failing
+    /// closed for an operation the fold does not hold, which an effective
+    /// grant or incarnation never is -- the latest time there is.
+    fn history_anchor(&self, operation_id: RoomOperationId) -> ScopedHistoryAnchor {
+        let created_at_ms = match self.admitted.get(&operation_id) {
+            Some(operation) => operation.unsigned.id_body.created_at_ms,
+            None => u64::MAX,
+        };
+        ScopedHistoryAnchor {
+            created_at_ms,
+            operation_id,
+        }
+    }
+
     /// Every current member with access to the channel now (ADR 0055 plan
     /// slice S34c; see [`ScopedSpaceState::channel_access`]), in ascending
     /// account order: the accounts whose devices may hold its keys.
@@ -1853,6 +2018,55 @@ impl ScopedSpaceState {
         self.join_policy.as_ref().map(|state| state.operation_id)
     }
 
+    /// The history a member joining now reads (ADR 0055 plan slice S35):
+    /// `ALL_RETAINED` -- comparable chat apps show a new member the history
+    /// -- until a `SPACE_HISTORY_POLICY_SET` is admitted, then whichever one
+    /// the fold applied last, the plain overwrite
+    /// [`ScopedSpaceState::join_policy`] follows. A join already admitted
+    /// reads the policy in its own causal past instead
+    /// ([`ScopedSpaceState::join_history`]); one that follows every setting
+    /// reads this one.
+    #[must_use]
+    pub fn history_policy(&self) -> RoomHistoryEntitlement {
+        match self.latest_history_policy() {
+            Some((_, history)) => history,
+            None => RoomHistoryEntitlement::ALL_RETAINED,
+        }
+    }
+
+    /// The exact `SPACE_HISTORY_POLICY_SET` operation id that set
+    /// [`ScopedSpaceState::history_policy`], once one is admitted with effect
+    /// (ADR 0055 plan slice S35).
+    #[must_use]
+    pub fn history_policy_operation_id(&self) -> Option<RoomOperationId> {
+        self.latest_history_policy()
+            .map(|(operation_id, _)| operation_id)
+    }
+
+    /// The setting the fold applied last, with the history it sets.
+    fn latest_history_policy(&self) -> Option<(RoomOperationId, RoomHistoryEntitlement)> {
+        self.history_policies
+            .iter()
+            .max_by_key(|(_, (applied, _))| *applied)
+            .map(|(operation_id, (_, history))| (*operation_id, *history))
+    }
+
+    /// The history the membership incarnation `membership_operation_id`
+    /// founds a reader of an open channel with (ADR 0055 plan slice S35):
+    /// `ALL_RETAINED` for the owner's genesis, and for a join the Space's
+    /// history policy in its acceptance's causal past, which a rejoin reads
+    /// afresh. `None` for an operation that founds no effective incarnation.
+    #[must_use]
+    pub fn join_history(
+        &self,
+        membership_operation_id: RoomOperationId,
+    ) -> Option<RoomHistoryEntitlement> {
+        if self.genesis_operation_id() == Some(membership_operation_id) {
+            return Some(RoomHistoryEntitlement::ALL_RETAINED);
+        }
+        self.join_histories.get(&membership_operation_id).copied()
+    }
+
     /// The account's live Space mailbox route (plan slice M07d): the route of
     /// its current membership incarnation the fold applied last. `None` for
     /// a non-member, a kicked, banned or departed account, and a member whose
@@ -2090,6 +2304,8 @@ pub enum ScopedRejectReason {
     SpaceAvatarPermissionDenied,
     #[error("issuer lacks manage_space permission for the Space join policy")]
     SpaceJoinPolicyPermissionDenied,
+    #[error("issuer lacks manage_space permission for the Space history policy")]
+    SpaceHistoryPolicyPermissionDenied,
     #[error("message edit does not bind its exact original create, or the create is not a message")]
     InvalidMessageEditContext,
     #[error("message edit's author does not match the original message's author")]
@@ -2691,6 +2907,9 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {
             authorize_space_mailbox_route(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => {
+            authorize_space_history_policy_set(state, operation)
         }
     }
 }
@@ -3581,6 +3800,47 @@ fn authorize_space_join_policy_set(
         RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceJoinPolicyPermissionDenied,
     )
+}
+
+/// Sets the Space's history policy for new members (ADR 0055 plan slice S35;
+/// see "History entitlement" in the module documentation), under exactly the
+/// rule [`authorize_space_join_policy_set`] gives the join policy: no context
+/// beyond the Space-scope partition `decode_room_scoped_control_action`
+/// already enforced, `manage_space` at its own position, and a plain
+/// overwrite in [`apply_admitted_governance`].
+fn authorize_space_history_policy_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceHistoryPolicyPermissionDenied,
+    )
+}
+
+/// The history policy a join reads (ADR 0055 plan slice S35): of the
+/// `SPACE_HISTORY_POLICY_SET`s with effect in `acceptance`'s causal past, the
+/// one the fold applied last -- the Space's own plain overwrite, judged within
+/// that past alone, which one following every setting shares -- and
+/// `ALL_RETAINED`, the genesis default, when there is none. A setting
+/// concurrent with the join is never in its past, whatever the fold applied
+/// first. Walks nothing while the Space has no setting.
+fn join_history_policy(
+    state: &ScopedSpaceState,
+    acceptance: &SignedRoomScopedOperation,
+) -> RoomHistoryEntitlement {
+    if state.history_policies.is_empty() {
+        return RoomHistoryEntitlement::ALL_RETAINED;
+    }
+    let settings: BTreeSet<RoomOperationId> = state.history_policies.keys().copied().collect();
+    let latest = reached_in_causal_past(state, acceptance, &settings)
+        .iter()
+        .filter_map(|setting| state.history_policies.get(setting))
+        .max_by_key(|(applied, _)| *applied)
+        .map(|(_, history)| *history);
+    latest.unwrap_or(RoomHistoryEntitlement::ALL_RETAINED)
 }
 
 /// Admits a member's own Space mailbox route (plan slice M07d; see "Space
@@ -6449,6 +6709,8 @@ fn apply_admitted_governance(
             state
                 .incarnations
                 .insert(operation_id, action.target_account_id);
+            let history = join_history_policy(state, operation);
+            state.join_histories.insert(operation_id, history);
         }
         DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
             if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
@@ -6463,6 +6725,7 @@ fn apply_admitted_governance(
                         channel_id,
                         grantee: action.grantee,
                         mode: action.mode,
+                        history: action.history,
                     },
                 );
                 let index = match action.grantee {
@@ -6595,6 +6858,15 @@ fn apply_admitted_governance(
                 operation_id,
                 policy: action.policy,
             });
+        }
+        // The same plain overwrite, kept as the order the fold applied each
+        // setting in, since a join reads the last one of those in its own
+        // causal past (ADR 0055 plan slice S35, `join_history_policy`).
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(action) => {
+            let applied = state.history_policies.len();
+            state
+                .history_policies
+                .insert(operation_id, (applied, action.history));
         }
         // Unlike the plain-overwrite fields above, "whichever
         // `reduce_scoped_space` applies last wins" is not this field's rule:

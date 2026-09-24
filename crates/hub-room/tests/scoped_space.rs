@@ -54,7 +54,8 @@ use hub_core::{
         RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
         RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
         RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomSpaceHistoryPolicySetAction, RoomSpaceJoinPolicySetAction,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
@@ -74,10 +75,10 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
-    ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    ScopedAttachmentOrigin, ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor,
+    ScopedRejectReason, ScopedSpaceError, ScopedSpaceMailboxRoute, ScopedSpaceReduction,
+    ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation,
+    extend_scoped_space, reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -11497,4 +11498,674 @@ fn a_mailbox_route_ends_with_the_membership_that_authored_it() {
     let mut reversed = ops;
     reversed.reverse();
     assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+}
+
+// ADR 0055 plan slice S35: history entitlement.
+
+fn history_policy_control(history: RoomHistoryEntitlement) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_history_policy_set(&RoomSpaceHistoryPolicySetAction {
+        version: WireVersion::new(),
+        history,
+    })
+    .unwrap()
+}
+
+/// A read-write access grant to `grantee` reading `history`.
+fn history_grant_control(
+    grantee: RoomChannelAccessGrantee,
+    history: RoomHistoryEntitlement,
+) -> RoomScopedControlAction {
+    RoomScopedControlAction::channel_access_granted(&RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        grantee,
+        history,
+        mode: RoomChannelAccessMode::READ_WRITE,
+    })
+    .unwrap()
+}
+
+/// OWNER's setting of the Space's history policy to `history`, after
+/// `previous` in OWNER's Space chain, naming `causal_parents`.
+fn owner_history_policy(
+    owner_key: &DeviceKeyBundle,
+    room: RoomId,
+    history: RoomHistoryEntitlement,
+    previous: &SignedRoomScopedOperation,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    space_control_operation(
+        owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        &history_policy_control(history),
+        Some(previous),
+        causal_parents,
+        created_at_ms,
+    )
+}
+
+/// A Space whose history policy turns `FROM_GRANT` right after its genesis,
+/// with one open channel -- its first epoch, then a read-write grant to
+/// everyone of every retained epoch -- and MEMBER joined after the setting.
+struct HistorySpace {
+    room: RoomId,
+    channel: RoomChannelId,
+    owner_key: DeviceKeyBundle,
+    member_key: DeviceKeyBundle,
+    genesis_op: SignedRoomScopedOperation,
+    policy_op: SignedRoomScopedOperation,
+    channel_op: SignedRoomScopedOperation,
+    epoch_op: SignedRoomScopedOperation,
+    epoch_id: ChannelKeyEpochId,
+    everyone_op: SignedRoomScopedOperation,
+    invite_op: SignedRoomScopedOperation,
+    accept_op: SignedRoomScopedOperation,
+}
+
+impl HistorySpace {
+    fn operations(&self) -> Vec<SignedRoomScopedOperation> {
+        vec![
+            self.genesis_op.clone(),
+            self.policy_op.clone(),
+            self.channel_op.clone(),
+            self.epoch_op.clone(),
+            self.everyone_op.clone(),
+            self.invite_op.clone(),
+            self.accept_op.clone(),
+        ]
+    }
+
+    /// The fixture's operations followed by `extra`.
+    fn with(&self, extra: &[&SignedRoomScopedOperation]) -> Vec<SignedRoomScopedOperation> {
+        let mut operations = self.operations();
+        operations.extend(extra.iter().copied().cloned());
+        operations
+    }
+
+    /// MEMBER's membership incarnation: its acceptance, signed at 1_040.
+    fn member_incarnation(&self) -> RoomOperationId {
+        self.accept_op.unsigned.operation_id
+    }
+
+    /// OWNER's next message in its writer lane of the open channel, after
+    /// `previous` there, signed at `created_at_ms`.
+    fn owner_message_after(
+        &self,
+        previous: &SignedRoomScopedOperation,
+        nonce: u8,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        message_operation(
+            &self.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.room,
+            self.channel,
+            self.genesis_op.unsigned.operation_id,
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            [nonce; 32],
+            created_at_ms,
+            self.epoch_id,
+        )
+    }
+}
+
+fn build_history_space() -> HistorySpace {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let policy_op = owner_history_policy(
+        &owner_key,
+        room,
+        RoomHistoryEntitlement::FROM_GRANT,
+        &genesis_op,
+        vec![],
+        1_005,
+    );
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
+    let epoch_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_015,
+    );
+    let everyone_op = channel_control_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        &history_grant_control(
+            RoomChannelAccessGrantee::Everyone,
+            RoomHistoryEntitlement::ALL_RETAINED,
+        ),
+        Some(&epoch_op),
+        vec![],
+        1_020,
+    );
+    let invite_op = invite_operation_by(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        MEMBER,
+        3,
+        Some(policy_op.unsigned.operation_id),
+        vec![],
+        [21; 32],
+        1_030,
+    );
+    let invite_id = invite_op.unsigned.operation_id;
+    let request = join_request(&member_key, room, invite_id, [31; 32], 1_035);
+    let accept_op = acceptance_operation(&member_key, room, invite_id, request, 1_040);
+    HistorySpace {
+        room,
+        channel,
+        owner_key,
+        member_key,
+        genesis_op,
+        policy_op,
+        channel_op,
+        epoch_op,
+        epoch_id,
+        everyone_op,
+        invite_op,
+        accept_op,
+    }
+}
+
+#[test]
+fn a_fresh_space_gives_new_members_every_retained_history() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let genesis_id = genesis_op.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op]).unwrap();
+    assert_eq!(state.history_policy(), RoomHistoryEntitlement::ALL_RETAINED);
+    assert!(state.history_policy_operation_id().is_none());
+    assert_eq!(
+        state.join_history(genesis_id),
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
+}
+
+#[test]
+fn history_policy_set_requires_manage_space_and_the_latest_setting_is_the_policy() {
+    let space = build_history_space();
+    let state = reduce_scoped_space(space.room, &space.operations()).unwrap();
+    assert!(state.is_member(MEMBER));
+    assert_eq!(state.history_policy(), RoomHistoryEntitlement::FROM_GRANT);
+    assert_eq!(
+        state.history_policy_operation_id(),
+        Some(space.policy_op.unsigned.operation_id)
+    );
+
+    // MEMBER holds only the default (view + send) permissions: refused.
+    let member_attempt = space_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        &history_policy_control(RoomHistoryEntitlement::ALL_RETAINED),
+        Some(&space.accept_op),
+        vec![],
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceHistoryPolicyPermissionDenied)
+    );
+
+    // OWNER holds manage_space: its setting is admitted and, applied last,
+    // is the policy, while the join before it keeps the one it followed.
+    let reset = owner_history_policy(
+        &space.owner_key,
+        space.room,
+        RoomHistoryEntitlement::ALL_RETAINED,
+        &space.invite_op,
+        vec![space.member_incarnation()],
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &reset),
+        ScopedAuthorization::Admit
+    );
+    let after = reduce_scoped_space(space.room, &space.with(&[&reset])).unwrap();
+    assert_eq!(after.history_policy(), RoomHistoryEntitlement::ALL_RETAINED);
+    assert_eq!(
+        after.history_policy_operation_id(),
+        Some(reset.unsigned.operation_id)
+    );
+    assert_eq!(
+        after.join_history(space.member_incarnation()),
+        Some(RoomHistoryEntitlement::FROM_GRANT)
+    );
+}
+
+#[test]
+fn history_policy_set_rejects_non_space_scope() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op.clone()]).unwrap();
+
+    // Space-governance only, like the join policy: carried by a
+    // channel-authority operation it is out of partition.
+    let wrong_scope = channel_control_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        &history_policy_control(RoomHistoryEntitlement::FROM_GRANT),
+        Some(&channel_op),
+        vec![],
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &wrong_scope),
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload)
+    );
+}
+
+/// Two settings forking OWNER's chain are both admitted and overwrite in
+/// canonical order, as the join policy does -- the greater operation id
+/// applies last and wins -- and a join whose invite follows both reads that
+/// same winner, whatever order the operations arrive in.
+#[test]
+fn concurrent_history_policy_sets_fold_deterministically_under_every_permutation() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let from_grant = owner_history_policy(
+        &owner_key,
+        room,
+        RoomHistoryEntitlement::FROM_GRANT,
+        &genesis_op,
+        vec![],
+        1_020,
+    );
+    let all_retained = owner_history_policy(
+        &owner_key,
+        room,
+        RoomHistoryEntitlement::ALL_RETAINED,
+        &genesis_op,
+        vec![],
+        1_020,
+    );
+    let from_grant_id = from_grant.unsigned.operation_id;
+    let all_retained_id = all_retained.unsigned.operation_id;
+    let winner = if from_grant_id > all_retained_id {
+        RoomHistoryEntitlement::FROM_GRANT
+    } else {
+        RoomHistoryEntitlement::ALL_RETAINED
+    };
+    let invite = invite_operation_by(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        MEMBER,
+        3,
+        Some(from_grant_id),
+        vec![all_retained_id],
+        [21; 32],
+        1_030,
+    );
+    let invite_id = invite.unsigned.operation_id;
+    let request = join_request(&member_key, room, invite_id, [31; 32], 1_035);
+    let accept = acceptance_operation(&member_key, room, invite_id, request, 1_040);
+    let accept_id = accept.unsigned.operation_id;
+
+    let operations = vec![genesis_op, from_grant, all_retained, invite, accept];
+    let forward = reduce_scoped_space(room, &operations).unwrap();
+    let mut reversed = operations;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(room, &reversed).unwrap(), forward);
+    assert!(forward.is_admitted(from_grant_id));
+    assert!(forward.is_admitted(all_retained_id));
+    assert_eq!(forward.history_policy(), winner);
+    assert_eq!(forward.join_history(accept_id), Some(winner));
+}
+
+/// A join reads the history policy in its own acceptance's causal past, not
+/// the Space's current one: MEMBER's invite precedes OWNER's `FROM_GRANT`
+/// setting, so MEMBER's join is concurrent with it and reads every retained
+/// history, while THIRD's invite follows it.
+#[test]
+fn a_join_reads_the_history_policy_in_its_own_causal_past() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let third_key = device(4);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let member_invite = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_020,
+    );
+    let setting = owner_history_policy(
+        &owner_key,
+        room,
+        RoomHistoryEntitlement::FROM_GRANT,
+        &member_invite,
+        vec![],
+        1_030,
+    );
+    let third_invite = invite_created_operation_for(
+        &owner_key,
+        room,
+        THIRD,
+        4,
+        Some(setting.unsigned.operation_id),
+        [22; 32],
+        1_040,
+    );
+    let member_invite_id = member_invite.unsigned.operation_id;
+    let request = join_request(&member_key, room, member_invite_id, [31; 32], 1_050);
+    let member_accept = acceptance_operation(&member_key, room, member_invite_id, request, 1_050);
+    let third_invite_id = third_invite.unsigned.operation_id;
+    let third_request = join_request_for(
+        &third_key,
+        room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        [32; 32],
+        1_060,
+    );
+    let third_accept = acceptance_operation_for(
+        &third_key,
+        room,
+        third_invite_id,
+        THIRD,
+        THIRD_MANIFEST,
+        third_request,
+        1_060,
+    );
+    let member_id = member_accept.unsigned.operation_id;
+    let third_id = third_accept.unsigned.operation_id;
+
+    let operations = vec![
+        genesis_op,
+        member_invite,
+        setting,
+        third_invite,
+        member_accept,
+        third_accept,
+    ];
+    let state = reduce_scoped_space(room, &operations).unwrap();
+    assert!(state.is_member(MEMBER) && state.is_member(THIRD));
+    assert_eq!(state.history_policy(), RoomHistoryEntitlement::FROM_GRANT);
+    assert_eq!(
+        state.join_history(member_id),
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
+    assert_eq!(
+        state.join_history(third_id),
+        Some(RoomHistoryEntitlement::FROM_GRANT)
+    );
+    // Only a join founds an incarnation with a join history.
+    assert_eq!(state.join_history(member_invite_id), None);
+    let mut reversed = operations;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(room, &reversed).unwrap(), state);
+}
+
+/// A rejoin is judged afresh: MEMBER's first join, before any setting,
+/// reads every retained history, and its rejoin after OWNER's `FROM_GRANT`
+/// setting and a kick reads only from the rejoin on.
+#[test]
+fn a_rejoin_reads_the_history_policy_afresh() {
+    let world = build_world();
+    let setting = owner_history_policy(
+        &world.owner_key,
+        world.room,
+        RoomHistoryEntitlement::FROM_GRANT,
+        &world.category_op,
+        vec![],
+        1_090,
+    );
+    let kick = world.kick_member(&setting, 1_100);
+    let invite = world.invite_member_after(&kick, vec![], 22, 1_110);
+    let rejoin = world.member_rejoin(&invite, &world.accept_op, 32, 1_115);
+    let rejoin_id = rejoin.unsigned.operation_id;
+    let operations = world.with(&[&setting, &kick, &invite, &rejoin]);
+    let state = reduce_scoped_space(world.room, &operations).unwrap();
+    assert_eq!(state.membership(MEMBER), Some(rejoin_id));
+    assert_eq!(
+        state.join_history(world.member_incarnation()),
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
+    assert_eq!(
+        state.join_history(rejoin_id),
+        Some(RoomHistoryEntitlement::FROM_GRANT)
+    );
+}
+
+/// Who reads what of an open channel: the owner everything, MEMBER -- joined
+/// under `FROM_GRANT` -- from its join on, an outsider nothing, and MEMBER
+/// everything once the owner appoints it an Admin.
+#[test]
+fn owner_and_admins_read_every_channel_whole_and_a_member_from_its_join() {
+    let space = build_history_space();
+    let state = reduce_scoped_space(space.room, &space.operations()).unwrap();
+    assert_eq!(
+        state.channel_history(OWNER, space.channel),
+        Some(ScopedChannelHistory::AllRetained)
+    );
+    let from_join = ScopedHistoryAnchor {
+        created_at_ms: 1_040,
+        operation_id: space.member_incarnation(),
+    };
+    assert_eq!(
+        state.channel_history(MEMBER, space.channel),
+        Some(ScopedChannelHistory::FromAnchor(from_join))
+    );
+    assert_eq!(state.channel_history(OUTSIDER, space.channel), None);
+
+    let appointment = space_control_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        &admin_appointed_control(MEMBER, space.member_incarnation()),
+        Some(&space.invite_op),
+        vec![space.member_incarnation()],
+        1_050,
+    );
+    let appointed = reduce_scoped_space(space.room, &space.with(&[&appointment])).unwrap();
+    assert!(appointed.is_admin(MEMBER));
+    assert_eq!(
+        appointed.channel_history(MEMBER, space.channel),
+        Some(ScopedChannelHistory::AllRetained)
+    );
+}
+
+/// A `FROM_GRANT` member is shown the open channel's content from its join
+/// on: OWNER's message signed before the join is hidden, while one signed
+/// after it shows though OWNER's writer lane never saw the join -- no lane
+/// can, so the signed times decide -- and so does MEMBER's own. Hidden
+/// content stays admitted with effect, and the owner is shown all of it.
+#[test]
+fn a_from_grant_member_is_shown_content_from_its_anchor_on() {
+    let space = build_history_space();
+    let owner_open = opened_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        space.channel,
+        space.genesis_op.unsigned.operation_id,
+        1,
+        None,
+        [51; 32],
+        1_021,
+    );
+    let before = space.owner_message_after(&owner_open, 61, 1_025);
+    let concurrent = space.owner_message_after(&before, 62, 1_045);
+    let member_open = opened_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        space.channel,
+        space.member_incarnation(),
+        1,
+        None,
+        [52; 32],
+        1_050,
+    );
+    let after = message_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        space.channel,
+        space.member_incarnation(),
+        2,
+        Some(member_open.unsigned.operation_id),
+        [63; 32],
+        1_055,
+        space.epoch_id,
+    );
+    let operations = space.with(&[&owner_open, &before, &concurrent, &member_open, &after]);
+    let state = reduce_scoped_space(space.room, &operations).unwrap();
+    let history = state.channel_history(MEMBER, space.channel).unwrap();
+    for (message, shown) in [(&before, false), (&concurrent, true), (&after, true)] {
+        assert!(state.is_effective(message.unsigned.operation_id));
+        assert_eq!(history.shows(message.unsigned.id_body.created_at_ms), shown);
+    }
+    let owner_history = state.channel_history(OWNER, space.channel).unwrap();
+    assert!(owner_history.shows(before.unsigned.id_body.created_at_ms));
+}
+
+/// A private channel's grant decides its grantee's history there, whatever
+/// the join gave: MEMBER, joined under `FROM_GRANT`, reads one private
+/// channel whole through an `ALL_RETAINED` grant, and another only from its
+/// `FROM_GRANT` grant on.
+#[test]
+fn a_private_channel_grant_decides_its_grantees_history() {
+    let space = build_history_space();
+    let grantee = member_grantee(MEMBER, space.member_incarnation());
+    let (whole_op, whole) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [5; 32],
+        1_100,
+    );
+    let whole_grant = channel_control_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        whole,
+        &history_grant_control(grantee, RoomHistoryEntitlement::ALL_RETAINED),
+        Some(&whole_op),
+        vec![],
+        1_110,
+    );
+    let (from_op, from) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [6; 32],
+        1_200,
+    );
+    let from_grant = channel_control_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        from,
+        &history_grant_control(grantee, RoomHistoryEntitlement::FROM_GRANT),
+        Some(&from_op),
+        vec![],
+        1_210,
+    );
+    let from_grant_anchor = ScopedHistoryAnchor {
+        created_at_ms: 1_210,
+        operation_id: from_grant.unsigned.operation_id,
+    };
+    let operations = space.with(&[&whole_op, &whole_grant, &from_op, &from_grant]);
+    let state = reduce_scoped_space(space.room, &operations).unwrap();
+    assert!(state.is_private(whole) && state.is_private(from));
+    assert_eq!(
+        state.channel_history(MEMBER, whole),
+        Some(ScopedChannelHistory::AllRetained)
+    );
+    assert_eq!(
+        state.channel_history(MEMBER, from),
+        Some(ScopedChannelHistory::FromAnchor(from_grant_anchor))
+    );
+}
+
+/// An open channel reads no more than its grant to everyone gives: MEMBER
+/// joined before any setting, so its join reads every retained history and
+/// it reads the world's channel whole, but a channel opened to everyone
+/// `FROM_GRANT` shows it only what follows that grant.
+#[test]
+fn an_open_channels_grant_to_everyone_caps_what_a_join_gives() {
+    let world = build_world();
+    let (open_op, open) = channel_created_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        [7; 32],
+        1_100,
+    );
+    let everyone = channel_control_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        open,
+        &history_grant_control(
+            RoomChannelAccessGrantee::Everyone,
+            RoomHistoryEntitlement::FROM_GRANT,
+        ),
+        Some(&open_op),
+        vec![],
+        1_110,
+    );
+    let from_grant = ScopedHistoryAnchor {
+        created_at_ms: 1_110,
+        operation_id: everyone.unsigned.operation_id,
+    };
+    let state = reduce_scoped_space(world.room, &world.with(&[&open_op, &everyone])).unwrap();
+    assert_eq!(
+        state.join_history(world.member_incarnation()),
+        Some(RoomHistoryEntitlement::ALL_RETAINED)
+    );
+    assert_eq!(
+        state.channel_history(MEMBER, world.channel),
+        Some(ScopedChannelHistory::AllRetained)
+    );
+    assert_eq!(
+        state.channel_history(MEMBER, open),
+        Some(ScopedChannelHistory::FromAnchor(from_grant))
+    );
+    assert_eq!(
+        state.channel_history(OWNER, open),
+        Some(ScopedChannelHistory::AllRetained)
+    );
 }

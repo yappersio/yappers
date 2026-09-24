@@ -30,7 +30,9 @@
 //! 3. **A reseal**, with access and the current epoch's key: that epoch to
 //!    every reader holding no key of it ([`epoch_rotation::unsealed_readers`]).
 //! 4. **History**, with access and each epoch's key: every admitted epoch to
-//!    the owner and every Admin holding no key of it
+//!    every reader of the channel's whole history holding no key of it -- the
+//!    owner, every Admin and, since ADR 0055 plan slice S35, every member
+//!    whose history there is `ALL_RETAINED`
 //!    ([`epoch_rotation::history_readers`],
 //!    [`ScopedRoomUseCases::seal_retained_epochs`]).
 //!
@@ -477,8 +479,8 @@ impl ScopedRoomUseCases {
     }
 
     /// Commits `grants` -- the sweep's reseal of `channel_id`'s current epoch
-    /// ([`Self::seal_current_epoch`]) or its retained history for the owner
-    /// and every Admin ([`Self::seal_retained_epochs`]) -- as `author`'s
+    /// ([`Self::seal_current_epoch`]) or its retained history for every
+    /// reader of all of it ([`Self::seal_retained_epochs`]) -- as `author`'s
     /// `device`'s `CHANNEL_KEY_EPOCH_SEALED` operations, in one batch of
     /// their own. Returns whether it committed any: none when there are no
     /// grants, as when this device cannot open the epoch.

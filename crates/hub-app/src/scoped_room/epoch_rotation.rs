@@ -66,16 +66,23 @@
 //!
 //! # History
 //!
-//! A member granted access after rotations is sealed the channel's current
-//! epoch, exactly as before any rotation
-//! ([`ScopedRoomUseCases::grant_channel_access`], or a role assignment's
-//! batch, `super::roles`). Earlier epochs are sealed to it only as history
-//! entitlement (plan slice S35) will decide, so until then such a member
-//! reads a channel from its last rotation on. The owner and every Admin read
-//! every channel's retained history (ADR 0055 owner decision 32): an Admin
-//! appointment's batch seals every admitted epoch of every channel the owner
-//! reads to the new Admin ([`ScopedRoomUseCases::seal_retained_epochs`]),
-//! and the sweep seals any epoch the owner or an Admin still lacks.
+//! Who reads a channel's whole retained history -- every admitted epoch of
+//! it -- is [`history_readers`] (ADR 0055 plan slice S35): the owner and
+//! every Admin (owner decision 32), and every member whose history there is
+//! `ALL_RETAINED` (`hub_room::ScopedSpaceState::channel_history`), as the
+//! Space's history policy gives a joiner by default. Such a reader is sealed
+//! every retained epoch it lacks by the batch that gives it the channel --
+//! a join's issuer ([`ScopedRoomUseCases::seal_open_channels`]), an access
+//! grant ([`ScopedRoomUseCases::grant_channel_access_with_history`]), a role
+//! assignment or an Admin appointment (`super::roles`) -- as far as that
+//! batch's author can open each epoch
+//! ([`ScopedRoomUseCases::seal_retained_epochs`]). An epoch its author could
+//! not open is sealed by a `manage_channels` holder's next send there, which
+//! reseals every retained epoch a history reader lacks after the current
+//! epoch's own refresh, and by the sweep of any device that can open it. A
+//! member reading from its join or grant on (`FROM_GRANT`) is sealed the
+//! current epoch alone, exactly as before any rotation, and every later one
+//! as a reader.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -100,7 +107,7 @@ use hub_core::{
     wire::{WireVersion, derive_encryption_key_id},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{AcceptedRoomAccountAuthority, ScopedSpaceState};
+use hub_room::{AcceptedRoomAccountAuthority, ScopedChannelHistory, ScopedSpaceState};
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
 
@@ -164,25 +171,35 @@ pub(super) fn unsealed_readers(
     readers_without_key(state, channel_id, &epoch_holders(state, current.epoch_id))
 }
 
-/// The owner and every effective Admin in `state`, each under the membership
-/// incarnation it reads `channel_id` under (ADR 0055 owner decision 32): the
-/// accounts that read the channel's whole retained history, every admitted
-/// epoch of it ([`ScopedRoomUseCases::seal_retained_epochs`]).
+/// Every current member of `state` that reads `channel_id`'s whole retained
+/// history, every admitted epoch of it, each under the membership
+/// incarnation it reads the channel under (ADR 0055 owner decision 32, plan
+/// slice S35; see [`reads_whole_history`]): the owner, every effective Admin
+/// and every member whose history there is `ALL_RETAINED`
+/// ([`ScopedRoomUseCases::seal_retained_epochs`]).
 pub(super) fn history_readers(
     state: &ScopedSpaceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
-    let owner_account_id = state.owner_account_id();
     state
         .members()
-        .filter(|(account_id, _)| {
-            owner_account_id == Some(*account_id) || state.is_admin(*account_id)
-        })
+        .filter(|(account_id, _)| reads_whole_history(state, *account_id, channel_id))
         .filter_map(|(account_id, _)| {
             let membership = state.channel_lane_basis(channel_id, account_id)?;
             Some((account_id, membership))
         })
         .collect()
+}
+
+/// Whether `account_id` reads `channel_id`'s whole retained history in
+/// `state` (ADR 0055 plan slice S35,
+/// `hub_room::ScopedSpaceState::channel_history`).
+pub(super) fn reads_whole_history(
+    state: &ScopedSpaceState,
+    account_id: AccountId,
+    channel_id: RoomChannelId,
+) -> bool {
+    state.channel_history(account_id, channel_id) == Some(ScopedChannelHistory::AllRetained)
 }
 
 /// Every account an admitted sealed key of `epoch_id` targets.
@@ -352,14 +369,16 @@ impl ScopedRoomUseCases {
     /// reached an account without access gets a new epoch, and one whose
     /// current epoch a member with access holds no key for gets that key
     /// sealed to it -- either committed in its own batch, before the caller
-    /// reads the channel's current epoch. First, every loss whose author
-    /// could not record it in the channel gets its record there (ADR 0055
-    /// plan slices S33b and S34a, [`Self::complete_loss_records`]), in a
-    /// batch of its own. Does nothing unless the local account holds
-    /// `manage_channels`, since only such a holder announces or seals an
-    /// epoch; for any other account it costs one state read. The caller
-    /// holds the room lock, so nothing is admitted between this refresh and
-    /// the write it precedes.
+    /// reads the channel's current epoch. Then every retained epoch a reader
+    /// of the channel's whole history lacks is sealed to it
+    /// ([`Self::reseal_channel_history`], ADR 0055 plan slice S35), in a
+    /// batch of its own. First, every loss whose author could not record it
+    /// in the channel gets its record there (ADR 0055 plan slices S33b and
+    /// S34a, [`Self::complete_loss_records`]), in a batch of its own. Does
+    /// nothing unless the local account holds `manage_channels`, since only
+    /// such a holder announces or seals an epoch; for any other account it
+    /// costs one state read. The caller holds the room lock, so nothing is
+    /// admitted between this refresh and the write it precedes.
     pub(super) fn refresh_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -380,12 +399,65 @@ impl ScopedRoomUseCases {
             state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         }
         match epoch_refresh(&state, channel_id) {
-            EpochRefresh::Fresh => Ok(()),
-            EpochRefresh::Rotate => self.rotate_channel_epoch(device, &state, channel_id, now_ms),
+            EpochRefresh::Fresh => {}
+            EpochRefresh::Rotate => {
+                self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+                state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            }
             EpochRefresh::Reseal(recipients) => {
-                self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)
+                self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)?;
+                state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
             }
         }
+        self.reseal_channel_history(device, &state, channel_id, now_ms)
+    }
+
+    /// [`Self::refresh_channel_epoch`]'s history reseal (ADR 0055 plan slice
+    /// S35): every retained epoch of `channel_id` this device can open,
+    /// sealed to every reader of the channel's whole history holding no key
+    /// of it ([`history_readers`], [`Self::seal_retained_epochs`]) -- such as
+    /// an epoch a join's issuer could not open -- and committed in its own
+    /// batch. A channel that never rotated, whose one epoch the refresh
+    /// itself reseals, costs nothing more, and one every such reader already
+    /// holds every epoch of costs no authority and seals nothing.
+    fn reseal_channel_history(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &ScopedSpaceState,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        if state.channel_key_epochs(channel_id).nth(1).is_none() {
+            return Ok(());
+        }
+        let recipients = history_readers(state, channel_id);
+        let lacking = state.channel_key_epochs(channel_id).any(|epoch| {
+            let holders = epoch_holders(state, epoch.epoch_id);
+            recipients
+                .iter()
+                .any(|(account_id, _)| !holders.contains(account_id))
+        });
+        if !lacking {
+            return Ok(());
+        }
+        let room_id = state.room_id();
+        let author = self.local_account_authority(room_id)?;
+        let grants = self.seal_retained_epochs(device, &author, state, channel_id, &recipients)?;
+        let sealed = authoring::author_channel_key_epoch_sealed_operations(
+            &self.app,
+            device,
+            room_id,
+            channel_id,
+            author.account_id(),
+            author.current_manifest().manifest_id,
+            &[],
+            grants,
+            now_ms,
+        )?;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), author);
+        // Like a reseal, a key sealed to a member shows nowhere by itself.
+        self.commit_operations(room_id, sealed, Vec::new(), &authorities, Vec::new())
     }
 
     /// [`Self::refresh_channel_epoch`]'s and the sweep's rotation: authors

@@ -201,6 +201,12 @@ pub const ROOM_SPACE_AVATAR_SET_ACTION_BYTES: usize = 143;
 /// byte counted elsewhere in this file) = 1 + 1 = 2. Every valid encoding is
 /// exactly this size, not merely bounded by it.
 pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
+/// Exact canonical `SPACE_HISTORY_POLICY_SET` body (ADR 0055 plan slice
+/// S35): V1 byte + one closed `RoomHistoryEntitlement` code byte
+/// (`ALL_RETAINED`/`FROM_GRANT` are 1/2, one-byte Postcard varints like the
+/// join policy's codes above) = 1 + 1 = 2. Every valid encoding is exactly
+/// this size, not merely bounded by it.
+pub const ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES: usize = 2;
 /// ADR 0055 plan slice S27b1, owner decision 26: bound on the number of
 /// sealed channel epoch key grants one `CHANNEL_KEY_EPOCH_SEALED` operation
 /// carries for a single epoch (the ADR's own "carries up to 16 sealed grants

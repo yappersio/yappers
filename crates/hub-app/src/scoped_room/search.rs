@@ -1,7 +1,8 @@
 //! Local message search over the scoped projection (ADR 0055 plan slice
 //! S22): [`ScopedRoomUseCases::search_messages`] is a per-channel, bounded,
-//! newest-first scan of the channel's own `MESSAGE_CREATED` operations
-//! ([`super::projection::ScopedRoomUseCases::channel_message_operations`]),
+//! newest-first scan of the channel's own `MESSAGE_CREATED` operations the
+//! local account's history there shows (ADR 0055 plan slice S35,
+//! [`super::projection::ScopedRoomUseCases::visible_message_operations`]),
 //! each opened on demand through the exact same
 //! [`super::projection::ScopedRoomUseCases::open_scoped_message_view`]
 //! [`super::projection::ScopedRoomUseCases::messages`] itself uses -- so an
@@ -281,7 +282,7 @@ impl ScopedRoomUseCases {
         }
 
         let mut ascending = self
-            .channel_message_operations(room_id, channel_id, &state)
+            .visible_message_operations(room_id, channel_id, &state, local_account_id)
             .map_err(ScopedProjectionError::from)?;
         ascending.sort_by_key(message_cursor_key);
 

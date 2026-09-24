@@ -90,6 +90,21 @@
 //! rather than vanishing, is never counted unread and never matches a
 //! search, and shows again or disappears once the record decides it.
 //!
+//! # History entitlement (ADR 0055 plan slice S35)
+//!
+//! What the local account reads of a channel's history is its
+//! [`hub_room::ScopedSpaceState::channel_history`] there. Reading from its
+//! join or grant on (`FROM_GRANT`), it is shown only the messages signed from
+//! that anchor on ([`hub_room::ScopedChannelHistory::shows`]): an earlier
+//! message stays admitted -- other messages' dependencies need it, and peers
+//! keep serving it -- but is never listed, counted unread, marked read,
+//! found by id or matched by a search
+//! ([`ScopedRoomUseCases::visible_message_operations`]). Nothing
+//! cryptographic enforces this inside the epoch that was current at the
+//! anchor, whose key the account holds: like Matrix's `joined` history
+//! visibility it relies on the honest client, and any member can hand history
+//! on anyway.
+//!
 //! # Unread counts (ADR 0055 plan slice S7a)
 //!
 //! [`ScopedChannelSummary::unread_count`] lets a channel list paint an
@@ -1194,7 +1209,8 @@ impl ScopedRoomUseCases {
             .into());
         }
 
-        let mut ascending = self.channel_message_operations(room_id, channel_id, &state)?;
+        let mut ascending =
+            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
         ascending.sort_by_key(message_cursor_key);
 
         let limit = page.limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
@@ -1277,7 +1293,7 @@ impl ScopedRoomUseCases {
         }
 
         let Some(operation) = self
-            .channel_message_operations(room_id, channel_id, &state)?
+            .visible_message_operations(room_id, channel_id, &state, local_account_id)?
             .into_iter()
             .find(|operation| operation.unsigned.operation_id == create_operation_id)
         else {
@@ -1401,6 +1417,29 @@ impl ScopedRoomUseCases {
         Ok(operations)
     }
 
+    /// [`Self::channel_message_operations`] narrowed to what `account_id`'s
+    /// history of the channel shows (ADR 0055 plan slice S35; see the module
+    /// doc's "History entitlement"): every one for a reader of the whole
+    /// retained history, only those signed from its anchor on for one
+    /// reading from its join or grant on, and none for an account without
+    /// access. What every read of the channel's messages lists, counts,
+    /// marks or searches; serving a message's content to a peer is judged
+    /// without it.
+    pub(super) fn visible_message_operations(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &ScopedSpaceState,
+        account_id: AccountId,
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+        let Some(history) = state.channel_history(account_id, channel_id) else {
+            return Ok(Vec::new());
+        };
+        let mut operations = self.channel_message_operations(room_id, channel_id, state)?;
+        operations.retain(|operation| history.shows(operation.unsigned.id_body.created_at_ms));
+        Ok(operations)
+    }
+
     /// Resolves `create_operation_id`'s exact message identity (ADR 0055
     /// plan slice S21) by searching every writer lane of the channel for it
     /// -- the same discovery [`Self::channel_message_operations`] already
@@ -1462,8 +1501,10 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
     ) -> Result<Option<ScopedMessageCursor>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let operations = self.channel_message_operations(room_id, channel_id, &state)?;
+        let operations =
+            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
         Ok(operations.into_iter().find_map(|operation| {
             (operation.unsigned.operation_id == operation_id).then(|| {
                 ScopedMessageCursor::new(operation.unsigned.id_body.created_at_ms, operation_id)
@@ -1492,7 +1533,8 @@ impl ScopedRoomUseCases {
                 .store()
                 .room_scoped_read_marker(local_account_id, room_id, channel_id)?;
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let operations = self.channel_message_operations(room_id, channel_id, &state)?;
+        let operations =
+            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
         let mut count: u32 = 0;
         for operation in &operations {
             if !state.is_effective(operation.unsigned.operation_id) {

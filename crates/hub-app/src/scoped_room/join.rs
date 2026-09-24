@@ -60,11 +60,11 @@
 //!    does not follow an unban of, is refused here rather than stored as
 //!    evidence without effect), then runs it through the full inbound
 //!    admission pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly
-//!    as any other inbound operation. On success, seals the current epoch
-//!    key of every open channel this device reads to the new member's own
-//!    devices (`super::ScopedRoomUseCases::seal_open_channels`; earlier
-//!    epochs wait for history entitlement, ADR 0055 plan slice S35) -- see
-//!    "Issuer-side sealing rule" below.
+//!    as any other inbound operation. On success, seals the keys of every
+//!    open channel this device reads that the new member's history entitles
+//!    it to, to its own devices
+//!    (`super::ScopedRoomUseCases::seal_open_channels`) -- see "Issuer-side
+//!    sealing rule" below.
 //! 5. **Issuer -> invitee:** [`RoomScopedFrameKind::JoinAccepted`] again,
 //!    echoing the now-admitted operation back as the success
 //!    acknowledgement -- no new frame kind is needed for this: the same
@@ -112,13 +112,17 @@
 //!
 //! The issuer grants the new member no channel. An open channel's grant to
 //! everyone already gives every member access, the new one included, so the
-//! issuer only seals each open channel's current epoch to the new member's
-//! devices, which needs access to the channel and no permission bit: an
-//! issuer whose roles give it `invite` without `manage_channels` completes
-//! the join. A private channel gives the new member nothing -- it learns
-//! of one only once a `manage_channels` holder grants it access there -- and
-//! an open channel whose current epoch the issuer cannot open itself is
-//! sealed to the new member by a `manage_channels` holder's next send
+//! issuer only seals each open channel's keys to the new member's devices,
+//! which needs access to the channel and no permission bit: an issuer whose
+//! roles give it `invite` without `manage_channels` completes the join.
+//! Which keys is the join's history entitlement (ADR 0055 plan slice S35):
+//! under the Space's history policy in the acceptance's causal past --
+//! `ALL_RETAINED` unless a `manage_space` holder set `FROM_GRANT` -- the new
+//! member reads every retained epoch and is sealed each one the issuer can
+//! open, else only the current one. A private channel gives the new member
+//! nothing -- it learns of one only once a `manage_channels` holder grants it
+//! access there -- and an epoch the issuer cannot open itself is sealed to
+//! the new member by a `manage_channels` holder's next send
 //! (`super::epoch_rotation`'s reseal).
 //!
 //! ## Failure handling (decided, this slice)

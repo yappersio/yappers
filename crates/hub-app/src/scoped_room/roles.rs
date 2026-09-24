@@ -34,9 +34,11 @@
 //! An assignment or an appointment gives its subject channels too (ADR 0055
 //! plan slice S34d, owner decision 32), so its batch carries the keys: an
 //! assignment seals the current epoch of every channel this device reads
-//! that the assigned role's grant opens to the subject, and an appointment
-//! seals every admitted epoch of every channel the owner reads -- the whole
-//! retained history an Admin reads -- to the new Admin's current devices. A
+//! that the assigned role's grant opens to the subject -- every retained
+//! epoch when that grant gives the whole history (plan slice S35) -- and an
+//! appointment seals every admitted epoch of every channel the owner reads
+//! -- the whole retained history an Admin reads -- to the new Admin's
+//! current devices. A
 //! channel the author does not read waits for a device that does, whose
 //! sweep seals it (`super::sweep`). Once one gives its subject a private
 //! channel it could not read, the author's session runtime introduces itself
@@ -531,8 +533,10 @@ impl ScopedRoomUseCases {
     /// with the grant, the subject read the channel; with
     /// [`GrantedKeys::RetainedHistory`] every admitted epoch the subject
     /// holds no key of ([`Self::seal_retained_epochs`]); with
-    /// [`GrantedKeys::GainedChannels`] the current epoch, when the subject
-    /// read the channel only through the grant and holds no key of it
+    /// [`GrantedKeys::GainedChannels`], when the subject reads the channel
+    /// only through the grant, every retained epoch it holds no key of once
+    /// the role's grant there gives it the whole history (ADR 0055 plan slice
+    /// S35), else the current epoch when it holds no key of it
     /// ([`epoch_rotation::unsealed_readers`]).
     #[allow(clippy::too_many_arguments)]
     fn seal_granted_channel(
@@ -568,11 +572,20 @@ impl ScopedRoomUseCases {
                 let gained = before
                     .channel_access(subject_account_id, channel_id)
                     .is_none();
-                let unsealed = epoch_rotation::unsealed_readers(&granted, channel_id);
-                if !gained || !unsealed.contains(&recipients[0]) {
+                if !gained {
                     return Ok(Vec::new());
                 }
-                self.seal_current_epoch(device, author, &granted, channel_id, &recipients)?
+                // ADR 0055 plan slice S35: a role grant giving the subject the
+                // channel's whole history seals it every retained epoch.
+                if epoch_rotation::reads_whole_history(&granted, subject_account_id, channel_id) {
+                    self.seal_retained_epochs(device, author, &granted, channel_id, &recipients)?
+                } else {
+                    let unsealed = epoch_rotation::unsealed_readers(&granted, channel_id);
+                    if !unsealed.contains(&recipients[0]) {
+                        return Ok(Vec::new());
+                    }
+                    self.seal_current_epoch(device, author, &granted, channel_id, &recipients)?
+                }
             }
         };
         authoring::author_channel_key_epoch_sealed_operations(

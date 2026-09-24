@@ -37,10 +37,10 @@ use crate::{
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
         ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -136,7 +136,11 @@ closed_kind!(
     CHANNEL_ACCESS_REVOKED = 25,
     // Plan milestone M07: a member's own hosted mailbox route, in
     // SPACE_GOVERNANCE so exactly the members learn its intake secret.
-    SPACE_MAILBOX_ROUTE = 26
+    SPACE_MAILBOX_ROUTE = 26,
+    // ADR 0055 plan slice S35: the history a new member reads. Space-wide
+    // governance in SPACE_GOVERNANCE beside SPACE_JOIN_POLICY_SET, whose
+    // shape, authority and conflict rule it mirrors.
+    SPACE_HISTORY_POLICY_SET = 27
 );
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
@@ -947,6 +951,32 @@ impl RoomSpaceJoinPolicySetAction {
     }
 }
 
+/// Sets the history a member who joins the Space reads (ADR 0055 plan slice
+/// S35): every channel's retained history (`ALL_RETAINED`, what a Space
+/// reads as until its first `SPACE_HISTORY_POLICY_SET` is admitted -- see
+/// `hub_room::scoped_space::ScopedSpaceState::history_policy`) or only what
+/// follows its join (`FROM_GRANT`). A join reads the policy in its own
+/// acceptance's causal past, never whichever is current when it is judged,
+/// and a private channel's grant carries its own
+/// [`RoomChannelAccessGrantedAction::history`] instead. Concurrent sets fold
+/// like [`RoomSpaceJoinPolicySetAction`]'s: a plain overwrite in the
+/// reducer's canonical operation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceHistoryPolicySetAction {
+    pub version: WireVersion,
+    pub history: RoomHistoryEntitlement,
+}
+
+impl RoomSpaceHistoryPolicySetAction {
+    /// Every [`RoomHistoryEntitlement`] value is already a complete, valid
+    /// policy: an unknown code fails to decode before shape validation runs,
+    /// exactly as [`RoomSpaceJoinPolicySetAction::validate_shape`] explains
+    /// for its own closed code.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}
+
 /// A role name is a display name bounded like a channel's: nonempty, free of
 /// surrounding whitespace and control characters. Naming a role "Admin"
 /// grants nothing of the system Admin class (ADR 0055 plan section 2.4).
@@ -1165,6 +1195,7 @@ pub enum DecodedRoomScopedControlAction {
     AdminRemoved(RoomAdminRemovedAction),
     ChannelAccessRevoked(RoomChannelAccessRevokedAction),
     SpaceMailboxRoute(SpaceMailboxRouteAction),
+    SpaceHistoryPolicySet(RoomSpaceHistoryPolicySetAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1338,6 +1369,11 @@ impl RoomScopedControlAction {
     pub fn space_mailbox_route(body: &SpaceMailboxRouteAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_MAILBOX_ROUTE, body)
     }
+    pub fn space_history_policy_set(
+        body: &RoomSpaceHistoryPolicySetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_HISTORY_POLICY_SET, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1428,6 +1464,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceMailboxRoute)
             }
+            RoomScopedControlKind::SPACE_HISTORY_POLICY_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceHistoryPolicySet)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1517,6 +1557,9 @@ pub fn decode_room_scoped_control_action(
         // Plan milestone M07: only members may learn a route's intake secret,
         // and a route names no channel.
         DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => public,
+        // ADR 0055 plan slice S35: Space-wide governance, like the join
+        // policy it sits beside.
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2136,6 +2179,11 @@ canonical!(
     SpaceMailboxRouteAction,
     "space-mailbox-route-action-v1",
     ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES
+);
+canonical!(
+    RoomSpaceHistoryPolicySetAction,
+    "room-space-history-policy-set-action-v1",
+    ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {

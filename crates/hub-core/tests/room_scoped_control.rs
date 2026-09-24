@@ -21,8 +21,8 @@ use hub_core::{
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
         ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
     },
     room_channel::RoomChannelName,
     room_document::RoomChannelIdBody,
@@ -1064,8 +1064,9 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // decision 26; 18-24 are the role and Admin controls since plan slice
     // S33a, owner decision 30; 25 is CHANNEL_ACCESS_REVOKED since plan slice
     // S34c, owner decision 32; 26 is SPACE_MAILBOX_ROUTE since plan milestone
-    // M07; 27 is the first unassigned code.
-    for code in [0, 27, u16::MAX] {
+    // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28 is the
+    // first unassigned code.
+    for code in [0, 28, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -2470,7 +2471,95 @@ fn space_mailbox_route_kind_code_is_twenty_six() {
         RoomScopedControlKind::from_code(26).unwrap(),
         RoomScopedControlKind::SPACE_MAILBOX_ROUTE
     );
-    assert!(RoomScopedControlKind::from_code(27).is_err());
+    // 27 is SPACE_HISTORY_POLICY_SET since plan slice S35 -- see
+    // `space_history_policy_set_kind_code_is_twenty_seven` for that probe now.
+    assert_eq!(
+        RoomScopedControlKind::from_code(27).unwrap(),
+        RoomScopedControlKind::SPACE_HISTORY_POLICY_SET
+    );
+}
+
+// ADR 0055 plan slice S35: the history a new member reads.
+
+fn space_history_policy_set(history: RoomHistoryEntitlement) -> RoomSpaceHistoryPolicySetAction {
+    RoomSpaceHistoryPolicySetAction {
+        version: WireVersion::new(),
+        history,
+    }
+}
+
+/// Every [`RoomHistoryEntitlement`] code is a single-byte Postcard varint,
+/// so each encoding, assembled field by field -- V1 byte, then the code --
+/// is the exact bound, and the wrapper is V1 byte, kind 27, the body's
+/// one-byte length and the body.
+#[test]
+fn space_history_policy_set_matches_independently_assembled_bytes_at_its_exact_bound() {
+    for (history, code) in [
+        (RoomHistoryEntitlement::ALL_RETAINED, 1_u8),
+        (RoomHistoryEntitlement::FROM_GRANT, 2_u8),
+    ] {
+        let action = space_history_policy_set(history);
+        let bytes = encode_canonical_body(&action).unwrap();
+        assert_eq!(bytes, vec![0x01, code]);
+        assert_eq!(bytes.len(), ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RoomSpaceHistoryPolicySetAction>(&bytes).unwrap(),
+            action
+        );
+        let control = RoomScopedControlAction::space_history_policy_set(&action).unwrap();
+        assert_eq!(
+            control.kind,
+            RoomScopedControlKind::SPACE_HISTORY_POLICY_SET
+        );
+        let wrapper = vec![0x01, 27, 2, 0x01, code];
+        assert_eq!(encode_canonical_body(&control).unwrap(), wrapper);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedControlAction>(&wrapper).unwrap(),
+            control
+        );
+    }
+    let oversized = vec![1; ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomSpaceHistoryPolicySetAction>(&oversized).is_err());
+}
+
+#[test]
+fn space_history_policy_set_rejects_unknown_codes_and_noncanonical_bytes() {
+    let rejects =
+        |input: &[u8]| decode_canonical_body::<RoomSpaceHistoryPolicySetAction>(input).is_err();
+    // Byte 1 is the entitlement code; 0 and 3 are outside the closed
+    // ALL_RETAINED(1)/FROM_GRANT(2) range.
+    for invalid_code in [0_u8, 3_u8] {
+        assert!(rejects(&[0x01, invalid_code]));
+    }
+    // An unknown version, a trailing byte and a truncated body.
+    assert!(rejects(&[0x02, 0x01]));
+    assert!(rejects(&[0x01, 0x01, 0x00]));
+    assert!(rejects(&[0x01]));
+}
+
+#[test]
+fn space_history_policy_set_lives_in_the_space_scope_only() {
+    let action = space_history_policy_set(RoomHistoryEntitlement::FROM_GRANT);
+    let control = RoomScopedControlAction::space_history_policy_set(&action).unwrap();
+    assert_eq!(
+        decode_room_scoped_control_action(&envelope(&control, false)).unwrap(),
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(action)
+    );
+    // Space-wide governance: a channel names no Space policy.
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&control, true)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+}
+
+#[test]
+fn space_history_policy_set_kind_code_is_twenty_seven() {
+    assert_eq!(RoomScopedControlKind::SPACE_HISTORY_POLICY_SET.code(), 27);
+    assert_eq!(
+        RoomScopedControlKind::from_code(27).unwrap(),
+        RoomScopedControlKind::SPACE_HISTORY_POLICY_SET
+    );
+    assert!(RoomScopedControlKind::from_code(28).is_err());
 }
 
 /// A channel founded in room `[1; 32]` with nonce `[4; 32]`, as the

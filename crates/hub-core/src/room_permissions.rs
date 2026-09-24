@@ -86,8 +86,11 @@ impl CanonicalBody for RoomPermissions {
     const MAX_BODY_BYTES: usize = 3;
 }
 
-/// Entitlement fixed by the exact access-grant incarnation. FROM_GRANT requires
-/// causal inclusion of that grant; wall-clock ordering does not prove access.
+/// Entitlement fixed by the exact access-grant incarnation, or for a join by
+/// the Space's history policy in its causal past (ADR 0055 plan slice S35).
+/// `ALL_RETAINED` reads every epoch a channel retains; `FROM_GRANT` holds only
+/// the epochs from its grant on and is shown only the content from there on
+/// (see `hub_room::ScopedChannelHistory` for how that is judged).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomHistoryEntitlement(u16);
 

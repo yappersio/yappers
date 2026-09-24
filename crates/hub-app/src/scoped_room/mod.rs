@@ -74,6 +74,10 @@ mod epoch_rotation_tests;
 mod gossip;
 #[cfg(test)]
 mod gossip_tests;
+// ADR 0055 plan slice S35: the Space's history policy for new members.
+mod history;
+#[cfg(test)]
+mod history_tests;
 // ADR 0055 plan slice S34f: a device giving accounts a private channel
 // introduces itself to them at once.
 #[cfg(test)]
@@ -257,7 +261,7 @@ pub use voice_links::ScopedVoiceMediaError;
 pub(crate) use voice_links::{ScopedVoiceLinks, attach_voice_link_transport};
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, PoisonError},
 };
 
@@ -1065,6 +1069,10 @@ impl ScopedRoomUseCases {
             account_id,
             membership_operation_id: membership,
         };
+        // ADR 0055 plan slice S35: every founding grant reads under the
+        // Space's history policy, which a channel with no history yet shows
+        // in full either way.
+        let history = space_state.history_policy();
         let mut grants = vec![(founding, RoomChannelAccessMode::READ_WRITE)];
         for (grantee, mode) in access {
             require_grantee(&space_state, room_id, *grantee)?;
@@ -1126,7 +1134,7 @@ impl ScopedRoomUseCases {
         // creator's own first, right after the creation.
         let mut batch = vec![creation];
         for (grantee, mode) in grants {
-            let control = access_granted_control(grantee, mode)?;
+            let control = access_granted_control(grantee, mode, history)?;
             let grant = denial::sign_next_governance(
                 store,
                 device,
@@ -1174,29 +1182,47 @@ impl ScopedRoomUseCases {
         Ok(channel_id)
     }
 
+    /// [`Self::grant_channel_access_with_history`] reading under the Space's
+    /// history policy ([`hub_room::ScopedSpaceState::history_policy`]).
+    pub fn grant_channel_access(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+        mode: RoomChannelAccessMode,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.grant_channel_access_with_history(
+            device, room_id, channel_id, grantee, mode, None, now_ms,
+        )
+    }
+
     /// Grants `grantee` -- one member's membership incarnation, every holder
     /// of a role, or every member -- `mode` access to `channel_id`
     /// (`CHANNEL_ACCESS_GRANTED`, ADR 0055 plan slices S34c and S34d, owner
-    /// decision 32), and seals the channel's current epoch key, in the same
-    /// batch, to every current device of every member that reads the
-    /// channel with the grant and holds no key for that epoch yet
-    /// ([`epoch_rotation::unsealed_readers`]) -- the member, the role's
-    /// holders or every member the grant reaches -- under the membership
-    /// incarnation each writes under (plan slice S34b). That is how an
-    /// account granted access reads what is sent from now on, and, while the
-    /// channel has never rotated, everything retained before too. Earlier
-    /// epochs, the ones rotations replaced (ADR 0055 plan slice S32), are
-    /// sealed only as history entitlement (plan slice S35) will decide. A
-    /// channel with no epoch admitted yet, or one whose current epoch this
-    /// device cannot open, seals nothing -- the grant itself still succeeds,
-    /// and the sweep of a device that reads the channel reseals the epoch
-    /// (`sweep`), as a `manage_channels` holder's next send does
-    /// (`epoch_rotation`). An account that gains access through a role
-    /// assigned after the grant is sealed the epoch by the assignment's own
-    /// batch (`roles`). Once committed, a grant that leaves the channel
-    /// private asks this device's session runtime to introduce itself to
-    /// every account it gave the channel (ADR 0055 plan slice S34f,
-    /// `session_runtime::ScopedIntroductions`), without waiting on a dial.
+    /// decision 32), with `history` as its history entitlement (plan slice
+    /// S35), the Space's history policy for `None`: `ALL_RETAINED` lets the
+    /// grantee read the channel's whole retained history, `FROM_GRANT` shows
+    /// it only what follows the grant. In the same batch it seals, to every
+    /// current device of every member that reads the channel with the grant,
+    /// under the membership incarnation each writes under (plan slice
+    /// S34b): every retained epoch it lacks to one the grant gives the whole
+    /// history ([`gained_history_readers`], [`Self::seal_retained_epochs`]),
+    /// and the current epoch to any other holding no key of it
+    /// ([`epoch_rotation::unsealed_readers`]) -- the member, the role's holders
+    /// or every member the grant reaches. That is how an account granted
+    /// access reads what is sent from now on and, as its entitlement says,
+    /// what was retained before. An epoch this device cannot open is sealed
+    /// nothing -- the grant itself still succeeds, and the sweep of a device
+    /// that reads the channel reseals it (`sweep`), as a `manage_channels`
+    /// holder's next send does (`epoch_rotation`). An account that gains
+    /// access through a role assigned after the grant is sealed its keys by
+    /// the assignment's own batch (`roles`). Once committed, a grant that
+    /// leaves the channel private asks this device's session runtime to
+    /// introduce itself to every account it gave the channel (ADR 0055 plan
+    /// slice S34f, `session_runtime::ScopedIntroductions`), without waiting on
+    /// a dial.
     ///
     /// Refused before anything is signed, in the reducer's own order, as a
     /// typed [`ScopedRoomError`]: a device whose account is no member
@@ -1209,16 +1235,18 @@ impl ScopedRoomUseCases {
     /// with `ChannelAccessGrantPermissionDenied`) or without access to the
     /// channel ([`ScopedRoomError::NoChannelAccess`]); and a grantee a live
     /// grant already names there ([`ScopedRoomError::Rejected`] with
-    /// `ChannelAccessAlreadyGranted`), whatever its mode: a mode changes by
-    /// revoking the grant and granting again. Returns the grant's own
-    /// operation id, the one [`Self::revoke_channel_access`] names.
-    pub fn grant_channel_access(
+    /// `ChannelAccessAlreadyGranted`), whatever its mode or history: either
+    /// changes by revoking the grant and granting again. Returns the grant's
+    /// own operation id, the one [`Self::revoke_channel_access`] names.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_channel_access_with_history(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
         grantee: RoomChannelAccessGrantee,
         mode: RoomChannelAccessMode,
+        history: Option<RoomHistoryEntitlement>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -1251,7 +1279,8 @@ impl ScopedRoomUseCases {
             ));
         }
 
-        let control = access_granted_control(grantee, mode)?;
+        let history = history.unwrap_or_else(|| state.history_policy());
+        let control = access_granted_control(grantee, mode, history)?;
         let signed = denial::sign_next_governance(
             store,
             device,
@@ -1270,9 +1299,20 @@ impl ScopedRoomUseCases {
             &[space, channel],
             std::slice::from_ref(&signed),
         )?;
-        let recipients = epoch_rotation::unsealed_readers(&granted, channel_id);
-        let epoch_grants =
+        // ADR 0055 plan slice S35: a reader the grant gives the whole history
+        // is sealed every retained epoch it lacks, the current one included,
+        // and any other reader without a key of the current epoch that one.
+        let whole = gained_history_readers(&state, &granted, channel_id);
+        let mut epoch_grants =
+            self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
+        let recipients: Vec<(AccountId, RoomOperationId)> =
+            epoch_rotation::unsealed_readers(&granted, channel_id)
+                .into_iter()
+                .filter(|reader| !whole.contains(reader))
+                .collect();
+        let current =
             self.seal_current_epoch(device, &local_authority, &granted, channel_id, &recipients)?;
+        epoch_grants.extend(current);
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
@@ -1421,16 +1461,22 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// The join issuer's part of a join (ADR 0055 plan slice S34d; see
-    /// `join`'s module doc): seals the current epoch of every open channel
-    /// this device reads to every current device of `joiner_account_id`, a
-    /// member just admitted, under its membership incarnation, in one batch.
-    /// An open channel's grant to everyone already gives the joiner access,
-    /// so no grant is authored and `manage_channels` is not needed: sealing
-    /// a key needs access alone, which is what lets an issuer holding
-    /// `invite` without `manage_channels` complete a join. A private channel
-    /// gives the joiner nothing, and a channel whose current epoch this
-    /// device cannot open, or already reached the joiner, is sealed nothing.
+    /// The join issuer's part of a join (ADR 0055 plan slices S34d and S35;
+    /// see `join`'s module doc): seals, in one batch, to every current device
+    /// of `joiner_account_id`, a member just admitted, under its membership
+    /// incarnation, every open channel's keys this device reads that the
+    /// joiner's history there gives it
+    /// ([`hub_room::ScopedSpaceState::channel_history`]): every retained
+    /// epoch it lacks for the whole history ([`Self::seal_retained_epochs`]),
+    /// the current epoch alone for history from its join on. An open
+    /// channel's grant to everyone already gives the joiner access, so no
+    /// grant is authored and `manage_channels` is not needed: sealing a key
+    /// needs access alone, which is what lets an issuer holding `invite`
+    /// without `manage_channels` complete a join. A private channel gives the
+    /// joiner nothing, and an epoch this device cannot open, or that already
+    /// reached the joiner, is sealed nothing: a `manage_channels` holder's
+    /// next send there seals it (`epoch_rotation`), as the sweep of a device
+    /// that can open it does (`sweep`).
     fn seal_open_channels(
         &self,
         device: &DeviceKeyBundle,
@@ -1453,13 +1499,18 @@ impl ScopedRoomUseCases {
             if state.is_private(channel_id) || !readable {
                 continue;
             }
-            let recipients: Vec<(AccountId, RoomOperationId)> =
-                epoch_rotation::unsealed_readers(&state, channel_id)
-                    .into_iter()
-                    .filter(|(reader, _)| *reader == joiner_account_id)
-                    .collect();
-            let grants =
-                self.seal_current_epoch(device, &local_authority, &state, channel_id, &recipients)?;
+            let Some(membership) = state.channel_lane_basis(channel_id, joiner_account_id) else {
+                continue;
+            };
+            let joiner = [(joiner_account_id, membership)];
+            let whole = epoch_rotation::reads_whole_history(&state, joiner_account_id, channel_id);
+            let grants = if whole {
+                self.seal_retained_epochs(device, &local_authority, &state, channel_id, &joiner)?
+            } else if epoch_rotation::unsealed_readers(&state, channel_id).contains(&joiner[0]) {
+                self.seal_current_epoch(device, &local_authority, &state, channel_id, &joiner)?
+            } else {
+                continue;
+            };
             operations.extend(authoring::author_channel_key_epoch_sealed_operations(
                 &self.app,
                 device,
@@ -3621,20 +3672,40 @@ fn require_text_channel(
     Ok(())
 }
 
-/// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access with every
-/// retained epoch as its history entitlement (ADR 0055 plan slices S34c and
-/// S34d; plan slice S35 decides history).
+/// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access and `history`
+/// as its history entitlement (ADR 0055 plan slices S34c, S34d and S35).
 fn access_granted_control(
     grantee: RoomChannelAccessGrantee,
     mode: RoomChannelAccessMode,
+    history: RoomHistoryEntitlement,
 ) -> Result<RoomScopedControlAction, ScopedRoomError> {
     let action = RoomChannelAccessGrantedAction {
         version: WireVersion::new(),
         grantee,
-        history: RoomHistoryEntitlement::ALL_RETAINED,
+        history,
         mode,
     };
     Ok(RoomScopedControlAction::channel_access_granted(&action)?)
+}
+
+/// ADR 0055 plan slice S35: every reader of `channel_id` that reads its
+/// whole retained history in `granted`, the fold with a new channel access
+/// grant, and not in `before`, the fold without it, under the membership
+/// incarnation it reads under -- whom the grant's batch seals every retained
+/// epoch it lacks.
+fn gained_history_readers(
+    before: &hub_room::ScopedSpaceState,
+    granted: &hub_room::ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> Vec<(AccountId, RoomOperationId)> {
+    let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(before, channel_id)
+        .into_iter()
+        .map(|(account_id, _)| account_id)
+        .collect();
+    epoch_rotation::history_readers(granted, channel_id)
+        .into_iter()
+        .filter(|(account_id, _)| !readers.contains(account_id))
+        .collect()
 }
 
 /// Refuses, before anything is signed, a channel access grantee `state`

@@ -18,11 +18,12 @@ pub use scoped_log_staging::{
 };
 pub use scoped_space::{
     MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedAuthorization, ScopedChainCutoffs,
-    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedRevocationRecord, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceJoinPolicyState, ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole,
-    ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
-    reduce_scoped_space, reduce_scoped_space_extensible,
+    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedRevocationRecord, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceDenial,
+    ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceJoinPolicyState,
+    ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    reduce_scoped_space_extensible,
 };
 pub use scoped_support_dependency::{
     ScopedSupportDependencyError, required_scoped_support_dependencies,
