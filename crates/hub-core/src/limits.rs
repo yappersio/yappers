@@ -551,6 +551,46 @@ const _: () = assert!(
     "every voice presence frame must fit the scoped session frame budget"
 );
 
+/// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
+/// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
+/// device ids + five-byte device generation + 32-byte manifest id + 32-byte
+/// signing key + 16-byte join id + 32-byte nonce + two ten-byte times = 266.
+pub const VOICE_LINK_HELLO_BYTES: usize = 1 + 4 * 32 + 5 + 32 + 32 + 16 + 32 + 10 + 10;
+/// Exact maximum canonical `VoiceLinkTranscript`: V1 byte + two hellos = 533.
+pub const VOICE_LINK_TRANSCRIPT_BYTES: usize = 1 + 2 * VOICE_LINK_HELLO_BYTES;
+/// Exact maximum canonical `VoiceLinkProofUnsigned`: V1 byte + role byte +
+/// 32-byte transcript digest + 32-byte exporter binding = 66.
+pub const VOICE_LINK_PROOF_UNSIGNED_BYTES: usize = 1 + 1 + 32 + 32;
+/// Exact maximum canonical `SignedVoiceLinkProof`: V1 byte + unsigned proof +
+/// 64-byte device signature = 131.
+pub const VOICE_LINK_PROOF_BYTES: usize = 1 + VOICE_LINK_PROOF_UNSIGNED_BYTES + 64;
+/// Exact canonical `VoiceLinkReady`: V1 byte + 32-byte transcript digest = 33.
+pub const VOICE_LINK_READY_BYTES: usize = 1 + 32;
+/// Exact maximum canonical `VoiceLinkFrame`: V1 byte + tag byte + the largest
+/// kind's body, one maximal signed media key grant = 434. A receiver report
+/// takes at most 45 bytes, a heartbeat 10 and a close 9.
+pub const VOICE_LINK_FRAME_BYTES: usize = 1 + 1 + MEDIA_KEY_GRANT_SIGNED_BYTES;
+const _: () = assert!(
+    VOICE_LINK_HELLO_BYTES <= AUDIO_SESSION_BODY_BYTES
+        && VOICE_LINK_PROOF_BYTES <= AUDIO_SESSION_BODY_BYTES
+        && VOICE_LINK_READY_BYTES <= AUDIO_SESSION_BODY_BYTES
+        && VOICE_LINK_FRAME_BYTES <= AUDIO_SESSION_BODY_BYTES,
+    "every voice link body must fit the live-audio frame budget it travels under"
+);
+/// Longest lifetime a `VoiceLinkHello` may state.
+pub const VOICE_LINK_HELLO_TTL_MS: u64 = 30_000;
+/// How often each side of a voice link rotates its outgoing media key, well
+/// inside one grant's [`MEDIA_KEY_GRANT_LIFETIME_MS`].
+pub const VOICE_LINK_KEY_ROTATION_MS: u64 = 60_000;
+/// How often each side of a voice link sends a heartbeat.
+pub const VOICE_LINK_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
+/// How long a voice link waits for any control frame before it counts the
+/// peer gone: three missed heartbeats.
+pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
+/// How long a voice link may go without a direct path before it reports that
+/// it has none; it never sends media over a relay.
+pub const VOICE_LINK_DIRECT_PATH_GRACE_MS: u64 = 5_000;
+
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant
 /// signature and AAD domains bind.

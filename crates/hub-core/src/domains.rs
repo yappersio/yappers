@@ -111,6 +111,8 @@ pub enum SignatureDomain {
     SpaceMailboxSubmit,
     SpaceMailboxCancel,
     VoiceState,
+    VoiceLinkInitiatorProof,
+    VoiceLinkResponderProof,
 }
 
 impl SignatureDomain {
@@ -212,6 +214,8 @@ impl SignatureDomain {
             Self::SpaceMailboxSubmit => b"hub.space-mailbox-submit-signature.v1",
             Self::SpaceMailboxCancel => b"hub.space-mailbox-cancel-signature.v1",
             Self::VoiceState => b"hub.voice-state-signature.v1",
+            Self::VoiceLinkInitiatorProof => b"hub.voice-link-initiator-proof-signature.v1",
+            Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
         }
     }
 
@@ -278,7 +282,9 @@ impl SignatureDomain {
             Self::ContentProviderClaim => MessageType::Content,
             Self::RoomBrandingProviderClaim => MessageType::RoomLive,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
-            Self::AudioSessionProof => MessageType::LiveAudio,
+            Self::AudioSessionProof
+            | Self::VoiceLinkInitiatorProof
+            | Self::VoiceLinkResponderProof => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,

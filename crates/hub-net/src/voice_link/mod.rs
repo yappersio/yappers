@@ -1,0 +1,115 @@
+//! Voice links (plan milestone M12, ADR 0055 owner decisions 19, 43, 45 and
+//! 48): the connection between two participating devices of a Space voice
+//! channel, on its own ALPN `/hub/voice-link/1` beside the scoped room
+//! session, so voice links stay outside decision 24's session bound.
+//!
+//! ## Handshake
+//!
+//! [`dial_voice_link`] and [`accept_voice_link`] run decision 19's mutual,
+//! exporter-bound device proofs over the link's one reliable stream:
+//! `VoiceLinkHello` both ways, then `SignedVoiceLinkProof` both ways, then
+//! the responder's `VoiceLinkReady` (`hub_core::voice_link`). The hellos name
+//! the room, the voice channel and each sender's voice join id; a peer in
+//! another room or channel is refused `UNAUTHORIZED`, a proof that does not
+//! verify against its hello's signing key and the connection's TLS exporter
+//! is refused `UNAUTHORIZED`, and [`VoiceLinkAuthority`] decides the rest:
+//! which local participation an inbound link joins, and whether the peer is
+//! a current participant with voice standing (the application, V5b). Every
+//! refusal travels as a close frame with its reason before the connection
+//! closes.
+//!
+//! ## Control and media
+//!
+//! An open [`VoiceLink`] carries typed control frames on the same stream --
+//! media key grants, receiver reports, heartbeats and a close with its
+//! reason -- and the existing encrypted media frames as datagrams. A peer
+//! that sends nothing for three heartbeat intervals is gone.
+//!
+//! ## Transport rule
+//!
+//! Media datagrams are sent only while the connection's selected path is
+//! direct (iroh's path information): on a relayed or unknown path
+//! [`VoiceLink::send_media`] withholds them, and [`VoiceLink::no_direct_path`]
+//! resolves once the link has gone five seconds without a direct path, for
+//! the caller to close it `NO_DIRECT_PATH` or, in a later slice, move it to a
+//! forwarder. The path and its changes are exposed as they happen.
+//!
+//! ## Cap
+//!
+//! A device holds at most [`MAX_VOICE_LINKS`] links, dialed and accepted
+//! together, counted by one [`VoiceLinkCapacity`]: a dial beyond it fails
+//! locally and an inbound link beyond it is answered `BUSY` with a retry
+//! hint.
+
+mod link;
+mod memory;
+mod transport;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+pub use link::{
+    VOICE_LINK_HANDSHAKE_TIMEOUT, VoiceLink, VoiceLinkAuthority, VoiceLinkControl, VoiceLinkError,
+    VoiceLinkParticipant, accept_voice_link, dial_voice_link,
+};
+pub use memory::{
+    MEMORY_VOICE_LINK_DATAGRAM_BYTES, MemoryVoiceLinkDialer, MemoryVoiceLinkListener,
+    MemoryVoiceNetwork,
+};
+pub use transport::{
+    IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer, VoiceLinkDatagramError, VoiceLinkDialer,
+    VoiceLinkTransport,
+};
+
+/// Most voice links one device holds: one to every other participant of a
+/// 100-member voice channel, or 99 of those and one media forwarder.
+pub const MAX_VOICE_LINKS: usize = 100;
+
+/// Counts the voice links one device holds, dialed and accepted alike. Share
+/// one per device between its dials and its accepts.
+#[derive(Clone, Debug, Default)]
+pub struct VoiceLinkCapacity {
+    held: Arc<AtomicUsize>,
+}
+
+impl VoiceLinkCapacity {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Links held now.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// Takes a place for one more link, `None` at [`MAX_VOICE_LINKS`].
+    fn try_acquire(&self) -> Option<VoiceLinkPermit> {
+        self.held
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < MAX_VOICE_LINKS).then_some(held + 1)
+            })
+            .ok()?;
+        Some(VoiceLinkPermit {
+            held: Arc::clone(&self.held),
+        })
+    }
+}
+
+/// One link's place in its device's [`VoiceLinkCapacity`], given back when
+/// the link is dropped.
+struct VoiceLinkPermit {
+    held: Arc<AtomicUsize>,
+}
+
+impl Drop for VoiceLinkPermit {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod tests;

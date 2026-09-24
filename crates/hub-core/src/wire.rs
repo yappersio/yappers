@@ -360,6 +360,21 @@ fixed_wire_bytes!(
     RoomScopedAttachmentPermitNonce,
     32
 );
+fixed_wire_bytes!(
+    /// Plan milestone M12: fresh public nonce contributed by one voice link peer.
+    VoiceLinkNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of one canonical voice link transcript.
+    VoiceLinkTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated binding to one voice link transcript and Iroh TLS exporter.
+    VoiceLinkExporterBinding,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {

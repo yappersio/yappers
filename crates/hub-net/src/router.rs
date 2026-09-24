@@ -8,7 +8,7 @@ use std::{
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK,
 };
 use iroh::{
     Endpoint,
@@ -20,6 +20,7 @@ use tokio::time::timeout;
 use crate::{
     AuthorityTransferResources, BlobProtocol, HubConnection, HubConnectionEvent,
     HubConnectionEvents, ProtocolResourceError, ProtocolRuntime,
+    voice_link::IrohVoiceLinkAcceptHandler,
 };
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
@@ -96,6 +97,7 @@ pub struct HubRouterBuilder {
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
     raw_protocol_registered: bool,
+    voice_link_registered: bool,
     connection_events: Option<HubConnectionEvents>,
     authority_transfer_resources: AuthorityTransferResources,
 }
@@ -128,6 +130,7 @@ impl HubRouterBuilder {
             protocols: HashSet::new(),
             blobs_registered: false,
             raw_protocol_registered: false,
+            voice_link_registered: false,
             connection_events: None,
             authority_transfer_resources: AuthorityTransferResources::default(),
         }
@@ -217,8 +220,30 @@ impl HubRouterBuilder {
         Ok(self)
     }
 
+    /// Registers the voice link ALPN (plan milestone M12) on the shared
+    /// production router. Like [`Self::accept_raw`], it hands the handler the
+    /// bare Iroh connection: a voice link lives as long as its participants
+    /// stay in the channel, holds its own per-device link cap
+    /// ([`crate::voice_link::VoiceLinkCapacity`]) and needs the connection's
+    /// datagrams and path. One registration per builder.
+    pub fn accept_voice_link(
+        mut self,
+        handler: IrohVoiceLinkAcceptHandler,
+    ) -> Result<Self, HubRouterBuildError> {
+        if self.voice_link_registered {
+            return Err(HubRouterBuildError::DuplicateVoiceLinkProtocol);
+        }
+        self.inner = self.inner.accept(ALPN_VOICE_LINK, handler);
+        self.voice_link_registered = true;
+        Ok(self)
+    }
+
     pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
-        if self.protocols.is_empty() && !self.blobs_registered && !self.raw_protocol_registered {
+        if self.protocols.is_empty()
+            && !self.blobs_registered
+            && !self.raw_protocol_registered
+            && !self.voice_link_registered
+        {
             return Err(HubRouterBuildError::EmptyRegistry);
         }
         Ok(self.inner.spawn())
@@ -336,6 +361,7 @@ pub enum HubRouterBuildError {
     DuplicateProtocol(HubProtocol),
     DuplicateBlobProtocol,
     DuplicateRawProtocol,
+    DuplicateVoiceLinkProtocol,
 }
 
 impl std::fmt::Display for HubRouterBuildError {
@@ -347,6 +373,9 @@ impl std::fmt::Display for HubRouterBuildError {
             }
             Self::DuplicateBlobProtocol => formatter.write_str("duplicate Iroh Blobs protocol"),
             Self::DuplicateRawProtocol => formatter.write_str("duplicate raw ALPN protocol"),
+            Self::DuplicateVoiceLinkProtocol => {
+                formatter.write_str("duplicate voice link protocol")
+            }
         }
     }
 }

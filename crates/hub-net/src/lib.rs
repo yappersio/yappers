@@ -20,11 +20,12 @@ mod scoped_attachment_permit;
 pub mod scoped_link;
 mod space_blob_request;
 pub mod streams;
+pub mod voice_link;
 
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, MVP_ALPNS,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_VOICE_LINK, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -143,6 +144,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_BYTE_STREAM => Some("byte-stream"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY => Some("account-recovery"),
+        ALPN_VOICE_LINK => Some("voice-link"),
         _ => None,
     }
 }

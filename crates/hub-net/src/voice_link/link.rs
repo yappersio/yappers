@@ -1,0 +1,832 @@
+//! Opening one voice link with decision 19's handshake, and the open link:
+//! its typed control stream, its media datagrams and its path.
+
+use std::{
+    fmt,
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use hub_core::{
+    audio_media::{
+        EncryptedMediaDatagram, EncryptedMediaDatagramError, SignedMediaKeyGrant,
+        decode_encrypted_media_datagram, encode_encrypted_media_datagram,
+    },
+    codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, AudioSessionId, ManifestId, RoomChannelId, RoomId},
+    limits::{
+        VOICE_LINK_DIRECT_PATH_GRACE_MS, VOICE_LINK_HEARTBEAT_INTERVAL_MS,
+        VOICE_LINK_HEARTBEAT_TIMEOUT_MS,
+    },
+    message::MessageType,
+    voice_link::{
+        SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
+        VoiceLinkHello, VoiceLinkReady, VoiceLinkReceiverReport, VoiceLinkRole,
+        VoiceLinkShapeError, VoiceLinkTranscript, derive_voice_link_media_session_id,
+        derive_voice_link_transcript_digest,
+    },
+    voice_state::VoiceJoinId,
+    wire::{VoiceLinkNonce, VoiceLinkTranscriptDigest, WireVersion},
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy,
+    VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,
+    verify_voice_link_proof, voice_link_exporter_context,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Mutex as TokioMutex, watch},
+    time::{MissedTickBehavior, interval, timeout},
+};
+
+use super::{
+    VoiceLinkCapacity, VoiceLinkPermit,
+    transport::{VoiceLinkDatagramError, VoiceLinkDialer, VoiceLinkTransport},
+};
+use crate::{
+    AuthenticatedTransportPeer, GenericFrameIoError, HubTransportPath, IrohEndpointAddr,
+    read_frame_generic,
+    scoped_link::{ScopedLinkError, ScopedRecvStream, ScopedSendStream},
+    write_frame_generic,
+};
+
+/// Bound on each read and write of the handshake.
+pub const VOICE_LINK_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Lifetime of the hellos this module issues, inside the carrier's own
+/// `VOICE_LINK_HELLO_TTL_MS` so a slow peer still finishes in time.
+const HELLO_LIFETIME_MS: u64 = 20_000;
+/// Bound on writing one control frame.
+const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a side that wrote a close frame waits for the peer to close the
+/// connection before closing it itself, so the frame arrives first.
+const CLOSE_LINGER: Duration = Duration::from_secs(2);
+/// How long a `BUSY` refusal asks the peer to wait: the longest the carrier
+/// allows, since a full device frees a link only when a participant leaves.
+const BUSY_RETRY_AFTER_MS: u32 = 5_000;
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(VOICE_LINK_HEARTBEAT_INTERVAL_MS);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(VOICE_LINK_HEARTBEAT_TIMEOUT_MS);
+const DIRECT_PATH_GRACE: Duration = Duration::from_millis(VOICE_LINK_DIRECT_PATH_GRACE_MS);
+const CLOSE_LABEL: &[u8] = b"voice link closed";
+
+/// The local participation a link joins: the voice channel this device is
+/// in, its account and current manifest, its join id and its device keys.
+#[derive(Clone)]
+pub struct VoiceLinkParticipant {
+    pub room_id: RoomId,
+    pub channel_id: RoomChannelId,
+    pub account_id: AccountId,
+    pub manifest_id: ManifestId,
+    pub join_id: VoiceJoinId,
+    pub device: Arc<DeviceKeyBundle>,
+}
+
+impl VoiceLinkParticipant {
+    fn hello(&self, now_ms: u64) -> Result<VoiceLinkHello, VoiceLinkError> {
+        let mut nonce = [0_u8; 32];
+        OsEntropy.fill(&mut nonce)?;
+        Ok(VoiceLinkHello {
+            version: WireVersion::new(),
+            room_id: self.room_id,
+            channel_id: self.channel_id,
+            account_id: self.account_id,
+            device_id: self.device.device_id(),
+            device_generation: self.device.generation(),
+            manifest_id: self.manifest_id,
+            device_signing_public_key: self.device.signing_key().public_key(),
+            join_id: self.join_id,
+            nonce: VoiceLinkNonce::from_bytes(nonce),
+            issued_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(HELLO_LIFETIME_MS),
+        })
+    }
+}
+
+/// What the application decides during a handshake (V5b): which local
+/// participation an inbound link joins, and whether the peer may link.
+pub trait VoiceLinkAuthority: Send + Sync {
+    /// The caller's clock, in Unix milliseconds: hellos are issued at it and
+    /// the peer's hello must be current at it.
+    fn now_ms(&self) -> u64;
+
+    /// The local participation `initiator` asks to link to, or the reason to
+    /// refuse, typically `UNAUTHORIZED` when this device is in no voice
+    /// channel. A participation in another room or channel than the hello
+    /// names is refused `UNAUTHORIZED` by the handshake itself.
+    fn local_participant(
+        &self,
+        initiator: &VoiceLinkHello,
+    ) -> impl Future<Output = Result<VoiceLinkParticipant, VoiceLinkCloseReason>> + Send;
+
+    /// Admits the peer whose proof has verified against the signing key its
+    /// own hello names: that key must be the named device's in the peer
+    /// account's current manifest, `peer` must be that device's endpoint,
+    /// the peer's join id must be its current presence in the channel, it
+    /// must hold voice standing there (decision 43), and no block may stand
+    /// between the accounts. Otherwise the reason to refuse.
+    fn admit_peer(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        transcript: &VoiceLinkTranscript,
+        local_role: VoiceLinkRole,
+    ) -> impl Future<Output = Result<(), VoiceLinkCloseReason>> + Send;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum VoiceLinkError {
+    #[error(transparent)]
+    Link(#[from] ScopedLinkError),
+    #[error(transparent)]
+    Frame(#[from] GenericFrameIoError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Shape(#[from] VoiceLinkShapeError),
+    #[error(transparent)]
+    Datagram(#[from] VoiceLinkDatagramError),
+    #[error(transparent)]
+    MediaDatagram(#[from] EncryptedMediaDatagramError),
+    /// This device already holds [`super::MAX_VOICE_LINKS`] links, so it
+    /// dialed nothing.
+    #[error("this device already holds its most voice links")]
+    CapacityReached,
+    /// This side refused the link, and told the peer why.
+    #[error("voice link refused with {reason:?}: {detail}")]
+    Refused {
+        reason: VoiceLinkCloseReason,
+        detail: &'static str,
+    },
+    /// The peer closed the link, or refused to open it, with a close frame.
+    #[error("voice link peer closed with {reason:?} (retry_after_ms {retry_after_ms:?})")]
+    ClosedByPeer {
+        reason: VoiceLinkCloseReason,
+        retry_after_ms: Option<u32>,
+    },
+    /// A media frame for another link or another receiver.
+    #[error("voice link media frame is not addressed to this link's peer")]
+    MisaddressedMedia,
+    /// The link's path is not direct, so its media was withheld.
+    #[error("voice link has no direct path, and media never crosses a relay")]
+    NoDirectPath,
+    #[error("voice link peer sent nothing for three heartbeat intervals")]
+    HeartbeatTimeout,
+}
+
+fn refused(reason: VoiceLinkCloseReason, detail: &'static str) -> VoiceLinkError {
+    VoiceLinkError::Refused { reason, detail }
+}
+
+/// Dials `remote` and opens a voice link to it as the initiator, unless this
+/// device already holds [`super::MAX_VOICE_LINKS`] links.
+pub async fn dial_voice_link<A: VoiceLinkAuthority>(
+    dialer: &dyn VoiceLinkDialer,
+    remote: IrohEndpointAddr,
+    capacity: &VoiceLinkCapacity,
+    participant: &VoiceLinkParticipant,
+    authority: &A,
+) -> Result<VoiceLink, VoiceLinkError> {
+    let permit = capacity
+        .try_acquire()
+        .ok_or(VoiceLinkError::CapacityReached)?;
+    let transport = dialer.dial(remote).await?;
+    let (mut send, mut recv) = transport.open_bi().await?;
+    match initiate(&*transport, &mut send, &mut recv, participant, authority).await {
+        Ok((transcript, digest)) => Ok(VoiceLink::new(
+            transport,
+            VoiceLinkRole::INITIATOR,
+            transcript,
+            digest,
+            (send, recv),
+            permit,
+        )),
+        Err(error) => Err(abort(&*transport, &mut send, error).await),
+    }
+}
+
+/// Opens an inbound voice link as the responder. Beyond
+/// [`super::MAX_VOICE_LINKS`] held links it answers `BUSY` with a retry hint
+/// instead.
+pub async fn accept_voice_link<A: VoiceLinkAuthority>(
+    transport: Arc<dyn VoiceLinkTransport>,
+    capacity: &VoiceLinkCapacity,
+    authority: &A,
+) -> Result<VoiceLink, VoiceLinkError> {
+    let (mut send, mut recv) =
+        match timeout(VOICE_LINK_HANDSHAKE_TIMEOUT, transport.accept_bi()).await {
+            Ok(streams) => streams?,
+            Err(_) => {
+                let reason = VoiceLinkCloseReason::TIMEOUT;
+                transport.close(u32::from(reason.code()), CLOSE_LABEL);
+                return Err(GenericFrameIoError::ReadTimeout.into());
+            }
+        };
+    let Some(permit) = capacity.try_acquire() else {
+        let busy = refused(
+            VoiceLinkCloseReason::BUSY,
+            "this device holds its most voice links",
+        );
+        return Err(abort(&*transport, &mut send, busy).await);
+    };
+    match respond(&*transport, &mut send, &mut recv, authority).await {
+        Ok((transcript, digest)) => Ok(VoiceLink::new(
+            transport,
+            VoiceLinkRole::RESPONDER,
+            transcript,
+            digest,
+            (send, recv),
+            permit,
+        )),
+        Err(error) => Err(abort(&*transport, &mut send, error).await),
+    }
+}
+
+async fn initiate<A: VoiceLinkAuthority>(
+    transport: &dyn VoiceLinkTransport,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    participant: &VoiceLinkParticipant,
+    authority: &A,
+) -> Result<(VoiceLinkTranscript, VoiceLinkTranscriptDigest), VoiceLinkError> {
+    let now_ms = authority.now_ms();
+    let hello = participant.hello(now_ms)?;
+    write_message(send, &hello, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let responder: VoiceLinkHello =
+        read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let transcript = VoiceLinkTranscript {
+        version: WireVersion::new(),
+        initiator: hello,
+        responder,
+    };
+    let digest = check_transcript(&transcript, VoiceLinkRole::RESPONDER, now_ms)?;
+    let exporter = exporter_secret(transport, &transcript)?;
+    let proof = sign_voice_link_proof(
+        &participant.device,
+        &transcript,
+        VoiceLinkRole::INITIATOR,
+        &exporter,
+    )?;
+    write_message(send, &proof, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let responder_proof: SignedVoiceLinkProof =
+        read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    verify_voice_link_proof(
+        &transcript,
+        VoiceLinkRole::RESPONDER,
+        &exporter,
+        responder.device_signing_public_key,
+        &responder_proof,
+    )
+    .map_err(|_| {
+        refused(
+            VoiceLinkCloseReason::UNAUTHORIZED,
+            "the responder's proof does not verify",
+        )
+    })?;
+    authority
+        .admit_peer(transport.remote(), &transcript, VoiceLinkRole::INITIATOR)
+        .await
+        .map_err(|reason| refused(reason, "the responder may not link"))?;
+    let ready: VoiceLinkReady = read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    if ready.transcript_digest != digest {
+        return Err(refused(
+            VoiceLinkCloseReason::PROTOCOL,
+            "the responder's ready names another transcript",
+        ));
+    }
+    Ok((transcript, digest))
+}
+
+async fn respond<A: VoiceLinkAuthority>(
+    transport: &dyn VoiceLinkTransport,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    authority: &A,
+) -> Result<(VoiceLinkTranscript, VoiceLinkTranscriptDigest), VoiceLinkError> {
+    let now_ms = authority.now_ms();
+    let initiator: VoiceLinkHello =
+        read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let participant = authority
+        .local_participant(&initiator)
+        .await
+        .map_err(|reason| refused(reason, "no local participation to link the initiator to"))?;
+    let hello = participant.hello(now_ms)?;
+    let transcript = VoiceLinkTranscript {
+        version: WireVersion::new(),
+        initiator,
+        responder: hello,
+    };
+    let digest = check_transcript(&transcript, VoiceLinkRole::INITIATOR, now_ms)?;
+    write_message(send, &hello, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let exporter = exporter_secret(transport, &transcript)?;
+    let initiator_proof: SignedVoiceLinkProof =
+        read_message(recv, transport, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    verify_voice_link_proof(
+        &transcript,
+        VoiceLinkRole::INITIATOR,
+        &exporter,
+        initiator.device_signing_public_key,
+        &initiator_proof,
+    )
+    .map_err(|_| {
+        refused(
+            VoiceLinkCloseReason::UNAUTHORIZED,
+            "the initiator's proof does not verify",
+        )
+    })?;
+    authority
+        .admit_peer(transport.remote(), &transcript, VoiceLinkRole::RESPONDER)
+        .await
+        .map_err(|reason| refused(reason, "the initiator may not link"))?;
+    let proof = sign_voice_link_proof(
+        &participant.device,
+        &transcript,
+        VoiceLinkRole::RESPONDER,
+        &exporter,
+    )?;
+    write_message(send, &proof, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    let ready = VoiceLinkReady {
+        version: WireVersion::new(),
+        transcript_digest: digest,
+    };
+    write_message(send, &ready, VOICE_LINK_HANDSHAKE_TIMEOUT).await?;
+    Ok((transcript, digest))
+}
+
+/// Both hellos must name one room and one voice channel -- a peer in another
+/// is refused `UNAUTHORIZED` -- and the peer's hello must be current.
+fn check_transcript(
+    transcript: &VoiceLinkTranscript,
+    peer: VoiceLinkRole,
+    now_ms: u64,
+) -> Result<VoiceLinkTranscriptDigest, VoiceLinkError> {
+    match transcript.validate_shape() {
+        Ok(()) => {}
+        Err(VoiceLinkShapeError::RoomMismatch | VoiceLinkShapeError::ChannelMismatch) => {
+            return Err(refused(
+                VoiceLinkCloseReason::UNAUTHORIZED,
+                "the peer is in another voice channel",
+            ));
+        }
+        Err(_) => {
+            return Err(refused(
+                VoiceLinkCloseReason::PROTOCOL,
+                "invalid voice link transcript",
+            ));
+        }
+    }
+    if !transcript.hello(peer).is_current_at(now_ms) {
+        return Err(refused(
+            VoiceLinkCloseReason::PROTOCOL,
+            "the peer's hello is not current",
+        ));
+    }
+    Ok(derive_voice_link_transcript_digest(transcript)?)
+}
+
+fn exporter_secret(
+    transport: &dyn VoiceLinkTransport,
+    transcript: &VoiceLinkTranscript,
+) -> Result<VoiceLinkExporterSecret, VoiceLinkError> {
+    let context = voice_link_exporter_context(transcript)?;
+    let secret = transport.export_secret(VOICE_LINK_EXPORTER_LABEL, &context)?;
+    Ok(VoiceLinkExporterSecret::try_from_bytes(secret)?)
+}
+
+async fn write_message<T: WireBody>(
+    send: &mut ScopedSendStream,
+    value: &T,
+    deadline: Duration,
+) -> Result<(), VoiceLinkError> {
+    let body = encode_canonical_body(value)?;
+    write_frame_generic(send, T::MESSAGE_TYPE, &body, deadline).await?;
+    Ok(())
+}
+
+/// Reads one message of type `T`. A close frame in its place becomes
+/// [`VoiceLinkError::ClosedByPeer`]; anything else is a version or protocol
+/// refusal.
+async fn read_message<T: WireBody>(
+    recv: &mut ScopedRecvStream,
+    transport: &dyn VoiceLinkTransport,
+    deadline: Duration,
+) -> Result<T, VoiceLinkError> {
+    let frame = tokio::select! {
+        biased;
+        frame = read_frame_generic(recv, &[MessageType::LiveAudio], deadline) => frame?,
+        closed = transport.closed() => {
+            return Err(ScopedLinkError::Closed { code: closed.code }.into());
+        }
+    };
+    let body = frame.body();
+    if let Ok(value) = decode_canonical_body::<T>(body) {
+        return Ok(value);
+    }
+    match decode_canonical_body::<VoiceLinkFrame>(body) {
+        Ok(VoiceLinkFrame {
+            kind:
+                VoiceLinkFrameKind::Close {
+                    reason,
+                    retry_after_ms,
+                },
+            ..
+        }) => Err(VoiceLinkError::ClosedByPeer {
+            reason,
+            retry_after_ms,
+        }),
+        _ if leading_version_differs(body) => Err(refused(
+            VoiceLinkCloseReason::VERSION,
+            "the peer speaks another wire version",
+        )),
+        _ => Err(refused(
+            VoiceLinkCloseReason::PROTOCOL,
+            "the peer sent an unexpected voice link message",
+        )),
+    }
+}
+
+fn leading_version_differs(body: &[u8]) -> bool {
+    matches!(
+        postcard::take_from_bytes::<u16>(body),
+        Ok((code, _)) if code != WireVersion::new().code()
+    )
+}
+
+/// Best effort: the close frame for `reason`, carrying the retry hint when
+/// it is `BUSY`.
+async fn write_close(send: &mut ScopedSendStream, reason: VoiceLinkCloseReason) {
+    let frame = VoiceLinkFrame {
+        version: WireVersion::new(),
+        kind: VoiceLinkFrameKind::Close {
+            reason,
+            retry_after_ms: (reason == VoiceLinkCloseReason::BUSY).then_some(BUSY_RETRY_AFTER_MS),
+        },
+    };
+    let _ = write_message(send, &frame, CONTROL_WRITE_TIMEOUT).await;
+}
+
+/// Finishes the control stream and closes the connection with `reason`,
+/// after waiting up to [`CLOSE_LINGER`] for the peer to close first when
+/// this side just wrote a close frame.
+async fn finish(
+    transport: &dyn VoiceLinkTransport,
+    send: &mut ScopedSendStream,
+    reason: VoiceLinkCloseReason,
+    linger: bool,
+) {
+    let _ = timeout(CONTROL_WRITE_TIMEOUT, send.shutdown()).await;
+    if linger {
+        let _ = timeout(CLOSE_LINGER, transport.closed()).await;
+    }
+    transport.close(u32::from(reason.code()), CLOSE_LABEL);
+}
+
+/// Ends a handshake that failed with `error`: a refusal tells the peer why
+/// in a close frame; every failure closes the connection. Returns `error`.
+async fn abort(
+    transport: &dyn VoiceLinkTransport,
+    send: &mut ScopedSendStream,
+    error: VoiceLinkError,
+) -> VoiceLinkError {
+    let (reason, wrote_close) = match &error {
+        VoiceLinkError::Refused { reason, .. } => {
+            write_close(send, *reason).await;
+            (*reason, true)
+        }
+        VoiceLinkError::ClosedByPeer { reason, .. } => (*reason, false),
+        VoiceLinkError::Frame(
+            GenericFrameIoError::ReadTimeout | GenericFrameIoError::WriteTimeout,
+        ) => (VoiceLinkCloseReason::TIMEOUT, false),
+        _ => (VoiceLinkCloseReason::PROTOCOL, false),
+    };
+    finish(transport, send, reason, wrote_close).await;
+    error
+}
+
+/// One control message a peer sent on an open link, after its close, which
+/// ends the link and arrives as [`VoiceLinkError::ClosedByPeer`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceLinkControl {
+    /// The peer's media key for its direction, checked to key exactly that
+    /// direction of this link; its signature and lifetime are checked when
+    /// it is opened.
+    MediaKeyGrant(SignedMediaKeyGrant),
+    ReceiverReport(VoiceLinkReceiverReport),
+    Heartbeat,
+}
+
+struct ControlReader {
+    recv: ScopedRecvStream,
+    last_heartbeat: u64,
+    last_report: u64,
+}
+
+/// One open voice link. Its control stream carries typed frames in both
+/// directions; its datagrams carry the link's encrypted media frames, sent
+/// only while the connection's path is direct. Dropping the link closes it.
+pub struct VoiceLink {
+    transport: Arc<dyn VoiceLinkTransport>,
+    role: VoiceLinkRole,
+    transcript: VoiceLinkTranscript,
+    media_session_id: AudioSessionId,
+    send: TokioMutex<ScopedSendStream>,
+    control: TokioMutex<ControlReader>,
+    next_heartbeat: AtomicU64,
+    _permit: VoiceLinkPermit,
+}
+
+impl fmt::Debug for VoiceLink {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VoiceLink")
+            .field("role", &self.role)
+            .field("transcript", &self.transcript)
+            .field("media_session_id", &self.media_session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VoiceLink {
+    fn new(
+        transport: Arc<dyn VoiceLinkTransport>,
+        role: VoiceLinkRole,
+        transcript: VoiceLinkTranscript,
+        digest: VoiceLinkTranscriptDigest,
+        (send, recv): (ScopedSendStream, ScopedRecvStream),
+        permit: VoiceLinkPermit,
+    ) -> Self {
+        Self {
+            transport,
+            role,
+            transcript,
+            media_session_id: derive_voice_link_media_session_id(&digest),
+            send: TokioMutex::new(send),
+            control: TokioMutex::new(ControlReader {
+                recv,
+                last_heartbeat: 0,
+                last_report: 0,
+            }),
+            next_heartbeat: AtomicU64::new(1),
+            _permit: permit,
+        }
+    }
+
+    #[must_use]
+    pub const fn local_role(&self) -> VoiceLinkRole {
+        self.role
+    }
+
+    #[must_use]
+    pub const fn transcript(&self) -> &VoiceLinkTranscript {
+        &self.transcript
+    }
+
+    #[must_use]
+    pub fn local_hello(&self) -> &VoiceLinkHello {
+        self.transcript.hello(self.role)
+    }
+
+    #[must_use]
+    pub fn peer_hello(&self) -> &VoiceLinkHello {
+        self.transcript.hello(self.role.peer())
+    }
+
+    /// The session id of both directions' media key grants and of every
+    /// media frame on this link.
+    #[must_use]
+    pub const fn media_session_id(&self) -> AudioSessionId {
+        self.media_session_id
+    }
+
+    #[must_use]
+    pub fn peer(&self) -> AuthenticatedTransportPeer {
+        self.transport.remote()
+    }
+
+    /// The connection's current path.
+    #[must_use]
+    pub fn path(&self) -> HubTransportPath {
+        *self.transport.path().borrow()
+    }
+
+    /// Follows the connection's path as it changes.
+    #[must_use]
+    pub fn path_changes(&self) -> watch::Receiver<HubTransportPath> {
+        self.transport.path()
+    }
+
+    /// Resolves once the link has gone [`VOICE_LINK_DIRECT_PATH_GRACE_MS`]
+    /// without a direct path: from the start when none forms, or after a
+    /// direct path is lost and does not come back. The caller then closes
+    /// the link `NO_DIRECT_PATH` or moves it to a forwarder; meanwhile
+    /// [`Self::send_media`] withholds every frame.
+    pub async fn no_direct_path(&self) {
+        let mut path = self.transport.path();
+        loop {
+            if path
+                .wait_for(|current| *current != HubTransportPath::Direct)
+                .await
+                .is_err()
+            {
+                // The path stays direct for the rest of the link.
+                return std::future::pending().await;
+            }
+            let direct_again = timeout(DIRECT_PATH_GRACE, async {
+                path.wait_for(|current| *current == HubTransportPath::Direct)
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+            if !matches!(direct_again, Ok(Ok(()))) {
+                return;
+            }
+        }
+    }
+
+    /// Sends one encrypted media frame to the peer as a datagram, only while
+    /// the path is direct: on any other path the frame is withheld and
+    /// [`VoiceLinkError::NoDirectPath`] returned. The frame must name this
+    /// link's media session and the peer's device.
+    pub fn send_media(&self, frame: &EncryptedMediaDatagram) -> Result<(), VoiceLinkError> {
+        if frame.session_id != self.media_session_id
+            || frame.receiver_device_id != self.peer_hello().device_id
+        {
+            return Err(VoiceLinkError::MisaddressedMedia);
+        }
+        if self.path() != HubTransportPath::Direct {
+            return Err(VoiceLinkError::NoDirectPath);
+        }
+        let datagram = encode_encrypted_media_datagram(frame)?;
+        self.transport.send_datagram(datagram)?;
+        Ok(())
+    }
+
+    /// The next encrypted media frame the peer sent this device on this
+    /// link. A datagram that is not one is dropped, as unreliable media may
+    /// be.
+    pub async fn recv_media(&self) -> Result<EncryptedMediaDatagram, VoiceLinkError> {
+        let local_device = self.local_hello().device_id;
+        loop {
+            let datagram = self.transport.read_datagram().await?;
+            if let Ok(frame) = decode_encrypted_media_datagram(&datagram, self.media_session_id)
+                && frame.receiver_device_id == local_device
+            {
+                return Ok(frame);
+            }
+        }
+    }
+
+    /// Sends this side's media key for its direction of the link: at open
+    /// and at every rotation. The grant must key exactly that direction.
+    pub async fn send_media_key_grant(
+        &self,
+        grant: SignedMediaKeyGrant,
+    ) -> Result<(), VoiceLinkError> {
+        self.transcript
+            .check_media_key_grant(self.media_session_id, self.role, &grant)?;
+        self.send_frame(VoiceLinkFrameKind::MediaKeyGrant(grant))
+            .await
+    }
+
+    /// Sends this side's report on the media it received.
+    pub async fn send_receiver_report(
+        &self,
+        report: VoiceLinkReceiverReport,
+    ) -> Result<(), VoiceLinkError> {
+        self.send_frame(VoiceLinkFrameKind::ReceiverReport(report))
+            .await
+    }
+
+    /// Sends the next heartbeat.
+    pub async fn send_heartbeat(&self) -> Result<(), VoiceLinkError> {
+        let sequence = self.next_heartbeat.fetch_add(1, Ordering::Relaxed);
+        self.send_frame(VoiceLinkFrameKind::Heartbeat { sequence })
+            .await
+    }
+
+    /// Sends a heartbeat every [`VOICE_LINK_HEARTBEAT_INTERVAL_MS`], the
+    /// first at once, until one fails; returns that failure.
+    pub async fn run_heartbeats(&self) -> VoiceLinkError {
+        let mut ticks = interval(HEARTBEAT_INTERVAL);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            ticks.tick().await;
+            if let Err(error) = self.send_heartbeat().await {
+                return error;
+            }
+        }
+    }
+
+    /// The next control message from the peer. Nothing for
+    /// [`VOICE_LINK_HEARTBEAT_TIMEOUT_MS`] closes the link `TIMEOUT`; a
+    /// malformed frame, a grant for another direction or link, or a heartbeat
+    /// or report sequence that does not increase closes it `PROTOCOL`.
+    pub async fn recv_control(&self) -> Result<VoiceLinkControl, VoiceLinkError> {
+        let mut reader = self.control.lock().await;
+        let received =
+            read_message::<VoiceLinkFrame>(&mut reader.recv, &*self.transport, HEARTBEAT_TIMEOUT)
+                .await;
+        let accepted = match received {
+            Ok(frame) => self.accept_control(&mut reader, frame.kind),
+            Err(error) => Err(error),
+        };
+        match accepted {
+            Ok(control) => Ok(control),
+            Err(error) => Err(self.fail(error).await),
+        }
+    }
+
+    fn accept_control(
+        &self,
+        reader: &mut ControlReader,
+        kind: VoiceLinkFrameKind,
+    ) -> Result<VoiceLinkControl, VoiceLinkError> {
+        match kind {
+            VoiceLinkFrameKind::MediaKeyGrant(grant) => {
+                self.transcript
+                    .check_media_key_grant(self.media_session_id, self.role.peer(), &grant)
+                    .map_err(|_| {
+                        refused(
+                            VoiceLinkCloseReason::PROTOCOL,
+                            "the peer's media key grant does not key its direction of this link",
+                        )
+                    })?;
+                Ok(VoiceLinkControl::MediaKeyGrant(grant))
+            }
+            VoiceLinkFrameKind::ReceiverReport(report) => {
+                if report.report_sequence <= reader.last_report {
+                    return Err(refused(
+                        VoiceLinkCloseReason::PROTOCOL,
+                        "the peer's receiver report sequence did not increase",
+                    ));
+                }
+                reader.last_report = report.report_sequence;
+                Ok(VoiceLinkControl::ReceiverReport(report))
+            }
+            VoiceLinkFrameKind::Heartbeat { sequence } => {
+                if sequence <= reader.last_heartbeat {
+                    return Err(refused(
+                        VoiceLinkCloseReason::PROTOCOL,
+                        "the peer's heartbeat sequence did not increase",
+                    ));
+                }
+                reader.last_heartbeat = sequence;
+                Ok(VoiceLinkControl::Heartbeat)
+            }
+            VoiceLinkFrameKind::Close {
+                reason,
+                retry_after_ms,
+            } => Err(VoiceLinkError::ClosedByPeer {
+                reason,
+                retry_after_ms,
+            }),
+        }
+    }
+
+    /// Ends the link on a failed control read and returns what to report.
+    async fn fail(&self, error: VoiceLinkError) -> VoiceLinkError {
+        match error {
+            VoiceLinkError::Frame(GenericFrameIoError::ReadTimeout) => {
+                self.close(VoiceLinkCloseReason::TIMEOUT).await;
+                VoiceLinkError::HeartbeatTimeout
+            }
+            VoiceLinkError::Refused { reason, .. } => {
+                self.close(reason).await;
+                error
+            }
+            VoiceLinkError::ClosedByPeer { reason, .. } => {
+                self.transport.close(u32::from(reason.code()), CLOSE_LABEL);
+                error
+            }
+            error => error,
+        }
+    }
+
+    /// Closes the link with `reason`: a close frame, then the connection.
+    pub async fn close(&self, reason: VoiceLinkCloseReason) {
+        let mut send = self.send.lock().await;
+        write_close(&mut send, reason).await;
+        finish(&*self.transport, &mut send, reason, true).await;
+    }
+
+    async fn send_frame(&self, kind: VoiceLinkFrameKind) -> Result<(), VoiceLinkError> {
+        let frame = VoiceLinkFrame {
+            version: WireVersion::new(),
+            kind,
+        };
+        let mut send = self.send.lock().await;
+        write_message(&mut send, &frame, CONTROL_WRITE_TIMEOUT).await
+    }
+}
+
+impl Drop for VoiceLink {
+    fn drop(&mut self) {
+        let reason = VoiceLinkCloseReason::DONE;
+        self.transport.close(u32::from(reason.code()), CLOSE_LABEL);
+    }
+}

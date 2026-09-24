@@ -14,5 +14,5 @@ pub use hub_core::audio_session::{
 pub use hub_crypto::{AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret};
 pub use protocol::{
     LiveAudioClient, LiveAudioConnectError, LiveAudioProtocolHandler, LiveAudioResponderService,
-    LiveAudioSession, LiveAudioSessionCapacity, LiveAudioSessionResourceError,
+    LiveAudioSession,
 };

@@ -262,8 +262,10 @@ impl ProtocolHandler for IrohScopedAcceptHandler {
     }
 }
 
-struct IrohScopedLink {
-    connection: Connection,
+/// A scoped link over one Iroh connection, and the stream half of an Iroh
+/// voice link (`crate::voice_link`), which adds datagrams and its path.
+pub(crate) struct IrohScopedLink {
+    pub(crate) connection: Connection,
 }
 
 impl ScopedLink for IrohScopedLink {
@@ -1115,7 +1117,10 @@ impl MemoryStreamChannel {
     }
 }
 
-fn normalize_pair(a: CoreEndpointId, b: CoreEndpointId) -> (CoreEndpointId, CoreEndpointId) {
+pub(crate) fn normalize_pair(
+    a: CoreEndpointId,
+    b: CoreEndpointId,
+) -> (CoreEndpointId, CoreEndpointId) {
     if a <= b { (a, b) } else { (b, a) }
 }
 

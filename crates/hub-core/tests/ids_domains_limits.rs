@@ -403,6 +403,16 @@ fn signature_domain_registry_is_exact() {
             b"hub.voice-state-signature.v1".as_slice(),
             MessageType::RoomScoped,
         ),
+        (
+            SignatureDomain::VoiceLinkInitiatorProof,
+            b"hub.voice-link-initiator-proof-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
+        (
+            SignatureDomain::VoiceLinkResponderProof,
+            b"hub.voice-link-responder-proof-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {

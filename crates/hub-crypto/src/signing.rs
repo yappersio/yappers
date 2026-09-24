@@ -21,6 +21,9 @@ pub(crate) use space_mailbox_request::{
 pub use space_mailbox_request::{
     verify_space_mailbox_cancel_request_signature, verify_space_mailbox_submit_request_signature,
 };
+mod voice_link;
+pub(crate) use voice_link::sign_voice_link_device_proof;
+pub use voice_link::verify_voice_link_device_proof_signature;
 mod voice_state;
 pub(crate) use voice_state::sign_voice_state;
 pub use voice_state::verify_voice_state_signature;

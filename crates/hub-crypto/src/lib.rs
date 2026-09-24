@@ -44,6 +44,7 @@ pub mod space_mailbox;
 pub mod stream_resume;
 pub mod stream_session;
 pub mod vault;
+pub mod voice_link;
 
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
@@ -152,7 +153,7 @@ pub use signing::{
     verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
     verify_root_governance, verify_space_mailbox_cancel_request_signature,
     verify_space_mailbox_submit_request_signature, verify_stream_session_proof_signature,
-    verify_voice_state_signature,
+    verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
@@ -175,6 +176,10 @@ pub use vault::{
     DeviceVaultSession, PasswordKdfParams, PendingPlatformVaultRecord, PreparedPlatformVaultRecord,
     RootVaultSession, UnlockThrottle, VaultCapabilities, VaultError, VaultPassword,
     VaultProtectorKind, VaultRecord, VaultRecordKind, vault_capabilities,
+};
+pub use voice_link::{
+    VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,
+    verify_voice_link_proof, voice_link_exporter_context,
 };
 
 pub const CRATE_ROLE: &str = "keys, signatures, encryption, and vault boundary";

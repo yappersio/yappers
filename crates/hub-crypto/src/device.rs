@@ -494,6 +494,13 @@ impl DeviceKeyBundle {
         sign_room_scoped_session_proof(&self.signing_key.0, unsigned)
     }
 
+    pub(crate) fn sign_voice_link_proof(
+        &self,
+        unsigned: hub_core::voice_link::VoiceLinkProofUnsigned,
+    ) -> Result<hub_core::voice_link::SignedVoiceLinkProof, CryptoError> {
+        crate::signing::sign_voice_link_device_proof(&self.signing_key.0, unsigned)
+    }
+
     pub(crate) fn sign_stream_session_proof(
         &self,
         unsigned: StreamSessionProofUnsigned,

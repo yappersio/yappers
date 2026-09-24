@@ -95,6 +95,7 @@ pub mod stream_resume;
 pub mod stream_session;
 mod validation;
 pub mod view;
+pub mod voice_link;
 pub mod voice_state;
 pub mod wire;
 
@@ -118,6 +119,7 @@ pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
+pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,
