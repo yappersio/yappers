@@ -162,8 +162,10 @@ pub use audio_runtime::{
     AudioSessionResponderAuthService, HubAudioAuthority, HubAudioHandshakeAttempt,
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, LiveAudioMediaHandle,
     LiveAudioMediaIo, LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError,
-    MediaQueuePush, PreparedAudioSession, incoming_audio_responder, live_audio_media_channel,
-    prepare_audio_session, run_live_audio_session,
+    MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, MediaQueuePush, PreparedAudioSession,
+    VoiceLinkId, VoiceLinkKind, VoiceSession, VoiceSessionLinks, VoiceSessionReport,
+    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
+    run_live_audio_session, start_voice_session,
 };
 pub use content_cancel::{
     ContentCancellationError, ContentCancellationReport, cancel_content_transfer,
@@ -499,6 +501,7 @@ pub struct HubApp {
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
+    voice_devices: audio_runtime::VoiceDeviceClaims,
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
@@ -622,6 +625,7 @@ impl HubApp {
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
+            voice_devices: audio_runtime::VoiceDeviceClaims::default(),
         }
     }
 

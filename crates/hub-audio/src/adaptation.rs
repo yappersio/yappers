@@ -11,6 +11,10 @@ pub const RECEIVER_REPORT_MAX_JITTER_MS: u16 = 1_000;
 pub const RECEIVER_REPORT_MAX_RTT_MS: u16 = 10_000;
 const CONGESTED_REPORTS: u8 = 2;
 const RECOVERY_REPORTS: u8 = 6;
+/// Consecutive congested reports after which a receiver whose bitrate already
+/// sits at the floor counts as exhausted: three more than the three it takes to
+/// step from the 24 kbps default down to the 16 kbps floor.
+const EXHAUSTED_REPORTS: u8 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReceiverReport {
@@ -139,6 +143,14 @@ impl Adaptation {
 
     pub fn settings(&self) -> EncoderSettings {
         self.settings
+    }
+
+    /// Whether congestion persists with the bitrate already at its floor, so
+    /// lowering it further cannot help this receiver.
+    #[must_use]
+    pub fn is_exhausted(&self) -> bool {
+        self.settings.bitrate_bps == self.min_bitrate_bps
+            && self.congested_reports >= EXHAUSTED_REPORTS
     }
 
     pub fn update(

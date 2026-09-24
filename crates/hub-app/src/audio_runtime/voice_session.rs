@@ -1,0 +1,545 @@
+//! A voice session: one capture and encode fanned out to every link with
+//! each link's own key, one receiver per link's remote sender and one mix
+//! for playback, over links that join and leave while it runs.
+//!
+//! A session never ends on silence. A link ends on leave, deadline,
+//! authority loss or link loss without disturbing the others; the session
+//! ends when its media handle stops, or with its last link once nobody can
+//! add links any more, which is how a two-party DIRECT call runs.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use hub_audio::{VoiceBitrate, VoiceLinkId, VoiceProcessingConfig};
+use hub_core::ids::DeviceId;
+use hub_net::live_audio::LiveAudioSession;
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{Instant, MissedTickBehavior, interval_at},
+};
+
+use super::{
+    AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
+    LiveAudioSessionReport, LiveAudioTransportError, runtime_time_ms,
+    transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
+    voice_engine::{VoiceEngine, VoiceLinkKind},
+};
+use crate::HubApp;
+
+const AUTHORITY_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How often every link rotates its outgoing media key (`docs/mvp-plan.md`
+/// section 3.7: "her 60 saniyede").
+const KEY_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
+const LINK_EVENT_CAPACITY: usize = 256;
+const LINK_COMMAND_CAPACITY: usize = 8;
+
+type LinkOutcome = Result<LiveAudioSessionReport, LiveAudioTransportError>;
+
+/// The local devices with an active voice session in one application
+/// instance: a device holds at most one at a time.
+#[derive(Default)]
+pub(crate) struct VoiceDeviceClaims {
+    active: Arc<Mutex<BTreeSet<DeviceId>>>,
+}
+
+impl VoiceDeviceClaims {
+    fn claim(&self, device: DeviceId) -> Result<VoiceDeviceClaim, LiveAudioTransportError> {
+        let mut active = self.active.lock().expect("voice device claims poisoned");
+        if !active.insert(device) {
+            return Err(LiveAudioTransportError::VoiceSessionActive);
+        }
+        Ok(VoiceDeviceClaim {
+            active: Arc::clone(&self.active),
+            device,
+        })
+    }
+}
+
+struct VoiceDeviceClaim {
+    active: Arc<Mutex<BTreeSet<DeviceId>>>,
+    device: DeviceId,
+}
+
+impl Drop for VoiceDeviceClaim {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active.lock() {
+            active.remove(&self.device);
+        }
+    }
+}
+
+pub(super) enum LinkCommand {
+    AddDirect {
+        session: Box<LiveAudioSession<HubAudioAuthority>>,
+        reply: oneshot::Sender<Result<VoiceLinkId, LiveAudioTransportError>>,
+    },
+    Remove {
+        link: VoiceLinkId,
+        reply: oneshot::Sender<Result<(), LiveAudioTransportError>>,
+    },
+}
+
+/// Joins and leaves links on a running [`VoiceSession`]. Once every clone
+/// is dropped the session ends with its last link.
+#[derive(Clone)]
+pub struct VoiceSessionLinks {
+    commands: mpsc::Sender<LinkCommand>,
+}
+
+impl VoiceSessionLinks {
+    /// Joins an authenticated DIRECT live-audio session as a link.
+    pub async fn add_direct(
+        &self,
+        session: LiveAudioSession<HubAudioAuthority>,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(LinkCommand::AddDirect {
+                session: Box::new(session),
+                reply,
+            })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?;
+        response
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?
+    }
+
+    /// Removes a link as its peer leaves; the other links are undisturbed.
+    pub async fn remove(&self, link: VoiceLinkId) -> Result<(), LiveAudioTransportError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(LinkCommand::Remove { link, reply })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?;
+        response
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?
+    }
+}
+
+/// Every link a voice session held, each with its own report or the error
+/// that ended it.
+#[derive(Debug)]
+pub struct VoiceSessionReport {
+    pub duration_ms: u64,
+    pub links: Vec<(
+        VoiceLinkId,
+        Result<LiveAudioSessionReport, LiveAudioTransportError>,
+    )>,
+}
+
+/// Starts a voice session for `local_device` on `media` at the default
+/// 24 kbps profile, refused while the device already has one. Links join
+/// and leave through the returned [`VoiceSessionLinks`].
+pub fn start_voice_session(
+    app: &HubApp,
+    local_device: DeviceId,
+    media: LiveAudioMediaIo,
+) -> Result<(VoiceSession, VoiceSessionLinks), LiveAudioTransportError> {
+    let (commands, receiver) = mpsc::channel(LINK_COMMAND_CAPACITY);
+    let session = VoiceSession::new(
+        app,
+        local_device,
+        media,
+        VoiceBitrate::default(),
+        Some(receiver),
+    )?;
+    Ok((session, VoiceSessionLinks { commands }))
+}
+
+pub struct VoiceSession {
+    core: SessionCore,
+    media: LiveAudioMediaIo,
+    commands: Option<mpsc::Receiver<LinkCommand>>,
+    events: mpsc::Receiver<LinkEvent>,
+    _claim: VoiceDeviceClaim,
+}
+
+struct SessionCore {
+    engine: VoiceEngine,
+    bitrate: VoiceBitrate,
+    local_device: DeviceId,
+    links: BTreeMap<VoiceLinkId, DirectLink>,
+    finished: Vec<(VoiceLinkId, LinkOutcome)>,
+    event_sender: mpsc::Sender<LinkEvent>,
+    next_link: u64,
+}
+
+impl VoiceSession {
+    /// A session without `commands` accepts no links but those added before
+    /// it runs and ends with the last of them.
+    pub(super) fn new(
+        app: &HubApp,
+        local_device: DeviceId,
+        media: LiveAudioMediaIo,
+        bitrate: VoiceBitrate,
+        commands: Option<mpsc::Receiver<LinkCommand>>,
+    ) -> Result<Self, LiveAudioTransportError> {
+        let claim = app.voice_devices.claim(local_device)?;
+        let engine = VoiceEngine::new(VoiceProcessingConfig::default(), bitrate)?;
+        let (event_sender, events) = mpsc::channel(LINK_EVENT_CAPACITY);
+        Ok(Self {
+            core: SessionCore {
+                engine,
+                bitrate,
+                local_device,
+                links: BTreeMap::new(),
+                finished: Vec::new(),
+                event_sender,
+                next_link: 1,
+            },
+            media,
+            commands,
+            events,
+            _claim: claim,
+        })
+    }
+
+    pub(super) fn add_direct_link(
+        &mut self,
+        session: LiveAudioSession<HubAudioAuthority>,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        self.core.add_direct_link(session)
+    }
+
+    /// Runs the session until its media handle stops, or until its last link
+    /// ends once nobody can add links. Every link still open is closed as a
+    /// local stop.
+    pub async fn run(mut self) -> Result<VoiceSessionReport, LiveAudioTransportError> {
+        let started = Instant::now();
+        let frame_interval = Duration::from_millis(hub_audio::FRAME_DURATION_MS.into());
+        let report_interval = Duration::from_millis(hub_audio::RECEIVER_REPORT_INTERVAL_MS.into());
+        let mut playout_tick = interval_at(started + frame_interval, frame_interval);
+        let mut report_tick = interval_at(started + report_interval, report_interval);
+        let mut recheck_tick = interval_at(
+            started + AUTHORITY_RECHECK_INTERVAL,
+            AUTHORITY_RECHECK_INTERVAL,
+        );
+        let mut rotation_tick = interval_at(started + KEY_ROTATION_INTERVAL, KEY_ROTATION_INTERVAL);
+        for tick in [
+            &mut playout_tick,
+            &mut report_tick,
+            &mut recheck_tick,
+            &mut rotation_tick,
+        ] {
+            tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        }
+        let mut commands = self.commands.take();
+        let mut muted_since_validation = self.media.is_muted();
+        let mut mix_sequence = 0_u64;
+
+        let result = loop {
+            if commands.is_none() && self.core.links.is_empty() {
+                break Ok(());
+            }
+            tokio::select! {
+                biased;
+                () = self.media.stop_token().cancelled() => break Ok(()),
+                command = next_command(&mut commands) => {
+                    let Some(command) = command else {
+                        commands = None;
+                        continue;
+                    };
+                    if let Err(error) = self.core.handle_command(command) {
+                        break Err(error);
+                    }
+                }
+                _ = recheck_tick.tick() => {
+                    if let Err(error) = self.core.recheck_links() {
+                        break Err(error);
+                    }
+                }
+                (capture, dropped_stale) = self.media.next_capture() => {
+                    if self.media.stop_token().is_cancelled() {
+                        break Ok(());
+                    }
+                    let muted = self.media.is_muted();
+                    self.core.engine.set_muted(muted);
+                    if muted {
+                        muted_since_validation = true;
+                        self.media.clear_capture();
+                        continue;
+                    }
+                    if muted_since_validation {
+                        // Speaking resumes only under current authority.
+                        if let Err(error) = self.core.recheck_links() {
+                            break Err(error);
+                        }
+                        muted_since_validation = false;
+                    }
+                    let (pcm, capture_timestamp_us, discontinuous) = capture.into_parts();
+                    let outgoing = match self.core.engine.encode_capture(
+                        &pcm,
+                        capture_timestamp_us,
+                        discontinuous || dropped_stale,
+                    ) {
+                        Ok(outgoing) => outgoing,
+                        Err(error) => break Err(error.into()),
+                    };
+                    if outgoing.is_empty() {
+                        continue;
+                    }
+                    let Some(_transmit_permit) = self.media.transmit_permit() else {
+                        muted_since_validation = self.media.is_muted();
+                        continue;
+                    };
+                    if let Err(error) = self.core.send_media(outgoing) {
+                        break Err(error);
+                    }
+                }
+                event = self.events.recv() => {
+                    // The session holds a sender itself, so the channel never closes.
+                    let Some(LinkEvent { link, kind }) = event else {
+                        break Err(LiveAudioTransportError::ControlClosed);
+                    };
+                    if let Err(error) = self.core.handle_event(link, kind, elapsed_us(started)) {
+                        break Err(error);
+                    }
+                }
+                _ = playout_tick.tick() => {
+                    self.core.engine.set_deafened(self.media.is_deafened());
+                    match self.core.engine.playout() {
+                        Ok(Some(pcm)) => {
+                            mix_sequence = mix_sequence.saturating_add(1);
+                            let _ = self
+                                .media
+                                .push_playout(AudioPlayoutFrame::new(mix_sequence, pcm));
+                        }
+                        Ok(None) => {}
+                        Err(error) => break Err(error.into()),
+                    }
+                }
+                _ = report_tick.tick() => {
+                    if let Err(error) = self.core.send_reports() {
+                        break Err(error);
+                    }
+                }
+                _ = rotation_tick.tick() => {
+                    if let Err(error) = self.core.rotate_keys() {
+                        break Err(error);
+                    }
+                }
+            }
+        };
+
+        let closed = self.core.finish_all(LiveAudioSessionEnd::LocalStop);
+        self.media.clear_capture();
+        self.media.stop_token().cancel();
+        result?;
+        closed?;
+        Ok(VoiceSessionReport {
+            duration_ms: duration_ms(started.elapsed()),
+            links: self.core.finished,
+        })
+    }
+}
+
+impl SessionCore {
+    fn add_direct_link(
+        &mut self,
+        session: LiveAudioSession<HubAudioAuthority>,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        // Never reused, not even after a refused start: events of a link
+        // that failed to start must not reach a later one.
+        let link = VoiceLinkId::new(self.next_link);
+        self.next_link = self.next_link.saturating_add(1);
+        let direct = DirectLink::start(
+            session,
+            self.local_device,
+            self.bitrate,
+            link,
+            self.event_sender.clone(),
+        )?;
+        if let Err(error) = self
+            .engine
+            .add_link(link, VoiceLinkKind::Peer, direct.binding())
+        {
+            direct.close();
+            return Err(error);
+        }
+        self.links.insert(link, direct);
+        Ok(link)
+    }
+
+    fn handle_command(&mut self, command: LinkCommand) -> Result<(), LiveAudioTransportError> {
+        match command {
+            LinkCommand::AddDirect { session, reply } => {
+                let _ = reply.send(self.add_direct_link(*session));
+            }
+            LinkCommand::Remove { link, reply } => {
+                let outcome = if self.links.contains_key(&link) {
+                    self.finish_link(link, Ok(LiveAudioSessionEnd::Left))?;
+                    Ok(())
+                } else {
+                    Err(LiveAudioTransportError::UnknownVoiceLink)
+                };
+                let _ = reply.send(outcome);
+            }
+        }
+        Ok(())
+    }
+
+    /// Seals and sends one frame per link. A link that fails to send ends;
+    /// the others are undisturbed.
+    fn send_media(
+        &mut self,
+        outgoing: Vec<(VoiceLinkId, hub_audio::MediaDatagram)>,
+    ) -> Result<(), LiveAudioTransportError> {
+        let now_ms = runtime_time_ms()?;
+        let mut failed = Vec::new();
+        for (link, frame) in outgoing {
+            if let Some(direct) = self.links.get_mut(&link)
+                && let Err(error) = direct.send_media(&frame, now_ms)
+            {
+                failed.push((link, error));
+            }
+        }
+        self.finish_failed(failed)
+    }
+
+    fn handle_event(
+        &mut self,
+        link: VoiceLinkId,
+        kind: LinkEventKind,
+        arrival_us: u64,
+    ) -> Result<(), LiveAudioTransportError> {
+        let Some(direct) = self.links.get_mut(&link) else {
+            return Ok(());
+        };
+        let now_ms = runtime_time_ms()?;
+        let outcome = match kind {
+            LinkEventKind::Media(envelope) => match direct.open_media(&envelope, now_ms) {
+                Ok(Some(frame)) => self
+                    .engine
+                    .ingest(link, frame, arrival_us)
+                    .map_err(Into::into),
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            },
+            LinkEventKind::Report(report) => match direct.accept_peer_report(report) {
+                Ok(feedback) => self
+                    .engine
+                    .apply_receiver_report(link, feedback)
+                    .map_err(Into::into),
+                Err(error) => Err(error),
+            },
+            LinkEventKind::MediaKeyGrant(grant) => direct.accept_key_grant(&grant, now_ms),
+            LinkEventKind::Failed(error) => Err(error),
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(error) => self.finish_link(link, Err(error)),
+        }
+    }
+
+    fn send_reports(&mut self) -> Result<(), LiveAudioTransportError> {
+        let mut failed = Vec::new();
+        for (link, report) in self.engine.take_receiver_reports() {
+            if let Some(direct) = self.links.get_mut(&link)
+                && let Err(error) = direct.send_report(report)
+            {
+                failed.push((link, error));
+            }
+        }
+        self.finish_failed(failed)
+    }
+
+    fn rotate_keys(&mut self) -> Result<(), LiveAudioTransportError> {
+        let now_ms = runtime_time_ms()?;
+        let mut failed = Vec::new();
+        for (link, direct) in &mut self.links {
+            if let Err(error) = direct.rotate_key(now_ms) {
+                failed.push((*link, error));
+            }
+        }
+        self.finish_failed(failed)
+    }
+
+    /// Rechecks every link's authority and deadline, ending the links that
+    /// lost either.
+    fn recheck_links(&mut self) -> Result<(), LiveAudioTransportError> {
+        let now_ms = runtime_time_ms()?;
+        let mut ended = Vec::new();
+        for (link, direct) in &self.links {
+            match direct.recheck(now_ms) {
+                Ok(None) => {}
+                Ok(Some(end)) => ended.push((*link, Ok(end))),
+                Err(error) => ended.push((*link, Err(error))),
+            }
+        }
+        for (link, end) in ended {
+            self.finish_link(link, end)?;
+        }
+        Ok(())
+    }
+
+    fn finish_failed(
+        &mut self,
+        failed: Vec<(VoiceLinkId, LiveAudioTransportError)>,
+    ) -> Result<(), LiveAudioTransportError> {
+        for (link, error) in failed {
+            self.finish_link(link, Err(error))?;
+        }
+        Ok(())
+    }
+
+    /// Ends one link: its receiver and sending stop, its connection closes
+    /// and its report joins the session's. Only a media core failure is a
+    /// session error.
+    fn finish_link(
+        &mut self,
+        link: VoiceLinkId,
+        end: Result<LiveAudioSessionEnd, LiveAudioTransportError>,
+    ) -> Result<(), LiveAudioTransportError> {
+        let Some(direct) = self.links.remove(&link) else {
+            return Ok(());
+        };
+        let receive = match self.engine.remove_link(link) {
+            Ok(receive) => receive.unwrap_or_default(),
+            Err(error) => {
+                direct.close();
+                return Err(error.into());
+            }
+        };
+        let outcome = match end {
+            Ok(end) => Ok(direct.finish(end, receive)),
+            Err(error) => {
+                direct.close();
+                Err(error)
+            }
+        };
+        self.finished.push((link, outcome));
+        Ok(())
+    }
+
+    /// Ends every link still open, closing all of them even if one fails.
+    fn finish_all(&mut self, end: LiveAudioSessionEnd) -> Result<(), LiveAudioTransportError> {
+        let links = self.links.keys().copied().collect::<Vec<_>>();
+        let mut first_error = None;
+        for link in links {
+            if let Err(error) = self.finish_link(link, Ok(end))
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+}
+
+async fn next_command(commands: &mut Option<mpsc::Receiver<LinkCommand>>) -> Option<LinkCommand> {
+    match commands {
+        Some(commands) => commands.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn elapsed_us(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_micros())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}

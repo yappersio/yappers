@@ -11,6 +11,7 @@ mod jitter;
 mod lifecycle;
 mod live_codec;
 mod media;
+mod mixer;
 mod playout;
 mod processing;
 mod recorded;
@@ -35,6 +36,7 @@ pub use media::{
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
+pub use mixer::{MAX_MIX_SAMPLE, VoiceMixer};
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 pub use processing::{
     NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES, VoiceProcessingConfig,
@@ -49,4 +51,7 @@ pub use recorded::{
     StreamingDecodeControl, StreamingDecodeOutcome, decode_recorded_audio,
     decode_recorded_audio_streaming, encode_recorded_audio, inspect_recorded_audio,
 };
-pub use session::{LiveMediaEngine, LiveMediaEngineError};
+pub use session::{
+    DROPPED_LINK_RETRY_FRAMES, EncodedVoiceFrame, VoiceBitrate, VoiceLinkId, VoiceMediaError,
+    VoiceReceiver, VoiceRecipient, VoiceSender,
+};

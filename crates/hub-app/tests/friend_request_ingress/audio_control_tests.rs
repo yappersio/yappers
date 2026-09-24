@@ -555,8 +555,8 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
         .get(pair.receiver_account, context.session_id)
         .unwrap();
 
-    let (sender_media, sender_io) = live_audio_media_channel().unwrap();
-    let (receiver_media, receiver_io) = live_audio_media_channel().unwrap();
+    let (sender_media, sender_io) = live_audio_media_channel();
+    let (receiver_media, receiver_io) = live_audio_media_channel();
     let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
     let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
     for index in 0..5_u64 {
@@ -694,7 +694,7 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
 }
 
 #[tokio::test]
-async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
+async fn authenticated_silent_live_audio_keeps_running_until_stopped() {
     let pair = accepted_pair().await;
     let context = context(&pair);
     let now_ms = std::time::SystemTime::now()
@@ -760,24 +760,39 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
         .unwrap()
         .unwrap()
         .into_session();
-    let (_sender_media, sender_io) = live_audio_media_channel().unwrap();
-    let (_receiver_media, receiver_io) = live_audio_media_channel().unwrap();
+    let (sender_media, sender_io) = live_audio_media_channel();
+    let (receiver_media, receiver_io) = live_audio_media_channel();
 
     pause();
     let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
     let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
     tokio::task::yield_now().await;
-    advance(Duration::from_secs(10)).await;
+    // Past the 10 s after which a silent call used to end: silence never
+    // ends a voice session.
+    advance(Duration::from_secs(10) + Duration::from_millis(AUDIO_FRAME_DURATION_MS.into())).await;
     tokio::task::yield_now().await;
+    assert!(!sender_task.is_finished());
+    assert!(!receiver_task.is_finished());
 
+    sender_media.stop();
+    receiver_media.stop();
     let (sender_result, receiver_result) = tokio::join!(sender_task, receiver_task);
     for (side, result) in [("sender", sender_result), ("receiver", receiver_result)] {
         let report = result.unwrap().unwrap();
-        assert_eq!(report.end, LiveAudioSessionEnd::Idle, "{side} session end");
+        assert_eq!(
+            report.end,
+            LiveAudioSessionEnd::LocalStop,
+            "{side} session end"
+        );
         assert!(
-            (10_000..10_000 + u64::from(AUDIO_FRAME_DURATION_MS)).contains(&report.duration_ms),
+            report.duration_ms > 10_000,
             "{side} session duration was {} ms",
             report.duration_ms,
+        );
+        assert_eq!(report.sent_frames, 0, "{side} sent frames while silent");
+        assert_eq!(
+            report.playout_frames, 0,
+            "{side} played frames while silent"
         );
     }
 

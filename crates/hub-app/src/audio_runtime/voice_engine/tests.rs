@@ -1,0 +1,477 @@
+use std::{sync::Arc, time::Duration};
+
+use hub_audio::{FLAG_DISCONTINUOUS, FRAME_SAMPLES_PER_CHANNEL, decode_media_datagram};
+use hub_core::{
+    audio::{AudioCodecProfile, AudioParticipant, AudioScope, AudioScopeKind, AudioSessionContext},
+    audio_media::decode_encrypted_media_datagram,
+    ids::{AccountId, AudioSessionId, DeviceId, ManifestId},
+    limits::{
+        AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MAX_DURATION_MS,
+        AUDIO_MIN_BITRATE_BPS, AUDIO_SAMPLE_RATE_HZ,
+    },
+};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
+
+use super::super::{AudioMediaCipher, MediaPeer, transport::seal_media_datagram};
+use super::*;
+
+const EPOCH: u32 = 7;
+const START_US: u64 = 1_000_000;
+const FRAME_US: u64 = 20_000;
+const NOW_MS: u64 = 1_700_000_000_000;
+
+/// No processing stage, so synthetic tones reach the encoder unchanged.
+fn plain_processing() -> VoiceProcessingConfig {
+    VoiceProcessingConfig {
+        echo_cancellation: false,
+        noise_suppression: None,
+        automatic_gain_control: false,
+        high_pass_filter: false,
+    }
+}
+
+fn engine() -> VoiceEngine {
+    VoiceEngine::new(plain_processing(), VoiceBitrate::default()).unwrap()
+}
+
+fn binding(marker: u8) -> MediaBinding {
+    MediaBinding {
+        session_id: [marker; 16],
+        transport_epoch: EPOCH,
+    }
+}
+
+fn timestamp(tick: u64) -> u64 {
+    START_US + tick * FRAME_US
+}
+
+fn tone(frequency_hz: u32) -> Vec<i16> {
+    (0..FRAME_SAMPLES_PER_CHANNEL)
+        .map(|sample| {
+            let phase = std::f32::consts::TAU * frequency_hz as f32 * sample as f32 / 48_000.0;
+            (phase.sin() * 8_000.0) as i16
+        })
+        .collect()
+}
+
+/// The sender at the far end of one link, speaking a steady tone.
+struct Remote {
+    sender: VoiceSender,
+    binding: MediaBinding,
+    speech: Vec<i16>,
+}
+
+impl Remote {
+    fn new(marker: u8) -> Self {
+        let mut sender = VoiceSender::new(plain_processing(), VoiceBitrate::default()).unwrap();
+        sender.add_link(VoiceLinkId::new(0), EPOCH).unwrap();
+        Self {
+            sender,
+            binding: binding(marker),
+            speech: tone(300 + u32::from(marker) * 50),
+        }
+    }
+
+    fn frame(&mut self, tick: u64) -> MediaDatagram {
+        let frame = self
+            .sender
+            .encode(&self.speech, timestamp(tick), false)
+            .unwrap()
+            .expect("a tone is never left to DTX");
+        frame.datagram(frame.recipients[0], self.binding)
+    }
+}
+
+fn media_peer(account_id: AccountId, device: &DeviceKeyBundle) -> MediaPeer {
+    MediaPeer {
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        signing_public_key: device.signing_key().public_key(),
+        encryption_public_key: device.encryption_key().public_key(),
+    }
+}
+
+fn participant(marker: u8) -> AudioParticipant {
+    AudioParticipant {
+        account_id: AccountId::from_bytes([marker; 32]),
+        device_id: DeviceId::from_bytes([marker; 32]),
+        device_generation: 1,
+        manifest_id: ManifestId::from_bytes([marker; 32]),
+    }
+}
+
+fn context(marker: u8) -> AudioSessionContext {
+    AudioSessionContext {
+        session_id: AudioSessionId::from_bytes([marker; 16]),
+        offerer: participant(1),
+        answerer: participant(2),
+        scope: AudioScope {
+            kind: AudioScopeKind::DIRECT,
+            room_id: None,
+            room_authority: None,
+        },
+        codec_profile: AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        channels: AUDIO_CHANNELS,
+        sample_rate_hz: AUDIO_SAMPLE_RATE_HZ,
+        frame_duration_ms: AUDIO_FRAME_DURATION_MS,
+        min_bitrate_bps: AUDIO_MIN_BITRATE_BPS,
+        max_bitrate_bps: AUDIO_MAX_BITRATE_BPS,
+        max_duration_ms: AUDIO_MAX_DURATION_MS,
+    }
+}
+
+/// One link's two ends with their media keys exchanged: our cipher seals,
+/// the peer's opens.
+struct SealedLink {
+    link: VoiceLinkId,
+    binding: MediaBinding,
+    session_id: AudioSessionId,
+    local: AudioMediaCipher,
+    peer: AudioMediaCipher,
+}
+
+fn sealed_links(count: u8) -> BTreeMap<VoiceLinkId, SealedLink> {
+    let local_device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+    let local_account = AccountId::from_bytes([200; 32]);
+    (1..=count)
+        .map(|marker| {
+            let peer_device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+            let peer_account = AccountId::from_bytes([marker; 32]);
+            let context = context(marker);
+            let (mut local, local_grant) = AudioMediaCipher::bootstrap(
+                Arc::clone(&local_device),
+                local_account,
+                media_peer(peer_account, &peer_device),
+                context,
+                &mut OsEntropy,
+                NOW_MS,
+            )
+            .unwrap();
+            let (mut peer, peer_grant) = AudioMediaCipher::bootstrap(
+                peer_device,
+                peer_account,
+                media_peer(local_account, &local_device),
+                context,
+                &mut OsEntropy,
+                NOW_MS,
+            )
+            .unwrap();
+            local
+                .install_peer_grant(&peer_grant, NOW_MS, &mut OsEntropy)
+                .unwrap();
+            peer.install_peer_grant(&local_grant, NOW_MS, &mut OsEntropy)
+                .unwrap();
+            let link = VoiceLinkId::new(u64::from(marker));
+            (
+                link,
+                SealedLink {
+                    link,
+                    binding: binding(marker),
+                    session_id: context.session_id,
+                    local,
+                    peer,
+                },
+            )
+        })
+        .collect()
+}
+
+fn engine_with(
+    links: &BTreeMap<VoiceLinkId, SealedLink>,
+    processing: VoiceProcessingConfig,
+) -> VoiceEngine {
+    let mut engine = VoiceEngine::new(processing, VoiceBitrate::default()).unwrap();
+    for sealed in links.values() {
+        engine
+            .add_link(sealed.link, VoiceLinkKind::Peer, sealed.binding)
+            .unwrap();
+    }
+    engine
+}
+
+#[test]
+fn session_metrics_include_partial_reports_and_saturate() {
+    let mut metrics = LinkReceiveMetrics {
+        playout_frames: u64::MAX,
+        packet_frames: u64::MAX,
+        ..LinkReceiveMetrics::default()
+    };
+    metrics.observe_playout(PlayoutSource::Packet);
+    metrics.observe_playout(PlayoutSource::PacketLossConcealment);
+    metrics.observe_report(ReceiverReport {
+        transport_epoch: 2,
+        highest_sequence: 3,
+        received_frames: 2,
+        lost_frames: 1,
+        late_frames: 1,
+        jitter_ms: 19,
+        queue_frames: 3,
+        send_pressure_drops: 0,
+        rtt_ms: 0,
+        interval_ms: hub_audio::RECEIVER_REPORT_INTERVAL_MS,
+    });
+    metrics.observe_report(ReceiverReport {
+        transport_epoch: 2,
+        highest_sequence: 4,
+        received_frames: 1,
+        lost_frames: 0,
+        late_frames: 0,
+        jitter_ms: 7,
+        queue_frames: 1,
+        send_pressure_drops: 0,
+        rtt_ms: 0,
+        interval_ms: hub_audio::RECEIVER_REPORT_INTERVAL_MS,
+    });
+
+    assert_eq!(metrics.playout_frames, u64::MAX);
+    assert_eq!(metrics.packet_frames, u64::MAX);
+    assert_eq!(metrics.plc_frames, 1);
+    assert_eq!(metrics.received_frames, 3);
+    assert_eq!(metrics.lost_frames, 1);
+    assert_eq!(metrics.late_frames, 1);
+    assert_eq!(metrics.max_jitter_ms, 19);
+    assert_eq!(metrics.max_queue_frames, 3);
+}
+
+#[test]
+fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_the_others() {
+    let links = [1, 2, 3].map(VoiceLinkId::new);
+    let mut engine = engine();
+    let mut remotes = Vec::new();
+    for (index, link) in links.iter().enumerate() {
+        let marker = index as u8 + 1;
+        engine
+            .add_link(*link, VoiceLinkKind::Peer, binding(marker))
+            .unwrap();
+        remotes.push(Remote::new(marker));
+    }
+    let speech = tone(440);
+    let mut sent = BTreeMap::<VoiceLinkId, Vec<MediaDatagram>>::new();
+
+    for tick in 0..40_u64 {
+        if tick == 20 {
+            let removed = engine
+                .remove_link(links[1])
+                .unwrap()
+                .expect("link was in the session");
+            assert_eq!(removed.playout_frames, 18);
+        }
+        for (link, remote) in links.iter().zip(&mut remotes) {
+            // The removed link's frames still in flight are dropped.
+            engine
+                .ingest(*link, remote.frame(tick), timestamp(tick))
+                .unwrap();
+        }
+        let mix = engine.playout().unwrap();
+        assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
+        for (link, frame) in engine
+            .encode_capture(&speech, timestamp(tick), false)
+            .unwrap()
+        {
+            sent.entry(link).or_default().push(frame);
+        }
+    }
+
+    assert_eq!(sent[&links[1]].len(), 20);
+    assert!(engine.remove_link(links[1]).unwrap().is_none());
+    for link in [links[0], links[2]] {
+        let frames = &sent[&link];
+        assert_eq!(frames.len(), 40);
+        for pair in frames.windows(2) {
+            assert_eq!(pair[1].sequence, pair[0].sequence + 1);
+            assert_eq!(pair[1].flags & FLAG_DISCONTINUOUS, 0);
+        }
+        let metrics = engine.remove_link(link).unwrap().unwrap();
+        assert_eq!(metrics.playout_frames, 38);
+        assert_eq!(metrics.packet_frames, 38);
+        assert_eq!(metrics.lost_frames, 0);
+    }
+}
+
+#[test]
+fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
+    let link = VoiceLinkId::new(1);
+    let mut engine = engine();
+    engine
+        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let speech = tone(440);
+    let mut sent = Vec::new();
+
+    for tick in 0..30_u64 {
+        let muted = (10..20).contains(&tick);
+        engine.set_muted(muted);
+        engine
+            .ingest(link, remote.frame(tick), timestamp(tick))
+            .unwrap();
+        let mix = engine.playout().unwrap();
+        assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
+        let outgoing = engine
+            .encode_capture(&speech, timestamp(tick), false)
+            .unwrap();
+        assert_eq!(outgoing.is_empty(), muted, "sending at tick {tick}");
+        sent.extend(outgoing.into_iter().map(|(_, frame)| frame));
+    }
+
+    assert_eq!(sent.len(), 20);
+    assert_eq!(sent[9].sequence, 10);
+    assert_eq!(sent[9].flags & FLAG_DISCONTINUOUS, 0);
+    assert_eq!(sent[10].sequence, 21);
+    assert_ne!(sent[10].flags & FLAG_DISCONTINUOUS, 0);
+    assert_eq!(sent[11].flags & FLAG_DISCONTINUOUS, 0);
+}
+
+#[test]
+fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
+    let link = VoiceLinkId::new(1);
+    let mut engine = engine();
+    engine
+        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let speech = tone(440);
+
+    for tick in 0..30_u64 {
+        let deafened = (10..20).contains(&tick);
+        engine.set_deafened(deafened);
+        engine
+            .ingest(link, remote.frame(tick), timestamp(tick))
+            .unwrap();
+        let mix = engine.playout().unwrap();
+        assert_eq!(
+            mix.is_some(),
+            tick >= 2 && !deafened,
+            "playback at tick {tick}"
+        );
+        let outgoing = engine
+            .encode_capture(&speech, timestamp(tick), false)
+            .unwrap();
+        assert_eq!(outgoing.len(), 1, "sending continues while deafened");
+    }
+
+    engine.set_deafened(true);
+    engine.set_muted(true);
+    engine
+        .ingest(link, remote.frame(30), timestamp(30))
+        .unwrap();
+    assert!(engine.playout().unwrap().is_none());
+    assert!(
+        engine
+            .encode_capture(&speech, timestamp(30), false)
+            .unwrap()
+            .is_empty()
+    );
+
+    let metrics = engine.remove_link(link).unwrap().unwrap();
+    assert_eq!(metrics.playout_frames, 29);
+    assert_eq!(metrics.packet_frames, 29);
+    assert_eq!(metrics.lost_frames, 0);
+}
+
+#[test]
+fn session_holds_99_peer_links_and_one_gateway() {
+    let mut engine = engine();
+    for index in 0..MAX_VOICE_PEER_LINKS as u8 {
+        engine
+            .add_link(
+                VoiceLinkId::new(u64::from(index)),
+                VoiceLinkKind::Peer,
+                binding(index + 1),
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        engine.add_link(VoiceLinkId::new(1_000), VoiceLinkKind::Peer, binding(201)),
+        Err(LiveAudioTransportError::VoiceLinkCapacity)
+    ));
+    engine
+        .add_link(
+            VoiceLinkId::new(2_000),
+            VoiceLinkKind::Gateway,
+            binding(202),
+        )
+        .unwrap();
+    assert!(matches!(
+        engine.add_link(
+            VoiceLinkId::new(2_001),
+            VoiceLinkKind::Gateway,
+            binding(203)
+        ),
+        Err(LiveAudioTransportError::VoiceLinkCapacity)
+    ));
+
+    engine.remove_link(VoiceLinkId::new(0)).unwrap().unwrap();
+    engine
+        .add_link(VoiceLinkId::new(1_000), VoiceLinkKind::Peer, binding(201))
+        .unwrap();
+}
+
+#[test]
+fn one_encode_is_sealed_once_for_each_of_99_links() {
+    let mut links = sealed_links(99);
+    let mut engine = engine_with(&links, plain_processing());
+
+    let outgoing = engine
+        .encode_capture(&tone(440), timestamp(0), false)
+        .unwrap();
+    assert_eq!(outgoing.len(), 99);
+    let payload = &outgoing[0].1.payload;
+    for (link, frame) in &outgoing {
+        assert_eq!(frame.sequence, 1);
+        assert_eq!(&frame.payload, payload);
+        let sealed = links.get_mut(link).unwrap();
+        assert_eq!(frame.binding, sealed.binding);
+        let wire = seal_media_datagram(&mut sealed.local, frame, NOW_MS).unwrap();
+        let envelope = decode_encrypted_media_datagram(&wire, sealed.session_id).unwrap();
+        let plaintext = sealed.peer.open_frame(&envelope, NOW_MS).unwrap();
+        assert_eq!(
+            &decode_media_datagram(&plaintext, sealed.binding).unwrap(),
+            frame
+        );
+    }
+}
+
+/// Run with `cargo test -p hub-app --release fan_out_to_99_links -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark: measures and prints the per-frame fan-out cost"]
+fn fan_out_to_99_links_fits_the_frame_budget() {
+    const FRAMES: u32 = 500;
+    let budget = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
+    let mut links = sealed_links(99);
+    let mut engine = engine_with(&links, VoiceProcessingConfig::default());
+    let speech = tone(440);
+
+    let mut total = Duration::ZERO;
+    let mut worst = Duration::ZERO;
+    let mut encoded_frames = 0_usize;
+    let mut sealed_frames = 0_usize;
+    for tick in 0..u64::from(FRAMES) {
+        let started = std::time::Instant::now();
+        let outgoing = engine
+            .encode_capture(&speech, timestamp(tick), false)
+            .unwrap();
+        for (link, frame) in &outgoing {
+            let sealed = links.get_mut(link).unwrap();
+            seal_media_datagram(&mut sealed.local, frame, NOW_MS).unwrap();
+            sealed_frames += 1;
+        }
+        let elapsed = started.elapsed();
+        total += elapsed;
+        worst = worst.max(elapsed);
+        encoded_frames += usize::from(!outgoing.is_empty());
+    }
+
+    let average = total / FRAMES;
+    println!(
+        "fan-out to 99 links: {encoded_frames} frames encoded once and sealed {sealed_frames} \
+         times, average {average:?} and worst {worst:?} per 20 ms frame"
+    );
+    assert!(encoded_frames > 0);
+    assert_eq!(sealed_frames, 99 * encoded_frames);
+    assert!(
+        average < budget,
+        "fan-out average {average:?} exceeds the {budget:?} frame budget"
+    );
+}

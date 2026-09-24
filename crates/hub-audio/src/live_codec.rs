@@ -7,6 +7,20 @@ use crate::{
     MIN_BITRATE_BPS, SAMPLE_RATE_HZ,
 };
 
+/// Longest packet the encoder emits for a frame it leaves to discontinuous
+/// transmission: such a packet carries no audio and is never sent.
+pub(crate) const DTX_PACKET_MAX_BYTES: usize = 2;
+const ACTIVITY_ANALYSIS_COMPLEXITY: u8 = 10;
+
+/// Opus voice encoder with discontinuous transmission on: after 200 ms of
+/// silence it emits packets of at most [`DTX_PACKET_MAX_BYTES`] that need not
+/// be sent, with a real comfort-noise frame every 400 ms.
+///
+/// It runs at complexity 10, the level at which Opus's signal analysis
+/// decides activity: only silence or noise far below the speech peak is left
+/// out, never a steady voiced sound, which the plain SILK voice detector
+/// would take for background noise. A voice session encodes once for all its
+/// links, so the analysis is paid once.
 pub struct LiveEncoder {
     encoder: Encoder,
     settings: EncoderSettings,
@@ -19,11 +33,12 @@ impl LiveEncoder {
             .frame_duration(FrameDuration::Ms20)
             .bitrate(Bitrate::Bits(settings.bitrate_bps))
             .signal(Signal::Voice)
+            .complexity(ACTIVITY_ANALYSIS_COMPLEXITY)
             .vbr(true)
             .vbr_constraint(true)
             .packet_loss_perc(settings.packet_loss_percent)
             .inband_fec(fec_mode(settings.fec))
-            .dtx(false)
+            .dtx(true)
             .build()
             .map_err(|_| LiveCodecError::Setup)?;
         Ok(Self { encoder, settings })

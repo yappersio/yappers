@@ -52,54 +52,6 @@ fn selected_rtt_conversion_is_bounded() {
     assert_eq!(selected_rtt_ms(Some(Duration::from_secs(70))), 10_000);
 }
 
-#[test]
-fn session_metrics_include_partial_reports_and_saturate() {
-    let mut metrics = LiveAudioSessionMetrics {
-        sent_frames: u64::MAX,
-        playout_frames: u64::MAX,
-        packet_frames: u64::MAX,
-        send_pressure_drops: u64::MAX,
-        ..LiveAudioSessionMetrics::default()
-    };
-    metrics.observe_sent_frame();
-    metrics.observe_playout(PlayoutSource::Packet);
-    metrics.observe_send_pressure_drop();
-    metrics.observe_receiver_report(ReceiverReport {
-        transport_epoch: 2,
-        highest_sequence: 3,
-        received_frames: 2,
-        lost_frames: 1,
-        late_frames: 1,
-        jitter_ms: 19,
-        queue_frames: 3,
-        send_pressure_drops: 0,
-        rtt_ms: 0,
-        interval_ms: hub_audio::RECEIVER_REPORT_INTERVAL_MS,
-    });
-    metrics.observe_receiver_report(ReceiverReport {
-        transport_epoch: 2,
-        highest_sequence: 4,
-        received_frames: 1,
-        lost_frames: 0,
-        late_frames: 0,
-        jitter_ms: 7,
-        queue_frames: 1,
-        send_pressure_drops: 0,
-        rtt_ms: 0,
-        interval_ms: hub_audio::RECEIVER_REPORT_INTERVAL_MS,
-    });
-
-    assert_eq!(metrics.sent_frames, u64::MAX);
-    assert_eq!(metrics.playout_frames, u64::MAX);
-    assert_eq!(metrics.packet_frames, u64::MAX);
-    assert_eq!(metrics.send_pressure_drops, u64::MAX);
-    assert_eq!(metrics.received_frames, 3);
-    assert_eq!(metrics.lost_frames, 1);
-    assert_eq!(metrics.late_frames, 1);
-    assert_eq!(metrics.max_jitter_ms, 19);
-    assert_eq!(metrics.max_queue_frames, 3);
-}
-
 fn parameters() -> AudioSessionParameters {
     let offerer = participant(2, 3, 4, 5);
     let answerer = participant(6, 7, 8, 9);

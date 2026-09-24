@@ -1,4 +1,5 @@
-//! Application admission for authenticated live-audio sessions.
+//! Application admission for authenticated live-audio sessions and the
+//! voice sessions that carry them.
 
 mod admission;
 mod media_crypto;
@@ -6,8 +7,11 @@ pub use media_crypto::AudioMediaCipherError;
 mod media_io;
 mod responder;
 mod transport;
+mod voice_engine;
+mod voice_session;
 
 use admission::*;
+pub use hub_audio::VoiceLinkId;
 use media_crypto::*;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
@@ -19,6 +23,9 @@ pub use responder::{
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
 };
+pub use voice_engine::{MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, VoiceLinkKind};
+pub(crate) use voice_session::VoiceDeviceClaims;
+pub use voice_session::{VoiceSession, VoiceSessionLinks, VoiceSessionReport, start_voice_session};
 
 use std::{
     sync::Arc,

@@ -1,0 +1,250 @@
+//! The media core of one voice session, free of transport and keys: one
+//! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per
+//! link's remote sender and one [`VoiceMixer`] for playback. The session
+//! runtime drives it with explicit frame times; so do its tests.
+
+use std::collections::BTreeMap;
+
+use hub_audio::{
+    DecodedPlayout, MediaBinding, MediaDatagram, PlayoutSource, ReceiverReport, VoiceBitrate,
+    VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender,
+};
+
+use super::LiveAudioTransportError;
+
+/// Most peer links one voice session holds: every other member of a
+/// 100-member voice channel.
+pub const MAX_VOICE_PEER_LINKS: usize = 99;
+/// Most media forwarder links one voice session holds besides its peers.
+pub const MAX_VOICE_GATEWAY_LINKS: usize = 1;
+
+/// What a voice link connects to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VoiceLinkKind {
+    /// Another participant's device.
+    Peer,
+    /// A media forwarder relaying for peers without a direct path.
+    Gateway,
+}
+
+/// Playout and receiver-report totals of one link's remote sender.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct LinkReceiveMetrics {
+    pub(super) playout_frames: u64,
+    pub(super) packet_frames: u64,
+    pub(super) fec_frames: u64,
+    pub(super) plc_frames: u64,
+    pub(super) received_frames: u64,
+    pub(super) lost_frames: u64,
+    pub(super) late_frames: u64,
+    pub(super) max_jitter_ms: u16,
+    pub(super) max_queue_frames: u16,
+}
+
+impl LinkReceiveMetrics {
+    fn observe_playout(&mut self, source: PlayoutSource) {
+        self.playout_frames = self.playout_frames.saturating_add(1);
+        let source_frames = match source {
+            PlayoutSource::Packet => &mut self.packet_frames,
+            PlayoutSource::ForwardErrorCorrection => &mut self.fec_frames,
+            PlayoutSource::PacketLossConcealment => &mut self.plc_frames,
+        };
+        *source_frames = source_frames.saturating_add(1);
+    }
+
+    fn observe_report(&mut self, report: ReceiverReport) {
+        self.received_frames = self
+            .received_frames
+            .saturating_add(u64::from(report.received_frames));
+        self.lost_frames = self
+            .lost_frames
+            .saturating_add(u64::from(report.lost_frames));
+        self.late_frames = self
+            .late_frames
+            .saturating_add(u64::from(report.late_frames));
+        self.max_jitter_ms = self.max_jitter_ms.max(report.jitter_ms);
+        self.max_queue_frames = self.max_queue_frames.max(u16::from(report.queue_frames));
+    }
+}
+
+struct EngineLink {
+    kind: VoiceLinkKind,
+    binding: MediaBinding,
+    receiver: VoiceReceiver,
+    metrics: LinkReceiveMetrics,
+}
+
+/// Muted, nothing is encoded or sent and receivers keep playing; the first
+/// frame after unmuting marks the pause. Deafened, receivers keep draining
+/// but nothing is mixed or played, while sending still follows mute.
+pub(super) struct VoiceEngine {
+    sender: VoiceSender,
+    mixer: VoiceMixer,
+    links: BTreeMap<VoiceLinkId, EngineLink>,
+    muted: bool,
+    deafened: bool,
+}
+
+impl VoiceEngine {
+    pub(super) fn new(
+        processing: VoiceProcessingConfig,
+        bitrate: VoiceBitrate,
+    ) -> Result<Self, VoiceMediaError> {
+        Ok(Self {
+            sender: VoiceSender::new(processing, bitrate)?,
+            mixer: VoiceMixer::new(),
+            links: BTreeMap::new(),
+            muted: false,
+            deafened: false,
+        })
+    }
+
+    /// Adds a link with its own receiver and sending state, refusing one
+    /// beyond [`MAX_VOICE_PEER_LINKS`] peers or [`MAX_VOICE_GATEWAY_LINKS`]
+    /// gateways.
+    pub(super) fn add_link(
+        &mut self,
+        link: VoiceLinkId,
+        kind: VoiceLinkKind,
+        binding: MediaBinding,
+    ) -> Result<(), LiveAudioTransportError> {
+        let capacity = match kind {
+            VoiceLinkKind::Peer => MAX_VOICE_PEER_LINKS,
+            VoiceLinkKind::Gateway => MAX_VOICE_GATEWAY_LINKS,
+        };
+        let holding = self
+            .links
+            .values()
+            .filter(|state| state.kind == kind)
+            .count();
+        if holding >= capacity {
+            return Err(LiveAudioTransportError::VoiceLinkCapacity);
+        }
+        let receiver = VoiceReceiver::new(binding)?;
+        self.sender.add_link(link, binding.transport_epoch)?;
+        self.links.insert(
+            link,
+            EngineLink {
+                kind,
+                binding,
+                receiver,
+                metrics: LinkReceiveMetrics::default(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Stops the link's receiver and sending to it, leaving every other link
+    /// as it was. Returns the link's final totals, or `None` for a link not
+    /// in the session.
+    pub(super) fn remove_link(
+        &mut self,
+        link: VoiceLinkId,
+    ) -> Result<Option<LinkReceiveMetrics>, VoiceMediaError> {
+        let Some(mut state) = self.links.remove(&link) else {
+            return Ok(None);
+        };
+        self.sender.remove_link(link)?;
+        if let Some(report) = state.receiver.take_receiver_report() {
+            state.metrics.observe_report(report);
+        }
+        Ok(Some(state.metrics))
+    }
+
+    pub(super) fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
+
+    pub(super) fn set_deafened(&mut self, deafened: bool) {
+        self.deafened = deafened;
+    }
+
+    /// Encodes one capture frame once and addresses it to every link still
+    /// sending. Empty while muted and for a frame left to discontinuous
+    /// transmission.
+    pub(super) fn encode_capture(
+        &mut self,
+        pcm: &[i16],
+        capture_timestamp_us: u64,
+        discontinuous: bool,
+    ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
+        if self.muted {
+            return Ok(Vec::new());
+        }
+        let Some(frame) = self
+            .sender
+            .encode(pcm, capture_timestamp_us, discontinuous)?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(frame
+            .recipients
+            .iter()
+            .filter_map(|recipient| {
+                self.links
+                    .get(&recipient.link)
+                    .map(|state| (recipient.link, frame.datagram(*recipient, state.binding)))
+            })
+            .collect())
+    }
+
+    /// Queues one frame from the link's remote sender. A frame for a link no
+    /// longer in the session was in flight when it left and is dropped.
+    pub(super) fn ingest(
+        &mut self,
+        link: VoiceLinkId,
+        frame: MediaDatagram,
+        arrival_timestamp_us: u64,
+    ) -> Result<(), VoiceMediaError> {
+        if let Some(state) = self.links.get_mut(&link) {
+            state.receiver.ingest(frame, arrival_timestamp_us)?;
+        }
+        Ok(())
+    }
+
+    /// Plays one 20 ms tick: every receiver advances, and unless deafened
+    /// their frames are mixed into one playback frame, which also becomes
+    /// the echo canceller's far-end reference. `None` when nothing plays.
+    pub(super) fn playout(&mut self) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+        let mut frames = Vec::with_capacity(self.links.len());
+        for state in self.links.values_mut() {
+            if let DecodedPlayout::Frame { pcm, source, .. } = state.receiver.playout()? {
+                state.metrics.observe_playout(source);
+                frames.push(pcm);
+            }
+        }
+        if self.deafened {
+            return Ok(None);
+        }
+        let Some(mix) = self.mixer.mix(frames.iter().map(Vec::as_slice))? else {
+            return Ok(None);
+        };
+        self.sender.feed_render(&mix);
+        Ok(Some(mix))
+    }
+
+    /// Every link's receiver report for the frames played since the last
+    /// one, counted into that link's totals.
+    pub(super) fn take_receiver_reports(&mut self) -> Vec<(VoiceLinkId, ReceiverReport)> {
+        self.links
+            .iter_mut()
+            .filter_map(|(link, state)| {
+                let report = state.receiver.take_receiver_report()?;
+                state.metrics.observe_report(report);
+                Some((*link, report))
+            })
+            .collect()
+    }
+
+    /// Applies a report the link's remote receiver sent about our frames.
+    pub(super) fn apply_receiver_report(
+        &mut self,
+        link: VoiceLinkId,
+        report: ReceiverReport,
+    ) -> Result<(), VoiceMediaError> {
+        self.sender.apply_receiver_report(link, report)
+    }
+}
+
+#[cfg(test)]
+mod tests;
