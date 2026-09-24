@@ -34,7 +34,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   sidebarErrorTitle: "Kanallar kullanılamıyor",
   sidebarEmpty: "Henüz kanal yok.",
   uncategorisedChannels: "Kanallar",
-  channelUnavailable: "Erişim yok",
   selectChannelPrompt: "Mesajlarını görmek için bir kanal seç.",
 
   createChannel: "Kanal oluştur",
@@ -236,6 +235,62 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Space'i yönet";
     }
   },
+
+  // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
+  privateChannel: "Özel kanal",
+  channelAccessLegend: "Bu kanalı kimler kullanabilir",
+  channelAccessLabel: (kind: "open" | "private" | "announcement"): string => {
+    switch (kind) {
+      case "open":
+        return "Açık kanal";
+      case "private":
+        return "Özel kanal";
+      case "announcement":
+        return "Duyuru kanalı";
+    }
+  },
+  channelAccessDescription: (kind: "open" | "private" | "announcement"): string => {
+    switch (kind) {
+      case "open":
+        return "Her üye okur ve yazar.";
+      case "private":
+        return "Yalnızca seçtiğin üyeler ve roller okur ve yazar. Sahip ve yöneticiler her zaman erişebilir.";
+      case "announcement":
+        return "Her üye okur. Yalnızca seçtiğin üyeler ve roller yazar.";
+    }
+  },
+  channelGranteesLegend: (kind: "private" | "announcement"): string =>
+    kind === "private" ? "Kimler okuyup yazabilir" : "Kimler yazabilir",
+  channelGranteesLoading: "Üyeler ve roller yükleniyor…",
+  channelGranteesEmpty: "Henüz seçilebilecek bir rol ya da başka bir üye yok.",
+  granteeEveryone: "Herkes",
+  granteeDeletedRole: "Silinmiş rol",
+  granteeYou: (name: string) => `${name} (sen)`,
+  channelModeLabel: (mode: "read_write" | "read_only"): string =>
+    mode === "read_write" ? "Okuma ve yazma" : "Yalnızca okuma",
+  readOnlyChannelNote: "Bu kanalı okuyabilirsin ama mesaj gönderemezsin.",
+  channelSettings: "Kanal ayarları",
+  channelSettingsTitle: (channelName: string) => `#${channelName} ayarları`,
+  channelAccessHeading: "Erişim",
+  channelAccessLoading: "Erişim yükleniyor…",
+  channelAccessPrivateNote:
+    "Özel: bu kanalı yalnızca bu izinler, sahip ve yöneticiler okuyabilir.",
+  channelAccessOpenNote: "Bu kanalı her üye okuyabilir.",
+  channelAccessModeHint: "Bir izni değiştirmek için onu kaldırıp yeniden ekle.",
+  revokeAccess: "Kaldır",
+  revokeAccessLabel: (name: string) => `${name} için erişimi kaldır`,
+  revokeAccessTitle: (name: string) => `${name} için erişim kaldırılsın mı?`,
+  revokeAccessDetail:
+    "Başka bir izin, bir rol ya da sahip veya yönetici olmak hâlâ izin vermiyorsa bu kanalı artık okuyamaz.",
+  revokingAccess: "Kaldırılıyor…",
+  addAccessHeading: "Erişim ekle",
+  addAccessGranteeLabel: "Üye veya rol",
+  addAccessGranteePlaceholder: "Kimi ekleyeceğini seç…",
+  addAccessGranteeRequired: "Bir üye veya rol seç.",
+  addAccessModeLabel: "İzin",
+  addAccess: "Ekle",
+  addingAccess: "Ekleniyor…",
+  addAccessNoneLeft: "Eklenebilecek herkesin zaten erişimi var.",
 
   inviteHeading: "Birini davet et",
   // Friend picker (MVP plan section 2.4, brief item 3): the default

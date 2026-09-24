@@ -12,12 +12,13 @@ import {
 function channel(
   channelId: string,
   categoryId: string | null,
-  overrides: Partial<{ hasAccess: boolean; unreadCount: number; name: string }> = {},
+  overrides: Partial<{ unreadCount: number; name: string }> = {},
 ) {
   return {
     channelId,
     name: overrides.name ?? channelId,
-    hasAccess: overrides.hasAccess ?? true,
+    mode: "read_write" as const,
+    isPrivate: false,
     unreadCount: overrides.unreadCount ?? 0,
     categoryId,
   };

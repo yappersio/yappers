@@ -3,7 +3,9 @@
 // composer and their create dialogs, plus members/invites, join policy and
 // requests, the Space avatar, categories/channel ordering, per-channel
 // search and message attachments, (plan slice S36a) kick, ban, unban and
-// leave, and (plan slice S36b) roles and the Admin class. It replaced the
+// leave, (plan slice S36b) roles and the Admin class, and (plan slice S36c)
+// private, read-only and announcement channels and a channel's access
+// list. It replaced the
 // legacy room-protocol `spaces.ts` catalog at the S7b2e cutover.
 //
 // `errorMessage` covers every `ScopedErrorCode` (`bridge/scopedValidation.ts`)
@@ -54,7 +56,6 @@ export const scopedSpacesMessages = {
   sidebarErrorTitle: "Channels unavailable",
   sidebarEmpty: "No channels yet.",
   uncategorisedChannels: "Channels",
-  channelUnavailable: "No access",
   selectChannelPrompt: "Select a channel to see its messages.",
 
   createChannel: "Create channel",
@@ -254,6 +255,62 @@ export const scopedSpacesMessages = {
         return "Manage Space";
     }
   },
+
+  // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
+  privateChannel: "Private channel",
+  channelAccessLegend: "Who can use this channel",
+  channelAccessLabel: (kind: "open" | "private" | "announcement"): string => {
+    switch (kind) {
+      case "open":
+        return "Open channel";
+      case "private":
+        return "Private channel";
+      case "announcement":
+        return "Announcement channel";
+    }
+  },
+  channelAccessDescription: (kind: "open" | "private" | "announcement"): string => {
+    switch (kind) {
+      case "open":
+        return "Every member reads and writes.";
+      case "private":
+        return "Only the members and roles you pick read and write. The owner and Admins always can.";
+      case "announcement":
+        return "Every member reads. Only the members and roles you pick write.";
+    }
+  },
+  channelGranteesLegend: (kind: "private" | "announcement"): string =>
+    kind === "private" ? "Who can read and write" : "Who can write",
+  channelGranteesLoading: "Loading members and roles…",
+  channelGranteesEmpty: "There are no roles or other members to pick yet.",
+  granteeEveryone: "Everyone",
+  granteeDeletedRole: "Deleted role",
+  granteeYou: (name: string) => `${name} (you)`,
+  channelModeLabel: (mode: "read_write" | "read_only"): string =>
+    mode === "read_write" ? "Read and write" : "Read only",
+  readOnlyChannelNote: "You can read this channel but not post in it.",
+  channelSettings: "Channel settings",
+  channelSettingsTitle: (channelName: string) => `#${channelName} settings`,
+  channelAccessHeading: "Access",
+  channelAccessLoading: "Loading access…",
+  channelAccessPrivateNote:
+    "Private: only these grants, the owner and Admins can read this channel.",
+  channelAccessOpenNote: "Every member can read this channel.",
+  channelAccessModeHint: "To change a permission, remove the grant and add it again.",
+  revokeAccess: "Remove",
+  revokeAccessLabel: (name: string) => `Remove access for ${name}`,
+  revokeAccessTitle: (name: string) => `Remove access for ${name}?`,
+  revokeAccessDetail:
+    "They stop reading this channel unless another grant, a role, or being the owner or an Admin still lets them.",
+  revokingAccess: "Removing…",
+  addAccessHeading: "Add access",
+  addAccessGranteeLabel: "Member or role",
+  addAccessGranteePlaceholder: "Choose who…",
+  addAccessGranteeRequired: "Choose a member or role.",
+  addAccessModeLabel: "Permission",
+  addAccess: "Add",
+  addingAccess: "Adding…",
+  addAccessNoneLeft: "Everyone who could be added already has access.",
 
   inviteHeading: "Invite someone",
   // Friend picker (MVP plan section 2.4, brief item 3): the default

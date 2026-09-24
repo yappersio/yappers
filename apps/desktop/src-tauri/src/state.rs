@@ -78,6 +78,7 @@ pub use device::DeviceRevokeResponse;
 mod device_unlock;
 mod profile;
 mod scoped_attachments;
+mod scoped_channel_access;
 mod scoped_moderation;
 mod scoped_roles;
 mod scoped_space_settings;
@@ -85,6 +86,9 @@ mod scoped_spaces;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
+};
+pub use scoped_channel_access::{
+    ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
 pub use scoped_moderation::ScopedSpaceModerationResponse;
 pub use scoped_roles::{

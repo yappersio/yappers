@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createScopedSpaceQueryStore,
   MAX_SCOPED_QUERY_ENTRIES,
+  type ScopedChannelAccessEntry,
   type ScopedSpaceListEntry,
   type ScopedSpaceRolesEntry,
 } from "./scopedSpaceQueryStore";
@@ -92,6 +93,28 @@ describe("createScopedSpaceQueryStore", () => {
 
     store.getState().activateAccount("account-b");
     expect(store.getState().entries["roles:space"]).toBeUndefined();
+  });
+
+  // ADR 0055 plan slice S36c.
+  it("holds each channel's access list apart, and drops them on an account switch", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    const access = (channelId: string): ScopedChannelAccessEntry => ({
+      kind: "channelAccess",
+      spaceId: "space",
+      channelId,
+      status: "ready",
+      grants: [{ grantId: `grant-${channelId}`, grantee: { kind: "everyone" }, mode: "read_only" }],
+      requestGeneration: 1,
+      errorCode: null,
+    });
+    store.getState().replace("channelAccess:space:news", access("news"));
+    store.getState().replace("channelAccess:space:staff", access("staff"));
+    expect(store.getState().entries["channelAccess:space:news"]).toEqual(access("news"));
+    expect(store.getState().entries["channelAccess:space:staff"]).toEqual(access("staff"));
+
+    store.getState().activateAccount("account-b");
+    expect(store.getState().entries).toEqual({});
   });
 
   it("touching an existing key does not count twice against the bound", () => {

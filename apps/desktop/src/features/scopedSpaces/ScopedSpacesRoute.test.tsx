@@ -161,13 +161,34 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     spaceId: "space-owned",
     categories: [{ categoryId: "cat-1", name: "General" }],
     channels: [
-      { channelId: "ch-loose", name: "off-topic", hasAccess: true, unreadCount: 5, categoryId: null },
-      { channelId: "ch-in-cat", name: "announcements", hasAccess: true, unreadCount: 150, categoryId: "cat-1" },
-      { channelId: "ch-locked", name: "admins", hasAccess: false, unreadCount: 0, categoryId: null },
+      {
+        channelId: "ch-loose",
+        name: "off-topic",
+        mode: "read_write",
+        isPrivate: false,
+        unreadCount: 5,
+        categoryId: null,
+      },
+      {
+        channelId: "ch-in-cat",
+        name: "announcements",
+        mode: "read_only",
+        isPrivate: false,
+        unreadCount: 150,
+        categoryId: "cat-1",
+      },
+      {
+        channelId: "ch-private",
+        name: "admins",
+        mode: "read_write",
+        isPrivate: true,
+        unreadCount: 0,
+        categoryId: null,
+      },
     ],
   };
 
-  it("groups channels under their categories (uncategorised first), badges unread counts and marks a no-access channel unavailable", () => {
+  it("groups channels under their categories (uncategorised first), badges unread counts and locks a private channel", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>
@@ -193,8 +214,12 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     // Unread ceiling: 150 saturates the backend's 100-message counting cap.
     expect(html).toContain('aria-label="5 unread"');
     expect(html).toContain('aria-label="100+ unread"');
-    expect(html).toContain("No access");
-    expect(html).not.toContain('href="/spaces/space-owned/channels/ch-locked"');
+    // ADR 0055 plan slice S36c: every listed channel is one the account
+    // reads, so every row links; a private one carries a lock and says so.
+    expect(html).toContain('href="/spaces/space-owned/channels/ch-private"');
+    expect(html.match(/data-private="true"/g)).toHaveLength(1);
+    expect(html).toContain(">Private channel<");
+    expect(html).not.toContain("No access");
     expect(html).toContain('href="/spaces/space-owned/channels/ch-in-cat"');
     expect(html).toContain('data-active="true"');
     // Not the Space owner: no create-channel trigger, no Space settings

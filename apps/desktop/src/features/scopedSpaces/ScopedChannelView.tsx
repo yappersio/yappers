@@ -1,6 +1,7 @@
-import { Search } from "lucide-react";
+import { Search, Settings } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import type { ScopedChannelMode } from "../../bridge/scopedChannelAccessBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -14,19 +15,25 @@ import { markScopedChannelReadIfNewest } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
-/** Hosts the selected channel's timeline, its own search panel and the composer, and marks the channel read up to the newest visible message while it is showing the latest page (ADR 0055 plan slice S7b2b, brief item 5; search added in S7b2d, brief item 1). `entry` is read by the `ScopedSpacesRoute` container from the query store and passed down so this stays presentational. */
+/** Hosts the selected channel's timeline, its own search panel and the composer, and marks the channel read up to the newest visible message while it is showing the latest page (ADR 0055 plan slice S7b2b, brief item 5; search added in S7b2d, brief item 1). `entry` is read by the `ScopedSpacesRoute` container from the query store and passed down so this stays presentational. ADR 0055 plan slice S36c: `mode` is how the local account may use the channel -- a read-only channel's composer is disabled with a note -- and `onOpenChannelSettings`, set only for an account holding `manage_channels`, toggles the route's channel settings panel. */
 export function ScopedChannelView({
   accountId,
   spaceId,
   channelId,
   channelName,
+  mode,
   entry,
+  channelSettingsOpen,
+  onOpenChannelSettings,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
   channelName: string;
+  mode: ScopedChannelMode;
   entry: ScopedQueryEntry | null;
+  channelSettingsOpen: boolean;
+  onOpenChannelSettings: (() => void) | null;
 }) {
   const { messages } = useI18n();
   const data = entry?.kind === "messages" ? entry : null;
@@ -106,6 +113,18 @@ export function ScopedChannelView({
                 <Search aria-hidden="true" size={14} />
                 {searchOpen ? messages.scopedSpaces.searchClose : messages.scopedSpaces.searchOpen}
               </HubButton>
+              {onOpenChannelSettings !== null && (
+                <HubButton
+                  type="button"
+                  variant="quiet"
+                  size="compact"
+                  aria-pressed={channelSettingsOpen}
+                  onClick={onOpenChannelSettings}
+                >
+                  <Settings aria-hidden="true" size={14} />
+                  {messages.scopedSpaces.channelSettings}
+                </HubButton>
+              )}
             </div>
             {searchOpen ? (
               <ScopedChannelSearchPanel
@@ -130,7 +149,12 @@ export function ScopedChannelView({
               />
             )}
           </div>
-          <ScopedComposer spaceId={spaceId} channelId={channelId} channelName={channelName} />
+          <ScopedComposer
+            spaceId={spaceId}
+            channelId={channelId}
+            channelName={channelName}
+            readOnly={mode === "read_only"}
+          />
         </>
       )}
     </div>

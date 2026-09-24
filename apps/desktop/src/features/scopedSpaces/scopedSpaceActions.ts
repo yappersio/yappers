@@ -13,6 +13,7 @@
 import {
   scopedCreateChannel,
   scopedCreateSpace,
+  type ScopedChannelAccessChoice,
 } from "../../bridge/scopedSpacesBridge";
 import {
   scopedDeleteMessage,
@@ -43,13 +44,15 @@ export async function createScopedSpaceAction(
   }
 }
 
+/** `access` is who may read and write the channel beside its creator (ADR 0055 plan slice S36c). */
 export async function createScopedChannelAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   name: string,
+  access: ScopedChannelAccessChoice,
 ): Promise<{ ok: true; channelId: string } | { ok: false; errorCode: string }> {
   try {
-    const response = await scopedCreateChannel(spaceId, name);
+    const response = await scopedCreateChannel(spaceId, name, access);
     await fetchScopedSpaceChannels(store, spaceId);
     return { ok: true, channelId: response.channelId };
   } catch (error) {

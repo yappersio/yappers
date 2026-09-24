@@ -137,7 +137,14 @@ describe("loadOlderScopedChannelMessages", () => {
 
 describe("markScopedChannelRead", () => {
   const channelsKey = scopedChannelsKey(SPACE_ID);
-  const channel = { channelId: CHANNEL_ID, name: "general", hasAccess: true, unreadCount: 3, categoryId: null };
+  const channel = {
+    channelId: CHANNEL_ID,
+    name: "general",
+    mode: "read_write" as const,
+    isPrivate: false,
+    unreadCount: 3,
+    categoryId: null,
+  };
 
   function channelsEntry(generation: number): ScopedSpaceChannelsEntry {
     return {

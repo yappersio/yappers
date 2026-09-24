@@ -1,5 +1,5 @@
 import { Paperclip, Send } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 
 import type { SpaceAttachmentSelection } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -33,17 +33,25 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
  * effect below (drop any selection when the channel changes) is enough to
  * keep a stale, wrongly-scoped selection from ever being sent to a
  * different channel than the one it was picked for.
+ *
+ * ADR 0055 plan slice S36c: in a channel the local account reads only
+ * (`readOnly`, its channel summary's `read_only` mode) every control is
+ * disabled and a short note says why, instead of a send the backend would
+ * refuse.
  */
 export function ScopedComposer({
   spaceId,
   channelId,
   channelName,
+  readOnly,
 }: {
   spaceId: string;
   channelId: string;
   channelName: string;
+  readOnly: boolean;
 }) {
   const { messages } = useI18n();
+  const readOnlyNoteId = useId();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +59,7 @@ export function ScopedComposer({
   const [picking, setPicking] = useState(false);
   const [removingIndex, setRemovingIndex] = useState<number | null>(null);
   const [discarding, setDiscarding] = useState(false);
-  const disableComposer = sending || picking || removingIndex !== null || discarding;
+  const disableComposer = readOnly || sending || picking || removingIndex !== null || discarding;
 
   useEffect(() => {
     setSelection(null);
@@ -120,7 +128,16 @@ export function ScopedComposer({
   }
 
   return (
-    <form className="scoped-composer" onSubmit={(event) => void handleSubmit(event)}>
+    <form
+      className="scoped-composer"
+      data-read-only={readOnly ? "true" : undefined}
+      onSubmit={(event) => void handleSubmit(event)}
+    >
+      {readOnly && (
+        <p id={readOnlyNoteId} className="scoped-composer-read-only">
+          {messages.scopedSpaces.readOnlyChannelNote}
+        </p>
+      )}
       {error !== null && (
         <p className="scoped-composer-error" role="alert">
           {error}
@@ -155,6 +172,7 @@ export function ScopedComposer({
             type="text"
             value={text}
             disabled={disableComposer}
+            aria-describedby={readOnly ? readOnlyNoteId : undefined}
             maxLength={4000}
             placeholder={messages.scopedSpaces.composerPlaceholder(channelName)}
             onChange={(event) => setText(event.target.value)}

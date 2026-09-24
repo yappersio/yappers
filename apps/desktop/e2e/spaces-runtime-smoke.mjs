@@ -355,7 +355,7 @@ async function scopedCreateSpace(page, name) {
 }
 
 async function scopedCreateChannel(page, spaceId, name) {
-  return invoke(page, "scoped_create_channel", { spaceId, name });
+  return invoke(page, "scoped_create_channel", { spaceId, name, access: { kind: "open" } });
 }
 
 async function scopedCreateInviteLink(page, spaceId, targetAccountId) {

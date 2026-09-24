@@ -14,6 +14,12 @@
 // ADR 0055 plan slice S36b: a Space summary also states the local account's
 // own permissions (by name, never a raw mask) and whether it is an Admin,
 // and a member row whether the member is an Admin and which roles it holds.
+//
+// ADR 0055 plan slice S36c: only a channel the local account reads is
+// listed, with how it may use it (`mode`) and whether it is private, and a
+// new channel is created with an access choice -- open, private to chosen
+// members and roles, or an announcement channel everyone reads and chosen
+// members and roles write (see `state/scoped_channel_access.rs`'s own doc).
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -22,13 +28,18 @@ import {
   assertBoolean,
   assertNonEmptyString,
   assertOptionalScopedId,
+  assertClosedValue,
   assertSafeCount,
   assertScopedId,
   exactKeys,
   parseScopedPermissionList,
   record,
+  SCOPED_CHANNEL_MODES,
+  scopedChannelGranteeArgument,
   U16_MAX,
   U32_MAX,
+  type ScopedChannelGrantee,
+  type ScopedChannelMode,
   type ScopedPermission,
 } from "./scopedValidation";
 
@@ -67,7 +78,10 @@ export interface ScopedCreateSpaceResponse {
 export interface ScopedChannelSummary {
   channelId: string;
   name: string;
-  hasAccess: boolean;
+  /** How the local account may use the channel: `read_only` refuses its sends. */
+  mode: ScopedChannelMode;
+  /** Whether no live grant to everyone stands in the channel, so only its access list, the owner and the Admins read it. */
+  isPrivate: boolean;
   unreadCount: number;
   categoryId: string | null;
 }
@@ -85,6 +99,17 @@ export interface ScopedSpaceChannelsResponse {
 export interface ScopedCreateChannelResponse {
   channelId: string;
 }
+
+/**
+ * Who may read and write a new channel beside its creator, who always reads
+ * and writes it: every member (`open`); only the chosen members and roles
+ * (`private`); or every member reading and only the chosen members and roles
+ * writing (`announcement`). `grantees` and `writers` never name everyone.
+ */
+export type ScopedChannelAccessChoice =
+  | { kind: "open" }
+  | { kind: "private"; grantees: readonly ScopedChannelGrantee[] }
+  | { kind: "announcement"; writers: readonly ScopedChannelGrantee[] };
 
 export interface ScopedSpaceMember {
   accountId: string;
@@ -185,18 +210,20 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
   exactKeys(
     channel,
-    ["channelId", "name", "hasAccess", "unreadCount", "categoryId"],
+    ["channelId", "name", "mode", "isPrivate", "unreadCount", "categoryId"],
     "Scoped channel summary",
   );
   assertScopedId(channel.channelId, "channelId");
   assertNonEmptyString(channel.name, "Scoped channel summary name");
-  assertBoolean(channel.hasAccess, "Scoped channel summary hasAccess");
+  assertClosedValue(channel.mode, SCOPED_CHANNEL_MODES, "Scoped channel summary mode");
+  assertBoolean(channel.isPrivate, "Scoped channel summary isPrivate");
   assertSafeCount(channel.unreadCount, "Scoped channel summary unreadCount", U32_MAX);
   assertOptionalScopedId(channel.categoryId, "categoryId");
   return {
     channelId: channel.channelId,
     name: channel.name,
-    hasAccess: channel.hasAccess,
+    mode: channel.mode,
+    isPrivate: channel.isPrivate,
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
   };
@@ -279,12 +306,41 @@ export async function scopedSpaceChannels(spaceId: string): Promise<ScopedSpaceC
   );
 }
 
+/** A grantee list a private or announcement choice sends: every grantee a member or a role. */
+function scopedChosenGrantees(
+  grantees: readonly ScopedChannelGrantee[],
+  field: string,
+): ScopedChannelGrantee[] {
+  return grantees.map((grantee) => {
+    const argument = scopedChannelGranteeArgument(grantee, field);
+    if (argument.kind === "everyone") throw new Error(`${field} is invalid`);
+    return argument;
+  });
+}
+
+function scopedChannelAccessArgument(
+  access: ScopedChannelAccessChoice,
+): Record<string, unknown> {
+  switch (access.kind) {
+    case "open":
+      return { kind: "open" };
+    case "private":
+      return { kind: "private", grantees: scopedChosenGrantees(access.grantees, "grantees") };
+    case "announcement":
+      return { kind: "announcement", writers: scopedChosenGrantees(access.writers, "writers") };
+    default:
+      throw new Error("access is invalid");
+  }
+}
+
 export async function scopedCreateChannel(
   spaceId: string,
   name: string,
+  access: ScopedChannelAccessChoice,
 ): Promise<ScopedCreateChannelResponse> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_create_channel", { spaceId, name }).then(
+  const accessArgument = scopedChannelAccessArgument(access);
+  return invoke<unknown>("scoped_create_channel", { spaceId, name, access: accessArgument }).then(
     parseScopedCreateChannelResponse,
   );
 }

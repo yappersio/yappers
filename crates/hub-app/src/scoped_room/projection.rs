@@ -119,11 +119,11 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
-    room_scoped_control::RoomChannelAccessMode,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedSpaceRole, ScopedSpaceState};
+use hub_room::{ScopedRejectReason, ScopedSpaceRole, ScopedSpaceState};
 use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
@@ -266,10 +266,10 @@ pub struct ScopedCategorySummary {
 pub struct ScopedChannelSummary {
     pub channel_id: RoomChannelId,
     pub name: RoomChannelName,
-    /// Always `true`, since only a channel the local account reads is
-    /// listed; the desktop's channel list still reads it until it shows
-    /// [`Self::mode`] instead (plan slice S36c).
-    pub has_access: bool,
+    /// Whether the channel is private: no live grant to everyone reaches it
+    /// (ADR 0055 plan slice S36c, owner decision 32;
+    /// [`hub_room::ScopedSpaceState::is_private`]).
+    pub is_private: bool,
     /// How the local account may use the channel (ADR 0055 plan slice S34d,
     /// owner decision 32; [`hub_room::ScopedSpaceState::channel_access`]):
     /// read-write, or read-only, where
@@ -863,7 +863,7 @@ impl ScopedRoomUseCases {
                 ScopedChannelSummary {
                     channel_id,
                     name: channel.name.clone(),
-                    has_access: true,
+                    is_private: state.is_private(channel_id),
                     mode,
                     unread_count,
                     category_id,
@@ -975,6 +975,47 @@ impl ScopedRoomUseCases {
             .collect();
         listed.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(listed.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    /// `channel_id`'s access list (ADR 0055 plan slice S36c, owner decision
+    /// 32): every live access grant of the channel -- one no revocation with
+    /// effect names -- with its grantee and mode, keyed by the grant's own
+    /// operation id, the one [`Self::revoke_channel_access`] names, as
+    /// [`hub_room::ScopedSpaceState::live_access_grants`] states them. Only
+    /// for an account that could change the list, refused as a typed
+    /// [`ScopedRoomError`]: a local account that is no member
+    /// ([`ScopedRoomError::NotSpaceMember`], as [`Self::space_members`]
+    /// gives), one without `manage_channels` ([`ScopedRoomError::Rejected`]
+    /// with `ChannelAccessGrantPermissionDenied`) and one without access to
+    /// the channel ([`ScopedRoomError::NoChannelAccess`]), the refusals
+    /// [`Self::grant_channel_access`] gives.
+    pub fn channel_access_grants(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<
+        BTreeMap<RoomOperationId, (RoomChannelAccessGrantee, RoomChannelAccessMode)>,
+        ScopedProjectionError,
+    > {
+        let local_account_id = self.local_account_id()?;
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        super::require_channel_manager(
+            &state,
+            room_id,
+            channel_id,
+            local_account_id,
+            ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+        )?;
+        Ok(state.live_access_grants(channel_id))
     }
 
     /// One newest-first page of `channel_id`'s admitted text messages, from

@@ -55,6 +55,10 @@ export function scopedRolesKey(spaceId: string): string {
   return `roles:${spaceId}`;
 }
 
+export function scopedChannelAccessKey(spaceId: string, channelId: string): string {
+  return `channelAccess:${spaceId}:${channelId}`;
+}
+
 export function scopedChannelMessagesKey(spaceId: string, channelId: string): string {
   return `messages:${spaceId}:${channelId}`;
 }

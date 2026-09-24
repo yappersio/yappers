@@ -1,9 +1,10 @@
-// Fetch actions for the six non-paginated scoped query-store resources
+// Fetch actions for the seven non-paginated scoped query-store resources
 // (ADR 0055 plan slice S7b2a): the Space list, one Space's channels and
 // categories, one Space's members, one Space's pending join requests, (ADR
 // 0055 plan slice S36a) the local account's moderation standing in one
-// Space, and (ADR 0055 plan slice S36b) one Space's roles. Message pages are
-// `scopedChannelMessagesQuery.ts`'s own concern (they paginate; these six
+// Space, (ADR 0055 plan slice S36b) one Space's roles, and (ADR 0055 plan
+// slice S36c) one channel's access list. Message pages are
+// `scopedChannelMessagesQuery.ts`'s own concern (they paginate; these seven
 // never do -- none of their backing commands takes a cursor).
 //
 // Each action follows the same shape: capture a request generation, write
@@ -13,6 +14,7 @@
 // shared generic helper).
 
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { scopedChannelAccess } from "../../bridge/scopedChannelAccessBridge";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
@@ -26,6 +28,7 @@ import {
   isLatestGeneration,
   nextRequestGeneration,
   SCOPED_SPACE_LIST_KEY,
+  scopedChannelAccessKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
@@ -266,6 +269,50 @@ export async function fetchScopedSpaceRoles(
       spaceId,
       status: "error",
       roles,
+      requestGeneration: generation,
+      errorCode: commandErrorCode(error),
+    });
+  }
+}
+
+export async function fetchScopedChannelAccess(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<void> {
+  const key = scopedChannelAccessKey(spaceId, channelId);
+  const generation = nextRequestGeneration();
+  const current = store.getState().entries[key];
+  const grants = current?.kind === "channelAccess" ? current.grants : [];
+  store.getState().replace(key, {
+    kind: "channelAccess",
+    spaceId,
+    channelId,
+    status: grants.length > 0 ? "refreshing" : "loading",
+    grants,
+    requestGeneration: generation,
+    errorCode: null,
+  });
+  try {
+    const response = await scopedChannelAccess(spaceId, channelId);
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "channelAccess",
+      spaceId,
+      channelId,
+      status: "ready",
+      grants: response.grants,
+      requestGeneration: generation,
+      errorCode: null,
+    });
+  } catch (error) {
+    if (!isLatestGeneration(store, key, generation)) return;
+    store.getState().replace(key, {
+      kind: "channelAccess",
+      spaceId,
+      channelId,
+      status: "error",
+      grants,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

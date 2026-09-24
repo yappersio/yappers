@@ -4,6 +4,7 @@ import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import {
   isLatestGeneration,
   nextRequestGeneration,
+  scopedChannelAccessKey,
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
@@ -66,6 +67,9 @@ describe("key builders", () => {
     expect(scopedModerationKey(spaceId)).toBe(`moderation:${spaceId}`);
     expect(scopedRolesKey(spaceId)).toBe(`roles:${spaceId}`);
     expect(scopedChannelMessagesKey(spaceId, channelId)).toBe(`messages:${spaceId}:${channelId}`);
+    expect(scopedChannelAccessKey(spaceId, channelId)).toBe(
+      `channelAccess:${spaceId}:${channelId}`,
+    );
   });
 
   it("never collide across resource kinds for the same spaceId", () => {
@@ -77,6 +81,7 @@ describe("key builders", () => {
       scopedModerationKey(spaceId),
       scopedRolesKey(spaceId),
       scopedChannelMessagesKey(spaceId, channelId),
+      scopedChannelAccessKey(spaceId, channelId),
     ];
     expect(new Set(keys).size).toBe(keys.length);
   });

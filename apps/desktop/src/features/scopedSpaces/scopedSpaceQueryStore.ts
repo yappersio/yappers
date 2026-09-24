@@ -1,15 +1,16 @@
 // Canonical scoped-protocol query cache (ADR 0055 plan slice S7b2a): the
 // Space list, each Space's channels/categories and members, per-channel
 // message pages, each Space's pending join requests, (ADR 0055 plan slice
-// S36a) the local account's moderation standing in each Space, and (ADR 0055
-// plan slice S36b) each Space's roles. Data layer only -- no component or
+// S36a) the local account's moderation standing in each Space, (ADR 0055
+// plan slice S36b) each Space's roles, and (ADR 0055 plan slice S36c) each
+// channel's access list. Data layer only -- no component or
 // route reads this store yet; `scopedSpaceQueries.ts`,
 // `scopedChannelMessagesQuery.ts` and `scopedSpaceInvalidation.ts` are the
 // only writers, driving it through the typed bridge in `src/bridge`.
 //
 // Mirrors `features/spaces/spaceQueryStore.ts`'s own shape -- one flat
 // `entries` map keyed by an opaque string, an `order` list for a simple
-// bound on total entries -- generalised to the seven scoped entry kinds
+// bound on total entries -- generalised to the eight scoped entry kinds
 // below instead of that file's nine legacy ones, and without that file's
 // own lease/visibility eviction (no component owns a "this query is
 // currently on screen" lease yet; a future UI slice can add one once it
@@ -18,6 +19,7 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
@@ -82,6 +84,14 @@ export interface ScopedSpaceRolesEntry extends ScopedEntryBase {
   roles: ScopedRoleSummary[];
 }
 
+export interface ScopedChannelAccessEntry extends ScopedEntryBase {
+  kind: "channelAccess";
+  spaceId: string;
+  channelId: string;
+  /** The channel's live grants, in the backend's ascending grant id order. */
+  grants: ScopedChannelAccessGrant[];
+}
+
 export interface ScopedChannelMessagesEntry extends ScopedEntryBase {
   kind: "messages";
   spaceId: string;
@@ -99,6 +109,7 @@ export type ScopedQueryEntry =
   | ScopedJoinRequestsEntry
   | ScopedSpaceModerationEntry
   | ScopedSpaceRolesEntry
+  | ScopedChannelAccessEntry
   | ScopedChannelMessagesEntry;
 
 export interface ScopedSpaceQueryState {
@@ -114,7 +125,7 @@ export interface ScopedSpaceQueryState {
 
 export type ScopedSpaceQueryStore = StoreApi<ScopedSpaceQueryState>;
 
-/** A generous bound on distinct cached entries (Spaces, channel lists, channel message pages, member lists, join-request lists, moderation standings, role lists combined) -- matches `spaceQueryStore.ts`'s own `MAX_SPACE_QUERY_ENTRIES`. Exceeding it evicts the least-recently-replaced entry first; nothing currently prevents an evicted entry's next read from simply fetching again. */
+/** A generous bound on distinct cached entries (Spaces, channel lists, channel message pages, member lists, join-request lists, moderation standings, role lists, channel access lists combined) -- matches `spaceQueryStore.ts`'s own `MAX_SPACE_QUERY_ENTRIES`. Exceeding it evicts the least-recently-replaced entry first; nothing currently prevents an evicted entry's next read from simply fetching again. */
 export const MAX_SCOPED_QUERY_ENTRIES = 64;
 
 export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {

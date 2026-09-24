@@ -5,6 +5,7 @@ mod invalidation;
 mod network;
 mod projection;
 mod scoped_attachment_commands;
+mod scoped_channel_access_commands;
 mod scoped_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
@@ -147,7 +148,10 @@ pub fn run() {
             scoped_role_commands::scoped_assign_role,
             scoped_role_commands::scoped_unassign_role,
             scoped_role_commands::scoped_appoint_admin,
-            scoped_role_commands::scoped_remove_admin
+            scoped_role_commands::scoped_remove_admin,
+            scoped_channel_access_commands::scoped_channel_access,
+            scoped_channel_access_commands::scoped_grant_channel_access,
+            scoped_channel_access_commands::scoped_revoke_channel_access
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -439,6 +443,28 @@ mod tests {
             "scoped_role_commands::scoped_unassign_role",
             "scoped_role_commands::scoped_appoint_admin",
             "scoped_role_commands::scoped_remove_admin",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// ADR 0055 plan slice S36c: a channel's access list, registered beside
+    /// the other scoped commands.
+    #[test]
+    fn run_registers_every_scoped_channel_access_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_channel_access_commands::scoped_channel_access",
+            "scoped_channel_access_commands::scoped_grant_channel_access",
+            "scoped_channel_access_commands::scoped_revoke_channel_access",
         ] {
             assert!(
                 handler.contains(command),

@@ -233,16 +233,23 @@ describe("createScopedChannelAction", () => {
     vi.mocked(scopedCreateChannel).mockResolvedValue({ channelId: CHANNEL_ID });
     vi.mocked(scopedSpaceChannels).mockResolvedValue({
       channels: [
-        { channelId: CHANNEL_ID, name: "general", hasAccess: true, unreadCount: 0, categoryId: null },
+        {
+          channelId: CHANNEL_ID,
+          name: "general",
+          mode: "read_write",
+          isPrivate: false,
+          unreadCount: 0,
+          categoryId: null,
+        },
       ],
       categories: [],
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await createScopedChannelAction(store, SPACE_ID, "general");
+    const result = await createScopedChannelAction(store, SPACE_ID, "general", { kind: "open" });
 
     expect(result).toEqual({ ok: true, channelId: CHANNEL_ID });
-    expect(scopedCreateChannel).toHaveBeenCalledWith(SPACE_ID, "general");
+    expect(scopedCreateChannel).toHaveBeenCalledWith(SPACE_ID, "general", { kind: "open" });
     const entry = store.getState().entries[scopedChannelsKey(SPACE_ID)];
     expect(entry?.kind === "channels" ? entry.channels[0]?.channelId : null).toBe(CHANNEL_ID);
   });

@@ -20,6 +20,10 @@ use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
 };
 
+use super::scoped_channel_access::{
+    ScopedChannelAccessChoice, ScopedChannelModeDto, parse_scoped_channel_access_choice,
+    scoped_channel_mode_dto,
+};
 use super::scoped_roles::scoped_permission_names;
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -172,12 +176,16 @@ struct ScopedSpaceAvatarSummaryDto {
     available: bool,
 }
 
+/// Only a channel the local account reads is listed; `mode` is how it may
+/// use it and `is_private` whether no live grant to everyone stands there
+/// (ADR 0055 plan slice S36c; see `scoped_channel_access.rs`'s own doc).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedChannelSummaryDto {
     channel_id: String,
     name: String,
-    has_access: bool,
+    mode: ScopedChannelModeDto,
+    is_private: bool,
     unread_count: u32,
     category_id: Option<String>,
 }
@@ -276,7 +284,8 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
     ScopedChannelSummaryDto {
         channel_id: encode_id(summary.channel_id.as_bytes()),
         name: summary.name.as_str().to_owned(),
-        has_access: summary.has_access,
+        mode: scoped_channel_mode_dto(summary.mode),
+        is_private: summary.is_private,
         unread_count: summary.unread_count,
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
     }
@@ -660,17 +669,20 @@ impl DesktopState {
         })
     }
 
-    /// Creates the channel, opens it to every current member (every channel
-    /// is open to every member in the MVP, and `create_channel` itself
-    /// grants only its author), and opens this device's writer lane so it
-    /// can post at once (ADR 0055 plan slice S7b1a).
+    /// Creates the channel with the access list `access` states -- open,
+    /// private or announcement, beside the creator's own read-write grant --
+    /// and opens this device's writer lane so it can post at once (ADR 0055
+    /// plan slices S7b1a and S36c; see `scoped_channel_access.rs`'s own doc).
+    /// Keeps `scoped_roles.rs`'s order: input parsed first, the clock read
+    /// under the lock the commit runs under.
     pub async fn scoped_create_channel(
         &self,
         space_id: String,
         name: String,
+        access: ScopedChannelAccessChoice,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let access = parse_scoped_channel_access_choice(&access)?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -679,20 +691,21 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let result = (|| -> Result<RoomChannelId, ScopedRoomError> {
+        let clock = now_ms();
+        let result = clock.map(|now| -> Result<RoomChannelId, ScopedRoomError> {
             let scoped = self.app.scoped_rooms();
-            let channel_id = scoped.create_channel(device.signing_device(), room_id, &name, now)?;
-            scoped.grant_channel_access_to_members(
+            let channel_id = scoped.create_channel_with_access(
                 device.signing_device(),
                 room_id,
-                channel_id,
+                &name,
+                &access,
                 now,
             )?;
             scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)?;
             Ok(channel_id)
-        })();
+        });
         device.lock();
-        let channel_id = result.map_err(map_scoped_room_error)?;
+        let channel_id = result?.map_err(map_scoped_room_error)?;
         Ok(ScopedCreateChannelResponse {
             channel_id: encode_id(channel_id.as_bytes()),
         })
@@ -1028,7 +1041,11 @@ mod tests {
         assert!(spaces[0]["avatar"].is_null());
 
         let created_channel = state
-            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                ScopedChannelAccessChoice::Open,
+            )
             .await
             .unwrap();
         let created_channel = serde_json::to_value(created_channel).unwrap();
@@ -1041,7 +1058,8 @@ mod tests {
         assert_eq!(channel_list.len(), 1);
         assert_eq!(channel_list[0]["channelId"].as_str().unwrap(), channel_id);
         assert_eq!(channel_list[0]["name"], "general");
-        assert_eq!(channel_list[0]["hasAccess"], true);
+        assert_eq!(channel_list[0]["mode"], "read_write");
+        assert_eq!(channel_list[0]["isPrivate"], false);
         assert_eq!(channel_list[0]["unreadCount"], 0);
         assert!(channel_list[0]["categoryId"].is_null());
 
@@ -1303,7 +1321,11 @@ mod tests {
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
         let created_channel = state
-            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                ScopedChannelAccessChoice::Open,
+            )
             .await
             .unwrap();
         let created_channel = serde_json::to_value(created_channel).unwrap();
@@ -1361,7 +1383,11 @@ mod tests {
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
         let created_channel = state
-            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                ScopedChannelAccessChoice::Open,
+            )
             .await
             .unwrap();
         let created_channel = serde_json::to_value(created_channel).unwrap();

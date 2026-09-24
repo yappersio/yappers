@@ -7,15 +7,18 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
+import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
 import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
 import { ScopedChannelView } from "./ScopedChannelView";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedSpaceRail } from "./ScopedSpaceRail";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { canManageScopedChannels } from "./scopedChannelAccessModel";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
 import { checkScopedSpaceDeparture, type ScopedListedSpace } from "./scopedSpaceDeparture";
 import {
+  fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
@@ -24,6 +27,7 @@ import {
 } from "./scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
+  scopedChannelAccessKey,
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
@@ -34,7 +38,7 @@ import {
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
 
-type ScopedSidePanel = "members" | "settings" | null;
+type ScopedSidePanel = "members" | "settings" | "channel" | null;
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
@@ -63,6 +67,12 @@ const NO_PERMISSIONS: readonly ScopedPermission[] = [];
  * opens to the owner and to any account holding `manage_roles`, and the
  * Space's roles are fetched beside the member list and, for such an account,
  * with the settings panel.
+ *
+ * ADR 0055 plan slice S36c: an account holding `manage_channels` opens the
+ * open channel's own settings -- its access list, fetched with the Space's
+ * members and roles to name the grantees -- from the channel view, as a third
+ * side panel keyed by channel; and a channel the local account reads only
+ * shows its composer disabled.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -105,6 +115,7 @@ export function ScopedSpacesRoute({
   const isOwner = activeSpace?.isOwner ?? false;
   const permissions = activeSpace?.permissions ?? NO_PERMISSIONS;
   const canManageRoles = permissions.includes("manage_roles");
+  const canManageChannels = canManageScopedChannels(permissions);
   const settingsSpace = activeSpace !== null && (isOwner || canManageRoles) ? activeSpace : null;
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : [];
@@ -125,6 +136,12 @@ export function ScopedSpacesRoute({
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(activeSpaceId ?? ""));
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(activeSpaceId ?? ""));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(activeSpaceId ?? ""));
+  const accessEntry = useScopedSpaceQuery(
+    accountId,
+    scopedChannelAccessKey(activeSpaceId ?? "", activeChannelId ?? ""),
+  );
+  const channelSettingsVisible =
+    sidePanel === "channel" && activeChannelId !== null && canManageChannels;
 
   useEffect(() => {
     if (activeSpaceId === null) return;
@@ -137,6 +154,13 @@ export function ScopedSpacesRoute({
       if (canManageRoles) void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
     }
   }, [activeSpaceId, sidePanel, isOwner, canManageRoles]);
+
+  useEffect(() => {
+    if (activeSpaceId === null || activeChannelId === null || !channelSettingsVisible) return;
+    void fetchScopedChannelAccess(scopedSpaceQueryStore, activeSpaceId, activeChannelId);
+    void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
+    void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
+  }, [activeSpaceId, activeChannelId, channelSettingsVisible]);
 
   // The open Space as the last settled Space list showed it, and the name of
   // one that has since left the list, for the notice `/spaces` shows until
@@ -188,7 +212,9 @@ export function ScopedSpacesRoute({
       data-sidebar-visible={activeSpaceId !== null ? "true" : "false"}
       data-side-panel-visible={
         activeSpaceId !== null &&
-        (sidePanel === "members" || (sidePanel === "settings" && settingsSpace !== null))
+        (sidePanel === "members" ||
+          (sidePanel === "settings" && settingsSpace !== null) ||
+          channelSettingsVisible)
           ? "true"
           : "false"
       }
@@ -219,7 +245,14 @@ export function ScopedSpacesRoute({
             spaceId={activeSpaceId}
             channelId={activeChannelId}
             channelName={activeChannel?.name ?? ""}
+            mode={activeChannel?.mode ?? "read_write"}
             entry={messagesEntry}
+            channelSettingsOpen={channelSettingsVisible}
+            onOpenChannelSettings={
+              canManageChannels
+                ? () => setSidePanel((current) => (current === "channel" ? null : "channel"))
+                : null
+            }
           />
         ) : activeSpaceId === null && departedSpaceName !== null ? (
           <p className="scoped-spaces-prompt scoped-spaces-notice" role="status">
@@ -256,6 +289,18 @@ export function ScopedSpacesRoute({
           channels={channels}
           categories={categories}
           requestsEntry={requestsEntry}
+          rolesEntry={rolesEntry}
+          onClose={() => setSidePanel(null)}
+        />
+      )}
+      {activeSpaceId !== null && activeChannelId !== null && channelSettingsVisible && (
+        <ScopedChannelSettingsPanel
+          key={`${activeSpaceId}:${activeChannelId}`}
+          spaceId={activeSpaceId}
+          channelId={activeChannelId}
+          channelName={activeChannel?.name ?? ""}
+          accessEntry={accessEntry}
+          membersEntry={membersEntry}
           rolesEntry={rolesEntry}
           onClose={() => setSidePanel(null)}
         />

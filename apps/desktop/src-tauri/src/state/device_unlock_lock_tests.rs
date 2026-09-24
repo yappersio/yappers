@@ -126,7 +126,11 @@ async fn create_ready_space_channel(state: &DesktopState) -> (String, String) {
     let created = serde_json::to_value(created).unwrap();
     let space_id = created["spaceId"].as_str().unwrap().to_owned();
     let created_channel = state
-        .scoped_create_channel(space_id.clone(), "general".to_owned())
+        .scoped_create_channel(
+            space_id.clone(),
+            "general".to_owned(),
+            super::ScopedChannelAccessChoice::Open,
+        )
         .await
         .unwrap();
     let created_channel = serde_json::to_value(created_channel).unwrap();

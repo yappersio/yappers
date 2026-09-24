@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vitest";
+
+import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+
+import {
+  canManageScopedChannels,
+  orderedScopedChannelGrants,
+  scopedChannelAccessChoice,
+  scopedChannelGrantsPrivate,
+  scopedCreationGranteeOptions,
+  scopedGrantableOptions,
+  scopedGranteeKey,
+  scopedGranteeName,
+} from "./scopedChannelAccessModel";
+
+function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
+  return {
+    accountId: byte.repeat(64),
+    isOwner: false,
+    isLocal: false,
+    membershipOperationId: byte.repeat(32) + "0".repeat(32),
+    isAdmin: false,
+    roleIds: [],
+    ...overrides,
+  };
+}
+
+const OWNER = member("1", { isOwner: true });
+const LOCAL = member("2", { isLocal: true });
+const ADMIN = member("3", { isAdmin: true });
+const ALICE = member("4");
+const BOB = member("5");
+const MEMBERS = [OWNER, LOCAL, ADMIN, ALICE, BOB];
+
+const WRITERS: ScopedRoleSummary = {
+  roleId: "6".repeat(64),
+  name: "Writers",
+  permissions: [],
+  memberCount: 1,
+};
+const READERS: ScopedRoleSummary = {
+  roleId: "7".repeat(64),
+  name: "Readers",
+  permissions: [],
+  memberCount: 0,
+};
+const ROLES = [WRITERS, READERS];
+
+const TEXT = {
+  granteeEveryone: "Everyone",
+  granteeDeletedRole: "Deleted role",
+  granteeYou: (name: string) => `${name} (you)`,
+};
+
+function grant(
+  byte: string,
+  grantee: ScopedChannelAccessGrant["grantee"],
+  mode: ScopedChannelAccessGrant["mode"] = "read_write",
+): ScopedChannelAccessGrant {
+  return { grantId: byte.repeat(64), grantee, mode };
+}
+
+function memberGrantee(subject: ScopedSpaceMember) {
+  return {
+    kind: "member" as const,
+    accountId: subject.accountId,
+    membershipOperationId: subject.membershipOperationId,
+  };
+}
+
+describe("canManageScopedChannels", () => {
+  it("follows manage_channels alone", () => {
+    expect(canManageScopedChannels(["manage_channels", "send_message"])).toBe(true);
+    expect(canManageScopedChannels(["manage_roles", "manage_space", "send_message"])).toBe(false);
+  });
+});
+
+describe("scopedCreationGranteeOptions", () => {
+  it("offers every role, then every member but the local account, the owner and the Admins", () => {
+    expect(scopedCreationGranteeOptions(MEMBERS, ROLES)).toEqual([
+      { kind: "role", roleId: WRITERS.roleId },
+      { kind: "role", roleId: READERS.roleId },
+      memberGrantee(ALICE),
+      memberGrantee(BOB),
+    ]);
+  });
+
+  it("offers nothing to a Space with no roles and no other member", () => {
+    expect(scopedCreationGranteeOptions([OWNER, LOCAL], [])).toEqual([]);
+  });
+});
+
+describe("scopedChannelAccessChoice", () => {
+  const chosen = [memberGrantee(ALICE), { kind: "role" as const, roleId: WRITERS.roleId }];
+
+  it("states each access choice with the members and roles picked", () => {
+    expect(scopedChannelAccessChoice("open", [])).toEqual({ kind: "open" });
+    expect(scopedChannelAccessChoice("private", chosen)).toEqual({
+      kind: "private",
+      grantees: chosen,
+    });
+    expect(scopedChannelAccessChoice("announcement", chosen)).toEqual({
+      kind: "announcement",
+      writers: chosen,
+    });
+  });
+});
+
+describe("scopedGranteeKey", () => {
+  it("names a member by account, whatever its incarnation", () => {
+    const stale = { ...memberGrantee(ALICE), membershipOperationId: "9".repeat(64) };
+    expect(scopedGranteeKey(stale)).toBe(scopedGranteeKey(memberGrantee(ALICE)));
+    expect(scopedGranteeKey({ kind: "everyone" })).toBe("everyone");
+    expect(scopedGranteeKey({ kind: "role", roleId: WRITERS.roleId })).not.toBe(
+      scopedGranteeKey({ kind: "role", roleId: READERS.roleId }),
+    );
+  });
+});
+
+describe("scopedGrantableOptions", () => {
+  it("offers everyone, every role and every member but the owner and Admins while no live grant names them", () => {
+    expect(scopedGrantableOptions([], MEMBERS, ROLES)).toEqual([
+      { kind: "everyone" },
+      { kind: "role", roleId: WRITERS.roleId },
+      { kind: "role", roleId: READERS.roleId },
+      memberGrantee(LOCAL),
+      memberGrantee(ALICE),
+      memberGrantee(BOB),
+    ]);
+  });
+
+  it("leaves out every grantee a live grant already names", () => {
+    const grants = [
+      grant("a", { kind: "everyone" }, "read_only"),
+      grant("b", { kind: "role", roleId: WRITERS.roleId }),
+      grant("c", memberGrantee(ALICE)),
+    ];
+    expect(scopedGrantableOptions(grants, MEMBERS, ROLES)).toEqual([
+      { kind: "role", roleId: READERS.roleId },
+      memberGrantee(LOCAL),
+      memberGrantee(BOB),
+    ]);
+  });
+
+  it("offers again a member whose only grant names an ended membership", () => {
+    const stale = { ...memberGrantee(ALICE), membershipOperationId: "9".repeat(64) };
+    const options = scopedGrantableOptions([grant("c", stale)], MEMBERS, ROLES);
+    expect(options).toContainEqual(memberGrantee(ALICE));
+  });
+});
+
+describe("orderedScopedChannelGrants", () => {
+  it("lists everyone first, then roles, then members, each kind in the backend's order", () => {
+    const alice = grant("a", memberGrantee(ALICE));
+    const writers = grant("b", { kind: "role", roleId: WRITERS.roleId });
+    const everyone = grant("c", { kind: "everyone" }, "read_only");
+    const readers = grant("d", { kind: "role", roleId: READERS.roleId }, "read_only");
+    const bob = grant("e", memberGrantee(BOB));
+    expect(orderedScopedChannelGrants([alice, writers, everyone, readers, bob])).toEqual([
+      everyone,
+      writers,
+      readers,
+      alice,
+      bob,
+    ]);
+  });
+});
+
+describe("scopedChannelGrantsPrivate", () => {
+  it("is private exactly while no grant to everyone stands", () => {
+    expect(scopedChannelGrantsPrivate([grant("a", memberGrantee(LOCAL))])).toBe(true);
+    expect(scopedChannelGrantsPrivate([grant("b", { kind: "everyone" }, "read_only")])).toBe(false);
+  });
+});
+
+describe("scopedGranteeName", () => {
+  it("names everyone, a role, a deleted role, a member and the local account", () => {
+    expect(scopedGranteeName({ kind: "everyone" }, MEMBERS, ROLES, TEXT)).toBe("Everyone");
+    expect(scopedGranteeName({ kind: "role", roleId: WRITERS.roleId }, MEMBERS, ROLES, TEXT)).toBe(
+      "Writers",
+    );
+    expect(scopedGranteeName({ kind: "role", roleId: "8".repeat(64) }, MEMBERS, ROLES, TEXT)).toBe(
+      "Deleted role",
+    );
+    expect(scopedGranteeName(memberGrantee(ALICE), MEMBERS, ROLES, TEXT)).toBe("4".repeat(12));
+    expect(scopedGranteeName(memberGrantee(LOCAL), MEMBERS, ROLES, TEXT)).toBe(
+      `${"2".repeat(12)} (you)`,
+    );
+  });
+});

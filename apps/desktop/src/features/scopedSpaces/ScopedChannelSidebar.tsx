@@ -22,7 +22,7 @@ import {
   scopedUnreadDisplay,
 } from "./scopedSpaceViewModel";
 
-/** Channels grouped under their categories (uncategorised first), unread badges, unavailable rows for channels the account cannot open, a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. `canOpenSettings` (ADR 0055 plan slice S36b) is the route's own call: the owner, or an account holding `manage_roles`. */
+/** Channels grouped under their categories (uncategorised first), unread badges, a lock on a private channel (ADR 0055 plan slice S36c; the backend lists only channels the account reads), a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. `canOpenSettings` (ADR 0055 plan slice S36b) is the route's own call: the owner, or an account holding `manage_roles`. */
 export function ScopedChannelSidebar({
   accountId,
   spaceId,
@@ -40,7 +40,7 @@ export function ScopedChannelSidebar({
   canOpenSettings: boolean;
   entry: ScopedQueryEntry | null;
   activeChannelId: string | null;
-  activeSidePanel: "members" | "settings" | null;
+  activeSidePanel: "members" | "settings" | "channel" | null;
   onOpenMembers(): void;
   onOpenSettings(): void;
 }) {
@@ -148,41 +148,34 @@ export function ScopedChannelSidebar({
                       : null;
                   return (
                     <li key={channel.channelId}>
-                      {channel.hasAccess ? (
-                        <NavLink
-                          to={buildSpaceChannelRoute(spaceId, channel.channelId)}
-                          state={productLocationState(accountId)}
-                          data-active={
-                            activeChannelId === channel.channelId ? "true" : "false"
-                          }
-                          aria-current={
-                            activeChannelId === channel.channelId ? "page" : undefined
-                          }
-                          className="scoped-channel-link"
-                        >
-                          <Hash aria-hidden="true" size={15} />
-                          <span className="scoped-channel-name">{channel.name}</span>
-                          {unread !== null && (
-                            <span
-                              className="scoped-channel-unread"
-                              aria-label={messages.scopedSpaces.unreadCount(unread)}
-                            >
-                              {unread}
-                            </span>
-                          )}
-                        </NavLink>
-                      ) : (
-                        <span
-                          className="scoped-channel-link scoped-channel-unavailable"
-                          aria-label={`${channel.name} (${messages.scopedSpaces.channelUnavailable})`}
-                        >
+                      <NavLink
+                        to={buildSpaceChannelRoute(spaceId, channel.channelId)}
+                        state={productLocationState(accountId)}
+                        data-active={activeChannelId === channel.channelId ? "true" : "false"}
+                        data-private={channel.isPrivate ? "true" : undefined}
+                        aria-current={activeChannelId === channel.channelId ? "page" : undefined}
+                        className="scoped-channel-link"
+                      >
+                        {channel.isPrivate ? (
                           <Lock aria-hidden="true" size={15} />
-                          <span className="scoped-channel-name">{channel.name}</span>
-                          <span className="scoped-channel-unavailable-label">
-                            {messages.scopedSpaces.channelUnavailable}
+                        ) : (
+                          <Hash aria-hidden="true" size={15} />
+                        )}
+                        <span className="scoped-channel-name">{channel.name}</span>
+                        {channel.isPrivate && (
+                          <span className="hub-visually-hidden">
+                            {messages.scopedSpaces.privateChannel}
                           </span>
-                        </span>
-                      )}
+                        )}
+                        {unread !== null && (
+                          <span
+                            className="scoped-channel-unread"
+                            aria-label={messages.scopedSpaces.unreadCount(unread)}
+                          >
+                            {unread}
+                          </span>
+                        )}
+                      </NavLink>
                       {isOwner && (
                         <ScopedChannelMoveControls
                           spaceId={spaceId}

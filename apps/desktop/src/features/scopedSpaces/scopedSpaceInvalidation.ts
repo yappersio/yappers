@@ -19,6 +19,7 @@ import type { InvalidationScope } from "../../bridge/stateEvents";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
+  fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
@@ -27,6 +28,7 @@ import {
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import {
+  scopedChannelAccessKey,
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
@@ -59,6 +61,9 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
     case "roles":
       void fetchScopedSpaceRoles(store, entry.spaceId);
       return;
+    case "channelAccess":
+      void fetchScopedChannelAccess(store, entry.spaceId, entry.channelId);
+      return;
     case "messages":
       void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
   }
@@ -80,7 +85,9 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * (see `src-tauri/src/invalidation.rs`'s `map_scope` and
  * `hub_app::scoped_room::join_request` -- every `StateInvalidationScope`
  * variant a membership, channel/category or join-request change can produce
- * folds to `InvalidationScope::Space`).
+ * folds to `InvalidationScope::Space`). `spaceChannel {spaceId, channelId}`
+ * refetches that channel's message page and (ADR 0055 plan slice S36c) its
+ * access list: a grant or revocation publishes the channel's own scope.
  */
 export function applyScopedInvalidation(
   store: ScopedSpaceQueryStore,
@@ -107,6 +114,7 @@ export function applyScopedInvalidation(
         break;
       case "spaceChannel":
         refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));
+        refetchCachedEntry(store, scopedChannelAccessKey(scope.spaceId, scope.channelId));
         break;
       default:
         break;

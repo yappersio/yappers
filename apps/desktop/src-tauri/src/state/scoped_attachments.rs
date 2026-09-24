@@ -823,7 +823,11 @@ mod tests {
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
         let created_channel = state
-            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+            )
             .await
             .unwrap();
         let created_channel = serde_json::to_value(created_channel).unwrap();
@@ -994,7 +998,11 @@ mod tests {
         let created = serde_json::to_value(created).unwrap();
         let space_id = created["spaceId"].as_str().unwrap().to_owned();
         let created_channel = state
-            .scoped_create_channel(space_id.clone(), "general".to_owned())
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+            )
             .await
             .unwrap();
         let created_channel = serde_json::to_value(created_channel).unwrap();
@@ -1030,7 +1038,11 @@ mod tests {
             let created = serde_json::to_value(created).unwrap();
             let space_id = created["spaceId"].as_str().unwrap().to_owned();
             let created_channel = state
-                .scoped_create_channel(space_id.clone(), "general".to_owned())
+                .scoped_create_channel(
+                    space_id.clone(),
+                    "general".to_owned(),
+                    crate::state::ScopedChannelAccessChoice::Open,
+                )
                 .await
                 .unwrap();
             let created_channel = serde_json::to_value(created_channel).unwrap();

@@ -752,7 +752,7 @@ fn list_spaces_and_channels_reflect_local_state() {
         .find(|summary| summary.channel_id == channel_id)
         .expect("channel listed");
     assert_eq!(channel_summary.name.as_str(), "general");
-    assert!(channel_summary.has_access);
+    assert!(!channel_summary.is_private);
     assert_eq!(channel_summary.mode, RoomChannelAccessMode::READ_WRITE);
 
     // Discovery is per-store (`Store::room_scoped_known_rooms`/

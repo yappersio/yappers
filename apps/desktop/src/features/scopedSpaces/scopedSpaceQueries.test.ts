@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  scopedChannelAccess,
+  type ScopedChannelAccessGrant,
+} from "../../bridge/scopedChannelAccessBridge";
 import { scopedPendingJoinRequests } from "../../bridge/scopedJoinBridge";
 import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
@@ -11,6 +15,7 @@ import {
 } from "../../bridge/scopedSpacesBridge";
 
 import {
+  fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
@@ -19,6 +24,7 @@ import {
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import {
+  scopedChannelAccessKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
   scopedMembersKey,
@@ -41,6 +47,9 @@ vi.mock("../../bridge/scopedModerationBridge", () => ({
 }));
 vi.mock("../../bridge/scopedRolesBridge", () => ({
   scopedSpaceRoles: vi.fn(),
+}));
+vi.mock("../../bridge/scopedChannelAccessBridge", () => ({
+  scopedChannelAccess: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -68,6 +77,7 @@ beforeEach(() => {
   vi.mocked(scopedPendingJoinRequests).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedSpaceRoles).mockReset();
+  vi.mocked(scopedChannelAccess).mockReset();
 });
 
 describe("fetchScopedSpaceList", () => {
@@ -134,7 +144,8 @@ describe("fetchScopedSpaceChannels", () => {
     const channel = {
       channelId: "b".repeat(64),
       name: "general",
-      hasAccess: true,
+      mode: "read_write" as const,
+      isPrivate: false,
       unreadCount: 0,
       categoryId: null,
     };
@@ -333,5 +344,99 @@ describe("fetchScopedJoinRequests", () => {
       requests: [request],
       status: "ready",
     });
+  });
+});
+
+// ADR 0055 plan slice S36c.
+describe("fetchScopedChannelAccess", () => {
+  const CHANNEL_ID = "b".repeat(64);
+  const key = scopedChannelAccessKey(SPACE_ID, CHANNEL_ID);
+  const everyone: ScopedChannelAccessGrant = {
+    grantId: "1".repeat(64),
+    grantee: { kind: "everyone" },
+    mode: "read_only",
+  };
+  const writers: ScopedChannelAccessGrant = {
+    grantId: "2".repeat(64),
+    grantee: { kind: "role", roleId: "3".repeat(64) },
+    mode: "read_write",
+  };
+
+  it("writes the channel's grants keyed by Space and channel and keeps them through a failed refresh", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelAccess).mockResolvedValueOnce({ grants: [everyone, writers] });
+    await fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    expect(scopedChannelAccess).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[key]).toMatchObject({
+      kind: "channelAccess",
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      status: "ready",
+      grants: [everyone, writers],
+      errorCode: null,
+    });
+
+    vi.mocked(scopedChannelAccess).mockRejectedValueOnce({ code: "scoped_rejected" });
+    await fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[key]).toMatchObject({
+      status: "error",
+      grants: [everyone, writers],
+      errorCode: "scoped_rejected",
+    });
+  });
+
+  it("marks a first fetch loading and a later one refreshing over the retained grants", () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelAccess).mockReturnValue(new Promise(() => {}));
+    void fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[key]).toMatchObject({ status: "loading", grants: [] });
+
+    store.getState().replace(key, {
+      kind: "channelAccess",
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      status: "ready",
+      grants: [everyone],
+      requestGeneration: 1,
+      errorCode: null,
+    });
+    void fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[key]).toMatchObject({
+      status: "refreshing",
+      grants: [everyone],
+    });
+  });
+
+  it("never lets a late response overwrite the grants a newer fetch wrote", async () => {
+    const store = createScopedSpaceQueryStore();
+    const stale = deferred<{ grants: ScopedChannelAccessGrant[] }>();
+    const fresh = deferred<{ grants: ScopedChannelAccessGrant[] }>();
+    vi.mocked(scopedChannelAccess).mockReturnValueOnce(stale.promise);
+    vi.mocked(scopedChannelAccess).mockReturnValueOnce(fresh.promise);
+
+    const staleCall = fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    const freshCall = fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    fresh.resolve({ grants: [writers] });
+    await freshCall;
+    stale.resolve({ grants: [everyone, writers] });
+    await staleCall;
+
+    expect(store.getState().entries[key]).toMatchObject({
+      status: "ready",
+      grants: [writers],
+    });
+  });
+
+  it("keeps each channel's grants apart", async () => {
+    const store = createScopedSpaceQueryStore();
+    const otherChannelId = "c".repeat(64);
+    vi.mocked(scopedChannelAccess).mockResolvedValueOnce({ grants: [everyone] });
+    vi.mocked(scopedChannelAccess).mockResolvedValueOnce({ grants: [writers] });
+    await fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    await fetchScopedChannelAccess(store, SPACE_ID, otherChannelId);
+    expect(store.getState().entries[key]).toMatchObject({ grants: [everyone] });
+    expect(
+      store.getState().entries[scopedChannelAccessKey(SPACE_ID, otherChannelId)],
+    ).toMatchObject({ channelId: otherChannelId, grants: [writers] });
   });
 });

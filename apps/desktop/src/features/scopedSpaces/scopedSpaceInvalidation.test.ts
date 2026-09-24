@@ -4,6 +4,7 @@ import type { InvalidationScope } from "../../bridge/stateEvents";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
+  fetchScopedChannelAccess,
   fetchScopedJoinRequests,
   fetchScopedSpaceChannels,
   fetchScopedSpaceList,
@@ -13,6 +14,7 @@ import {
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import {
+  scopedChannelAccessKey,
   scopedChannelMessagesKey,
   scopedChannelsKey,
   scopedJoinRequestsKey,
@@ -30,6 +32,7 @@ vi.mock("./scopedSpaceQueries", () => ({
   fetchScopedJoinRequests: vi.fn(),
   fetchScopedSpaceModeration: vi.fn(),
   fetchScopedSpaceRoles: vi.fn(),
+  fetchScopedChannelAccess: vi.fn(),
 }));
 vi.mock("./scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -86,6 +89,15 @@ const readyRoles: ScopedQueryEntry = {
   requestGeneration: 1,
   errorCode: null,
 };
+const readyChannelAccess: ScopedQueryEntry = {
+  kind: "channelAccess",
+  spaceId: SPACE_ID,
+  channelId: CHANNEL_ID,
+  status: "ready",
+  grants: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
 const readyMessages: ScopedQueryEntry = {
   kind: "messages",
   spaceId: SPACE_ID,
@@ -104,6 +116,7 @@ beforeEach(() => {
   vi.mocked(fetchScopedJoinRequests).mockReset();
   vi.mocked(fetchScopedSpaceModeration).mockReset();
   vi.mocked(fetchScopedSpaceRoles).mockReset();
+  vi.mocked(fetchScopedChannelAccess).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
 });
 
@@ -184,6 +197,24 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
+  // ADR 0055 plan slice S36c: a grant or revocation publishes the channel's
+  // own scope, and no Space-wide one reaches its access list.
+  it("spaceChannel refetches that channel's access list only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedChannelAccess).not.toHaveBeenCalled();
+
+    store.getState().replace(scopedChannelAccessKey(SPACE_ID, CHANNEL_ID), readyChannelAccess);
+    applyScopedInvalidation(store, [{ kind: "space", spaceId: SPACE_ID }]);
+    expect(fetchScopedChannelAccess).not.toHaveBeenCalled();
+    applyScopedInvalidation(store, [{ kind: "spaceChannel", spaceId: SPACE_ID, channelId: SPACE_ID }]);
+    expect(fetchScopedChannelAccess).not.toHaveBeenCalled();
+
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedChannelAccess).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
   it("ignores scope kinds this store caches no data for", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
@@ -200,6 +231,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
     expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedChannelAccess).not.toHaveBeenCalled();
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
   });
 });
@@ -213,6 +245,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedJoinRequestsKey(SPACE_ID), readyJoinRequests);
     store.getState().replace(scopedModerationKey(SPACE_ID), readyModeration);
     store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
+    store.getState().replace(scopedChannelAccessKey(SPACE_ID, CHANNEL_ID), readyChannelAccess);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
 
     applyScopedInvalidation(store, [], true);
@@ -223,6 +256,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(fetchScopedJoinRequests).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceModeration).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceRoles).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedChannelAccess).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 

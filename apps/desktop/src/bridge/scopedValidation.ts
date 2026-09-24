@@ -200,6 +200,63 @@ export function parseScopedPermissionList(value: unknown, field: string): Scoped
   return permissions;
 }
 
+/**
+ * How an account may use a channel (`RoomChannelAccessMode` in
+ * `crates/hub-core/src/room_scoped_control.rs`, ADR 0055 owner decision 32)
+ * by the name it crosses the bridge under (`state/scoped_channel_access.rs`,
+ * ADR 0055 plan slice S36c). Shared here, like `SCOPED_PERMISSIONS`, because
+ * both `scopedSpacesBridge.ts` (a channel summary's own mode) and
+ * `scopedChannelAccessBridge.ts` (a grant's) read one.
+ */
+export const SCOPED_CHANNEL_MODES = ["read_write", "read_only"] as const;
+
+export type ScopedChannelMode = (typeof SCOPED_CHANNEL_MODES)[number];
+
+/**
+ * Who a channel access grant reaches (`RoomChannelAccessGrantee`, ADR 0055
+ * plan slice S36c): one member under its current membership incarnation (its
+ * member row's own `membershipOperationId`), every holder of a role, or every
+ * member. Shared here because both `scopedSpacesBridge.ts` (a new channel's
+ * access choice) and `scopedChannelAccessBridge.ts` (a grant) send one.
+ */
+export type ScopedChannelGrantee =
+  | { kind: "member"; accountId: string; membershipOperationId: string }
+  | { kind: "role"; roleId: string }
+  | { kind: "everyone" };
+
+/** A grantee as the backend writes one: exactly its kind's own keys, every id a scoped id. */
+export function parseScopedChannelGrantee(value: unknown, field: string): ScopedChannelGrantee {
+  const grantee = record(value, field);
+  switch (grantee.kind) {
+    case "member":
+      exactKeys(grantee, ["kind", "accountId", "membershipOperationId"], field);
+      assertScopedId(grantee.accountId, "accountId");
+      assertScopedId(grantee.membershipOperationId, "membershipOperationId");
+      return {
+        kind: "member",
+        accountId: grantee.accountId,
+        membershipOperationId: grantee.membershipOperationId,
+      };
+    case "role":
+      exactKeys(grantee, ["kind", "roleId"], field);
+      assertScopedId(grantee.roleId, "roleId");
+      return { kind: "role", roleId: grantee.roleId };
+    case "everyone":
+      exactKeys(grantee, ["kind"], field);
+      return { kind: "everyone" };
+    default:
+      throw new Error(`${field} is invalid`);
+  }
+}
+
+/** `grantee` as the backend takes one: checked, and copied down to its kind's own keys. */
+export function scopedChannelGranteeArgument(
+  grantee: ScopedChannelGrantee,
+  field: string,
+): ScopedChannelGrantee {
+  return parseScopedChannelGrantee({ ...grantee }, field);
+}
+
 export function assertNonEmptyString(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`${field} is invalid`);
@@ -259,9 +316,12 @@ export function assertPrefixedLinkText(
  * slice S36a) `scoped_kick_member`, `scoped_ban_member`,
  * `scoped_unban_member` and `scoped_leave_space`, and (ADR 0055 plan slice
  * S36b) `scoped_update_role`, `scoped_delete_role`, `scoped_assign_role` and
- * `scoped_appoint_admin` -- across this bridge's
+ * `scoped_appoint_admin`, and (ADR 0055 plan slice S36c)
+ * `scoped_grant_channel_access` and `scoped_revoke_channel_access` -- across
+ * this bridge's
  * `scopedCategoriesBridge.ts`/`scopedAvatarBridge.ts`/`scopedJoinBridge.ts`/
- * `scopedModerationBridge.ts`/`scopedRolesBridge.ts`. Defined once here
+ * `scopedModerationBridge.ts`/`scopedRolesBridge.ts`/
+ * `scopedChannelAccessBridge.ts`. Defined once here
  * rather than in any one of them so none of those sibling modules has to
  * import a type from another.
  */
