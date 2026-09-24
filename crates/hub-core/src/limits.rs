@@ -297,6 +297,14 @@ const _: () = assert!(
         && ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "channel access actions must fit the scoped control body budget"
 );
+/// Exact canonical `SPACE_MAILBOX_ROUTE` body (plan milestone M07): V1 byte +
+/// the 32-byte mailbox server endpoint + the 32-byte inbox + the 32-byte
+/// Space intake secret = 97.
+pub const ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES: usize = 1 + 32 + 32 + 32;
+const _: () = assert!(
+    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "the Space mailbox route must fit the scoped control body budget"
+);
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.

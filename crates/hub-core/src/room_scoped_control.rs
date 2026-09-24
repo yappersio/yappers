@@ -21,8 +21,8 @@ use crate::{
     domains::IdentifierDomain,
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, RoomCategoryId, RoomId,
-        RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId,
+        RoomCategoryId, RoomId, RoomOperationId,
     },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_ADMIN_APPOINTED_ACTION_BYTES,
@@ -38,8 +38,9 @@ use crate::{
         ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
         ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -51,7 +52,7 @@ use crate::{
     room_scope::RoomScopeKind,
     room_scoped_operation::{RoomScopedGrantKind, SignedRoomScopedOperation},
     room_target_join::SignedRoomTargetJoinRequest,
-    wire::WireVersion,
+    wire::{SpaceMailboxIntakeSecret, WireVersion},
 };
 
 macro_rules! closed_kind {
@@ -132,7 +133,10 @@ closed_kind!(
     // lives in that channel's own CHANNEL_AUTHORITY scope beside
     // CHANNEL_ACCESS_GRANTED, which this revokes one grant of, so nobody the
     // channel does not admit learns who may read it.
-    CHANNEL_ACCESS_REVOKED = 25
+    CHANNEL_ACCESS_REVOKED = 25,
+    // Plan milestone M07: a member's own hosted mailbox route, in
+    // SPACE_GOVERNANCE so exactly the members learn its intake secret.
+    SPACE_MAILBOX_ROUTE = 26
 );
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
@@ -1091,6 +1095,34 @@ impl RoomAdminRemovedAction {
     }
 }
 
+/// A member's hosted mailbox route (plan milestone M07, `docs/mvp-plan.md`
+/// 3.5): the mailbox server that hosts its inbox, that inbox, and the Space
+/// intake secret it registered there, which other members present to enqueue
+/// Space mailbox entries for it. Lives in `SPACE_GOVERNANCE`, which every
+/// member and no one else reads. It names no subject: the enclosing
+/// operation's author is the member it routes to, so a member only ever
+/// authors its own route. Which of a member's routes is current is the
+/// reducer's rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceMailboxRouteAction {
+    pub version: WireVersion,
+    pub mailbox_endpoint_id: IrohEndpointId,
+    pub inbox_id: MailboxInboxId,
+    pub intake_secret: SpaceMailboxIntakeSecret,
+}
+
+impl SpaceMailboxRouteAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.mailbox_endpoint_id.as_bytes() == &[0; 32]
+            || self.inbox_id.as_bytes() == &[0; 32]
+            || self.intake_secret.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -1125,6 +1157,7 @@ pub enum DecodedRoomScopedControlAction {
     AdminAppointed(RoomAdminAppointedAction),
     AdminRemoved(RoomAdminRemovedAction),
     ChannelAccessRevoked(RoomChannelAccessRevokedAction),
+    SpaceMailboxRoute(SpaceMailboxRouteAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1295,6 +1328,9 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_REVOKED, body)
     }
+    pub fn space_mailbox_route(body: &SpaceMailboxRouteAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_MAILBOX_ROUTE, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1380,6 +1416,10 @@ impl RoomScopedControlAction {
             RoomScopedControlKind::CHANNEL_ACCESS_REVOKED => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessRevoked)
+            }
+            RoomScopedControlKind::SPACE_MAILBOX_ROUTE => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceMailboxRoute)
             }
             _ => unreachable!("closed control kind"),
         }
@@ -1467,6 +1507,9 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminAppointed(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_) => public,
+        // Plan milestone M07: only members may learn a route's intake secret,
+        // and a route names no channel.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2081,6 +2124,11 @@ canonical!(
     RoomAdminRemovedAction,
     "room-admin-removed-action-v1",
     ROOM_ADMIN_REMOVED_ACTION_BYTES
+);
+canonical!(
+    SpaceMailboxRouteAction,
+    "space-mailbox-route-action-v1",
+    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {

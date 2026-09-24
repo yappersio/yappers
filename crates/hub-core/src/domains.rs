@@ -85,6 +85,8 @@ pub enum SignatureDomain {
     ManifestAuthorityBinding,
     CurrentCarriageProof,
     SpaceAttachmentKeyGrant,
+    SpaceMailboxSubmit,
+    SpaceMailboxCancel,
 }
 
 impl SignatureDomain {
@@ -187,6 +189,8 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
+            Self::SpaceMailboxSubmit => b"hub.space-mailbox-submit-signature.v1",
+            Self::SpaceMailboxCancel => b"hub.space-mailbox-cancel-signature.v1",
         }
     }
 
@@ -257,6 +261,7 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
+            Self::SpaceMailboxSubmit | Self::SpaceMailboxCancel => MessageType::MailboxCommand,
         }
     }
 }
@@ -353,6 +358,7 @@ pub enum IdentifierDomain {
     SpaceMailboxObject,
     SpaceMailboxSpaceHandle,
     SpaceMailboxChannelHandle,
+    SpaceMailboxIntakeCapability,
 }
 
 impl IdentifierDomain {
@@ -438,6 +444,7 @@ impl IdentifierDomain {
             Self::SpaceMailboxObject => "hub.space-mailbox-object-id.v1",
             Self::SpaceMailboxSpaceHandle => "hub.space-mailbox-space-handle.v1",
             Self::SpaceMailboxChannelHandle => "hub.space-mailbox-channel-handle.v1",
+            Self::SpaceMailboxIntakeCapability => "hub.space-mailbox-intake-capability-id.v1",
         }
     }
 }

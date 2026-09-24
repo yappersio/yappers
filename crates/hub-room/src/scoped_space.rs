@@ -2559,6 +2559,10 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::ChannelAccessRevoked(action) => {
             authorize_channel_access_revoked(state, operation, &action)
         }
+        // Plan milestone M07: the Space mailbox route reduces from slice M07d.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {
+            ScopedAuthorization::Reject(ScopedRejectReason::Unsupported)
+        }
     }
 }
 
@@ -6487,6 +6491,8 @@ fn apply_admitted_governance(
         DecodedRoomScopedControlAction::AdminRemoved(action) => {
             record_role_removal(state, operation, action.appointment_operation_id);
         }
+        // Never admitted: its authorization rejects it until slice M07d.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {}
     }
 }
 

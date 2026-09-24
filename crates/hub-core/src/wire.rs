@@ -218,6 +218,13 @@ secret_wire_bytes!(
     16
 );
 secret_wire_bytes!(
+    /// Write-only capability secret a Space member registers with its hosted
+    /// mailbox server and advertises to the Space, so other members may
+    /// enqueue Space mailbox entries into its inbox.
+    SpaceMailboxIntakeSecret,
+    32
+);
+secret_wire_bytes!(
     /// General bearer or pairing capability secret.
     CapabilitySecret,
     32
@@ -1021,6 +1028,10 @@ closed_u16_registry!(
         REFRESH = 7,
         DELETE = 8,
         REQUEST_POLICY_UPDATE = 9,
+        SPACE_SUBMIT = 10,
+        SPACE_BODY = 11,
+        SPACE_CANCEL = 12,
+        SPACE_INTAKE_REGISTRATION = 13,
     }
 );
 closed_u16_registry!(
@@ -1028,6 +1039,7 @@ closed_u16_registry!(
     MailboxItemKind {
         PACKET = 1,
         RECEIPT = 2,
+        SPACE_ENTRY = 3,
     }
 );
 closed_u16_registry!(
