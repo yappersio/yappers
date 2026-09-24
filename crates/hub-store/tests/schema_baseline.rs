@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 118] = [
+const EXPECTED_TABLES: [&str; 121] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -95,6 +95,9 @@ const EXPECTED_TABLES: [&str; 118] = [
     "room_scoped_mailbox_fanout_queue",
     "room_scoped_mailbox_fanout_lanes",
     "room_scoped_mailbox_fanout_handle_key",
+    "room_scoped_mailbox_cancel_lanes",
+    "room_scoped_mailbox_cancel_recipients",
+    "room_scoped_mailbox_cancel_pending",
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -193,7 +196,7 @@ const EXPECTED_TABLES: [&str; 118] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 64);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 65);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -959,6 +962,46 @@ fn baseline_sixty_three_without_mailbox_fanout_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema63-test-vault");
+}
+
+#[test]
+fn baseline_sixty_four_without_mailbox_cancel_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema64-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 64)
+        .unwrap();
+    // Schema 64 predates the Space mailbox cancel records (ADR 0055 plan
+    // slice M07h); a genuine schema-64 database has none of them.
+    for name in [
+        "room_scoped_mailbox_cancel_lanes",
+        "room_scoped_mailbox_cancel_recipients",
+        "room_scoped_mailbox_cancel_pending",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema64-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

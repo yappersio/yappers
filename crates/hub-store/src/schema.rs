@@ -54,6 +54,15 @@ pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_LANES: TableDefinition<&[u8], &[u8]>
     TableDefinition::new("room_scoped_mailbox_fanout_lanes");
 pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_HANDLE_KEY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("room_scoped_mailbox_fanout_handle_key");
+// ADR 0055 plan slice M07h: the lanes this device submitted on within the
+// last seven days, the recipient memberships and mailboxes each lane
+// reached, and the cancels waiting for their mailbox (schema 65).
+pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_LANES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_cancel_lanes");
+pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_cancel_recipients");
+pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_PENDING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_cancel_pending");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -268,7 +277,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 118] = [
+pub(crate) const TABLE_NAMES: [&str; 121] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -293,6 +302,9 @@ pub(crate) const TABLE_NAMES: [&str; 118] = [
     "room_scoped_mailbox_fanout_queue",
     "room_scoped_mailbox_fanout_lanes",
     "room_scoped_mailbox_fanout_handle_key",
+    "room_scoped_mailbox_cancel_lanes",
+    "room_scoped_mailbox_cancel_recipients",
+    "room_scoped_mailbox_cancel_pending",
     "meta",
     "local_source_log",
     "local_source_heads",

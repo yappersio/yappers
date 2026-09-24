@@ -57,8 +57,13 @@ pub use room_scoped_join_request::{
 };
 mod room_scoped_mailbox_fanout;
 pub use room_scoped_mailbox_fanout::{
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES, MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES_PER_ROOM,
-    MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE, MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE_PER_ROOM,
+    MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES_PER_ROOM,
+    MAX_ROOM_SCOPED_MAILBOX_CANCEL_MAILBOXES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS,
+    MAX_ROOM_SCOPED_MAILBOX_CANCELS_PENDING, MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES,
+    MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES_PER_ROOM, MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE,
+    MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE_PER_ROOM, ROOM_SCOPED_MAILBOX_CANCEL_WINDOW_MS,
+    RoomScopedMailboxCancelLane, RoomScopedMailboxCancelLoss, RoomScopedMailboxCancelPending,
+    RoomScopedMailboxCancelRecipient, RoomScopedMailboxCancelSubmitted,
     RoomScopedMailboxFanoutBuilt, RoomScopedMailboxFanoutEnqueue, RoomScopedMailboxFanoutError,
     RoomScopedMailboxFanoutLane, RoomScopedMailboxFanoutQueued,
 };
