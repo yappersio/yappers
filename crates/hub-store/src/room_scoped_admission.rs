@@ -18,7 +18,10 @@
 //! scope-log staging `stage_operation` path, which revalidates a whole
 //! document per append and would make live admission quadratic; heads are
 //! instead maintained incrementally from each operation's own direct
-//! dependencies.
+//! dependencies, whatever order a batch lists its operations in: every new
+//! operation joins its scope's heads, and only then does every dependency of
+//! the batch leave them, so a parent listed after its child is never left a
+//! head.
 //!
 //! ADR 0055 owner decision 20 (slice K2a) added durable storage for detached
 //! channel epoch key grants and the locally opened epoch key material they
@@ -713,9 +716,11 @@ impl Store {
     /// write transaction: every operation is verified and inserted through
     /// `room_scoped_durable`'s own crate-private helpers (idempotent for a
     /// byte-identical re-admission; a conflicting copy is a typed error);
-    /// each newly admitted operation's causal parents and predecessor are
-    /// retired from its scope's current head set and the operation itself is
-    /// added; every channel object's commitment shape and ciphertext
+    /// each newly admitted operation is added to its scope's current head set
+    /// and, once the whole batch is in, every such operation's causal parents
+    /// and predecessor are retired from it, so the batch's order does not
+    /// matter, and the head-set bound applies to the result; every channel
+    /// object's commitment shape and ciphertext
     /// hash/length are checked before it is stored; every detached
     /// per-message key grant must reference an object already known to this
     /// store (inserted earlier in this same batch or by an earlier commit)
@@ -1078,6 +1083,14 @@ fn commit_batch_in_transaction(
     let mut operation_outcomes = Vec::with_capacity(batch.operations.len());
     let mut heads_cache: BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>> =
         BTreeMap::new();
+    // Every newly inserted operation's scope, generation and direct
+    // dependencies, which leave the heads only once the whole batch is in:
+    // a batch need not list a parent before its child (admission orders it
+    // by operation id), and removing a dependency as each operation is
+    // inserted would leave a parent inserted after its child a head for
+    // good.
+    let mut batch_dependencies: Vec<(RoomScopeId, RoomScopeGenerationId, Vec<RoomOperationId>)> =
+        Vec::new();
     let mut any_operation_committed = false;
 
     for operation in batch.operations.as_slice() {
@@ -1144,19 +1157,15 @@ fn commit_batch_in_transaction(
                 return Err(RoomScopedAdmissionError::StableReadMismatch);
             }
 
-            let heads_set = heads_cache
+            heads_cache
                 .get_mut(&(scope_id, generation_id))
-                .expect("entry just ensured");
-            for dependency in room_scoped_durable::direct_dependencies(operation) {
-                heads_set.remove(&dependency);
-            }
-            heads_set.insert(operation_id);
-            if heads_set.len() > MAX_ROOM_SCOPED_ADMISSION_HEADS {
-                return Err(RoomScopedAdmissionError::HeadsLimit {
-                    scope_id,
-                    generation_id,
-                });
-            }
+                .expect("entry just ensured")
+                .insert(operation_id);
+            batch_dependencies.push((
+                scope_id,
+                generation_id,
+                room_scoped_durable::direct_dependencies(operation),
+            ));
             changed = true;
             operation_outcomes.push(RoomScopedAdmissionItem::Inserted);
         } else {
@@ -1167,6 +1176,8 @@ fn commit_batch_in_transaction(
             changed = true;
         }
     }
+
+    retire_batch_dependencies(&mut heads_cache, &batch_dependencies)?;
 
     let mut outcome_heads = Vec::with_capacity(heads_cache.len());
     for ((scope_id, generation_id), set) in &heads_cache {
@@ -1321,6 +1332,35 @@ fn commit_batch_in_transaction(
         key_grants: grant_outcomes,
         heads: outcome_heads,
     })
+}
+
+/// Retires every dependency `batch_dependencies` records -- each newly
+/// inserted operation's scope, generation and direct dependencies -- from
+/// that scope's heads in `heads_cache`, which already holds every new
+/// operation, then refuses any touched scope left with more heads than
+/// [`MAX_ROOM_SCOPED_ADMISSION_HEADS`]. Run once a batch's operations are
+/// all in, so neither the result nor the bound depends on the batch's
+/// order.
+fn retire_batch_dependencies(
+    heads_cache: &mut BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>>,
+    batch_dependencies: &[(RoomScopeId, RoomScopeGenerationId, Vec<RoomOperationId>)],
+) -> Result<(), RoomScopedAdmissionError> {
+    for (scope_id, generation_id, dependencies) in batch_dependencies {
+        if let Some(heads_set) = heads_cache.get_mut(&(*scope_id, *generation_id)) {
+            for dependency in dependencies {
+                heads_set.remove(dependency);
+            }
+        }
+    }
+    for ((scope_id, generation_id), heads_set) in heads_cache.iter() {
+        if heads_set.len() > MAX_ROOM_SCOPED_ADMISSION_HEADS {
+            return Err(RoomScopedAdmissionError::HeadsLimit {
+                scope_id: *scope_id,
+                generation_id: *generation_id,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1803,6 +1843,179 @@ mod tests {
         assert!(
             cache.total() <= 2,
             "total cached operations must stay at or under the bound"
+        );
+    }
+
+    /// `ROOM`'s scope-log heads in `store`.
+    fn scope_log_heads(store: &Store) -> Vec<RoomOperationId> {
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        store.room_scoped_heads(scope_id, generation_id).unwrap()
+    }
+
+    /// A chain of `length` messages in `ROOM`'s scope-log scope, each naming
+    /// the one before it as its predecessor, oldest first.
+    fn message_chain(account: &Account, length: u64) -> Vec<SignedRoomScopedOperation> {
+        let mut chain = Vec::new();
+        let mut previous = None;
+        for seq in 1..=length {
+            let operation = account.message(ROOM, seq, previous, (seq % 251) as u8);
+            previous = Some(operation.unsigned.operation_id);
+            chain.push(operation);
+        }
+        chain
+    }
+
+    /// A fresh store, one account and the authorities its batches need.
+    fn heads_fixture() -> (
+        tempfile::TempDir,
+        Store,
+        Account,
+        BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let authorities =
+            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
+        (dir, store, account, authorities)
+    }
+
+    #[test]
+    fn parent_and_child_committed_child_first_leave_one_head() {
+        let (_dir, store, account, authorities) = heads_fixture();
+        let chain = message_chain(&account, 2);
+        let child = chain[1].unsigned.operation_id;
+        let batch = batch_of(ROOM, vec![chain[1].clone(), chain[0].clone()]);
+
+        let outcome = store
+            .commit_room_scoped_admission(&batch, &authorities, 64)
+            .unwrap();
+
+        assert_eq!(scope_log_heads(&store), vec![child]);
+        assert_eq!(outcome.heads.len(), 1);
+        assert_eq!(outcome.heads[0].heads, vec![child]);
+    }
+
+    #[test]
+    fn chain_committed_in_reverse_id_order_leaves_one_head() {
+        let (_dir, store, account, authorities) = heads_fixture();
+        let chain = message_chain(&account, 8);
+        let newest = chain[7].unsigned.operation_id;
+        let mut operations = chain;
+        operations.sort_by_key(|operation| std::cmp::Reverse(operation.unsigned.operation_id));
+
+        store
+            .commit_room_scoped_admission(&batch_of(ROOM, operations), &authorities, 64)
+            .unwrap();
+
+        assert_eq!(scope_log_heads(&store), vec![newest]);
+    }
+
+    #[test]
+    fn two_concurrent_children_of_one_parent_leave_two_heads() {
+        let (_dir, store, account, authorities) = heads_fixture();
+        let parent = account.message(ROOM, 1, None, 1);
+        let parent_id = parent.unsigned.operation_id;
+        let left = account.message(ROOM, 2, Some(parent_id), 2);
+        let right = account.message(ROOM, 2, Some(parent_id), 3);
+        let mut expected = vec![left.unsigned.operation_id, right.unsigned.operation_id];
+        expected.sort_unstable();
+
+        let batch = batch_of(ROOM, vec![right, parent, left]);
+        store
+            .commit_room_scoped_admission(&batch, &authorities, 64)
+            .unwrap();
+
+        assert_eq!(scope_log_heads(&store), expected);
+    }
+
+    /// A chain one longer than the head-set bound, newest first: inserting
+    /// each operation before retiring any dependency would pass the bound
+    /// partway through, but the batch leaves one head, which is all the
+    /// bound applies to.
+    #[test]
+    fn reverse_chain_past_the_heads_bound_commits_with_one_head() {
+        let (_dir, store, account, authorities) = heads_fixture();
+        let length = u64::try_from(MAX_ROOM_SCOPED_ADMISSION_HEADS + 1).unwrap();
+        let mut chain = message_chain(&account, length);
+        let newest = chain.last().unwrap().unsigned.operation_id;
+        chain.reverse();
+
+        store
+            .commit_room_scoped_admission(&batch_of(ROOM, chain), &authorities, 4_096)
+            .unwrap();
+
+        assert_eq!(scope_log_heads(&store), vec![newest]);
+    }
+
+    /// A synthetic operation id, distinct for every `index`.
+    fn synthetic_operation_id(index: usize) -> RoomOperationId {
+        let mut bytes = [0xA0; 32];
+        bytes[..8].copy_from_slice(&u64::try_from(index).unwrap().to_le_bytes());
+        RoomOperationId::from_bytes(bytes)
+    }
+
+    /// Two synthetic touched scopes, the first holding one head more than
+    /// the head-set bound and the second one head, each with its generation.
+    fn synthetic_heads_cache() -> (
+        (RoomScopeId, RoomScopeGenerationId),
+        (RoomScopeId, RoomScopeGenerationId),
+        BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>>,
+    ) {
+        let crowded = (
+            RoomScopeId::from_bytes([1; 32]),
+            RoomScopeGenerationId::from_bytes([2; 32]),
+        );
+        let quiet = (
+            RoomScopeId::from_bytes([3; 32]),
+            RoomScopeGenerationId::from_bytes([4; 32]),
+        );
+        let over_bound = (0..=MAX_ROOM_SCOPED_ADMISSION_HEADS)
+            .map(synthetic_operation_id)
+            .collect();
+        let one_head = BTreeSet::from([synthetic_operation_id(0)]);
+        let heads_cache = BTreeMap::from([(crowded, over_bound), (quiet, one_head)]);
+        (crowded, quiet, heads_cache)
+    }
+
+    /// Heads still over the bound once the batch's dependencies are retired
+    /// fail with `HeadsLimit` for their own scope -- a dependency retired in
+    /// another scope, even one naming the same id, frees nothing there.
+    #[test]
+    fn heads_over_the_bound_after_retiring_dependencies_fail_for_their_scope() {
+        let (crowded, quiet, mut heads_cache) = synthetic_heads_cache();
+        let elsewhere = vec![(quiet.0, quiet.1, vec![synthetic_operation_id(0)])];
+
+        let result = retire_batch_dependencies(&mut heads_cache, &elsewhere);
+
+        assert!(
+            matches!(
+                result,
+                Err(RoomScopedAdmissionError::HeadsLimit {
+                    scope_id,
+                    generation_id,
+                }) if (scope_id, generation_id) == crowded
+            ),
+            "heads over the bound must fail for their scope: {result:?}"
+        );
+    }
+
+    /// Heads over the bound only before the batch's dependencies are retired
+    /// pass: the bound applies to the heads the batch leaves.
+    #[test]
+    fn heads_over_the_bound_only_before_retiring_dependencies_pass() {
+        let (crowded, quiet, mut heads_cache) = synthetic_heads_cache();
+        let retired = vec![(crowded.0, crowded.1, vec![synthetic_operation_id(0)])];
+
+        retire_batch_dependencies(&mut heads_cache, &retired).unwrap();
+
+        assert_eq!(heads_cache[&crowded].len(), MAX_ROOM_SCOPED_ADMISSION_HEADS);
+        assert!(!heads_cache[&crowded].contains(&synthetic_operation_id(0)));
+        assert_eq!(
+            heads_cache[&quiet],
+            BTreeSet::from([synthetic_operation_id(0)]),
+            "a dependency retired in one scope must leave another scope's heads alone"
         );
     }
 }
