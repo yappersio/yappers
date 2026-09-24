@@ -672,7 +672,13 @@ mod tests {
         let summary = space_summary(&member, &space_id).await;
         assert_eq!(
             summary["permissions"],
-            json!(["kick", "send_message", "view_channel"])
+            json!([
+                "join_voice",
+                "kick",
+                "send_message",
+                "speak",
+                "view_channel"
+            ])
         );
         assert_eq!(summary["isAdmin"], false);
 
@@ -801,7 +807,7 @@ mod tests {
         let member_summary = space_summary(&member, &space_id).await;
         assert_eq!(
             member_summary["permissions"],
-            json!(["send_message", "view_channel"])
+            json!(["join_voice", "send_message", "speak", "view_channel"])
         );
         assert_eq!(member_summary["isAdmin"], false);
     }

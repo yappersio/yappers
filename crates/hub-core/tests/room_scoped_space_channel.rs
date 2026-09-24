@@ -244,6 +244,7 @@ fn channel_action(channel: RoomChannelIdBody) -> RoomChannelCreatedAction {
     RoomChannelCreatedAction {
         version: WireVersion::new(),
         kind: RoomChannelCreatedKind::GENESIS,
+        channel_type: RoomChannelType::TEXT,
         channel,
         name: RoomChannelName::new("general".to_string()).unwrap(),
     }

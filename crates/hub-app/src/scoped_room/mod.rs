@@ -251,9 +251,9 @@ use hub_core::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomScopedControlAction,
-        RoomScopedGenesisIdBody, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
+        RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
@@ -993,6 +993,7 @@ impl ScopedRoomUseCases {
         let action = RoomChannelCreatedAction {
             version: WireVersion::new(),
             kind: RoomChannelCreatedKind::GENESIS,
+            channel_type: RoomChannelType::TEXT,
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
         };

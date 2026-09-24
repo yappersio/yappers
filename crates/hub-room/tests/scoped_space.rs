@@ -47,15 +47,16 @@ use hub_core::{
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAccessRevokedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
+        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -71,8 +72,9 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
     ScopedAttachmentOrigin, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, authorize_scoped_operation,
-    extend_scoped_space, reduce_scoped_space, reduce_scoped_space_extensible,
+    ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding,
+    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -303,6 +305,28 @@ fn channel_created_operation(
     nonce: [u8; 32],
     created_at_ms: u64,
 ) -> (SignedRoomScopedOperation, RoomChannelId) {
+    typed_channel_created_operation(
+        author_key,
+        author_account,
+        author_manifest,
+        room,
+        nonce,
+        created_at_ms,
+        RoomChannelType::TEXT,
+    )
+}
+
+/// Like [`channel_created_operation`], founding a channel of `channel_type`
+/// (plan milestone M12).
+fn typed_channel_created_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    nonce: [u8; 32],
+    created_at_ms: u64,
+    channel_type: RoomChannelType,
+) -> (SignedRoomScopedOperation, RoomChannelId) {
     let channel_body = RoomChannelIdBody {
         version: WireVersion::new(),
         room_id: room,
@@ -312,6 +336,7 @@ fn channel_created_operation(
     let action = RoomChannelCreatedAction {
         version: WireVersion::new(),
         kind: RoomChannelCreatedKind::GENESIS,
+        channel_type,
         channel: channel_body,
         name: RoomChannelName::new("general".to_string()).unwrap(),
     };
@@ -9959,14 +9984,24 @@ impl ChannelSpace {
 }
 
 fn build_channel_space(permissions: RoomPermissions) -> ChannelSpace {
+    build_typed_channel_space(permissions, RoomChannelType::TEXT)
+}
+
+/// Like [`build_channel_space`], with a channel of `channel_type` (plan
+/// milestone M12).
+fn build_typed_channel_space(
+    permissions: RoomPermissions,
+    channel_type: RoomChannelType,
+) -> ChannelSpace {
     let space = build_small_space(permissions);
-    let (channel_op, channel) = channel_created_operation(
+    let (channel_op, channel) = typed_channel_created_operation(
         &space.owner_key,
         OWNER,
         OWNER_MANIFEST,
         space.room,
         [4; 32],
         1_010,
+        channel_type,
     );
     let epoch_body =
         channel_key_epoch_body(&space.owner_key, OWNER, space.room, channel, 1, [91; 32]);
@@ -10770,4 +10805,351 @@ fn a_channel_access_revocation_binds_a_grant_of_its_own_channel_it_follows() {
         authorize_scoped_operation(&state, &member_revoke),
         ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessRevokePermissionDenied)
     );
+}
+
+// Plan milestone M12: voice channels -- a channel type fixed at creation,
+// who may join and speak, and no content in a voice channel yet.
+
+/// Both voice bits, `join_voice` and `speak`.
+fn voice_bits() -> u16 {
+    RoomPermissions::JOIN_VOICE
+        .union(RoomPermissions::SPEAK)
+        .bits()
+}
+
+/// Who takes part in a voice channel follows its access (plan milestone
+/// M12, ADR 0055 owner decision 32): with `join_voice` and `speak` in the
+/// default mask, OWNER and MEMBER, whom OWNER grants the private channel
+/// read-write, speak; THIRD, whom the channel leaves out, takes no part until
+/// a read-only grant lets it listen; an outsider, a text channel and an
+/// unknown channel give nobody any standing.
+#[test]
+fn voice_standing_follows_channel_access() {
+    let fixture =
+        build_typed_channel_space(member_permissions(voice_bits()), RoomChannelType::VOICE);
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let speak = Some(ScopedVoiceStanding::Speak);
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant])).unwrap();
+    assert_eq!(
+        state.channel_type(fixture.channel),
+        Some(RoomChannelType::VOICE)
+    );
+    assert!(state.is_private(fixture.channel));
+    assert_eq!(state.voice_standing(OWNER, fixture.channel), speak);
+    assert_eq!(state.voice_standing(MEMBER, fixture.channel), speak);
+    assert_eq!(
+        state.permission_of(THIRD),
+        Some(member_permissions(voice_bits()))
+    );
+    assert_eq!(state.voice_standing(THIRD, fixture.channel), None);
+    assert_eq!(state.voice_standing(OUTSIDER, fixture.channel), None);
+    let unknown = RoomChannelId::from_bytes([77; 32]);
+    assert_eq!(state.channel_type(unknown), None);
+    assert_eq!(state.voice_standing(OWNER, unknown), None);
+
+    let third_grant = fixture.owner_grant(
+        member_grantee(THIRD, third_accept_id),
+        RoomChannelAccessMode::READ_ONLY,
+        &member_grant,
+        vec![],
+        1_060,
+    );
+    let ops = fixture.with(&[&member_grant, &third_grant]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.voice_standing(THIRD, fixture.channel),
+        Some(ScopedVoiceStanding::Listen)
+    );
+    assert_eq!(state.voice_standing(MEMBER, fixture.channel), speak);
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let text = build_channel_space(member_permissions(voice_bits()));
+    let state = reduce_scoped_space(text.space.room, &text.operations()).unwrap();
+    assert_eq!(
+        state.channel_type(text.channel),
+        Some(RoomChannelType::TEXT)
+    );
+    assert_eq!(state.voice_standing(OWNER, text.channel), None);
+}
+
+/// Joining needs `join_voice` and speaking `speak` beside read-write access
+/// (plan milestone M12, ADR 0055 owner decision 30): with neither in the
+/// default mask, MEMBER reads the voice channel and never joins it; a role
+/// with `join_voice` alone lets it listen, while THIRD, an Admin, speaks
+/// without any grant; a role with both lets it speak, until an update of the
+/// role narrows its mask to `speak` alone, which leaves MEMBER no standing.
+#[test]
+fn voice_standing_follows_roles_and_the_admin_class() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::VOICE);
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant])).unwrap();
+    assert_eq!(
+        state.channel_access(MEMBER, fixture.channel),
+        Some(RoomChannelAccessMode::READ_WRITE)
+    );
+    assert_eq!(state.voice_standing(MEMBER, fixture.channel), None);
+    assert_eq!(state.voice_standing(THIRD, fixture.channel), None);
+
+    let listeners = space.define_role("Listeners", RoomPermissions::JOIN_VOICE);
+    let assign = space.owner_control(
+        &role_assigned_control(listeners.unsigned.operation_id, MEMBER, member_accept_id),
+        &listeners,
+        vec![],
+        1_065,
+    );
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, space.third_accept_op.unsigned.operation_id),
+        &assign,
+        vec![],
+        1_070,
+    );
+    let ops = fixture.with(&[&member_grant, &listeners, &assign, &appoint]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.voice_standing(MEMBER, fixture.channel),
+        Some(ScopedVoiceStanding::Listen)
+    );
+    assert!(state.is_admin(THIRD));
+    assert_eq!(
+        state.voice_standing(THIRD, fixture.channel),
+        Some(ScopedVoiceStanding::Speak)
+    );
+
+    let voice = space.define_role("Voice", RoomPermissions::from_bits(voice_bits()).unwrap());
+    let voice_id = voice.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(voice_id, MEMBER, member_accept_id),
+        &voice,
+        vec![],
+        1_065,
+    );
+    let ops = fixture.with(&[&member_grant, &voice, &assign]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.voice_standing(MEMBER, fixture.channel),
+        Some(ScopedVoiceStanding::Speak)
+    );
+    let narrow = space.owner_control(
+        &role_updated_control(voice_id, "Voice", RoomPermissions::SPEAK),
+        &assign,
+        vec![],
+        1_075,
+    );
+    let ops = fixture.with(&[&member_grant, &voice, &assign, &narrow]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(narrow.unsigned.operation_id));
+    let held = state.permission_of(MEMBER).unwrap();
+    assert!(held.contains(RoomPermissions::SPEAK));
+    assert!(!held.contains(RoomPermissions::JOIN_VOICE));
+    assert_eq!(state.voice_standing(MEMBER, fixture.channel), None);
+}
+
+/// A voice channel carries no content yet (plan milestone M12): MEMBER,
+/// granted it read-write, opens its lane there, but its message, its
+/// attachment and a tombstone of that message are refused, and so is
+/// OWNER's message. The very same message is admitted in a text channel.
+#[test]
+fn a_voice_channel_refuses_content() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::VOICE);
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let refused = ScopedRejectReason::VoiceChannelContent;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let open = opened_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        1,
+        None,
+        [52; 32],
+        1_060,
+    );
+    let open_id = open.unsigned.operation_id;
+    let message = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&open),
+        62,
+        1_065,
+    );
+    let message_id = message.unsigned.operation_id;
+    let owner_message = fixture.message(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.genesis_op.unsigned.operation_id,
+        None,
+        63,
+        1_065,
+    );
+    let attachment = attachment_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        2,
+        Some(open_id),
+        [72; 32],
+        1_065,
+        fixture.epoch_id,
+    );
+    let tombstone = tombstone_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        2,
+        Some(open_id),
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: space.room,
+            channel_id: fixture.channel,
+            author_account_id: MEMBER,
+            nonce: [62; 32],
+        },
+        message_id,
+        1_070,
+    );
+    let ops = fixture.with(&[&member_grant, &open, &message, &owner_message]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(open_id));
+    for operation in [&message, &owner_message] {
+        assert!(!state.is_admitted(operation.unsigned.operation_id));
+        assert_eq!(
+            state.rejection_reason(operation.unsigned.operation_id),
+            Some(&refused)
+        );
+    }
+    for operation in [&attachment, &tombstone] {
+        assert_eq!(
+            authorize_scoped_operation(&state, operation),
+            ScopedAuthorization::Reject(refused)
+        );
+    }
+
+    let text = build_channel_space(member_permissions(0));
+    let text_grant = text.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &text.epoch_op,
+        vec![],
+        1_055,
+    );
+    let ops = text.with(&[&text_grant, &open, &message]);
+    let state = reduce_scoped_space(text.space.room, &ops).unwrap();
+    assert!(state.is_effective(message_id));
+}
+
+/// A channel's type is the one its founding `CHANNEL_CREATED` names (plan
+/// milestone M12): a later `CHANNEL_CREATED` of the same channel naming a
+/// voice type is no founding operation and is refused, and of two
+/// concurrent ones exactly one founds the channel, with its own type,
+/// whatever order the fold is handed them in.
+#[test]
+fn a_channels_type_is_fixed_by_its_creation() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let owner_second_device = device(9);
+    let voice = RoomScopedControlAction::channel_created(&RoomChannelCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomChannelCreatedKind::GENESIS,
+        channel_type: RoomChannelType::VOICE,
+        channel: RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: space.room,
+            nonce: [4; 32],
+        },
+        name: RoomChannelName::new("general".to_string()).unwrap(),
+    })
+    .unwrap();
+    let later = build_operation(
+        channel_scope(space.room, fixture.channel),
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        1,
+        None,
+        vec![fixture.epoch_op.unsigned.operation_id],
+        space_authority(space.room),
+        1_060,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&voice).unwrap(),
+    );
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&later])).unwrap();
+    assert_eq!(
+        state.rejection_reason(later.unsigned.operation_id),
+        Some(&ScopedRejectReason::InvalidChannelCreatedContext)
+    );
+    let channel = state.channel(fixture.channel).unwrap();
+    assert_eq!(
+        channel.operation_id,
+        fixture.channel_op.unsigned.operation_id
+    );
+    assert_eq!(channel.channel_type, RoomChannelType::TEXT);
+    assert_eq!(
+        state.channel_type(fixture.channel),
+        Some(RoomChannelType::TEXT)
+    );
+
+    let (concurrent, concurrent_channel) = typed_channel_created_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [4; 32],
+        1_005,
+        RoomChannelType::VOICE,
+    );
+    assert_eq!(concurrent_channel, fixture.channel);
+    let ops = fixture.with(&[&concurrent]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    let founding = state.channel(fixture.channel).unwrap().operation_id;
+    let (loser, channel_type) = if founding == fixture.channel_op.unsigned.operation_id {
+        (&concurrent, RoomChannelType::TEXT)
+    } else {
+        assert_eq!(founding, concurrent.unsigned.operation_id);
+        (&fixture.channel_op, RoomChannelType::VOICE)
+    };
+    assert_eq!(state.channel_type(fixture.channel), Some(channel_type));
+    assert_eq!(
+        state.rejection_reason(loser.unsigned.operation_id),
+        Some(&ScopedRejectReason::ChannelAlreadyExists)
+    );
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
 }

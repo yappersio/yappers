@@ -14,17 +14,18 @@ use hub_core::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
-        ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
-        ROOM_CHANNEL_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
-        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
+        ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_NAME_BYTES,
+        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
+        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
     },
     room_channel::RoomChannelName,
+    room_document::RoomChannelIdBody,
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
@@ -2470,4 +2471,92 @@ fn space_mailbox_route_kind_code_is_twenty_six() {
         RoomScopedControlKind::SPACE_MAILBOX_ROUTE
     );
     assert!(RoomScopedControlKind::from_code(27).is_err());
+}
+
+/// A channel founded in room `[1; 32]` with nonce `[4; 32]`, as the
+/// `channel_text` and `channel_voice` vectors assemble it.
+fn channel_created(channel_type: RoomChannelType, name: &str) -> RoomChannelCreatedAction {
+    RoomChannelCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomChannelCreatedKind::GENESIS,
+        channel_type,
+        channel: RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            nonce: [4; 32],
+        },
+        name: RoomChannelName::new(name.to_string()).unwrap(),
+    }
+}
+
+#[test]
+fn channel_created_matches_independently_assembled_channel_type_vectors() {
+    for (name, action) in [
+        (
+            "channel_text",
+            channel_created(RoomChannelType::TEXT, "general"),
+        ),
+        (
+            "channel_voice",
+            channel_created(RoomChannelType::VOICE, "lounge"),
+        ),
+    ] {
+        let payload = vector(&format!("{name}.payload"));
+        assert_eq!(encode_canonical_body(&action).unwrap(), payload, "{name}");
+        assert_eq!(
+            decode_canonical_body::<RoomChannelCreatedAction>(&payload).unwrap(),
+            action,
+            "{name}"
+        );
+        let wrapper = RoomScopedControlAction::channel_created(&action).unwrap();
+        assert_eq!(
+            encode_canonical_body(&wrapper).unwrap(),
+            vector(&format!("{name}.wrapper")),
+            "{name}"
+        );
+        assert_eq!(
+            wrapper.decode().unwrap(),
+            DecodedRoomScopedControlAction::ChannelCreated(action),
+            "{name}"
+        );
+    }
+    // The channel type is one byte, so the longest name reaches the bound.
+    let longest = channel_created(RoomChannelType::VOICE, &"v".repeat(ROOM_CHANNEL_NAME_BYTES));
+    assert_eq!(
+        encode_canonical_body(&longest).unwrap().len(),
+        ROOM_CHANNEL_CREATED_ACTION_BYTES
+    );
+}
+
+#[test]
+fn channel_created_rejects_unknown_channel_type_codes() {
+    assert_eq!(RoomChannelType::TEXT.code(), 1);
+    assert_eq!(RoomChannelType::VOICE.code(), 2);
+    for code in [0, 3, 127, u16::MAX] {
+        assert_eq!(
+            RoomChannelType::from_code(code),
+            Err(RoomScopedControlShapeError::UnknownKind)
+        );
+    }
+    let payload = vector("channel_text.payload");
+    let rejects = |input: &[u8]| decode_canonical_body::<RoomChannelCreatedAction>(input).is_err();
+    for code in [0, 3, 127] {
+        let mut invalid = payload.clone();
+        invalid[2] = code;
+        assert!(rejects(&invalid));
+    }
+    let mut overlong = payload.clone();
+    overlong[2] |= 0x80;
+    overlong.insert(3, 0);
+    assert!(rejects(&overlong));
+    // A control wrapper carrying an unknown type decodes to no action.
+    let mut unknown = payload;
+    unknown[2] = 3;
+    let wrapper = RoomScopedControlAction {
+        version: WireVersion::new(),
+        kind: RoomScopedControlKind::CHANNEL_CREATED,
+        body: BoundedBytes::new(unknown).unwrap(),
+    };
+    assert!(wrapper.decode().is_err());
+    assert!(encode_canonical_body(&wrapper).is_err());
 }

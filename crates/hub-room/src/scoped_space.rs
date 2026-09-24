@@ -53,7 +53,8 @@
 //! the Admin class" below. Writer lanes belong to membership incarnations
 //! (plan slice S34b, owner decision 31): see "Writer lanes" below. A
 //! channel's access list and private channels (plan slice S34c, owner
-//! decision 32): see "Channel access" below.
+//! decision 32): see "Channel access" below. So are voice channels (plan
+//! milestone M12): see "Voice channels" below.
 //!
 //! # Two phases
 //!
@@ -282,6 +283,20 @@
 //! unassignment or deletion takes the access a role grant gave through it,
 //! and an Admin removal the Admin class's. An operation that gets access
 //! from a source no loss took never waits for a record.
+//!
+//! # Voice channels
+//!
+//! A channel's type is the one its `CHANNEL_CREATED` names (plan milestone
+//! M12), text or voice, and no later operation carries or changes it. Who
+//! sees a voice channel follows its access exactly as for a text channel.
+//! Taking part is [`ScopedSpaceState::voice_standing`]: an account that
+//! reads the channel and holds `join_voice` listens, and one that also reads
+//! and writes it and holds `speak` speaks; the owner and the Admin class
+//! always speak. A role or a revocation that takes `speak` away mutes, one
+//! that takes `join_voice` or access away removes. Voice itself never enters
+//! this reducer, and a voice channel admits no content yet: a message, an
+//! edit, an attachment or a tombstone in one is rejected
+//! (`VoiceChannelContent`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -313,19 +328,19 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelAccessRevokedAction, RoomChannelPlacementSetAction, RoomObservedUnbanAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
-        RoomScopedSpaceAvatar, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        validate_admin_removal_context, validate_category_created_context,
-        validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_channel_key_epoch_sealed_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        RoomChannelAccessRevokedAction, RoomChannelPlacementSetAction, RoomChannelType,
+        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_channel_key_epoch_sealed_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
@@ -361,11 +376,23 @@ pub struct ScopedSpaceInvite {
     pub cancelled: bool,
 }
 
-/// One created channel's authority-scope founding record.
+/// One created channel's authority-scope founding record. Its type is the
+/// one its `CHANNEL_CREATED` names, which no later operation changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceChannel {
     pub operation_id: RoomOperationId,
     pub name: RoomChannelName,
+    pub channel_type: RoomChannelType,
+}
+
+/// How an account may take part in a voice channel (plan milestone M12; see
+/// [`ScopedSpaceState::voice_standing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedVoiceStanding {
+    /// Joins the channel and hears it, and nothing it sends is played.
+    Listen,
+    /// Joins the channel, hears it and is heard.
+    Speak,
 }
 
 /// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
@@ -1380,6 +1407,48 @@ impl ScopedSpaceState {
         self.channels.get(&channel_id)
     }
 
+    /// The channel's type (plan milestone M12): the one its `CHANNEL_CREATED`
+    /// names, for good. `None` for an unknown channel.
+    #[must_use]
+    pub fn channel_type(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
+        self.channels
+            .get(&channel_id)
+            .map(|channel| channel.channel_type)
+    }
+
+    /// How the account may take part in the voice channel now (plan
+    /// milestone M12, ADR 0055 owner decisions 30 and 32; see "Voice
+    /// channels" in the module documentation): `Speak` when it reads and
+    /// writes the channel and holds `join_voice` and `speak`, `Listen` when it
+    /// reads the channel and holds `join_voice` but lacks read-write access or
+    /// `speak`. The owner and an effective Admin read and write every channel and hold
+    /// every bit, so they always speak. `None` for a text or unknown channel,
+    /// for an account that does not read the channel (a non-member, a removed
+    /// or banned account, a member a private channel leaves out) and for one
+    /// without `join_voice`.
+    #[must_use]
+    pub fn voice_standing(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<ScopedVoiceStanding> {
+        if self.channel_type(channel_id)? != RoomChannelType::VOICE {
+            return None;
+        }
+        let access = self.channel_access(account_id, channel_id)?;
+        let permissions = self.permission_of(account_id)?;
+        if !permissions.contains(RoomPermissions::JOIN_VOICE) {
+            return None;
+        }
+        let speaks = access == RoomChannelAccessMode::READ_WRITE
+            && permissions.contains(RoomPermissions::SPEAK);
+        if speaks {
+            Some(ScopedVoiceStanding::Speak)
+        } else {
+            Some(ScopedVoiceStanding::Listen)
+        }
+    }
+
     /// The membership incarnation the account writes under in the channel
     /// now (ADR 0055 plan slices S34b, S34c and S34d, owner decisions 31 and
     /// 32): its current membership incarnation, while it holds access there
@@ -2038,6 +2107,8 @@ pub enum ScopedRejectReason {
     ChannelAccessGrantNotCovered,
     #[error("issuer lacks manage_channels permission for channel access revocations")]
     ChannelAccessRevokePermissionDenied,
+    #[error("a voice channel carries no messages, attachments or tombstones")]
+    VoiceChannelContent,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -5602,6 +5673,26 @@ fn content_standing(
     lane_standing(state, operation, channel_id, membership)
 }
 
+/// Refuses content in a voice channel (plan milestone M12): a voice channel
+/// carries no messages, edits, attachments or tombstones yet. Its type never
+/// changes and content is judged against final governance (see "Two phases"
+/// in the module documentation), so the refusal is permanent. Content naming
+/// a channel this state does not hold yet goes on to its usual checks.
+fn refuse_voice_content(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return Ok(());
+    };
+    if state.channel_type(channel_id) == Some(RoomChannelType::VOICE) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::VoiceChannelContent,
+        ));
+    }
+    Ok(())
+}
+
 /// [`content_standing`] for a channel object publication, then the epoch it
 /// binds (ADR 0055 plan slice S32): an admitted epoch of the publication's
 /// own channel, current or not, as [`channel_key_epoch_standing`] decides --
@@ -5612,12 +5703,14 @@ fn content_standing(
 /// a loss took it from, waiting while a record that may keep it has not
 /// arrived (see [`both`]); a missing `send_message` is reported before
 /// read-only access. Lane standing comes first, so what a denial left
-/// without effect has none whatever it binds.
+/// without effect has none whatever it binds. Before all of it, a
+/// publication in a voice channel is refused ([`refuse_voice_content`]).
 fn publication_standing(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     publication: &ChannelObjectPublication,
 ) -> Result<(), ScopedAuthorization> {
+    refuse_voice_content(state, operation)?;
     let (channel_id, _, membership) = writer_lane_context(state, operation)?;
     validate_direct_dependencies(state, operation)?;
     let standing = lane_standing(state, operation, channel_id, membership)?;
@@ -5998,6 +6091,9 @@ fn authorize_moderation(
         Ok(tombstone) => tombstone,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
+    if let Err(verdict) = refuse_voice_content(state, operation) {
+        return verdict;
+    }
     let standing = match content_standing(state, operation) {
         Ok(standing) => standing,
         Err(verdict) => return verdict,
@@ -6175,6 +6271,7 @@ fn apply_admitted_governance(
                     ScopedSpaceChannel {
                         operation_id,
                         name: action.name,
+                        channel_type: action.channel_type,
                     },
                 );
             }

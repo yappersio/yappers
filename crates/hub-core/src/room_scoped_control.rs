@@ -174,6 +174,11 @@ closed_kind!(
 // without a wire-breaking change to the enclosing action.
 closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
 closed_kind!(RoomChannelCreatedKind, GENESIS = 1);
+// Plan milestone M12: what a channel carries, fixed by its CHANNEL_CREATED
+// and changed by no later operation. A text channel carries messages and
+// attachments, a voice channel live voice for the members who may read it;
+// who sees either follows its channel access (ADR 0055 owner decision 32).
+closed_kind!(RoomChannelType, TEXT = 1, VOICE = 2);
 // Mirrors RoomChannelCreatedKind: single closed variant today, room to add
 // one without breaking RoomCategoryCreatedAction's own wire shape.
 closed_kind!(RoomCategoryCreatedKind, GENESIS = 1);
@@ -558,11 +563,13 @@ impl RoomSpaceCreatedAction {
 }
 
 /// The channel's founding record; its context checker binds it to a fresh
-/// channel-authority scope carrying no existing channel proof.
+/// channel-authority scope carrying no existing channel proof. Its
+/// `channel_type` is the channel's for good: no other operation carries one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelCreatedAction {
     pub version: WireVersion,
     pub kind: RoomChannelCreatedKind,
+    pub channel_type: RoomChannelType,
     pub channel: RoomChannelIdBody,
     pub name: RoomChannelName,
 }

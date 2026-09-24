@@ -165,8 +165,9 @@ const _: () = assert!(
 pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
 /// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
 pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
-/// V1 byte + kind byte + fixed channel id body + bounded channel name.
-pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize = 168;
+/// V1 byte + kind byte + channel type byte + fixed channel id body + bounded
+/// channel name.
+pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize = 169;
 /// Bytewise-compared fractional-index key bound (ADR 0055 plan slice S20,
 /// `hub_core::fractional_index`): generous enough that repeated subdivision
 /// practically never reaches it (this many printable-ASCII "digit"

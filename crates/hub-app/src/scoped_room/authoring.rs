@@ -54,13 +54,16 @@ use crate::HubApp;
 /// ever have admitted for a room in the first place.
 pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS as u64;
 
-/// G5: members get view plus send until RBAC (M05) adds assignable roles.
-/// Computed at compile time so an invalid bit pattern is a build failure,
-/// never a runtime `Result` this authoring code would otherwise have to
-/// thread through every genesis call for a combination that can never
-/// actually be wrong.
+/// G5: members get view and send, and (plan milestone M12) join and speak in
+/// voice channels, beside whatever their roles add. Computed at compile time
+/// so an invalid bit pattern is a build failure, never a runtime `Result`
+/// this authoring code would otherwise have to thread through every genesis
+/// call for a combination that can never actually be wrong.
 pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = match RoomPermissions::from_bits(
-    RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
+    RoomPermissions::VIEW_CHANNEL.bits()
+        | RoomPermissions::SEND_MESSAGE.bits()
+        | RoomPermissions::JOIN_VOICE.bits()
+        | RoomPermissions::SPEAK.bits(),
 ) {
     Ok(permissions) => permissions,
     Err(_) => panic!("default scoped member permission bits must be valid"),

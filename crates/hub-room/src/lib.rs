@@ -21,7 +21,7 @@ pub use scoped_space::{
     ScopedChannelKeyEpoch, ScopedRejectReason, ScopedRevocationRecord, ScopedSpaceAvatarState,
     ScopedSpaceChannel, ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite,
     ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
     reduce_scoped_space_extensible,
 };
 pub use scoped_support_dependency::{
