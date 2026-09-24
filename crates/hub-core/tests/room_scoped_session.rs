@@ -22,7 +22,8 @@ use hub_core::{
         ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES, ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES,
         ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
     },
     manifest_authority::ManifestAuthorityCommitment,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -35,6 +36,7 @@ use hub_core::{
         RoomScopedSupportFetchResponseKind,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
+    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, KeyWrapSuite,
         RoomScopedAttachmentPermitNonce, RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
@@ -656,6 +658,61 @@ fn with_topic(mut kind: RoomScopedFrameKind, new_topic: RoomScopeId) -> RoomScop
     kind
 }
 
+// ---- Plan milestone M12 voice presence fixtures. ----
+
+fn voice_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/voice-state-vectors.txt"),
+        name,
+    )
+}
+
+/// A well-formed state of `account`'s `device` in channel [2; 32] of room
+/// [1; 32], whose topic is `channel_topic()`.
+fn voice_state_unsigned(account: u8, device: u8) -> VoiceStateUnsigned {
+    VoiceStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: RoomChannelId::from_bytes([2; 32]),
+        account_id: AccountId::from_bytes([account; 32]),
+        device_id: DeviceId::from_bytes([device; 32]),
+        device_generation: 1,
+        join_id: VoiceJoinId::from_bytes([device; 16]),
+        sequence: 1,
+        flags: VoiceStateFlags::NONE,
+        created_at_ms: 1_790_000_000_000,
+    }
+}
+
+fn signed_voice_state(unsigned: VoiceStateUnsigned) -> SignedVoiceState {
+    SignedVoiceState {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
+    }
+}
+
+fn voice_state(account: u8, device: u8) -> SignedVoiceState {
+    signed_voice_state(voice_state_unsigned(account, device))
+}
+
+fn voice_states_kind(states: Vec<SignedVoiceState>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::VoiceState {
+        topic: channel_topic(),
+        states: RoomScopedVoiceStates::new(states).unwrap(),
+    }
+}
+
+fn voice_state_kind() -> RoomScopedFrameKind {
+    voice_states_kind(vec![voice_state(3, 5), voice_state(4, 5)])
+}
+
+fn voice_state_request_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::VoiceStateRequest {
+        topic: channel_topic(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Round trips.
 // ---------------------------------------------------------------------------
@@ -752,6 +809,8 @@ fn frame_round_trips_every_tag() {
         gossip_graft_kind(),
         gossip_prune_kind(),
         heads_digest_kind(),
+        voice_state_kind(),
+        voice_state_request_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1480,7 +1539,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 24;
+        unknown[1] = 26;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1759,4 +1818,172 @@ fn heads_digest_is_canonical_and_binds_topic_scopes_and_heads() {
     let mut missing = input;
     missing[0].1.truncate(1);
     assert_ne!(heads_digest_of(topic, &missing), digest);
+}
+
+// ---------------------------------------------------------------------------
+// Plan milestone M12: voice presence frames.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn voice_frames_match_independent_vectors() {
+    let state: SignedVoiceState = decode_canonical_body(&voice_vector("state.signed")).unwrap();
+    for (name, kind) in [
+        ("frame", voice_states_kind(vec![state])),
+        ("request_frame", voice_state_request_kind()),
+    ] {
+        let value = frame(kind);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, voice_vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn voice_frame_tags_are_twenty_four_and_twenty_five() {
+    for (kind, tag) in [voice_state_kind(), voice_state_request_kind()]
+        .into_iter()
+        .zip(24_u8..)
+    {
+        let encoded = encode_canonical_body(&frame(kind)).unwrap();
+        // `version` is the first byte; the frame-kind tag is the next one.
+        assert_eq!(encoded[1], tag);
+        let mut unknown = encoded;
+        unknown[1] = 26;
+        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+    }
+}
+
+#[test]
+fn voice_frames_meet_their_exact_bounds() {
+    // Sixteen states with every varint at its widest fill the frame exactly.
+    let maximal = |account: u8| {
+        signed_voice_state(VoiceStateUnsigned {
+            device_generation: u32::MAX,
+            sequence: u64::MAX,
+            created_at_ms: u64::MAX,
+            ..voice_state_unsigned(account, 5)
+        })
+    };
+    let count = u8::try_from(ROOM_SCOPED_SESSION_VOICE_STATES).unwrap();
+    let full: Vec<_> = (1..=count).map(maximal).collect();
+    let mut encoded = encode_canonical_body(&frame(voice_states_kind(full.clone()))).unwrap();
+    assert_eq!(encoded.len(), ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES);
+    assert_eq!(
+        encode_canonical_body(&frame(voice_state_request_kind()))
+            .unwrap()
+            .len(),
+        ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES
+    );
+
+    // One state more fails at construction, and at decode: the length
+    // prefix 16 becomes 17, followed by one more maximal state.
+    let mut over = full;
+    over.push(maximal(count + 1));
+    assert!(RoomScopedVoiceStates::new(over).is_err());
+    assert_eq!(encoded[34], 16);
+    encoded[34] = 17;
+    encoded.extend_from_slice(&encode_canonical_body(&maximal(count + 1)).unwrap());
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn voice_state_frame_carries_only_valid_states_of_its_topic() {
+    voice_state_kind().validate_shape().unwrap();
+    assert!(matches!(
+        voice_states_kind(Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptyVoiceStates)
+    ));
+
+    // A state of another channel or another Space, or the right state on the
+    // Space's topic, belongs to another topic.
+    let other_channel = VoiceStateUnsigned {
+        channel_id: RoomChannelId::from_bytes([7; 32]),
+        ..voice_state_unsigned(3, 5)
+    };
+    let other_room = VoiceStateUnsigned {
+        room_id: RoomId::from_bytes([8; 32]),
+        ..voice_state_unsigned(3, 5)
+    };
+    for state in [other_channel, other_room] {
+        assert!(matches!(
+            voice_states_kind(vec![signed_voice_state(state)]).validate_shape(),
+            Err(RoomScopedSessionShapeError::VoiceStateTopicMismatch)
+        ));
+    }
+    let on_space_topic = RoomScopedFrameKind::VoiceState {
+        topic: space_topic(),
+        states: RoomScopedVoiceStates::new(vec![voice_state(3, 5)]).unwrap(),
+    };
+    assert!(matches!(
+        on_space_topic.validate_shape(),
+        Err(RoomScopedSessionShapeError::VoiceStateTopicMismatch)
+    ));
+
+    // A malformed state: a leaving state still muted, or a zero signature.
+    let muted_leaving = VoiceStateUnsigned {
+        flags: VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED,
+        ..voice_state_unsigned(4, 5)
+    };
+    let mut unsigned_state = voice_state(4, 5);
+    unsigned_state.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    for invalid in [signed_voice_state(muted_leaving), unsigned_state] {
+        assert!(matches!(
+            voice_states_kind(vec![voice_state(3, 5), invalid]).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidVoiceState)
+        ));
+    }
+
+    // The same on decode: the vector frame with its state's signature zeroed.
+    let mut encoded = voice_vector("frame");
+    let signature_at = encoded.len() - 64;
+    encoded[signature_at..].fill(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn voice_state_frame_orders_states_by_account_then_device() {
+    voice_states_kind(vec![
+        voice_state(3, 5),
+        voice_state(3, 6),
+        voice_state(4, 1),
+    ])
+    .validate_shape()
+    .unwrap();
+
+    // A later join of the same device is still the same device.
+    let rejoined = signed_voice_state(VoiceStateUnsigned {
+        join_id: VoiceJoinId::from_bytes([0x70; 16]),
+        ..voice_state_unsigned(3, 5)
+    });
+    for states in [
+        vec![voice_state(4, 5), voice_state(3, 5)],
+        vec![voice_state(3, 6), voice_state(3, 5)],
+        vec![voice_state(3, 5), voice_state(3, 5)],
+        vec![voice_state(3, 5), rejoined],
+    ] {
+        assert!(matches!(
+            voice_states_kind(states).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidVoiceStateOrder)
+        ));
+    }
+}
+
+#[test]
+fn voice_frames_reject_zero_topics() {
+    let zero_topic = RoomScopeId::from_bytes([0; 32]);
+    let states = RoomScopedFrameKind::VoiceState {
+        topic: zero_topic,
+        states: RoomScopedVoiceStates::new(vec![voice_state(3, 5)]).unwrap(),
+    };
+    let request = RoomScopedFrameKind::VoiceStateRequest { topic: zero_topic };
+    for kind in [states, request] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+        ));
+    }
 }

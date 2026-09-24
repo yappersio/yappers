@@ -17,6 +17,13 @@
 //! scope's id ([`derive_room_scoped_gossip_topic`]). These are carriers too:
 //! a push proves that its operations belong to its topic, never that either
 //! peer may read the topic or that the operations were admitted.
+//!
+//! Plan milestone M12 (ADR 0055 owner decision 43) adds voice presence on a
+//! voice channel's topic: a frame of device-signed voice states
+//! ([`crate::voice_state`]) and a request for the states a peer holds. A
+//! decoded frame proves that its states are well formed and belong to the
+//! topic, never that they are signed, current or from a participant who may
+//! join the channel.
 
 use std::fmt;
 
@@ -47,7 +54,8 @@ use crate::{
         ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
         ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
         ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -57,6 +65,7 @@ use crate::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
     },
     room_target_join::SignedRoomTargetJoinRequest,
+    voice_state::SignedVoiceState,
     wire::{
         Ed25519PublicKey, Ed25519Signature, RoomScopedAttachmentPermitNonce,
         RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
@@ -438,6 +447,38 @@ fn validate_gossip_push_entries(
         if operation_topic != Some(*topic) {
             return Err(RoomScopedSessionShapeError::GossipTopicMismatch);
         }
+    }
+    Ok(())
+}
+
+/// Every voice state must be well formed and belong to `topic`, its channel's
+/// topic, and the states run strictly ascending by account then device, so a
+/// frame carries at most one state per participant device.
+fn validate_voice_states(
+    topic: &RoomScopeId,
+    states: &[SignedVoiceState],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if states.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptyVoiceStates);
+    }
+    for state in states {
+        state
+            .validate_shape()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidVoiceState)?;
+        let state_topic = state
+            .unsigned
+            .topic()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidVoiceState)?;
+        if state_topic != *topic {
+            return Err(RoomScopedSessionShapeError::VoiceStateTopicMismatch);
+        }
+    }
+    let ascending = states.windows(2).all(|pair| {
+        let (first, second) = (&pair[0].unsigned, &pair[1].unsigned);
+        (first.account_id, first.device_id) < (second.account_id, second.device_id)
+    });
+    if !ascending {
+        return Err(RoomScopedSessionShapeError::InvalidVoiceStateOrder);
     }
     Ok(())
 }
@@ -854,6 +895,9 @@ pub type RoomScopedGossipPushEntries =
     BoundedVec<RoomScopedGossipPushEntry, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS>;
 pub type RoomScopedGossipAnnouncements =
     BoundedVec<RoomScopedGossipAnnouncement, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS>;
+/// Plan milestone M12: the signed states one [`RoomScopedFrameKind::VoiceState`]
+/// carries.
+pub type RoomScopedVoiceStates = BoundedVec<SignedVoiceState, ROOM_SCOPED_SESSION_VOICE_STATES>;
 
 /// ADR 0055 plan slice M11b: what a [`RoomScopedFrameKind::HeadsDigest`]
 /// carries; see [`derive_room_scoped_heads_digest`] for what it covers.
@@ -1099,6 +1143,20 @@ pub enum RoomScopedFrameKind {
         digest: RoomScopedHeadsDigest,
         request: bool,
     },
+    /// Plan milestone M12 (ADR 0055 owner decision 43): voice presence on a
+    /// voice channel's topic, 1 to 16 device-signed states of participants in
+    /// that channel, strictly ascending by account then device. A device
+    /// sends it only to peers that may read the channel and forwards a state
+    /// only after verifying and admitting it; nothing here shows either.
+    VoiceState {
+        topic: RoomScopeId,
+        states: RoomScopedVoiceStates,
+    },
+    /// Asks the receiver for the voice states it currently holds for the
+    /// channel `topic` names, as a device does on joining the channel.
+    VoiceStateRequest {
+        topic: RoomScopeId,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -1332,6 +1390,11 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::VoiceState { topic, states } => {
+                validate_gossip_topic(topic)?;
+                validate_voice_states(topic, states.as_slice())
+            }
+            Self::VoiceStateRequest { topic } => validate_gossip_topic(topic),
         }
     }
 }
@@ -1542,6 +1605,20 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(digest)?;
                 tuple.serialize_element(request)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::VoiceState { topic, states } => {
+                tuple.serialize_element(&24_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(states)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::VoiceStateRequest { topic } => {
+                tuple.serialize_element(&25_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -1951,6 +2028,36 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             request,
                         }
                     }
+                    24 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let states = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::VoiceState { topic, states }
+                    }
+                    25 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::VoiceStateRequest { topic }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -2145,6 +2252,14 @@ pub enum RoomScopedSessionShapeError {
     GossipTopicMismatch,
     #[error("room scoped heads digest must not be zero")]
     InvalidHeadsDigest,
+    #[error("room scoped voice state frame must carry at least one state")]
+    EmptyVoiceStates,
+    #[error("room scoped voice state is malformed")]
+    InvalidVoiceState,
+    #[error("room scoped voice state does not belong to the frame's topic")]
+    VoiceStateTopicMismatch,
+    #[error("room scoped voice states must be strictly ascending by account then device")]
+    InvalidVoiceStateOrder,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

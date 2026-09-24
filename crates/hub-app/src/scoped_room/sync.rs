@@ -1975,6 +1975,15 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
+        // Plan milestone M12: voice presence frames exist on the wire, but
+        // this device sends none of them until voice presence (plan slice V4)
+        // lands, which also serves them here. Until then one arriving is a
+        // protocol step this device does not run.
+        RoomScopedFrameKind::VoiceState { .. } | RoomScopedFrameKind::VoiceStateRequest { .. } => {
+            Err(ScopedSyncError::Protocol(
+                "voice presence frames are not served before plan slice V4",
+            ))
+        }
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }

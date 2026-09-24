@@ -110,6 +110,7 @@ pub enum SignatureDomain {
     SpaceAttachmentKeyGrant,
     SpaceMailboxSubmit,
     SpaceMailboxCancel,
+    VoiceState,
 }
 
 impl SignatureDomain {
@@ -210,6 +211,7 @@ impl SignatureDomain {
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
             Self::SpaceMailboxSubmit => b"hub.space-mailbox-submit-signature.v1",
             Self::SpaceMailboxCancel => b"hub.space-mailbox-cancel-signature.v1",
+            Self::VoiceState => b"hub.voice-state-signature.v1",
         }
     }
 
@@ -254,9 +256,9 @@ impl SignatureDomain {
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
             }
-            Self::RoomScopedSessionInitiatorProof | Self::RoomScopedSessionResponderProof => {
-                MessageType::RoomScoped
-            }
+            Self::RoomScopedSessionInitiatorProof
+            | Self::RoomScopedSessionResponderProof
+            | Self::VoiceState => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,

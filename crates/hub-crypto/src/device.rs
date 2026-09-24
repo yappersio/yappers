@@ -319,6 +319,21 @@ impl DeviceKeyBundle {
         crate::signing::sign_space_mailbox_cancel_request(&self.signing_key.0, unsigned)
     }
 
+    /// Signs a voice state as its participant device (plan milestone M12);
+    /// the state must be well formed and name this device and generation.
+    pub fn sign_voice_state(
+        &self,
+        unsigned: hub_core::voice_state::VoiceStateUnsigned,
+    ) -> Result<hub_core::voice_state::SignedVoiceState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_voice_state(&self.signing_key.0, unsigned)
+    }
+
     pub fn sign_friend_rejection(
         &self,
         unsigned: FriendRejectionUnsigned,

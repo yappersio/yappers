@@ -518,6 +518,39 @@ const _: () = assert!(
     "every fixed-shape gossip frame must fit the scoped session frame budget"
 );
 
+/// Plan milestone M12 (ADR 0055 owner decision 43): the oldest a signed voice
+/// state may be and still count as fresh. A participant repeats its state
+/// every 30 seconds and a receiver expires it after 75 without one, so a
+/// state older than this is a replay or a stale copy.
+pub const VOICE_STATE_MAX_AGE_MS: u64 = 90_000;
+/// Exact maximum canonical `VoiceStateUnsigned`: V1 byte + 32-byte room,
+/// channel, account and device ids + five-byte device generation + 16-byte
+/// join id + ten-byte sequence + flags byte + ten-byte creation time = 171.
+pub const VOICE_STATE_UNSIGNED_BYTES: usize = 1 + 4 * 32 + 5 + 16 + 10 + 1 + 10;
+/// Exact maximum canonical `SignedVoiceState`: V1 byte + unsigned + 64-byte
+/// device signature = 236.
+pub const SIGNED_VOICE_STATE_BYTES: usize = 1 + VOICE_STATE_UNSIGNED_BYTES + 64;
+/// `VoiceState` carries at most this many signed states per frame (plan
+/// milestone M12).
+pub const ROOM_SCOPED_SESSION_VOICE_STATES: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_VOICE_STATES < 1 << 7,
+    "a full voice state list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `VoiceState` frame: V1 byte + tag byte + 32-byte
+/// topic + one-byte length prefix + 16 maximal signed states =
+/// 1 + 1 + 32 + 1 + 16 * 236 = 3,811.
+pub const ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VOICE_STATES * SIGNED_VOICE_STATE_BYTES;
+/// Exact canonical `VoiceStateRequest` frame: V1 byte + tag byte + 32-byte
+/// topic = 34.
+pub const ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every voice presence frame must fit the scoped session frame budget"
+);
+
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant
 /// signature and AAD domains bind.

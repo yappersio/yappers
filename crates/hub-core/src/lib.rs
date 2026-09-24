@@ -95,6 +95,7 @@ pub mod stream_resume;
 pub mod stream_session;
 mod validation;
 pub mod view;
+pub mod voice_state;
 pub mod wire;
 
 pub const CRATE_ROLE: &str = "protocol vocabulary and domain boundaries";

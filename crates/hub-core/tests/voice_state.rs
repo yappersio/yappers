@@ -1,0 +1,498 @@
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    domains::{SignatureDomain, signature_preimage},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId},
+    limits::{
+        ALLOWED_CLOCK_SKEW_MS, SIGNED_VOICE_STATE_BYTES, VOICE_STATE_MAX_AGE_MS,
+        VOICE_STATE_UNSIGNED_BYTES,
+    },
+    message::MessageType,
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    voice_state::*,
+    wire::{Ed25519Signature, WireVersion},
+};
+
+fn bytes(source: &str, name: &str) -> Vec<u8> {
+    let hex = source
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/voice-state-vectors.txt"),
+        name,
+    )
+}
+
+const CREATED_AT_MS: u64 = 1_790_000_000_000;
+const JOIN_ID: VoiceJoinId = VoiceJoinId::from_bytes([
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+]);
+
+// Byte offsets inside the canonical unsigned vector: V1 byte, four 32-byte
+// ids, a one-byte generation, the 16-byte join id, a two-byte sequence, the
+// flags byte and a six-byte creation time.
+const GENERATION_AT: usize = 1 + 4 * 32;
+const JOIN_ID_AT: usize = GENERATION_AT + 1;
+const FLAGS_AT: usize = JOIN_ID_AT + 16 + 2;
+
+/// The vector's state: sequence 300 of join `JOIN_ID`, self muted and
+/// deafened.
+fn unsigned() -> VoiceStateUnsigned {
+    VoiceStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: RoomChannelId::from_bytes([2; 32]),
+        account_id: AccountId::from_bytes([3; 32]),
+        device_id: DeviceId::from_bytes([5; 32]),
+        device_generation: 1,
+        join_id: JOIN_ID,
+        sequence: 300,
+        flags: VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED,
+        created_at_ms: CREATED_AT_MS,
+    }
+}
+
+/// The vector's leaving state, the next of the same join 30 seconds later.
+fn leaving() -> VoiceStateUnsigned {
+    VoiceStateUnsigned {
+        sequence: 301,
+        flags: VoiceStateFlags::LEAVING,
+        created_at_ms: CREATED_AT_MS + 30_000,
+        ..unsigned()
+    }
+}
+
+fn signed(unsigned: VoiceStateUnsigned) -> SignedVoiceState {
+    SignedVoiceState {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
+    }
+}
+
+fn with_flags(flags: VoiceStateFlags) -> VoiceStateUnsigned {
+    VoiceStateUnsigned {
+        flags,
+        ..unsigned()
+    }
+}
+
+#[test]
+fn voice_state_matches_independent_vectors() {
+    for (name, expected) in [("state", unsigned()), ("leaving", leaving())] {
+        let encoded = encode_canonical_body(&expected).unwrap();
+        assert_eq!(encoded, vector(&format!("{name}.unsigned")), "{name}");
+        assert_eq!(
+            decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap(),
+            expected,
+            "{name}"
+        );
+
+        let signed_bytes = vector(&format!("{name}.signed"));
+        let decoded: SignedVoiceState = decode_canonical_body(&signed_bytes).unwrap();
+        assert_eq!(decoded.unsigned, expected, "{name}");
+        assert_eq!(
+            decoded.device_signature.as_bytes().to_vec(),
+            vector(&format!("{name}.signature")),
+            "{name}"
+        );
+        assert_eq!(encode_canonical_body(&decoded).unwrap(), signed_bytes);
+    }
+    assert_eq!(
+        signature_preimage(
+            SignatureDomain::VoiceState,
+            &encode_canonical_body(&unsigned()).unwrap()
+        )
+        .unwrap(),
+        vector("state.preimage")
+    );
+}
+
+#[test]
+fn voice_state_signs_under_its_own_domain() {
+    assert_eq!(
+        SignatureDomain::VoiceState.as_bytes(),
+        b"hub.voice-state-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::VoiceState.message_type(),
+        MessageType::RoomScoped
+    );
+    let body = encode_canonical_body(&unsigned()).unwrap();
+    for other in [
+        SignatureDomain::RoomScopedOperation,
+        SignatureDomain::RoomScopedSessionInitiatorProof,
+        SignatureDomain::RoomScopedSessionResponderProof,
+    ] {
+        assert_ne!(
+            signature_preimage(SignatureDomain::VoiceState, &body).unwrap(),
+            signature_preimage(other, &body).unwrap()
+        );
+    }
+}
+
+#[test]
+fn voice_state_meets_its_exact_bounds() {
+    let maximal = VoiceStateUnsigned {
+        device_generation: u32::MAX,
+        sequence: u64::MAX,
+        created_at_ms: u64::MAX,
+        ..unsigned()
+    };
+    assert_eq!(
+        encode_canonical_body(&maximal).unwrap().len(),
+        VOICE_STATE_UNSIGNED_BYTES
+    );
+    assert_eq!(
+        encode_canonical_body(&signed(maximal)).unwrap().len(),
+        SIGNED_VOICE_STATE_BYTES
+    );
+
+    // Trailing bytes and a later wire version do not decode.
+    let mut trailing = vector("state.signed");
+    trailing.push(0);
+    assert!(decode_canonical_body::<SignedVoiceState>(&trailing).is_err());
+    let mut unsigned_version = vector("state.unsigned");
+    unsigned_version[0] = 2;
+    assert!(decode_canonical_body::<VoiceStateUnsigned>(&unsigned_version).is_err());
+    for version_at in [0, 1] {
+        let mut signed_version = vector("state.signed");
+        signed_version[version_at] = 2;
+        assert!(decode_canonical_body::<SignedVoiceState>(&signed_version).is_err());
+    }
+}
+
+#[test]
+fn voice_state_rejects_zero_ids_generation_sequence_and_time() {
+    let cases = [
+        (
+            VoiceStateUnsigned {
+                room_id: RoomId::from_bytes([0; 32]),
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroRoomId,
+        ),
+        (
+            VoiceStateUnsigned {
+                channel_id: RoomChannelId::from_bytes([0; 32]),
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroChannelId,
+        ),
+        (
+            VoiceStateUnsigned {
+                account_id: AccountId::from_bytes([0; 32]),
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroAccountId,
+        ),
+        (
+            VoiceStateUnsigned {
+                device_id: DeviceId::from_bytes([0; 32]),
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroDeviceId,
+        ),
+        (
+            VoiceStateUnsigned {
+                device_generation: 0,
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroDeviceGeneration,
+        ),
+        (
+            VoiceStateUnsigned {
+                join_id: VoiceJoinId::from_bytes([0; 16]),
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroJoinId,
+        ),
+        (
+            VoiceStateUnsigned {
+                sequence: 0,
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroSequence,
+        ),
+        (
+            VoiceStateUnsigned {
+                created_at_ms: 0,
+                ..unsigned()
+            },
+            VoiceStateShapeError::ZeroCreatedAt,
+        ),
+    ];
+    for (invalid, expected) in cases {
+        assert_eq!(invalid.validate_shape(), Err(expected));
+        assert!(encode_canonical_body(&invalid).is_err());
+        assert_eq!(signed(invalid).validate_shape(), Err(expected));
+        assert!(encode_canonical_body(&signed(invalid)).is_err());
+    }
+
+    // The same rules hold on decode: a zero room, a zero generation, a zero
+    // join id and a zero sequence, each patched into the vector.
+    let valid = vector("state.unsigned");
+    let mut zero_room = valid.clone();
+    zero_room[1..33].fill(0);
+    let mut zero_generation = valid.clone();
+    zero_generation[GENERATION_AT] = 0;
+    let mut zero_join = valid.clone();
+    zero_join[JOIN_ID_AT..JOIN_ID_AT + 16].fill(0);
+    let zero_sequence = [&valid[..FLAGS_AT - 2], &[0_u8][..], &valid[FLAGS_AT..]].concat();
+    for invalid in [zero_room, zero_generation, zero_join, zero_sequence] {
+        assert!(decode_canonical_body::<VoiceStateUnsigned>(&invalid).is_err());
+    }
+}
+
+#[test]
+fn voice_state_flags_are_a_closed_set() {
+    assert_eq!(VoiceStateFlags::NONE.bits(), 0);
+    assert_eq!(VoiceStateFlags::SELF_MUTED.bits(), 1);
+    assert_eq!(VoiceStateFlags::SELF_DEAFENED.bits(), 2);
+    assert_eq!(VoiceStateFlags::LEAVING.bits(), 4);
+    for bits in 0..=7 {
+        assert_eq!(VoiceStateFlags::from_bits(bits).unwrap().bits(), bits);
+    }
+    for bits in [8, 0x10, 0x80, 0xff] {
+        assert_eq!(
+            VoiceStateFlags::from_bits(bits),
+            Err(VoiceStateShapeError::UnknownFlags)
+        );
+    }
+    let both = VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED;
+    assert!(both.contains(VoiceStateFlags::SELF_MUTED));
+    assert!(both.contains(VoiceStateFlags::SELF_DEAFENED));
+    assert!(!both.contains(VoiceStateFlags::LEAVING));
+
+    // Every valid flags byte decodes; an unknown bit does not.
+    let mut encoded = vector("state.unsigned");
+    assert_eq!(encoded[FLAGS_AT], 3);
+    for byte in [0, 1, 2, 3] {
+        encoded[FLAGS_AT] = byte;
+        let decoded = decode_canonical_body::<VoiceStateUnsigned>(&encoded).unwrap();
+        assert_eq!(decoded.flags.bits(), byte);
+    }
+    for byte in [8, 0x0b, 0x80] {
+        encoded[FLAGS_AT] = byte;
+        assert!(decode_canonical_body::<VoiceStateUnsigned>(&encoded).is_err());
+    }
+}
+
+#[test]
+fn leaving_state_carries_no_mute_or_deafen_flag() {
+    with_flags(VoiceStateFlags::LEAVING)
+        .validate_shape()
+        .unwrap();
+    for flags in [
+        VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED,
+        VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_DEAFENED,
+        VoiceStateFlags::LEAVING | VoiceStateFlags::SELF_MUTED | VoiceStateFlags::SELF_DEAFENED,
+    ] {
+        assert_eq!(
+            with_flags(flags).validate_shape(),
+            Err(VoiceStateShapeError::LeavingWithMediaFlags)
+        );
+    }
+
+    let mut encoded = vector("leaving.unsigned");
+    assert_eq!(encoded[FLAGS_AT], 4);
+    for byte in [5, 6, 7] {
+        encoded[FLAGS_AT] = byte;
+        assert!(decode_canonical_body::<VoiceStateUnsigned>(&encoded).is_err());
+    }
+}
+
+#[test]
+fn signed_voice_state_rejects_a_zero_signature() {
+    let mut zero = signed(unsigned());
+    zero.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert_eq!(
+        zero.validate_shape(),
+        Err(VoiceStateShapeError::ZeroSignature)
+    );
+
+    let mut encoded = vector("state.signed");
+    let signature_at = encoded.len() - 64;
+    encoded[signature_at..].fill(0);
+    assert!(decode_canonical_body::<SignedVoiceState>(&encoded).is_err());
+}
+
+#[test]
+fn voice_state_is_fresh_for_ninety_seconds_and_the_clock_skew_ahead() {
+    let state = unsigned();
+    for now_ms in [
+        CREATED_AT_MS,
+        CREATED_AT_MS + VOICE_STATE_MAX_AGE_MS,
+        CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS,
+    ] {
+        assert!(state.is_fresh_at(now_ms), "{now_ms}");
+    }
+    for now_ms in [
+        CREATED_AT_MS + VOICE_STATE_MAX_AGE_MS + 1,
+        CREATED_AT_MS - ALLOWED_CLOCK_SKEW_MS - 1,
+        0,
+        u64::MAX,
+    ] {
+        assert!(!state.is_fresh_at(now_ms), "{now_ms}");
+    }
+    assert_eq!(VOICE_STATE_MAX_AGE_MS, 90_000);
+
+    // The extremes of the clock neither overflow nor count as fresh.
+    let earliest = VoiceStateUnsigned {
+        created_at_ms: 1,
+        ..unsigned()
+    };
+    assert!(earliest.is_fresh_at(1));
+    assert!(!earliest.is_fresh_at(u64::MAX));
+    let latest = VoiceStateUnsigned {
+        created_at_ms: u64::MAX,
+        ..unsigned()
+    };
+    assert!(latest.is_fresh_at(u64::MAX));
+    assert!(!latest.is_fresh_at(0));
+}
+
+#[test]
+fn a_later_state_of_the_same_join_supersedes() {
+    let held = unsigned();
+    let next = VoiceStateUnsigned {
+        sequence: 301,
+        flags: VoiceStateFlags::NONE,
+        ..unsigned()
+    };
+    assert!(next.supersedes(&held));
+    assert!(leaving().supersedes(&held));
+    assert!(!held.supersedes(&next));
+    assert!(!held.supersedes(&held));
+
+    // Within a join the sequence decides, whatever the clock says.
+    let backdated = VoiceStateUnsigned {
+        created_at_ms: CREATED_AT_MS - 1,
+        ..next
+    };
+    assert!(backdated.supersedes(&held));
+
+    // A state reusing the join id on another device, device generation or
+    // channel supersedes nothing.
+    for reused in [
+        VoiceStateUnsigned {
+            device_id: DeviceId::from_bytes([6; 32]),
+            ..next
+        },
+        VoiceStateUnsigned {
+            device_generation: 2,
+            ..next
+        },
+        VoiceStateUnsigned {
+            channel_id: RoomChannelId::from_bytes([7; 32]),
+            ..next
+        },
+    ] {
+        assert!(!reused.supersedes(&held));
+        assert!(!held.supersedes(&reused));
+    }
+}
+
+#[test]
+fn a_newer_join_supersedes_by_creation_time_then_join_id() {
+    let held = unsigned();
+    let rejoin = VoiceStateUnsigned {
+        join_id: VoiceJoinId::from_bytes([0x01; 16]),
+        sequence: 1,
+        created_at_ms: CREATED_AT_MS + 1,
+        ..unsigned()
+    };
+    assert!(rejoin.supersedes(&held));
+    assert!(!held.supersedes(&rejoin));
+
+    // An older join never supersedes, whatever its sequence.
+    let older = VoiceStateUnsigned {
+        sequence: u64::MAX,
+        created_at_ms: CREATED_AT_MS - 1,
+        ..rejoin
+    };
+    assert!(!older.supersedes(&held));
+    assert!(held.supersedes(&older));
+
+    // At the same creation time the greater join id wins.
+    let greater = VoiceStateUnsigned {
+        join_id: VoiceJoinId::from_bytes([0xf0; 16]),
+        created_at_ms: CREATED_AT_MS,
+        ..rejoin
+    };
+    let lesser = VoiceStateUnsigned {
+        join_id: VoiceJoinId::from_bytes([0x01; 16]),
+        created_at_ms: CREATED_AT_MS,
+        ..rejoin
+    };
+    assert!(greater.supersedes(&held));
+    assert!(held.supersedes(&lesser));
+    assert!(!lesser.supersedes(&held));
+
+    // One live presence per account per Space: a newer join from another
+    // device of the account, in another channel of the Space, supersedes.
+    let elsewhere = VoiceStateUnsigned {
+        device_id: DeviceId::from_bytes([6; 32]),
+        channel_id: RoomChannelId::from_bytes([7; 32]),
+        ..rejoin
+    };
+    assert!(elsewhere.supersedes(&held));
+    assert!(!held.supersedes(&elsewhere));
+}
+
+#[test]
+fn states_of_another_space_or_account_never_supersede() {
+    let held = unsigned();
+    for other in [
+        VoiceStateUnsigned {
+            room_id: RoomId::from_bytes([8; 32]),
+            ..unsigned()
+        },
+        VoiceStateUnsigned {
+            account_id: AccountId::from_bytes([4; 32]),
+            ..unsigned()
+        },
+    ] {
+        let later = VoiceStateUnsigned {
+            sequence: 301,
+            created_at_ms: CREATED_AT_MS + 1,
+            join_id: VoiceJoinId::from_bytes([0xf0; 16]),
+            ..other
+        };
+        for candidate in [other, later] {
+            assert!(!candidate.supersedes(&held));
+            assert!(!held.supersedes(&candidate));
+        }
+    }
+}
+
+#[test]
+fn voice_state_topic_is_its_channel_authority_scope() {
+    let channel = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let topic = unsigned().topic().unwrap();
+    assert_eq!(topic, derive_room_scope_id(&channel).unwrap());
+    assert_eq!(
+        topic.as_bytes().to_vec(),
+        bytes(
+            include_str!("../../../testdata/wire-v1/room-scoped-session-vectors.txt"),
+            "channel_topic",
+        )
+    );
+}

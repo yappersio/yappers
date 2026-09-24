@@ -152,6 +152,7 @@ pub use signing::{
     verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
     verify_root_governance, verify_space_mailbox_cancel_request_signature,
     verify_space_mailbox_submit_request_signature, verify_stream_session_proof_signature,
+    verify_voice_state_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,

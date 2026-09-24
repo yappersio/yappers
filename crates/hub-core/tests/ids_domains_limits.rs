@@ -398,6 +398,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.media-key-grant-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
+        (
+            SignatureDomain::VoiceState,
+            b"hub.voice-state-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
