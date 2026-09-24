@@ -171,6 +171,13 @@ mod sync_tests;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+// Plan milestone M12, slice V4 (ADR 0055 owner decisions 43 and 45): who is
+// in which voice channel -- device-signed voice states held in memory and
+// forwarded over the room's sessions to the channel's readers -- and this
+// device's own joins, leaves and flags.
+mod voice_presence;
+#[cfg(test)]
+mod voice_presence_tests;
 
 pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
@@ -503,6 +510,26 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         account_id: AccountId,
     },
+    /// Plan slice V4: [`ScopedRoomUseCases::join_voice`]'s refusal, before
+    /// anything is signed, when `account_id` has no voice standing in
+    /// `channel_id` (ADR 0055 owner decision 43,
+    /// [`hub_room::ScopedSpaceState::voice_standing`]): the channel is no
+    /// voice channel this device knows, the account does not read it, or it
+    /// lacks `join_voice`.
+    #[error("room {room_id:?} account {account_id:?} may not join voice channel {channel_id:?}")]
+    NoVoiceStanding {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    },
+    /// Plan slice V4: [`ScopedRoomUseCases::set_voice_flags`]'s refusal when
+    /// this device is in no voice channel.
+    #[error("this device is in no voice channel")]
+    NotInVoiceChannel,
+    /// Plan slice V4: the wall clock a voice state is stamped with is
+    /// unavailable.
+    #[error("the system clock is unavailable")]
+    ClockUnavailable,
     #[error("scoped room lock registry is unavailable")]
     RoomLockUnavailable,
     #[error("device author sequence is exhausted for this scope")]
@@ -955,6 +982,46 @@ impl ScopedRoomUseCases {
         access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
+        self.create_channel_of_type(device, room_id, name, RoomChannelType::TEXT, access, now_ms)
+    }
+
+    /// Creates a voice channel (plan milestone M12, ADR 0055 owner decision
+    /// 43): exactly [`Self::create_channel_with_access`]'s batch, open or
+    /// private by the same rule, for a channel whose type is voice for good.
+    /// Its readers take part in it by their voice standing
+    /// ([`hub_room::ScopedSpaceState::voice_standing`], see
+    /// [`Self::join_voice`]), and it carries no messages, edits, attachments
+    /// or tombstones, which the content use cases refuse before signing
+    /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`).
+    pub fn create_voice_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
+        now_ms: u64,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
+        self.create_channel_of_type(
+            device,
+            room_id,
+            name,
+            RoomChannelType::VOICE,
+            access,
+            now_ms,
+        )
+    }
+
+    /// The batch behind [`Self::create_channel_with_access`] and
+    /// [`Self::create_voice_channel`], for a channel of `channel_type`.
+    fn create_channel_of_type(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        channel_type: RoomChannelType,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
+        now_ms: u64,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -1009,7 +1076,7 @@ impl ScopedRoomUseCases {
         let action = RoomChannelCreatedAction {
             version: WireVersion::new(),
             kind: RoomChannelCreatedKind::GENESIS,
-            channel_type: RoomChannelType::TEXT,
+            channel_type,
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
         };
@@ -2464,6 +2531,7 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -2662,6 +2730,7 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -2840,7 +2909,9 @@ impl ScopedRoomUseCases {
     /// [`ScopedRoomError::MessageAlreadyDeleted`] under the same conditions,
     /// and for the same reasons, [`Self::edit_text`]'s own doc explains: the
     /// reducer admits a second tombstone as a no-op (ADR 0055 plan slice
-    /// S28b).
+    /// S28b). A voice channel is refused before any lane is opened
+    /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`, plan
+    /// milestone M12).
     pub fn delete_message(
         &self,
         device: &DeviceKeyBundle,
@@ -2849,6 +2920,10 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let typed_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        require_text_channel(&typed_state, channel_id)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
 
         let owner = self.room_owner(room_id)?;
@@ -2859,8 +2934,6 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         let membership = context_state
@@ -3517,6 +3590,22 @@ fn require_admit(
             Err(ScopedRoomError::Rejected(reason))
         }
     }
+}
+
+/// Refuses content in a voice channel before anything is signed (plan
+/// milestone M12, ADR 0055 owner decision 43), with the reason the reducer
+/// would reject it with: a voice channel carries no messages, edits,
+/// attachments or tombstones.
+fn require_text_channel(
+    state: &hub_room::ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> Result<(), ScopedRoomError> {
+    if state.channel_type(channel_id) == Some(RoomChannelType::VOICE) {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::VoiceChannelContent,
+        ));
+    }
+    Ok(())
 }
 
 /// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access with every

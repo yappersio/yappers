@@ -1,0 +1,1024 @@
+//! In-process tests for plan slice V4: voice channels and voice presence
+//! (`super::voice_presence`) over `hub_net::scoped_link::MemoryNetwork` with
+//! a paused clock, which also moves the presence clock
+//! (`voice_presence::presence_now_ms`), so heartbeats and expiry run on
+//! virtual time. Some tests run real sessions on both sides; others drive a
+//! member's side of a session with the owner by hand ([`ManualPeer`]), so a
+//! test writes voice state frames of its own -- stale, forged or requests --
+//! and sees every frame the owner's session sends back.
+//!
+//! `TestAccount`, `dial_pair`, `invite_and_join`, `handshake_with_owner`,
+//! `session_with_owner`, `ManualPeer` and `settle` are trimmed copies of
+//! `gossip_tests.rs`'s own helpers, per the convention of copying rather than
+//! sharing across sibling test modules. Operations are authored at small
+//! fixed times, as `gossip_tests.rs`'s hand-driven tests author them: no
+//! session runtime stamps wall time on a dial here.
+
+use std::{sync::Arc, time::Duration};
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    message::MessageType,
+    room_scope::derive_room_scope_id,
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates,
+    },
+    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+    wire::{Ed25519Signature, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{
+    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
+    read_frame_generic, write_frame_generic,
+};
+use hub_room::{ScopedRejectReason, ScopedVoiceStanding};
+use hub_store::LocalIdentity;
+use tokio::sync::mpsc;
+
+use crate::{HubApp, InitialVaultProtector};
+
+use super::{
+    EstablishedScopedSession, ScopedRoomError, authoring, scoped_session_accept,
+    scoped_session_initiate, sync, voice_presence,
+};
+
+/// Bound on waiting for what the live path delivers: well inside a
+/// heartbeat, so no heartbeat can be what delivered it.
+const LIVE_BOUND: Duration = Duration::from_secs(10);
+
+/// How long a test listens for something that must never arrive: past a
+/// heartbeat and an anti-entropy round.
+const QUIET: Duration = Duration::from_secs(35);
+
+/// Bound on a hand-driven member reading one frame: longer than any test
+/// here runs.
+const FRAME_BOUND: Duration = Duration::from_secs(600);
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`, with an owned `Arc<DeviceKeyBundle>` moved out of its vault
+/// session by binding one throwaway `LocalOnly` endpoint.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+        }
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Derives a valid Iroh endpoint identity from a byte seed, along with the
+/// raw `hub-core` identity `MemoryNetwork` keys endpoints by.
+fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
+    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
+    let public = secret.public();
+    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
+    (public, core_id)
+}
+
+/// One connected pair of `ScopedLink`s over `network`: the dialer's own link
+/// and the link the listener accepted.
+async fn dial_pair(
+    network: &MemoryNetwork,
+    dialer_seed: u8,
+    listener_seed: u8,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial scoped link"),
+        accept_result.expect("accept scoped link"),
+    )
+}
+
+/// Invites `member` into `owner`'s Space and admits its acceptance into
+/// `owner`'s store, `member` importing the Space's history first. Returns
+/// the acceptance's operation id.
+fn invite_and_join(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    base_ms: u64,
+) -> RoomOperationId {
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, member.account_id(), base_ms + 10)
+        .expect("invite member");
+    let space_ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read owner's space scope operations");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new())
+        .expect("member imports space ops");
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(&member.device, &ticket, base_ms + 20)
+        .expect("build join request");
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(&member.device, &ticket, request, base_ms + 30)
+        .expect("member accepts invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
+        .expect("owner imports acceptance");
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+    accept_op.unsigned.operation_id
+}
+
+/// One Space `owner` creates, every account of `members` invited and
+/// admitted in `owner`'s store, each pair holding the other's authority.
+/// Returns the room and each member's acceptance, in `members`' order.
+fn space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, Vec<RoomOperationId>) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+    let mut step_ms = base_ms + 100;
+    let mut memberships = Vec::with_capacity(members.len());
+    for member in members {
+        memberships.push(invite_and_join(owner, member, room_id, step_ms));
+        step_ms += 100;
+    }
+    (room_id, memberships)
+}
+
+/// A voice channel every member reads and speaks in, `owner` creates.
+fn open_voice_channel(
+    owner: &TestAccount,
+    room_id: RoomId,
+    name: &str,
+    now_ms: u64,
+) -> RoomChannelId {
+    owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            name,
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            now_ms,
+        )
+        .expect("create an open voice channel")
+}
+
+/// The topic a channel's voice states travel on: its authority scope's id.
+fn channel_topic(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
+        .expect("derive the channel's topic")
+}
+
+/// Whether `account`'s own folded state knows `channel_id`.
+fn knows_channel(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
+    let scopes = [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ];
+    authoring::fetch_state(&account.app, room_id, &scopes)
+        .is_ok_and(|state| state.channel(channel_id).is_some())
+}
+
+/// Who `account`'s book shows in `channel_id` now -- a lock and a map walk,
+/// cheap enough to poll.
+fn in_voice(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> Vec<AccountId> {
+    account
+        .app
+        .scoped_room_runtime
+        .voice_presence()
+        .participants(room_id, channel_id)
+        .iter()
+        .map(|participant| participant.account_id)
+        .collect()
+}
+
+/// Whether `account`'s book holds any state of `participant` in `room_id`.
+fn holds_state(account: &TestAccount, room_id: RoomId, participant: AccountId) -> bool {
+    account
+        .app
+        .scoped_room_runtime
+        .voice_presence()
+        .holds_state_of(room_id, participant)
+}
+
+/// Waits until `done` holds, checking every 10 ms of virtual time for at most
+/// `within`, and fails at once should any of `sessions` end first. `false`
+/// when the bound passes first.
+async fn eventually(
+    within: Duration,
+    sessions: &[&sync::ScopedSyncHandle],
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if done() {
+            return true;
+        }
+        assert!(
+            sessions.iter().all(|session| !session.is_finished()),
+            "a session ended"
+        );
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Cooperatively yields long enough for already-queued, non-timer work to
+/// settle, without advancing the clock.
+async fn settle() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The presence clock's now.
+fn presence_now_ms() -> u64 {
+    voice_presence::presence_now_ms().expect("the presence clock is available")
+}
+
+/// A state of `account`'s device in `channel_id`, signed by it.
+fn signed_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    join_id: VoiceJoinId,
+    sequence: u64,
+    flags: VoiceStateFlags,
+    created_at_ms: u64,
+) -> SignedVoiceState {
+    account
+        .device
+        .sign_voice_state(VoiceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            account_id: account.account_id(),
+            device_id: account.device.device_id(),
+            device_generation: account.device.generation(),
+            join_id,
+            sequence,
+            flags,
+            created_at_ms,
+        })
+        .expect("sign a voice state")
+}
+
+/// A `VoiceState` frame of `states` on `topic`.
+fn voice_states(topic: RoomScopeId, states: Vec<SignedVoiceState>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::VoiceState {
+        topic,
+        states: RoomScopedVoiceStates::new(states).expect("bounded voice states"),
+    }
+}
+
+/// The state of `account_id` a `VoiceState` frame carries, if `kind` is one
+/// carrying any.
+fn carried_state(kind: &RoomScopedFrameKind, account_id: AccountId) -> Option<VoiceStateUnsigned> {
+    let RoomScopedFrameKind::VoiceState { states, .. } = kind else {
+        return None;
+    };
+    states
+        .as_slice()
+        .iter()
+        .find(|state| state.unsigned.account_id == account_id)
+        .map(|state| state.unsigned)
+}
+
+/// Whether `kind` shows anything of the voice channel `topic` names: its
+/// states, or a request for them.
+fn touches_voice(kind: &RoomScopedFrameKind, topic: RoomScopeId) -> bool {
+    match kind {
+        RoomScopedFrameKind::VoiceState { topic: sent, .. }
+        | RoomScopedFrameKind::VoiceStateRequest { topic: sent } => *sent == topic,
+        _ => false,
+    }
+}
+
+/// Completes a real handshake between `member`, dialing, and `owner` over a
+/// fresh link pair, and starts `owner`'s sync loop -- which only accepts the
+/// sync stream, so it runs once `member` opens and writes to it. Returns
+/// `member`'s link and established session, and `owner`'s session handle.
+async fn handshake_with_owner(
+    network: &MemoryNetwork,
+    member: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> (
+    Arc<dyn ScopedLink>,
+    EstablishedScopedSession,
+    sync::ScopedSyncHandle,
+) {
+    let (member_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            member_link.clone(),
+            room_id,
+            &member.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    let owner_session = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        owner_link,
+        accepted.expect("the owner accepts"),
+        Arc::clone(&owner.device),
+    );
+    (
+        member_link,
+        initiated.expect("the member initiates"),
+        owner_session,
+    )
+}
+
+/// A real session between `member` and `owner`, each side running its own
+/// sync loop; returns `member`'s handle, then `owner`'s.
+async fn session_with_owner(
+    network: &MemoryNetwork,
+    member: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let (link, session, owner_session) =
+        handshake_with_owner(network, member, owner, room_id, seeds).await;
+    let member_session = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        link,
+        session,
+        Arc::clone(&member.device),
+    );
+    (member_session, owner_session)
+}
+
+/// A member's side of a session with the owner, driven by hand (see the
+/// module doc): the member completes a real handshake as the dialer, the
+/// owner runs its real session, and every frame the owner sends arrives on
+/// `frames`.
+struct ManualPeer {
+    _link: Arc<dyn ScopedLink>,
+    send: ScopedSendStream,
+    frames: mpsc::UnboundedReceiver<RoomScopedFrameKind>,
+    owner_session: sync::ScopedSyncHandle,
+}
+
+impl ManualPeer {
+    async fn connect(
+        network: &MemoryNetwork,
+        member: &TestAccount,
+        owner: &TestAccount,
+        room_id: RoomId,
+        seeds: (u8, u8),
+    ) -> Self {
+        let (link, _session, owner_session) =
+            handshake_with_owner(network, member, owner, room_id, seeds).await;
+        let (send, mut recv) = link.open_bi().await.expect("open the sync stream");
+        let (frames_tx, frames) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let read = read_frame_generic(&mut recv, &[MessageType::RoomScoped], FRAME_BOUND);
+                let Ok(frame) = read.await else {
+                    return;
+                };
+                let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(frame.body()) else {
+                    return;
+                };
+                if frames_tx.send(frame.kind).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            _link: link,
+            send,
+            frames,
+            owner_session,
+        }
+    }
+
+    /// Writes one frame to the owner; the first one starts its session.
+    async fn write(&mut self, kind: RoomScopedFrameKind) {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        };
+        let body = encode_canonical_body(&frame).expect("encode a frame");
+        write_frame_generic(&mut self.send, MessageType::RoomScoped, &body, LIVE_BOUND)
+            .await
+            .expect("write a frame");
+    }
+
+    /// What `wanted` picks from the next frame the owner sends that it picks
+    /// anything from, skipping the others; `None` when no such frame arrives
+    /// within `within` of virtual time, or the owner's session ended.
+    async fn next_frame<T>(
+        &mut self,
+        within: Duration,
+        mut wanted: impl FnMut(&RoomScopedFrameKind) -> Option<T>,
+    ) -> Option<T> {
+        let frames = &mut self.frames;
+        tokio::time::timeout(within, async move {
+            loop {
+                let kind = frames.recv().await?;
+                if let Some(found) = wanted(&kind) {
+                    return Some(found);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Writes `kind` as the first frame, and waits until the owner's session
+    /// has started, which its opening heads round shows.
+    async fn start(&mut self, kind: RoomScopedFrameKind) {
+        self.write(kind).await;
+        let started = self
+            .next_frame(LIVE_BOUND, |kind| {
+                matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+            })
+            .await;
+        assert!(started.is_some(), "the owner's session never started");
+    }
+
+    async fn stop(self) {
+        let _ = self.owner_session.stop().await;
+    }
+}
+
+/// Plan slice V4: a voice channel names its type and the local account's
+/// standing in the channel list, carries no content, and only a voice
+/// channel can be joined.
+#[tokio::test(start_paused = true)]
+async fn voice_channel_names_its_type_and_refuses_text() {
+    let owner = TestAccount::create("v4-type-owner").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let text = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create a text channel");
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_020);
+
+    let channels = rooms.channels(room_id).expect("list channels");
+    let kind_of = |channel_id: RoomChannelId| {
+        channels
+            .iter()
+            .find(|summary| summary.channel_id == channel_id)
+            .map(|summary| (summary.channel_type, summary.voice_standing))
+            .expect("the channel is listed")
+    };
+    assert_eq!(kind_of(text), (RoomChannelType::TEXT, None));
+    assert_eq!(
+        kind_of(voice),
+        (RoomChannelType::VOICE, Some(ScopedVoiceStanding::Speak))
+    );
+
+    let refused = rooms.send_text(&owner.device, room_id, voice, "hello", 1_030);
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::VoiceChannelContent
+            ))
+        ),
+        "text in a voice channel is refused before signing: {refused:?}"
+    );
+    let refused = rooms.join_voice(&owner.device, room_id, text);
+    assert!(
+        matches!(refused, Err(ScopedRoomError::NoVoiceStanding { .. })),
+        "a text channel cannot be joined: {refused:?}"
+    );
+    rooms
+        .join_voice(&owner.device, room_id, voice)
+        .expect("the owner joins the voice channel");
+    let participants = rooms
+        .voice_participants(room_id, voice)
+        .expect("list the voice channel's participants");
+    assert_eq!(
+        participants
+            .iter()
+            .map(|participant| participant.account_id)
+            .collect::<Vec<_>>(),
+        vec![owner.account_id()]
+    );
+}
+
+/// Plan slice V4: in a line A-B-C, A's state reaches C through B, whose
+/// session with C is the only way it can; heartbeats keep A listed long
+/// past a state's expiry, and a mute reaches C too.
+#[tokio::test(start_paused = true)]
+async fn voice_state_reaches_a_third_device_through_a_line() {
+    let a = TestAccount::create("v4-line-a").await;
+    let b = TestAccount::create("v4-line-b").await;
+    let c = TestAccount::create("v4-line-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, (10, 11)).await;
+    let (c_session, b_with_c) = session_with_owner(&network, &c, &b, room_id, (12, 13)).await;
+    let sessions = [&a_session, &b_with_a, &c_session, &b_with_c];
+    for member in [&a, &c] {
+        let knows = || knows_channel(member, room_id, voice);
+        assert!(
+            eventually(LIVE_BOUND, &sessions, knows).await,
+            "a member never learned of the voice channel"
+        );
+    }
+    settle().await;
+
+    a.app
+        .scoped_rooms()
+        .join_voice(&a.device, room_id, voice)
+        .expect("A joins the voice channel");
+    let a_id = a.account_id();
+    let c_sees_a = || in_voice(&c, room_id, voice) == [a_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, c_sees_a).await,
+        "C never saw A through B"
+    );
+    assert_eq!(in_voice(&b, room_id, voice), [a_id]);
+
+    let past_expiry = Duration::from_millis(2 * voice_presence::VOICE_STATE_EXPIRY_MS);
+    tokio::time::sleep(past_expiry).await;
+    let listed = c
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice)
+        .expect("C lists the voice channel");
+    assert_eq!(listed.len(), 1, "heartbeats keep A listed: {listed:?}");
+    assert_eq!(listed[0].account_id, a_id);
+    assert_eq!(listed[0].device_id, a.device.device_id());
+    assert!(!listed[0].muted && !listed[0].deafened);
+
+    a.app
+        .scoped_rooms()
+        .set_voice_flags(true, false)
+        .expect("A mutes itself");
+    let muted = || {
+        c.app
+            .scoped_room_runtime
+            .voice_presence()
+            .participants(room_id, voice)
+            .iter()
+            .any(|participant| participant.muted)
+    };
+    assert!(
+        eventually(LIVE_BOUND, &sessions, muted).await,
+        "C never saw A mute"
+    );
+
+    for session in [a_session, b_with_a, c_session, b_with_c] {
+        let _ = session.stop().await;
+    }
+}
+
+/// Plan slice V4, owner decision 37: a member outside a private voice
+/// channel never hears of a state in it -- not a forwarded state, not a
+/// heartbeat, not an answer to a request of its own -- while the owner, a
+/// reader, holds the participant's state.
+#[tokio::test(start_paused = true)]
+async fn non_reader_of_a_private_voice_channel_never_receives_a_state() {
+    let owner = TestAccount::create("v4-private-owner").await;
+    let reader = TestAccount::create("v4-private-reader").await;
+    let outsider = TestAccount::create("v4-private-outsider").await;
+    let (room_id, memberships) = space_with_members(&owner, &[&reader, &outsider], 1_000);
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: reader.account_id(),
+        membership_operation_id: memberships[0],
+    };
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            "private",
+            &[(grantee, RoomChannelAccessMode::READ_WRITE)],
+            1_500,
+        )
+        .expect("create the private voice channel");
+    let topic = channel_topic(room_id, voice);
+
+    let network = MemoryNetwork::new();
+    let mut outside = ManualPeer::connect(&network, &outsider, &owner, room_id, (20, 21)).await;
+    outside
+        .start(RoomScopedFrameKind::VoiceStateRequest { topic })
+        .await;
+    let (reader_session, owner_session) =
+        session_with_owner(&network, &reader, &owner, room_id, (22, 23)).await;
+    let sessions = [&reader_session, &owner_session, &outside.owner_session];
+    let knows = || knows_channel(&reader, room_id, voice);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, knows).await,
+        "the reader never learned of the private voice channel"
+    );
+    settle().await;
+
+    reader
+        .app
+        .scoped_rooms()
+        .join_voice(&reader.device, room_id, voice)
+        .expect("the reader joins the private voice channel");
+    let reader_id = reader.account_id();
+    let held = || in_voice(&owner, room_id, voice) == [reader_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, held).await,
+        "the owner never held the reader's state"
+    );
+    outside
+        .write(RoomScopedFrameKind::VoiceStateRequest { topic })
+        .await;
+    let heard = outside
+        .next_frame(QUIET, |kind| touches_voice(kind, topic).then_some(()))
+        .await;
+    assert_eq!(
+        heard, None,
+        "the member outside the channel hears of its voice"
+    );
+
+    let _ = reader_session.stop().await;
+    let _ = owner_session.stop().await;
+    outside.stop().await;
+}
+
+/// Plan slice V4: a kick removes the kicked participant everywhere at once --
+/// at the owner that kicks, and at a third member the kick reaches -- and
+/// its heartbeats never bring it back.
+#[tokio::test(start_paused = true)]
+async fn kick_removes_the_kicked_participant_everywhere() {
+    let a = TestAccount::create("v4-kick-a").await;
+    let b = TestAccount::create("v4-kick-b").await;
+    let c = TestAccount::create("v4-kick-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, (30, 31)).await;
+    let (c_session, b_with_c) = session_with_owner(&network, &c, &b, room_id, (32, 33)).await;
+    let sessions = [&c_session, &b_with_c];
+    for member in [&a, &c] {
+        let knows = || knows_channel(member, room_id, voice);
+        assert!(
+            eventually(LIVE_BOUND, &sessions, knows).await,
+            "a member never learned of the voice channel"
+        );
+    }
+    settle().await;
+
+    a.app
+        .scoped_rooms()
+        .join_voice(&a.device, room_id, voice)
+        .expect("A joins the voice channel");
+    let a_id = a.account_id();
+    let c_sees_a = || in_voice(&c, room_id, voice) == [a_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, c_sees_a).await,
+        "C never saw A join"
+    );
+
+    b.app
+        .scoped_rooms()
+        .kick_member(&b.device, room_id, a_id, 5_000)
+        .expect("B kicks A");
+    let b_dropped = || !holds_state(&b, room_id, a_id);
+    assert!(
+        eventually(Duration::from_millis(100), &sessions, b_dropped).await,
+        "the owner still holds the kicked participant"
+    );
+    let c_dropped = || !holds_state(&c, room_id, a_id);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, c_dropped).await,
+        "C still holds the kicked participant"
+    );
+
+    tokio::time::sleep(QUIET).await;
+    assert!(in_voice(&b, room_id, voice).is_empty());
+    assert!(in_voice(&c, room_id, voice).is_empty());
+
+    for session in [a_session, b_with_a, c_session, b_with_c] {
+        let _ = session.stop().await;
+    }
+}
+
+/// Plan slice V4: a state nobody repeats stops counting 75 seconds after its
+/// creation, and the sweep drops it then.
+#[tokio::test(start_paused = true)]
+async fn voice_state_expires_75_seconds_after_its_creation_without_a_heartbeat() {
+    let owner = TestAccount::create("v4-expiry-owner").await;
+    let member = TestAccount::create("v4-expiry-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+    let topic = channel_topic(room_id, voice);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (40, 41)).await;
+    let created_at_ms = presence_now_ms();
+    let join_id = VoiceJoinId::from_bytes([7; 16]);
+    let state = signed_state(
+        &member,
+        room_id,
+        voice,
+        join_id,
+        1,
+        VoiceStateFlags::NONE,
+        created_at_ms,
+    );
+    peer.write(voice_states(topic, vec![state])).await;
+    let sessions = [&peer.owner_session];
+    let taken = || in_voice(&owner, room_id, voice) == [member_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, taken).await,
+        "the owner never took the member's state"
+    );
+
+    let almost = created_at_ms + voice_presence::VOICE_STATE_EXPIRY_MS - 1_000;
+    tokio::time::sleep(Duration::from_millis(almost - presence_now_ms())).await;
+    let listed = owner
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice)
+        .expect("the owner lists the voice channel");
+    assert_eq!(listed.len(), 1, "the state still counts a second early");
+
+    tokio::time::sleep(Duration::from_millis(1_001)).await;
+    let listed = owner
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice)
+        .expect("the owner lists the voice channel");
+    assert!(listed.is_empty(), "the state expired: {listed:?}");
+    settle().await;
+    assert!(
+        !holds_state(&owner, room_id, member_id),
+        "the sweep dropped the expired state"
+    );
+
+    peer.stop().await;
+}
+
+/// Plan slice V4: a state older than the one held, and one whose signature
+/// does not verify, are dropped -- never held, never forwarded -- while the
+/// valid one before them reaches a third member.
+#[tokio::test(start_paused = true)]
+async fn old_sequence_or_forged_signature_is_dropped() {
+    let owner = TestAccount::create("v4-forged-owner").await;
+    let member = TestAccount::create("v4-forged-member").await;
+    let third = TestAccount::create("v4-forged-third").await;
+    let (room_id, _) = space_with_members(&owner, &[&member, &third], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+    let topic = channel_topic(room_id, voice);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut listener = ManualPeer::connect(&network, &third, &owner, room_id, (50, 51)).await;
+    listener
+        .start(RoomScopedFrameKind::VoiceStateRequest { topic })
+        .await;
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (52, 53)).await;
+
+    let join_id = VoiceJoinId::from_bytes([9; 16]);
+    let now_ms = presence_now_ms();
+    let muted = signed_state(
+        &member,
+        room_id,
+        voice,
+        join_id,
+        2,
+        VoiceStateFlags::SELF_MUTED,
+        now_ms,
+    );
+    let older = signed_state(
+        &member,
+        room_id,
+        voice,
+        join_id,
+        1,
+        VoiceStateFlags::NONE,
+        now_ms,
+    );
+    let mut forged = signed_state(
+        &member,
+        room_id,
+        voice,
+        join_id,
+        3,
+        VoiceStateFlags::SELF_DEAFENED,
+        now_ms + 1,
+    );
+    let mut signature = *forged.device_signature.as_bytes();
+    signature[0] ^= 0xFF;
+    forged.device_signature = Ed25519Signature::from_bytes(signature);
+    peer.write(voice_states(topic, vec![muted])).await;
+    peer.write(voice_states(topic, vec![older])).await;
+    peer.write(voice_states(topic, vec![forged])).await;
+
+    let forwarded = listener
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, member_id))
+        .await
+        .expect("the valid state reaches the third member");
+    assert_eq!(forwarded.sequence, 2);
+    assert_eq!(forwarded.flags, VoiceStateFlags::SELF_MUTED);
+    let more = listener
+        .next_frame(Duration::from_secs(5), |kind| {
+            carried_state(kind, member_id)
+        })
+        .await;
+    assert_eq!(more, None, "a dropped state was forwarded");
+
+    let listed = owner
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice)
+        .expect("the owner lists the voice channel");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].muted, "the owner holds the valid state");
+    assert!(!listed[0].deafened, "the forged state was dropped");
+
+    peer.stop().await;
+    listener.stop().await;
+}
+
+/// Plan slice V4: a device joining a channel asks for its states (frame 25)
+/// and is answered with every participant already in it.
+#[tokio::test(start_paused = true)]
+async fn joining_device_gets_the_current_participants_through_a_state_request() {
+    let owner = TestAccount::create("v4-request-owner").await;
+    let present = TestAccount::create("v4-request-present").await;
+    let joiner = TestAccount::create("v4-request-joiner").await;
+    let (room_id, _) = space_with_members(&owner, &[&present, &joiner], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+    let topic = channel_topic(room_id, voice);
+
+    let network = MemoryNetwork::new();
+    let (present_session, owner_session) =
+        session_with_owner(&network, &present, &owner, room_id, (60, 61)).await;
+    let sessions = [&present_session, &owner_session];
+    let knows = || knows_channel(&present, room_id, voice);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, knows).await,
+        "the present member never learned of the voice channel"
+    );
+    settle().await;
+    present
+        .app
+        .scoped_rooms()
+        .join_voice(&present.device, room_id, voice)
+        .expect("the present member joins");
+    let present_id = present.account_id();
+    let held = || in_voice(&owner, room_id, voice) == [present_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, held).await,
+        "the owner never held the present member's state"
+    );
+
+    // The joiner's device asks as it joins, the way `join_voice` does.
+    let mut joiner_peer = ManualPeer::connect(&network, &joiner, &owner, room_id, (62, 63)).await;
+    joiner_peer
+        .write(RoomScopedFrameKind::VoiceStateRequest { topic })
+        .await;
+    let answered = joiner_peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, present_id))
+        .await
+        .expect("the request is answered with the channel's participants");
+    assert_eq!(answered.channel_id, voice);
+    assert_eq!(answered.device_id, present.device.device_id());
+
+    joiner_peer.stop().await;
+    let _ = present_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice V4: a device in one voice channel that joins another leaves
+/// the first, for itself and for the peers that hear of it.
+#[tokio::test(start_paused = true)]
+async fn joining_another_voice_channel_leaves_the_first() {
+    let owner = TestAccount::create("v4-switch-owner").await;
+    let member = TestAccount::create("v4-switch-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let first = open_voice_channel(&owner, room_id, "first", 1_500);
+    let second = open_voice_channel(&owner, room_id, "second", 1_600);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (70, 71)).await;
+    let sessions = [&member_session, &owner_session];
+    let knows =
+        || knows_channel(&member, room_id, first) && knows_channel(&member, room_id, second);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, knows).await,
+        "the member never learned of both voice channels"
+    );
+    settle().await;
+
+    let member_id = member.account_id();
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .join_voice(&member.device, room_id, first)
+        .expect("the member joins the first channel");
+    let in_first = || in_voice(&owner, room_id, first) == [member_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, in_first).await,
+        "the owner never saw the member in the first channel"
+    );
+    rooms
+        .join_voice(&member.device, room_id, second)
+        .expect("the member joins the second channel");
+    let moved = || {
+        in_voice(&owner, room_id, first).is_empty()
+            && in_voice(&owner, room_id, second) == [member_id]
+    };
+    assert!(
+        eventually(LIVE_BOUND, &sessions, moved).await,
+        "the owner never saw the member move to the second channel"
+    );
+    let first_listed = rooms
+        .voice_participants(room_id, first)
+        .expect("list the first channel");
+    let second_listed = rooms
+        .voice_participants(room_id, second)
+        .expect("list the second channel");
+    assert!(first_listed.is_empty(), "the member left the first channel");
+    assert_eq!(second_listed.len(), 1);
+    assert_eq!(second_listed[0].account_id, member_id);
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}

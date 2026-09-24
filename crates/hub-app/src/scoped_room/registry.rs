@@ -6,7 +6,8 @@
 //! channel epoch keys, (ADR 0055 plan slice S28b) the reduced-state cache
 //! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
-//! live fan-out (see `super::gossip`).
+//! live fan-out (see `super::gossip`), and (plan slice V4) voice presence
+//! (see `super::voice_presence`).
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -210,6 +211,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S34f: the introductions use cases ask of this
     /// app's session runtimes; see [`Self::introductions`].
     introductions: super::session_runtime::ScopedIntroductions,
+    /// Plan slice V4 (ADR 0055 owner decision 45): who is in which voice
+    /// channel, in memory only; see [`Self::voice_presence`].
+    voice_presence: super::voice_presence::ScopedVoicePresence,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -378,6 +382,12 @@ impl ScopedRoomRuntime {
     /// channel (see `super::session_runtime::ScopedIntroductions`).
     pub(super) const fn introductions(&self) -> &super::session_runtime::ScopedIntroductions {
         &self.introductions
+    }
+
+    /// Plan slice V4: this app's voice presence -- every voice state it holds
+    /// and this device's own participation (`super::voice_presence`).
+    pub(super) const fn voice_presence(&self) -> &super::voice_presence::ScopedVoicePresence {
+        &self.voice_presence
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

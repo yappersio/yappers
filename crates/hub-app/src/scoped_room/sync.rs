@@ -83,6 +83,15 @@
 //!    admission, and the rest are admitted as in step 4, chase and authority
 //!    relay included ([`handle_gossip_push`]); a `GossipIHave`, `GossipGraft`
 //!    or `GossipPrune` goes to the driver as it is.
+//! 7. **Voice presence (plan slice V4, owner decisions 37 and 45):** every
+//!    session also registers with its room's voice presence book
+//!    ([`voice_presence::SessionVoice`]) before its loop reads a frame and,
+//!    right after step 1's heads, asks its peer for the states of every
+//!    voice channel both sides read (`VoiceStateRequest`). A `VoiceState`
+//!    goes to the book, which validates each state before holding or
+//!    forwarding it; a `VoiceStateRequest` is answered with the channel's
+//!    live states when the peer may read it. Both travel on the control
+//!    class (see `voice_presence`'s module doc).
 //!
 //! ## Writer task: the loop never stops reading while it writes
 //!
@@ -450,7 +459,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
-use super::{EstablishedScopedSession, ScopedRoomError, admission, authoring, gossip};
+use super::{
+    EstablishedScopedSession, ScopedRoomError, admission, authoring, gossip, voice_presence,
+};
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
 /// independent of any live push (plan slice S11 row's own stated interval).
@@ -1552,9 +1563,20 @@ async fn run_scoped_sync_loop(
         control_bytes,
     };
 
-    let joined = gossip::SessionGossip::join(app, room_id, peer_account_id, &queue);
-    let (gossip, result) = match joined {
-        Ok(gossip) => {
+    let joined =
+        gossip::SessionGossip::join(app, room_id, peer_account_id, &queue).and_then(|gossip| {
+            let voice = voice_presence::SessionVoice::join(
+                app,
+                room_id,
+                peer_account_id,
+                &queue,
+                &gossip,
+                device,
+            )?;
+            Ok((gossip, voice))
+        });
+    let (registrations, result) = match joined {
+        Ok((gossip, voice)) => {
             let result = run_scoped_sync_loop_body(
                 app,
                 room_id,
@@ -1567,9 +1589,10 @@ async fn run_scoped_sync_loop(
                 device,
                 permit_commands,
                 &gossip,
+                &voice,
             )
             .await;
-            (Some(gossip), result)
+            (Some((gossip, voice)), result)
         }
         Err(error) => (None, Err(error)),
     };
@@ -1586,9 +1609,9 @@ async fn run_scoped_sync_loop(
     // what lets `spawn_frame_writer`'s own `queue_rx.recv()` finally return
     // `None` once it has drained the close frame just enqueued, if any.
     drop(queue);
-    // Unregisters this session from its room's gossip driver, if it
-    // registered at all.
-    drop(gossip);
+    // Unregisters this session from its room's gossip driver and voice
+    // presence, if it registered at all.
+    drop(registrations);
     let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, writer_task).await;
     result
 }
@@ -1605,6 +1628,7 @@ async fn run_scoped_sync_loop_body(
     device: &Arc<DeviceKeyBundle>,
     mut permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
     gossip: &gossip::SessionGossip,
+    voice: &voice_presence::SessionVoice,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1628,6 +1652,8 @@ async fn run_scoped_sync_loop_body(
     // `reconcile_needed`), never a consumed first tick; this follows that
     // convention instead.
     send_all_heads(app, room_id, peer_account_id, queue).await?;
+    // Plan slice V4: the states of every voice channel both sides read.
+    voice.request_channels(queue)?;
 
     // The first anti-entropy round (ADR 0055 plan slice M11e: digests) is one
     // full interval from now: the heads round immediately above already
@@ -1750,6 +1776,7 @@ async fn run_scoped_sync_loop_body(
                     &mut authority_relay,
                     &mut answered_digests,
                     gossip,
+                    voice,
                 )
                 .await?;
                 match outcome {
@@ -1820,6 +1847,7 @@ async fn handle_inbound_frame(
     authority_relay: &mut AuthorityRelayState,
     answered_digests: &mut BTreeSet<RoomScopeId>,
     gossip: &gossip::SessionGossip,
+    voice: &voice_presence::SessionVoice,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads { scope, heads, .. } => {
@@ -1997,14 +2025,14 @@ async fn handle_inbound_frame(
             .await?;
             Ok(LoopControl::Continue)
         }
-        // Plan milestone M12: voice presence frames exist on the wire, but
-        // this device sends none of them until voice presence (plan slice V4)
-        // lands, which also serves them here. Until then one arriving is a
-        // protocol step this device does not run.
-        RoomScopedFrameKind::VoiceState { .. } | RoomScopedFrameKind::VoiceStateRequest { .. } => {
-            Err(ScopedSyncError::Protocol(
-                "voice presence frames are not served before plan slice V4",
-            ))
+        // Plan slice V4: voice presence (see the module doc's step 7).
+        RoomScopedFrameKind::VoiceState { topic, states } => {
+            voice.received(topic, states.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::VoiceStateRequest { topic } => {
+            voice.requested(topic, queue)?;
+            Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)

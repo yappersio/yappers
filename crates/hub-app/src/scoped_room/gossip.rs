@@ -31,7 +31,9 @@
 //! and when the driver falls behind the broadcast, never otherwise. A peer
 //! whose visible scopes grow gets an immediate heads round (plan slice S16):
 //! most commonly a channel it was just granted, whose history it then reads
-//! at once instead of at its next anti-entropy round.
+//! at once instead of at its next anti-entropy round. Voice presence (plan
+//! slice V4, `super::voice_presence`) forwards a voice channel's states to
+//! the same neighbours ([`GossipReaders`]).
 //!
 //! ## What the core is fed
 //!
@@ -602,6 +604,25 @@ impl Drop for SessionGossip {
     }
 }
 
+/// Plan slice V4: a room's topic neighbours (ADR 0055 owner decision 37) --
+/// the topics each registered peer may read, as the room's sessions seed them
+/// and its driver keeps them current -- held apart from any one session.
+#[derive(Clone)]
+pub(super) struct GossipReaders {
+    shared: Arc<GossipShared>,
+}
+
+impl GossipReaders {
+    /// Whether `peer` holds a session registered with the room and may read
+    /// `topic`, by this device's state.
+    pub(super) fn reads(&self, peer: AccountId, topic: &RoomScopeId) -> bool {
+        self.shared
+            .peer_topics()
+            .get(&peer)
+            .is_some_and(|topics| topics.contains(topic))
+    }
+}
+
 /// What [`SessionGossip::triage`] made of one push's operations.
 #[derive(Default)]
 pub(super) struct PushTriage {
@@ -651,6 +672,15 @@ impl SessionGossip {
             .peer_topics()
             .get(&self.peer)
             .is_some_and(|topics| topics.contains(topic))
+    }
+
+    /// Plan slice V4: the topics every registered peer of the room may read,
+    /// as [`Self::peer_may_read`] answers for this session's peer -- what
+    /// voice presence forwards a state by (`super::voice_presence`).
+    pub(super) fn readers(&self) -> GossipReaders {
+        GossipReaders {
+            shared: Arc::clone(&self.room.shared),
+        }
     }
 
     /// ADR 0055 plan slice M11e: `topic`'s heads digest in `room_id`, from

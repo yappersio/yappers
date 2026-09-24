@@ -98,6 +98,13 @@
 //! [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`] -- see that constant's own doc for
 //! why counting stops there rather than walking a long channel's entire
 //! history just to paint a badge.
+//!
+//! # Voice channels (plan milestone M12)
+//!
+//! [`ScopedChannelSummary`] names each channel's type and the local
+//! account's voice standing in it, and [`ScopedRoomUseCases::voice_participants`]
+//! lists who is in a voice channel now, read from the in-memory presence
+//! book (`super::voice_presence`), never from the store.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,11 +126,14 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState};
+use hub_room::{
+    ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState,
+    ScopedVoiceStanding,
+};
 use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
@@ -273,6 +283,14 @@ pub struct ScopedChannelSummary {
     /// read-write, or read-only, where
     /// [`super::ScopedRoomUseCases::send_text`] refuses to post.
     pub mode: RoomChannelAccessMode,
+    /// The channel's type (plan milestone M12, ADR 0055 owner decision 43),
+    /// text or voice, the one its creation named for good.
+    pub channel_type: RoomChannelType,
+    /// How the local account may take part in a voice channel now
+    /// ([`hub_room::ScopedSpaceState::voice_standing`]): listen, or speak
+    /// too. `None` for a text channel, and for an account without
+    /// `join_voice`, which may see the channel but not join it.
+    pub voice_standing: Option<ScopedVoiceStanding>,
     /// Unread message count for the local account in this channel (ADR
     /// 0055 plan slice S7a), saturating at
     /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`]: a value equal to the cap means
@@ -305,6 +323,21 @@ pub struct ScopedChannelSummary {
     /// exactly the `(order_key, id)` total order
     /// `hub_core::fractional_index`'s module doc requires.
     pub order_key: OrderKey,
+}
+
+/// One participant of a voice channel (plan slice V4, ADR 0055 owner
+/// decision 45), for the channel's participant list: the account, the device
+/// it takes part from, its own mute and deafen flags, and since when it takes
+/// part as far as this device knows -- the creation time of the first state
+/// of its participation this device held, which is the participation's start
+/// whenever this device heard of it from its first state on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedVoiceParticipant {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub muted: bool,
+    pub deafened: bool,
+    pub since_ms: u64,
 }
 
 /// The total order [`ScopedRoomUseCases::channels`] sorts its returned list
@@ -859,6 +892,8 @@ impl ScopedRoomUseCases {
                     name: channel.name.clone(),
                     is_private: state.is_private(channel_id),
                     mode,
+                    channel_type: channel.channel_type,
+                    voice_standing: state.voice_standing(local_account_id, channel_id),
                     unread_count,
                     category_id,
                     order_key,
@@ -867,6 +902,39 @@ impl ScopedRoomUseCases {
         }
         entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(entries.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    /// Who is in `channel_id` of `room_id` now (plan slice V4, ADR 0055
+    /// owner decision 45): every live voice state this device holds for the
+    /// channel, in account order, this device's own participation included
+    /// with the flags it last asked for (see `super::voice_presence`). Only
+    /// for a reader of the channel, refused with
+    /// [`ScopedRoomError::NoChannelAccess`] otherwise; a text channel has
+    /// nobody in it.
+    pub fn voice_participants(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Vec<ScopedVoiceParticipant>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let scopes = [
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ];
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        if state.channel_access(local_account_id, channel_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        Ok(self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .participants(room_id, channel_id))
     }
 
     /// `room_id`'s current Space members (ADR 0055 plan slice S7a): the

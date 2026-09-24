@@ -478,9 +478,12 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Io(_)
         | E::Join(_)
         | E::SpaceAvatarCrypto(_)
-        | E::SpaceAvatarNotDownloaded { .. } => ScopedErrorKind::Internal,
+        | E::SpaceAvatarNotDownloaded { .. }
+        | E::ClockUnavailable => ScopedErrorKind::Internal,
         E::Pending { .. }
         | E::Rejected(_)
+        | E::NoVoiceStanding { .. }
+        | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }
         | E::AlreadyAdmin { .. }

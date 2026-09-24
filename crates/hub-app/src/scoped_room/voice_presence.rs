@@ -1,0 +1,1233 @@
+//! Plan milestone M12, slice V4 (ADR 0055 owner decisions 37, 43 and 45):
+//! who is in which voice channel. Presence is ephemeral: every state lives in
+//! this app's memory ([`ScopedVoicePresence`], held by the registry) and
+//! nothing of it enters the log, the outbox, a mailbox or the store.
+//!
+//! ## This device's states
+//!
+//! A device takes part in one voice channel of all its Spaces at most
+//! (`ScopedRoomUseCases::join_voice`, `leave_voice` and `set_voice_flags`),
+//! and joining needs voice standing there (decision 43). Each participation
+//! draws a fresh random join id; each state of it is one sequence above the
+//! last, created after the last and signed by the device key. Joining a
+//! channel first leaves the one the device is in, with a leaving state, and
+//! keeps its mute and deafen flags. While joined, the device repeats its
+//! state as a new one every [`VOICE_HEARTBEAT_INTERVAL_MS`] (30 s), and
+//! authors at most one state of a participation per
+//! [`VOICE_CHANGE_INTERVAL_MS`] (1 s): a mute or deafen change asked for
+//! sooner is held back and authored once the second has passed, the latest
+//! request winning. Joining and leaving are never held back.
+//!
+//! ## The book
+//!
+//! Each Space's book holds one state per account -- one presence per account
+//! per Space: the latest valid one, a leaving one included until it expires,
+//! so no older state of the participation it ended is ever taken again. A
+//! state is live while it does not leave and less than
+//! [`VOICE_STATE_EXPIRY_MS`] (75 s) have passed since its creation; this
+//! device's own state stays live while it is joined. One task per Space,
+//! started by the Space's first session and ending with the app, sweeps
+//! expired states at the soonest expiry -- no timer per state -- authors
+//! this device's heartbeats and held-back changes when they fall due, and,
+//! whenever the Space admits a Space or channel-authority operation (a kick,
+//! ban, leave, revoke or role change), drops at once every participant whose
+//! voice standing is gone, this device's own participation included.
+//!
+//! ## Sessions
+//!
+//! Every session registers with its Space's book ([`SessionVoice`]) and asks
+//! its peer for the states of every voice channel both sides read (frame 25,
+//! `VoiceStateRequest`), as a device also asks every session whose peer
+//! reads a channel it joins. A request is answered with the channel's live
+//! states when its sender may read the channel, and ignored otherwise.
+//!
+//! A received `VoiceState` (frame 24) on a topic its sender may not read is
+//! dropped whole (decision 37), and so is any state of this device itself.
+//! Every other state is validated before anything uses or forwards it
+//! (decision 45): fresh -- at most 90 seconds old or the allowed skew ahead,
+//! and not expired -- superseding the state the book holds for its account
+//! (a higher sequence within one join, or a newer join, which also drops a
+//! duplicate by account, join id and sequence), signed by its participant
+//! device's key in the account's current manifest, and its participant's
+//! current voice standing in the channel. Anything else is dropped silently;
+//! supersession is checked first, so a copy already held is never verified
+//! again. A valid new state replaces its account's -- ending this device's
+//! own participation when it is another device of the same account -- and is
+//! forwarded to the newest session of every other peer that may read the
+//! channel (its topic's neighbours, [`gossip::GossipReaders`]), never back
+//! to the peer it came from. Every presence frame travels on the writer
+//! queue's control class and is dropped past its budget like any control
+//! frame; the next heartbeat repeats what it carried.
+//!
+//! A change of who is in a channel, or of their flags, publishes a state
+//! invalidation for the channel (`StateInvalidationScope::SpaceChannel`).
+//!
+//! ## Clock
+//!
+//! States carry wall-clock milliseconds, read here on the Tokio clock
+//! ([`presence_now_ms`]): the wall clock itself outside a paused runtime,
+//! moved by virtual time inside one, so a test drives heartbeats and expiry
+//! by advancing time.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use hub_core::{
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
+    limits::ROOM_SCOPED_SESSION_VOICE_STATES,
+    room_scope::{RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::RoomChannelType,
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedVoiceStates},
+    voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_room::ScopedSpaceState;
+use tokio::sync::{Notify, broadcast};
+
+use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
+
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip,
+    projection::{self, ScopedVoiceParticipant},
+    registry::ScopedLiveAdmission,
+    sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
+};
+
+/// How often a device in a voice channel repeats its state, as a new one.
+pub(super) const VOICE_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+
+/// How long after its creation a state stops counting, however it arrived:
+/// two and a half heartbeats, so one lost heartbeat never drops a
+/// participant.
+pub(super) const VOICE_STATE_EXPIRY_MS: u64 = 75_000;
+
+/// The least time between two states of one participation this device
+/// authors (see the module doc).
+const VOICE_CHANGE_INTERVAL_MS: u64 = 1_000;
+
+/// Tells apart the sessions one peer holds with this device at once.
+static NEXT_VOICE_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Unix milliseconds on the Tokio clock: the wall clock, shifted by however
+/// far the Tokio clock runs from the monotonic one. The two agree outside a
+/// paused runtime, where this is the wall clock; in a paused test runtime
+/// virtual time moves it. `None` when the wall clock is unavailable.
+pub(super) fn presence_now_ms() -> Option<u64> {
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let runtime = tokio::time::Instant::now().into_std();
+    let monotonic = std::time::Instant::now();
+    let shifted = match runtime.checked_duration_since(monotonic) {
+        Some(ahead) => wall.checked_add(ahead)?,
+        None => wall.checked_sub(monotonic.duration_since(runtime))?,
+    };
+    u64::try_from(shifted.as_millis())
+        .ok()
+        .filter(|now_ms| *now_ms != 0)
+}
+
+/// This app's voice presence (see the module doc): each Space's book and
+/// sessions, and this device's own participation.
+#[derive(Default)]
+pub(super) struct ScopedVoicePresence {
+    state: Mutex<PresenceState>,
+}
+
+#[derive(Default)]
+struct PresenceState {
+    rooms: BTreeMap<RoomId, RoomPresence>,
+    /// This device's own participation, in one voice channel of all its
+    /// Spaces at most.
+    local: Option<LocalJoin>,
+}
+
+/// One Space's book and sessions.
+#[derive(Default)]
+struct RoomPresence {
+    /// The latest valid state of each account, a leaving one included until
+    /// it expires.
+    held: BTreeMap<AccountId, HeldState>,
+    /// The Space's live sessions, oldest first.
+    sessions: Vec<VoiceSession>,
+    /// Wakes the Space's task once it runs ([`run_room`]).
+    wake: Option<Arc<Notify>>,
+}
+
+/// One state the book holds.
+struct HeldState {
+    state: SignedVoiceState,
+    /// Its channel's topic.
+    topic: RoomScopeId,
+    /// When its participation began as far as this device knows: the
+    /// creation time of the first state of its join the book held.
+    since_ms: u64,
+}
+
+impl HeldState {
+    fn expires_at_ms(&self) -> u64 {
+        self.state
+            .unsigned
+            .created_at_ms
+            .saturating_add(VOICE_STATE_EXPIRY_MS)
+    }
+
+    /// What a participant list shows of it; nothing for a leaving state.
+    fn shown(&self) -> Option<(RoomChannelId, VoiceJoinId, VoiceStateFlags)> {
+        let unsigned = &self.state.unsigned;
+        (!unsigned.flags.contains(VoiceStateFlags::LEAVING)).then_some((
+            unsigned.channel_id,
+            unsigned.join_id,
+            unsigned.flags,
+        ))
+    }
+
+    /// Whether it is live at `now_ms`, `own_join` being this device's own
+    /// participation in the Space, if any.
+    fn is_live(&self, own_join: Option<VoiceJoinId>, now_ms: u64) -> bool {
+        self.shown().is_some()
+            && (own_join == Some(self.state.unsigned.join_id) || now_ms < self.expires_at_ms())
+    }
+}
+
+/// One session registered with a Space's book.
+struct VoiceSession {
+    id: u64,
+    peer: AccountId,
+    queue: WeakWriterQueue,
+    readers: gossip::GossipReaders,
+}
+
+/// This device's own participation.
+struct LocalJoin {
+    device: Arc<DeviceKeyBundle>,
+    room_id: RoomId,
+    /// Its channel's topic.
+    topic: RoomScopeId,
+    /// The last state this device authored for it, the one the book holds.
+    state: SignedVoiceState,
+    /// Flags a change asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
+    /// since `state`, authored once it has.
+    pending: Option<VoiceStateFlags>,
+}
+
+impl LocalJoin {
+    /// The participation's next state, with `flags`: one sequence above the
+    /// last, created at `now_ms` or just after the last, whichever is later.
+    fn next(
+        &self,
+        flags: VoiceStateFlags,
+        now_ms: u64,
+    ) -> Result<SignedVoiceState, ScopedRoomError> {
+        let last = self.state.unsigned;
+        let unsigned = VoiceStateUnsigned {
+            sequence: last
+                .sequence
+                .checked_add(1)
+                .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
+            flags,
+            created_at_ms: now_ms.max(last.created_at_ms.saturating_add(1)),
+            ..last
+        };
+        Ok(self.device.sign_voice_state(unsigned)?)
+    }
+
+    /// The flags this device asks for now: a held-back change's, else its
+    /// last state's.
+    fn flags(&self) -> VoiceStateFlags {
+        self.pending.unwrap_or(self.state.unsigned.flags)
+    }
+}
+
+/// Frames for some sessions, sent once the book's lock is released.
+struct Outgoing {
+    queues: Vec<WriterQueue>,
+    frames: Vec<RoomScopedFrame>,
+}
+
+impl Outgoing {
+    fn send(self) {
+        for queue in &self.queues {
+            for frame in &self.frames {
+                if let Err(error) = queue.enqueue_control(frame.clone()) {
+                    tracing::debug!(?error, "scoped voice presence: a frame did not encode");
+                }
+            }
+        }
+    }
+}
+
+/// What one change to the book sends, and the channels whose participant
+/// lists it changed, acted on once the book's lock is released.
+#[derive(Default)]
+struct Effects {
+    outgoing: Vec<Outgoing>,
+    changed: BTreeMap<RoomId, BTreeSet<RoomChannelId>>,
+}
+
+impl Effects {
+    /// Sends what the change sends, then publishes a state invalidation for
+    /// every channel whose participant list it changed.
+    fn apply(self, app: &HubApp) {
+        for outgoing in self.outgoing {
+            outgoing.send();
+        }
+        let scopes: Vec<StateInvalidationScope> = self
+            .changed
+            .iter()
+            .flat_map(|(room_id, channels)| {
+                channels
+                    .iter()
+                    .map(|channel_id| StateInvalidationScope::SpaceChannel {
+                        room_id: *room_id,
+                        channel_id: *channel_id,
+                    })
+            })
+            .collect();
+        if scopes.is_empty() {
+            return;
+        }
+        let Ok(Some(identity)) = app.store().local_identity() else {
+            return;
+        };
+        for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+            let _ = app.publish_state_invalidation(identity.account_id(), chunk.iter().copied());
+        }
+    }
+}
+
+impl RoomPresence {
+    /// Holds `state`, `topic` its channel's topic, as its account's, adding
+    /// each channel whose participant list that changes to `changed`.
+    fn hold(
+        &mut self,
+        state: SignedVoiceState,
+        topic: RoomScopeId,
+        changed: &mut BTreeSet<RoomChannelId>,
+    ) {
+        let unsigned = state.unsigned;
+        let previous = self.held.get(&unsigned.account_id);
+        let since_ms = previous
+            .filter(|held| held.state.unsigned.join_id == unsigned.join_id)
+            .map_or(unsigned.created_at_ms, |held| held.since_ms);
+        let before = previous.and_then(HeldState::shown);
+        let held = HeldState {
+            state,
+            topic,
+            since_ms,
+        };
+        let after = held.shown();
+        if before != after {
+            changed.extend(before.map(|(channel_id, ..)| channel_id));
+            changed.extend(after.map(|(channel_id, ..)| channel_id));
+        }
+        self.held.insert(unsigned.account_id, held);
+    }
+
+    /// The writer queue of the newest live session of every peer but
+    /// `except` that may read `topic`.
+    fn readers_of(&self, topic: &RoomScopeId, except: Option<AccountId>) -> Vec<WriterQueue> {
+        let mut peers = BTreeSet::new();
+        let mut queues = Vec::new();
+        for session in self.sessions.iter().rev() {
+            if Some(session.peer) == except
+                || peers.contains(&session.peer)
+                || !session.readers.reads(session.peer, topic)
+            {
+                continue;
+            }
+            if let Some(queue) = session.queue.upgrade() {
+                peers.insert(session.peer);
+                queues.push(queue);
+            }
+        }
+        queues
+    }
+
+    /// Has the Space's task, if it runs, read its next due time again.
+    fn wake(&self) {
+        if let Some(wake) = &self.wake {
+            wake.notify_one();
+        }
+    }
+}
+
+impl ScopedVoicePresence {
+    fn state(&self) -> MutexGuard<'_, PresenceState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This device joins `channel_id` of `room_id` as `account_id`, under
+    /// `join_id`, leaving the channel it is in first; nothing when it is in
+    /// `channel_id` already. The new state and a request for the channel's
+    /// states go to every session whose peer reads the channel.
+    fn join(
+        &self,
+        device: &Arc<DeviceKeyBundle>,
+        account_id: AccountId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        join_id: VoiceJoinId,
+        now_ms: u64,
+    ) -> Result<Effects, ScopedRoomError> {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let mut flags = VoiceStateFlags::NONE;
+        let mut created_at_ms = now_ms;
+        let mut left = None;
+        if let Some(previous) = local.as_ref() {
+            let unsigned = &previous.state.unsigned;
+            if previous.room_id == room_id && unsigned.channel_id == channel_id {
+                return Ok(effects);
+            }
+            let leaving = previous.next(VoiceStateFlags::LEAVING, now_ms)?;
+            flags = previous.flags();
+            created_at_ms = created_at_ms.max(leaving.unsigned.created_at_ms.saturating_add(1));
+            left = Some((previous.room_id, previous.topic, leaving));
+        }
+        let unsigned = VoiceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            join_id,
+            sequence: 1,
+            flags,
+            created_at_ms,
+        };
+        let topic = unsigned.topic()?;
+        let joined = device.sign_voice_state(unsigned)?;
+
+        if let Some((left_room_id, left_topic, leaving)) = left {
+            let room = rooms.entry(left_room_id).or_default();
+            room.hold(
+                leaving,
+                left_topic,
+                effects.changed.entry(left_room_id).or_default(),
+            );
+            effects.outgoing.push(Outgoing {
+                queues: room.readers_of(&left_topic, None),
+                frames: state_frames(left_topic, &[leaving]),
+            });
+            room.wake();
+        }
+        let room = rooms.entry(room_id).or_default();
+        room.hold(joined, topic, effects.changed.entry(room_id).or_default());
+        let mut frames = state_frames(topic, &[joined]);
+        frames.push(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
+            topic,
+        }));
+        effects.outgoing.push(Outgoing {
+            queues: room.readers_of(&topic, None),
+            frames,
+        });
+        room.wake();
+        *local = Some(LocalJoin {
+            device: Arc::clone(device),
+            room_id,
+            topic,
+            state: joined,
+            pending: None,
+        });
+        Ok(effects)
+    }
+
+    /// This device leaves the voice channel it is in with a leaving state;
+    /// nothing when it is in none.
+    fn leave(&self, now_ms: u64) -> Result<Effects, ScopedRoomError> {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let Some(join) = local.as_ref() else {
+            return Ok(effects);
+        };
+        let leaving = join.next(VoiceStateFlags::LEAVING, now_ms)?;
+        let (room_id, topic) = (join.room_id, join.topic);
+        *local = None;
+        let room = rooms.entry(room_id).or_default();
+        room.hold(leaving, topic, effects.changed.entry(room_id).or_default());
+        effects.outgoing.push(Outgoing {
+            queues: room.readers_of(&topic, None),
+            frames: state_frames(topic, &[leaving]),
+        });
+        room.wake();
+        Ok(effects)
+    }
+
+    /// This device's participation takes `flags`: authored now, or held
+    /// back until [`VOICE_CHANGE_INTERVAL_MS`] has passed since its last
+    /// state while the Space's task runs to author it then.
+    fn set_flags(&self, flags: VoiceStateFlags, now_ms: u64) -> Result<Effects, ScopedRoomError> {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let Some(join) = local.as_mut() else {
+            return Err(ScopedRoomError::NotInVoiceChannel);
+        };
+        if join.flags() == flags {
+            return Ok(effects);
+        }
+        let room_id = join.room_id;
+        let room = rooms.entry(room_id).or_default();
+        let changed = effects.changed.entry(room_id).or_default();
+        changed.insert(join.state.unsigned.channel_id);
+        if flags == join.state.unsigned.flags {
+            // Back to what the last state says: nothing is held back any more.
+            join.pending = None;
+            return Ok(effects);
+        }
+        let too_soon = now_ms
+            < join
+                .state
+                .unsigned
+                .created_at_ms
+                .saturating_add(VOICE_CHANGE_INTERVAL_MS);
+        if too_soon && room.wake.is_some() {
+            join.pending = Some(flags);
+            room.wake();
+            return Ok(effects);
+        }
+        let next = join.next(flags, now_ms)?;
+        join.state = next;
+        join.pending = None;
+        let topic = join.topic;
+        room.hold(next, topic, changed);
+        effects.outgoing.push(Outgoing {
+            queues: room.readers_of(&topic, None),
+            frames: state_frames(topic, &[next]),
+        });
+        room.wake();
+        Ok(effects)
+    }
+
+    /// The Space's due work at `now_ms`: drops every state that expired, this
+    /// device's own live one excepted, and authors this device's held-back
+    /// change or heartbeat there when due.
+    fn tick(&self, room_id: RoomId, now_ms: u64) -> Effects {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let Some(room) = rooms.get_mut(&room_id) else {
+            return effects;
+        };
+        let mut changed = BTreeSet::new();
+        let own_join = local
+            .as_ref()
+            .filter(|join| join.room_id == room_id)
+            .map(|join| join.state.unsigned.join_id);
+        room.held.retain(|_, held| {
+            let own = own_join == Some(held.state.unsigned.join_id);
+            let kept = own || now_ms < held.expires_at_ms();
+            if !kept {
+                changed.extend(held.shown().map(|(channel_id, ..)| channel_id));
+            }
+            kept
+        });
+
+        let mut unsignable = false;
+        if let Some(join) = local.as_mut().filter(|join| join.room_id == room_id) {
+            let created_at_ms = join.state.unsigned.created_at_ms;
+            let change_due = now_ms >= created_at_ms.saturating_add(VOICE_CHANGE_INTERVAL_MS);
+            let heartbeat_due = now_ms >= created_at_ms.saturating_add(VOICE_HEARTBEAT_INTERVAL_MS);
+            let due = match join.pending {
+                Some(flags) if change_due => Some(flags),
+                None if heartbeat_due => Some(join.state.unsigned.flags),
+                _ => None,
+            };
+            if let Some(flags) = due {
+                match join.next(flags, now_ms) {
+                    Ok(next) => {
+                        join.state = next;
+                        join.pending = None;
+                        room.hold(next, join.topic, &mut changed);
+                        effects.outgoing.push(Outgoing {
+                            queues: room.readers_of(&join.topic, None),
+                            frames: state_frames(join.topic, &[next]),
+                        });
+                    }
+                    Err(error) => {
+                        tracing::debug!(
+                            room = ?room_id,
+                            ?error,
+                            "scoped voice presence: this device's next state did not sign; it \
+                             leaves its voice channel"
+                        );
+                        changed.insert(join.state.unsigned.channel_id);
+                        room.held.remove(&join.state.unsigned.account_id);
+                        unsignable = true;
+                    }
+                }
+            }
+        }
+        if unsignable {
+            *local = None;
+        }
+        effects.changed.insert(room_id, changed);
+        effects
+    }
+
+    /// When the Space's task next has work, in presence milliseconds: the
+    /// soonest expiry of a state the book holds, this device's own live one
+    /// excepted, or this device's next held-back change or heartbeat there.
+    fn next_due_ms(&self, room_id: RoomId) -> Option<u64> {
+        let presence = self.state();
+        let room = presence.rooms.get(&room_id)?;
+        let own = presence
+            .local
+            .as_ref()
+            .filter(|join| join.room_id == room_id);
+        let expiries = room
+            .held
+            .values()
+            .filter(|held| {
+                own.is_none_or(|join| join.state.unsigned.join_id != held.state.unsigned.join_id)
+            })
+            .map(HeldState::expires_at_ms);
+        let local = own.map(|join| {
+            let interval = if join.pending.is_some() {
+                VOICE_CHANGE_INTERVAL_MS
+            } else {
+                VOICE_HEARTBEAT_INTERVAL_MS
+            };
+            join.state.unsigned.created_at_ms.saturating_add(interval)
+        });
+        expiries.chain(local).min()
+    }
+
+    /// Whether `unsigned` supersedes what the book holds for its account now,
+    /// or the book holds nothing for it.
+    fn supersedes_held(&self, unsigned: &VoiceStateUnsigned) -> bool {
+        let presence = self.state();
+        presence
+            .rooms
+            .get(&unsigned.room_id)
+            .and_then(|room| room.held.get(&unsigned.account_id))
+            .is_none_or(|held| unsigned.supersedes(&held.state.unsigned))
+    }
+
+    /// Takes `states`, each already validated, which `from` sent on `topic`
+    /// in `room_id`: every one still superseding what the book holds is
+    /// held, and forwarded to every other peer that may read the channel.
+    fn admit(
+        &self,
+        room_id: RoomId,
+        from: AccountId,
+        topic: RoomScopeId,
+        states: Vec<SignedVoiceState>,
+    ) -> Effects {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let room = rooms.entry(room_id).or_default();
+        let mut changed = BTreeSet::new();
+        let mut taken = Vec::new();
+        for state in states {
+            let unsigned = state.unsigned;
+            let supersedes = room
+                .held
+                .get(&unsigned.account_id)
+                .is_none_or(|held| unsigned.supersedes(&held.state.unsigned));
+            if !supersedes {
+                continue;
+            }
+            // Another device of the local account took part in the Space
+            // after this one: one presence per account per Space.
+            let replaces_own = local.as_ref().is_some_and(|join| {
+                join.room_id == room_id && join.state.unsigned.account_id == unsigned.account_id
+            });
+            if replaces_own {
+                *local = None;
+            }
+            room.hold(state, topic, &mut changed);
+            taken.push(state);
+        }
+        let mut effects = Effects::default();
+        if !taken.is_empty() {
+            effects.outgoing.push(Outgoing {
+                queues: room.readers_of(&topic, Some(from)),
+                frames: state_frames(topic, &taken),
+            });
+            // A new expiry to wait for.
+            room.wake();
+        }
+        effects.changed.insert(room_id, changed);
+        effects
+    }
+
+    /// The live states the book holds on `topic` in `room_id` at `now_ms`.
+    fn live_states(
+        &self,
+        room_id: RoomId,
+        topic: &RoomScopeId,
+        now_ms: u64,
+    ) -> Vec<SignedVoiceState> {
+        let presence = self.state();
+        let Some(room) = presence.rooms.get(&room_id) else {
+            return Vec::new();
+        };
+        let own_join = presence
+            .local
+            .as_ref()
+            .filter(|join| join.room_id == room_id)
+            .map(|join| join.state.unsigned.join_id);
+        room.held
+            .values()
+            .filter(|held| held.topic == *topic && held.is_live(own_join, now_ms))
+            .map(|held| held.state)
+            .collect()
+    }
+
+    /// `channel_id`'s live participants in `room_id`, in account order, this
+    /// device's own with the flags it asks for now.
+    pub(super) fn participants(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Vec<ScopedVoiceParticipant> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let presence = self.state();
+        let Some(room) = presence.rooms.get(&room_id) else {
+            return Vec::new();
+        };
+        let own = presence
+            .local
+            .as_ref()
+            .filter(|join| join.room_id == room_id);
+        let own_join = own.map(|join| join.state.unsigned.join_id);
+        room.held
+            .values()
+            .filter(|held| {
+                held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
+            })
+            .map(|held| {
+                let unsigned = held.state.unsigned;
+                let flags = own
+                    .filter(|join| join.state.unsigned.join_id == unsigned.join_id)
+                    .map_or(unsigned.flags, LocalJoin::flags);
+                ScopedVoiceParticipant {
+                    account_id: unsigned.account_id,
+                    device_id: unsigned.device_id,
+                    muted: flags.contains(VoiceStateFlags::SELF_MUTED),
+                    deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
+                    since_ms: held.since_ms,
+                }
+            })
+            .collect()
+    }
+
+    /// Test-only: whether `room_id`'s book holds a state of `account_id`, a
+    /// leaving or expired one included -- what tells a sweep or a drop from
+    /// a participant list merely leaving an expired state out.
+    #[cfg(test)]
+    pub(super) fn holds_state_of(&self, room_id: RoomId, account_id: AccountId) -> bool {
+        self.state()
+            .rooms
+            .get(&room_id)
+            .is_some_and(|room| room.held.contains_key(&account_id))
+    }
+
+    /// Every participation the book shows in `room_id`, expired or not, this
+    /// device's own included: its account, channel and join.
+    fn participations(&self, room_id: RoomId) -> Vec<(AccountId, RoomChannelId, VoiceJoinId)> {
+        let presence = self.state();
+        presence
+            .rooms
+            .get(&room_id)
+            .map(|room| {
+                room.held
+                    .iter()
+                    .filter_map(|(account_id, held)| {
+                        held.shown()
+                            .map(|(channel_id, join_id, _)| (*account_id, channel_id, join_id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Drops the participations `lost` names, by account and join, that the
+    /// book still holds in `room_id` -- this device's own included.
+    fn drop_participations(&self, room_id: RoomId, lost: &[(AccountId, VoiceJoinId)]) -> Effects {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let mut effects = Effects::default();
+        let Some(room) = rooms.get_mut(&room_id) else {
+            return effects;
+        };
+        let mut changed = BTreeSet::new();
+        for (account_id, join_id) in lost {
+            let still_held = room
+                .held
+                .get(account_id)
+                .is_some_and(|held| held.state.unsigned.join_id == *join_id);
+            if !still_held {
+                continue;
+            }
+            if let Some(held) = room.held.remove(account_id) {
+                changed.extend(held.shown().map(|(channel_id, ..)| channel_id));
+            }
+            let own = local.as_ref().is_some_and(|join| {
+                join.room_id == room_id && join.state.unsigned.join_id == *join_id
+            });
+            if own {
+                *local = None;
+            }
+        }
+        effects.changed.insert(room_id, changed);
+        effects
+    }
+
+    /// Registers `session` with `room_id`'s book, starting the Space's task
+    /// when it runs none yet.
+    fn register(&self, app: &Arc<HubApp>, room_id: RoomId, session: VoiceSession) {
+        let mut presence = self.state();
+        let room = presence.rooms.entry(room_id).or_default();
+        room.sessions.push(session);
+        if room.wake.is_some() {
+            return;
+        }
+        let wake = Arc::new(Notify::new());
+        let live = app.scoped_room_runtime.subscribe_live(room_id);
+        tokio::spawn(run_room(
+            Arc::downgrade(app),
+            room_id,
+            live,
+            Arc::clone(&wake),
+        ));
+        room.wake = Some(wake);
+    }
+
+    fn unregister(&self, room_id: RoomId, session: u64) {
+        let mut presence = self.state();
+        if let Some(room) = presence.rooms.get_mut(&room_id) {
+            room.sessions.retain(|registered| registered.id != session);
+        }
+    }
+}
+
+/// One session's part in its Space's voice presence (see the module doc's
+/// "Sessions"): registered with the book for the session's lifetime and
+/// withdrawn when dropped, however the session ends.
+pub(super) struct SessionVoice {
+    app: Arc<HubApp>,
+    room_id: RoomId,
+    peer: AccountId,
+    session: u64,
+    readers: gossip::GossipReaders,
+    /// This device, whose own states are never taken from a peer.
+    local: (AccountId, DeviceId),
+}
+
+impl Drop for SessionVoice {
+    fn drop(&mut self) {
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .unregister(self.room_id, self.session);
+    }
+}
+
+impl SessionVoice {
+    /// Registers a session with `peer`, whose frames go through `queue` and
+    /// whose room's topic neighbours `gossip` knows, with its Space's book,
+    /// before the session reads its first frame.
+    pub(super) fn join(
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        peer: AccountId,
+        queue: &WriterQueue,
+        gossip: &gossip::SessionGossip,
+        device: &DeviceKeyBundle,
+    ) -> Result<Self, ScopedSyncError> {
+        let account_id = app
+            .store()
+            .local_identity()
+            .map_err(ScopedRoomError::from)?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?
+            .account_id();
+        let session = NEXT_VOICE_SESSION.fetch_add(1, Ordering::Relaxed);
+        let readers = gossip.readers();
+        let registered = VoiceSession {
+            id: session,
+            peer,
+            queue: queue.downgrade(),
+            readers: readers.clone(),
+        };
+        app.scoped_room_runtime
+            .voice_presence()
+            .register(app, room_id, registered);
+        Ok(Self {
+            app: Arc::clone(app),
+            room_id,
+            peer,
+            session,
+            readers,
+            local: (account_id, device.device_id()),
+        })
+    }
+
+    /// Asks the peer for the states of every voice channel this device and
+    /// the peer both read (frame 25), as the session starts.
+    pub(super) fn request_channels(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
+        let space = authoring::space_scope(self.room_id);
+        for channel_id in projection::known_channel_ids(self.app.store(), self.room_id)? {
+            let channel = authoring::channel_scope(self.room_id, channel_id);
+            let state = authoring::fetch_state(&self.app, self.room_id, &[space, channel])?;
+            let voice = state.channel_type(channel_id) == Some(RoomChannelType::VOICE);
+            if !voice || state.channel_access(self.local.0, channel_id).is_none() {
+                continue;
+            }
+            let topic = derive_room_scope_id(&channel)?;
+            if self.readers.reads(self.peer, &topic) {
+                queue.enqueue_control(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
+                    topic,
+                }))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the states of a `VoiceState` frame the peer sent on `topic`:
+    /// each validated before anything uses it, the valid new ones held and
+    /// forwarded (see the module doc's "Sessions"). Nothing when the peer
+    /// may not read `topic`.
+    pub(super) fn received(&self, topic: RoomScopeId, states: Vec<SignedVoiceState>) {
+        if !self.readers.reads(self.peer, &topic) {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        let presence = self.app.scoped_room_runtime.voice_presence();
+        let valid: Vec<SignedVoiceState> = states
+            .into_iter()
+            .filter(|state| self.is_valid(presence, state, now_ms))
+            .collect();
+        if valid.is_empty() {
+            return;
+        }
+        presence
+            .admit(self.room_id, self.peer, topic, valid)
+            .apply(&self.app);
+    }
+
+    /// Whether `state` is a fresh state of this session's Space, of another
+    /// device than this one, superseding what the book holds for its
+    /// account, signed by its participant device and of a participant with
+    /// voice standing in its channel -- checked in that order, cheapest
+    /// first.
+    fn is_valid(
+        &self,
+        presence: &ScopedVoicePresence,
+        state: &SignedVoiceState,
+        now_ms: u64,
+    ) -> bool {
+        let unsigned = &state.unsigned;
+        unsigned.room_id == self.room_id
+            && (unsigned.account_id, unsigned.device_id) != self.local
+            && unsigned.is_fresh_at(now_ms)
+            && now_ms < unsigned.created_at_ms.saturating_add(VOICE_STATE_EXPIRY_MS)
+            && presence.supersedes_held(unsigned)
+            && signed_by_participant(&self.app, state)
+            && has_voice_standing(&self.app, unsigned)
+    }
+
+    /// Answers the peer's `VoiceStateRequest` for `topic` with the live
+    /// states the book holds there, when the peer may read it.
+    pub(super) fn requested(
+        &self,
+        topic: RoomScopeId,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        if !self.readers.reads(self.peer, &topic) {
+            return Ok(());
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return Ok(());
+        };
+        let states =
+            self.app
+                .scoped_room_runtime
+                .voice_presence()
+                .live_states(self.room_id, &topic, now_ms);
+        for frame in state_frames(topic, &states) {
+            queue.enqueue_control(frame)?;
+        }
+        Ok(())
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// Joins `channel_id`, a voice channel of `room_id`, on this device
+    /// (plan slice V4, ADR 0055 owner decisions 43 and 45; see
+    /// `voice_presence`'s module doc): leaves the voice channel it is in
+    /// first, keeping its mute and deafen flags, authors the first state of
+    /// a new participation, sends it to every session whose peer reads the
+    /// channel and asks each for the channel's states. `device` keeps
+    /// signing the participation's heartbeats until it ends. Nothing when
+    /// this device is in `channel_id` already. Refused before anything is
+    /// signed with [`ScopedRoomError::NoVoiceStanding`] when the local
+    /// account has no voice standing there.
+    pub fn join_voice(
+        &self,
+        device: &Arc<DeviceKeyBundle>,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        if state.voice_standing(account_id, channel_id).is_none() {
+            return Err(ScopedRoomError::NoVoiceStanding {
+                room_id,
+                channel_id,
+                account_id,
+            });
+        }
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        let mut join_id = [0_u8; 16];
+        OsEntropy.fill(&mut join_id)?;
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .join(
+                device,
+                account_id,
+                room_id,
+                channel_id,
+                VoiceJoinId::from_bytes(join_id),
+                now_ms,
+            )?
+            .apply(&self.app);
+        Ok(())
+    }
+
+    /// Leaves the voice channel this device is in (plan slice V4) with a
+    /// leaving state sent to every session whose peer reads it; nothing when
+    /// it is in none.
+    pub fn leave_voice(&self) -> Result<(), ScopedRoomError> {
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .leave(now_ms)?
+            .apply(&self.app);
+        Ok(())
+    }
+
+    /// Sets this device's own mute and deafen flags in the voice channel it
+    /// is in (plan slice V4): a new state of its participation, authored at
+    /// once, or -- within a second of its last one -- once that second has
+    /// passed, the latest flags asked for winning. Refused with
+    /// [`ScopedRoomError::NotInVoiceChannel`] when it is in none.
+    pub fn set_voice_flags(&self, muted: bool, deafened: bool) -> Result<(), ScopedRoomError> {
+        let mut flags = VoiceStateFlags::NONE;
+        if muted {
+            flags = flags | VoiceStateFlags::SELF_MUTED;
+        }
+        if deafened {
+            flags = flags | VoiceStateFlags::SELF_DEAFENED;
+        }
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .set_flags(flags, now_ms)?
+            .apply(&self.app);
+        Ok(())
+    }
+}
+
+/// One step of a Space's task, decided inside its `select!` and handled
+/// outside it.
+enum RoomStep {
+    Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
+    Woken,
+    Due,
+}
+
+/// One Space's presence task (see the module doc's "The book"): holds the
+/// app weakly, subscribes to the Space's admission broadcast and ends with
+/// it, which the app's end closes.
+async fn run_room(
+    app: Weak<HubApp>,
+    room_id: RoomId,
+    mut live: broadcast::Receiver<ScopedLiveAdmission>,
+    wake: Arc<Notify>,
+) {
+    loop {
+        let due = {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let presence = app.scoped_room_runtime.voice_presence();
+            presence
+                .next_due_ms(room_id)
+                .zip(presence_now_ms())
+                .map(|(due_ms, now_ms)| {
+                    tokio::time::Instant::now()
+                        + Duration::from_millis(due_ms.saturating_sub(now_ms))
+                })
+        };
+        let step = tokio::select! {
+            biased;
+            admission = live.recv() => RoomStep::Admission(admission),
+            () = wake.notified() => RoomStep::Woken,
+            () = timer_due(due) => RoomStep::Due,
+        };
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        match step {
+            RoomStep::Admission(Ok(admission)) => {
+                let may_change_standing = admission
+                    .operations
+                    .iter()
+                    .any(|admitted| changes_standing(&admitted.operation));
+                if may_change_standing {
+                    drop_lost_standing(&app, room_id);
+                }
+            }
+            // What the task missed may have changed anyone's standing.
+            RoomStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
+                drop_lost_standing(&app, room_id);
+            }
+            RoomStep::Admission(Err(broadcast::error::RecvError::Closed)) => return,
+            // The book changed: the next due time is read again.
+            RoomStep::Woken => {}
+            RoomStep::Due => {
+                if let Some(now_ms) = presence_now_ms() {
+                    app.scoped_room_runtime
+                        .voice_presence()
+                        .tick(room_id, now_ms)
+                        .apply(&app);
+                }
+            }
+        }
+    }
+}
+
+/// Drops at once every participation in `room_id` whose participant has no
+/// voice standing (decision 43) in its channel any more -- a kick, ban,
+/// leave, revoke or role change took it -- this device's own included.
+fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
+    let presence = app.scoped_room_runtime.voice_presence();
+    let space = authoring::space_scope(room_id);
+    let mut states: BTreeMap<RoomChannelId, Arc<ScopedSpaceState>> = BTreeMap::new();
+    let mut lost = Vec::new();
+    for (account_id, channel_id, join_id) in presence.participations(room_id) {
+        let state = match states.entry(channel_id) {
+            btree_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+            btree_map::Entry::Vacant(entry) => {
+                let channel = authoring::channel_scope(room_id, channel_id);
+                match authoring::fetch_state(app, room_id, &[space, channel]) {
+                    Ok(state) => Arc::clone(entry.insert(state)),
+                    Err(error) => {
+                        tracing::debug!(
+                            room = ?room_id,
+                            ?error,
+                            "scoped voice presence: folding a voice channel's state failed; its \
+                             participants stay until the next check"
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+        if state.voice_standing(account_id, channel_id).is_none() {
+            lost.push((account_id, join_id));
+        }
+    }
+    if !lost.is_empty() {
+        presence.drop_participations(room_id, &lost).apply(app);
+    }
+}
+
+/// Whether admitting `operation` may change anyone's voice standing: a
+/// Space-scope operation (a membership, denial or role) or a
+/// channel-authority one (an access grant or revoke).
+fn changes_standing(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        operation.unsigned.id_body.scope.kind,
+        RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
+    )
+}
+
+/// Whether `state` carries its participant device's signature, by the
+/// device's key in its account's current manifest.
+fn signed_by_participant(app: &Arc<HubApp>, state: &SignedVoiceState) -> bool {
+    let unsigned = &state.unsigned;
+    let Ok(authority) = app
+        .scoped_rooms()
+        .resolve_authority(unsigned.room_id, unsigned.account_id)
+    else {
+        return false;
+    };
+    authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == unsigned.device_id
+                && entry.device_generation == unsigned.device_generation
+        })
+        .is_some_and(|entry| {
+            hub_crypto::verify_voice_state_signature(entry.signing_public_key, state).is_ok()
+        })
+}
+
+/// Whether `unsigned`'s participant has voice standing in its channel now,
+/// by this device's state.
+fn has_voice_standing(app: &HubApp, unsigned: &VoiceStateUnsigned) -> bool {
+    let scopes = [
+        authoring::space_scope(unsigned.room_id),
+        authoring::channel_scope(unsigned.room_id, unsigned.channel_id),
+    ];
+    authoring::fetch_state(app, unsigned.room_id, &scopes).is_ok_and(|state| {
+        state
+            .voice_standing(unsigned.account_id, unsigned.channel_id)
+            .is_some()
+    })
+}
+
+/// `states` as `VoiceState` frames on `topic`: in account and device order,
+/// one state per participant device, at most
+/// [`ROOM_SCOPED_SESSION_VOICE_STATES`] per frame.
+fn state_frames(topic: RoomScopeId, states: &[SignedVoiceState]) -> Vec<RoomScopedFrame> {
+    let mut states = states.to_vec();
+    states.sort_by_key(|state| (state.unsigned.account_id, state.unsigned.device_id));
+    states.dedup_by_key(|state| (state.unsigned.account_id, state.unsigned.device_id));
+    states
+        .chunks(ROOM_SCOPED_SESSION_VOICE_STATES)
+        .filter_map(|chunk| RoomScopedVoiceStates::new(chunk.to_vec()).ok())
+        .map(|states| voice_frame(RoomScopedFrameKind::VoiceState { topic, states }))
+        .collect()
+}
+
+fn voice_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    }
+}
+
+/// Resolves at `deadline`, or never without one.
+async fn timer_due(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}

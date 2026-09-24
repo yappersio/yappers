@@ -113,7 +113,10 @@ use hub_store::{
     RoomScopedAdmissionObject,
 };
 
-use super::{ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
+use super::{
+    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, require_admit,
+    require_text_channel,
+};
 use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
 
 /// The most file bytes one attachment may hold (ADR 0055 plan slice S23b2):
@@ -300,6 +303,7 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
@@ -468,6 +472,7 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        require_text_channel(&context_state, channel_id)?;
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
