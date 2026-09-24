@@ -23,8 +23,12 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{
+        Arc, Mutex as StdMutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
+    time::Duration,
 };
 
 use hub_core::ids::IrohEndpointId as CoreEndpointId;
@@ -33,7 +37,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{Mutex as TokioMutex, mpsc, watch},
 };
 
@@ -364,6 +368,12 @@ const MEMORY_PARTITION_CLOSE_REASON: &[u8] = b"partitioned";
 /// a whole network into a bounded per-stream byte budget instead, modeled
 /// closely enough on real QUIC flow control to reproduce that same deadlock
 /// deterministically; see that constructor's own doc.
+///
+/// Two more test-only knobs (ADR 0055 plan slice M11g, the B1 measurement)
+/// apply to every link the network's dialers dial: [`Self::with_link_delay`]
+/// holds every byte written on a stream back by a fixed one-way delay, and
+/// [`Self::with_write_tap`] shows a caller every write, by writer and
+/// stream.
 #[derive(Clone, Default)]
 pub struct MemoryNetwork {
     state: Arc<StdMutex<MemoryNetworkState>>,
@@ -373,7 +383,33 @@ pub struct MemoryNetwork {
     /// every stream this network's links open will enforce. ADR 0055 plan
     /// slice S26.
     window_bytes: Option<usize>,
+    /// The one-way delay every stream write takes to reach its reader, set
+    /// by [`Self::with_link_delay`]; `None` delivers at once.
+    link_delay: Option<Duration>,
+    /// What every stream write is shown to, set by [`Self::with_write_tap`].
+    write_tap: Option<MemoryWriteTap>,
 }
+
+/// One write on a [`MemoryNetwork`] stream, as its write tap sees it
+/// ([`MemoryNetwork::with_write_tap`]).
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryStreamWrite<'a> {
+    /// The endpoint that wrote.
+    pub writer: CoreEndpointId,
+    /// The link the stream belongs to, unique within its network.
+    pub link: u64,
+    /// The stream's index on its link, in the order the link's streams were
+    /// opened: `0` is the first stream either end opened. Both directions
+    /// of one stream share it.
+    pub stream: u64,
+    /// The bytes the write took, in the order they reach the reader.
+    pub bytes: &'a [u8],
+}
+
+/// A [`MemoryNetwork`] write tap: called on the writing task, inside the
+/// write, for every write that took at least one byte, so it must be cheap
+/// and must never block.
+pub type MemoryWriteTap = Arc<dyn Fn(MemoryStreamWrite<'_>) + Send + Sync>;
 
 #[derive(Default)]
 struct MemoryNetworkState {
@@ -412,6 +448,33 @@ impl MemoryNetwork {
             window_bytes: Some(window_bytes),
             ..Self::default()
         }
+    }
+
+    /// ADR 0055 plan slice M11g: holds every byte written on a stream of a
+    /// link this network's dialers dial back by `delay` before its reader
+    /// can read it, in both directions, the way a real link's one-way
+    /// latency does. A write still returns at once: each stream direction
+    /// gets a delivery task that hands the reader every write, in order,
+    /// once `delay` has passed since it was made, finishing the stream the
+    /// same way. The wait is a tokio sleep, so it runs on a paused clock as
+    /// well as in real time. What waits on the line is not bounded: with
+    /// [`Self::with_stream_window`] too, the window bounds only what has
+    /// reached the reader unread.
+    #[must_use]
+    pub fn with_link_delay(mut self, delay: Duration) -> Self {
+        self.link_delay = Some(delay);
+        self
+    }
+
+    /// ADR 0055 plan slice M11g: shows `tap` every write on a stream of a
+    /// link this network's dialers dial -- the writer, the stream and the
+    /// bytes -- at the moment it is written, before any
+    /// [`Self::with_link_delay`] holds it back. A measurement counts what
+    /// each device sends with it.
+    #[must_use]
+    pub fn with_write_tap(mut self, tap: MemoryWriteTap) -> Self {
+        self.write_tap = Some(tap);
+        self
     }
 
     /// Registers a listener for `local` accepting `alpn`. Registering again
@@ -496,7 +559,16 @@ impl MemoryNetwork {
             state.sequence += 1;
             let shared = Arc::new(MemoryLinkShared::new(
                 derive_link_secret(local, remote, state.sequence),
-                self.stream_buffer_bytes(),
+                MemoryLinkEnds {
+                    link: state.sequence,
+                    dialer: local,
+                    acceptor: remote,
+                },
+                MemoryStreamKnobs {
+                    buffer_bytes: self.stream_buffer_bytes(),
+                    delay: self.link_delay,
+                    tap: self.write_tap.clone(),
+                },
             ));
             state.links.entry(pair).or_default().push(shared.clone());
             (listener, shared)
@@ -665,6 +737,139 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for MemoryVisibilityStream<W> {
     }
 }
 
+/// A stream's send half that shows every write its network's write tap
+/// (`MemoryNetwork::with_write_tap`) as it is made.
+struct MemoryTappedWrite {
+    inner: ScopedSendStream,
+    tap: MemoryWriteTap,
+    writer: CoreEndpointId,
+    link: u64,
+    stream: u64,
+}
+
+impl AsyncWrite for MemoryTappedWrite {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = self.inner.as_mut().poll_write(cx, buf);
+        if let Poll::Ready(Ok(written)) = &result
+            && *written > 0
+        {
+            (self.tap)(MemoryStreamWrite {
+                writer: self.writer,
+                link: self.link,
+                stream: self.stream,
+                bytes: &buf[..*written],
+            });
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_shutdown(cx)
+    }
+}
+
+/// One write, or the finish, waiting on a delayed stream direction until
+/// `due`; see `MemoryNetwork::with_link_delay`.
+struct DelayedChunk {
+    due: tokio::time::Instant,
+    /// `None` finishes the stream.
+    bytes: Option<Vec<u8>>,
+}
+
+/// A stream's send half that holds every write back by a fixed delay (see
+/// `MemoryNetwork::with_link_delay`): a write is queued, stamped with when
+/// it is due, and returns at once; [`deliver_delayed`] hands it to the
+/// reader's side once it is due. Dropping this half lets the delivery task
+/// finish what is queued and then drop the inner half, as dropping an
+/// undelayed half would at once.
+struct MemoryDelayedWrite {
+    delay: Duration,
+    chunks: mpsc::UnboundedSender<DelayedChunk>,
+    finished: bool,
+}
+
+impl MemoryDelayedWrite {
+    /// Delays `inner` by `delay`, spawning its delivery task on the current
+    /// tokio runtime.
+    fn spawn(inner: tokio::io::WriteHalf<tokio::io::DuplexStream>, delay: Duration) -> Self {
+        let (chunks, queued) = mpsc::unbounded_channel();
+        tokio::spawn(deliver_delayed(inner, queued));
+        Self {
+            delay,
+            chunks,
+            finished: false,
+        }
+    }
+
+    /// Queues `bytes`, due `delay` from now; a broken pipe once the stream
+    /// is finished or its delivery task has ended on a failed write.
+    fn queue(&self, bytes: Option<Vec<u8>>) -> std::io::Result<()> {
+        let broken = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        if self.finished {
+            return Err(broken());
+        }
+        let chunk = DelayedChunk {
+            due: tokio::time::Instant::now() + self.delay,
+            bytes,
+        };
+        self.chunks.send(chunk).map_err(|_| broken())
+    }
+}
+
+impl AsyncWrite for MemoryDelayedWrite {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        Poll::Ready(self.queue(Some(buf.to_vec())).map(|()| buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.finished {
+            return Poll::Ready(Ok(()));
+        }
+        let queued = self.queue(None);
+        self.finished = true;
+        Poll::Ready(queued)
+    }
+}
+
+/// A delayed stream direction's delivery task: writes each queued chunk to
+/// `inner` once it is due, in order, finishing `inner` at a queued finish.
+/// Ends once every sender is gone and the queue is drained, or on the first
+/// failed write, which fails every later write of its sender.
+async fn deliver_delayed(
+    mut inner: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    mut queued: mpsc::UnboundedReceiver<DelayedChunk>,
+) {
+    while let Some(chunk) = queued.recv().await {
+        tokio::time::sleep_until(chunk.due).await;
+        let delivered = match chunk.bytes {
+            Some(bytes) => inner.write_all(&bytes).await,
+            None => inner.shutdown().await,
+        };
+        if delivered.is_err() {
+            return;
+        }
+    }
+}
+
 struct MemoryScopedLink {
     shared: Arc<MemoryLinkShared>,
     remote: AuthenticatedTransportPeer,
@@ -676,6 +881,15 @@ impl MemoryScopedLink {
         match self.side {
             MemoryLinkSide::Dialer => &self.shared.acceptor_opened,
             MemoryLinkSide::Acceptor => &self.shared.dialer_opened,
+        }
+    }
+
+    /// This end's endpoint and the peer's.
+    fn endpoints(&self) -> (CoreEndpointId, CoreEndpointId) {
+        let ends = &self.shared.ends;
+        match self.side {
+            MemoryLinkSide::Dialer => (ends.dialer, ends.acceptor),
+            MemoryLinkSide::Acceptor => (ends.acceptor, ends.dialer),
         }
     }
 }
@@ -701,8 +915,11 @@ impl ScopedLink for MemoryScopedLink {
                 return Err(ScopedLinkError::Closed { code: closed.code });
             }
             let (local_read, local_write, remote_read, remote_write) =
-                memory_duplex_pair(self.shared.stream_buffer_bytes);
-            let remote_send: ScopedSendStream = Box::pin(remote_write);
+                memory_duplex_pair(self.shared.knobs.buffer_bytes);
+            let stream = self.shared.next_stream.fetch_add(1, Ordering::Relaxed);
+            let (local, remote) = self.endpoints();
+            let local_write = self.shared.send_half(local_write, local, stream);
+            let remote_send = self.shared.send_half(remote_write, remote, stream);
             let remote_recv: ScopedRecvStream = Box::pin(remote_read);
             // The peer must not see this stream yet: it becomes visible on
             // the opener's first non-empty write or shutdown, not here. See
@@ -754,24 +971,70 @@ struct MemoryLinkShared {
     closed_tx: watch::Sender<Option<ScopedLinkClosed>>,
     dialer_opened: MemoryStreamChannel,
     acceptor_opened: MemoryStreamChannel,
-    /// ADR 0055 plan slice S26: the per-direction duplex buffer size every
-    /// stream [`MemoryScopedLink::open_bi`] creates on this link uses --
-    /// see `MemoryNetwork::with_stream_window`'s own doc. Resolved once
-    /// here, from the dialing network's own `stream_buffer_bytes()`, and
-    /// then fixed for this link's whole lifetime, the same way
-    /// `link_secret` is resolved once and then shared by both ends.
-    stream_buffer_bytes: usize,
+    ends: MemoryLinkEnds,
+    knobs: MemoryStreamKnobs,
+    /// The index the next stream opened on this link gets.
+    next_stream: AtomicU64,
+}
+
+/// Which link one [`MemoryLinkShared`] is, and the endpoints at its ends.
+struct MemoryLinkEnds {
+    /// The link's number within its network.
+    link: u64,
+    dialer: CoreEndpointId,
+    acceptor: CoreEndpointId,
+}
+
+/// How every stream [`MemoryScopedLink::open_bi`] creates on one link is
+/// built. Resolved once, from the dialing network's own knobs, and then
+/// fixed for the link's whole lifetime, the same way `link_secret` is
+/// resolved once and then shared by both ends.
+struct MemoryStreamKnobs {
+    /// ADR 0055 plan slice S26: the per-direction duplex buffer size -- see
+    /// `MemoryNetwork::with_stream_window`'s own doc -- from the network's
+    /// own `stream_buffer_bytes()`.
+    buffer_bytes: usize,
+    /// ADR 0055 plan slice M11g: see `MemoryNetwork::with_link_delay`.
+    delay: Option<Duration>,
+    /// ADR 0055 plan slice M11g: see `MemoryNetwork::with_write_tap`.
+    tap: Option<MemoryWriteTap>,
 }
 
 impl MemoryLinkShared {
-    fn new(link_secret: [u8; 32], stream_buffer_bytes: usize) -> Self {
+    fn new(link_secret: [u8; 32], ends: MemoryLinkEnds, knobs: MemoryStreamKnobs) -> Self {
         let (closed_tx, _closed_rx) = watch::channel::<Option<ScopedLinkClosed>>(None);
         Self {
             link_secret,
             closed_tx,
             dialer_opened: MemoryStreamChannel::new(),
             acceptor_opened: MemoryStreamChannel::new(),
-            stream_buffer_bytes,
+            ends,
+            knobs,
+            next_stream: AtomicU64::new(0),
+        }
+    }
+
+    /// `write`, the half `writer` writes stream `stream` of this link with,
+    /// behind this link's delay and write tap, if it has them.
+    fn send_half(
+        &self,
+        write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        writer: CoreEndpointId,
+        stream: u64,
+    ) -> ScopedSendStream {
+        let send: ScopedSendStream = match self.knobs.delay {
+            Some(delay) => Box::pin(MemoryDelayedWrite::spawn(write, delay)),
+            None => Box::pin(write),
+        };
+        match &self.knobs.tap {
+            Some(tap) => Box::pin(MemoryTappedWrite {
+                inner: send,
+                tap: Arc::clone(tap),
+                writer,
+                link: self.ends.link,
+                stream,
+            }),
+            None => send,
         }
     }
 

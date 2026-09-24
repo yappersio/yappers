@@ -1256,6 +1256,8 @@ impl WriterQueue {
         // over `failure_tx`), so there is nothing new for this call to
         // report -- the loop's own `select!` finds out independently.
         let _ = self.frames.send(queued);
+        #[cfg(test)]
+        observe_backlog(&self.outstanding_bytes, &self.control_bytes);
         Ok(true)
     }
 
@@ -1274,6 +1276,8 @@ impl WriterQueue {
             return Err(ScopedSyncError::QueueLimitExceeded);
         }
         let _ = self.frames.send(queued);
+        #[cfg(test)]
+        observe_backlog(&self.outstanding_bytes, &self.control_bytes);
         Ok(())
     }
 
@@ -1292,6 +1296,8 @@ impl WriterQueue {
         }
         queued.control = true;
         let _ = self.frames.send(queued);
+        #[cfg(test)]
+        observe_backlog(&self.outstanding_bytes, &self.control_bytes);
         Ok(true)
     }
 
@@ -1416,12 +1422,28 @@ fn spawn_frame_writer(
                 &outstanding_bytes
             };
             charged.fetch_sub(queued.encoded_len, Ordering::AcqRel);
+            #[cfg(test)]
+            observe_backlog(&outstanding_bytes, &control_bytes);
             if let Err(error) = result {
                 let _ = failure_tx.send(error);
                 return;
             }
         }
     })
+}
+
+/// Test-only (ADR 0055 plan slice M11g): tells the B1 writer-queue watch
+/// ([`super::metrics::observe_writer_backlog`]) the backlog of the queue
+/// whose counters these are, and whether its live and must-deliver bytes
+/// exceed [`SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES`].
+#[cfg(test)]
+fn observe_backlog(outstanding_bytes: &Arc<AtomicUsize>, control_bytes: &AtomicUsize) {
+    let outstanding = outstanding_bytes.load(Ordering::Acquire);
+    super::metrics::observe_writer_backlog(
+        Arc::as_ptr(outstanding_bytes).addr(),
+        outstanding + control_bytes.load(Ordering::Acquire),
+        outstanding > SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES,
+    );
 }
 
 /// Test-only (ADR 0055 plan slice M11e): the frames every writer task on

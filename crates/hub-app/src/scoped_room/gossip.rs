@@ -344,6 +344,64 @@ struct GossipShared {
     sessions: Mutex<Vec<SessionChange>>,
     /// Woken when `sessions` gains a change.
     sessions_changed: Notify,
+    /// Test-only (ADR 0055 plan slice M11g): the size of the driver's core,
+    /// as the driver last left it.
+    #[cfg(test)]
+    core_size: Mutex<GossipCoreSize>,
+}
+
+/// Test-only (ADR 0055 plan slice M11g): the size of one room's driver core.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct GossipCoreSize {
+    topics: usize,
+    neighbours: usize,
+    tracked_operations: usize,
+    /// The driver's timer heap.
+    timers: usize,
+}
+
+/// Test-only (ADR 0055 plan slice M11g): what one room's gossip state holds,
+/// for the B1 measurement's bound on it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GossipStateSize {
+    /// Operation ids the duplicate table keeps a verdict for.
+    pub(super) seen: usize,
+    /// Heads digests the room caches.
+    pub(super) digests: usize,
+    /// Topics the core keeps a tree for.
+    pub(super) topics: usize,
+    /// Neighbours, summed over those topics.
+    pub(super) neighbours: usize,
+    /// Operation ids the core tracks, summed over those topics.
+    pub(super) tracked_operations: usize,
+    /// Timers waiting in the driver's heap.
+    pub(super) timers: usize,
+}
+
+/// Test-only: about how many bytes the core and its proto keep for each
+/// operation the core tracks -- the core's id map and expiry queue, and the
+/// proto's received ids and message cache, whose layout is opaque.
+#[cfg(test)]
+const GOSSIP_TRACKED_OPERATION_BYTES: usize = 384;
+
+#[cfg(test)]
+impl GossipStateSize {
+    /// About how many bytes the state takes: each entry of the tables this
+    /// module keeps at its own size, half again for their maps' slack, and
+    /// [`GOSSIP_TRACKED_OPERATION_BYTES`] for each operation the core tracks.
+    pub(super) fn approx_bytes(&self) -> usize {
+        // An entry of the duplicate table and its use-order key.
+        let seen = 2 * size_of::<RoomOperationId>() + size_of::<SeenEntry>() + size_of::<u64>();
+        let digest = size_of::<RoomScopeId>() + size_of::<RoomScopedHeadsDigest>();
+        let timer = size_of::<(tokio::time::Instant, RoomGossipTimer)>();
+        let tables = self.seen * seen
+            + self.digests * digest
+            + self.neighbours * size_of::<AccountId>()
+            + self.timers * timer;
+        tables * 3 / 2 + self.tracked_operations * GOSSIP_TRACKED_OPERATION_BYTES
+    }
 }
 
 impl GossipShared {
@@ -501,6 +559,26 @@ impl ScopedGossipRoom {
     #[cfg(test)]
     pub(super) fn cached_digest(&self, topic: RoomScopeId) -> Option<RoomScopedHeadsDigest> {
         self.shared.digests().digests.get(&topic).copied()
+    }
+
+    /// Test-only (ADR 0055 plan slice M11g): the size of the room's gossip
+    /// state -- the tables this handle shares, and the driver's core as the
+    /// driver last left it.
+    #[cfg(test)]
+    pub(super) fn state_size(&self) -> GossipStateSize {
+        let core = *self
+            .shared
+            .core_size
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        GossipStateSize {
+            seen: self.shared.seen().entries.len(),
+            digests: self.shared.digests().digests.len(),
+            topics: core.topics,
+            neighbours: core.neighbours,
+            tracked_operations: core.tracked_operations,
+            timers: core.timers,
+        }
     }
 }
 
@@ -904,7 +982,38 @@ impl GossipDriver {
                 DriverStep::Sessions => {}
                 DriverStep::Timers => self.fire_timers(),
             }
+            #[cfg(test)]
+            self.record_core_size();
         }
+    }
+
+    /// Test-only (ADR 0055 plan slice M11g): publishes the core's size for
+    /// [`ScopedGossipRoom::state_size`]. Every topic the core keeps has a
+    /// registered peer that reads it.
+    #[cfg(test)]
+    fn record_core_size(&self) {
+        let topics: BTreeSet<RoomScopeId> = self
+            .peers
+            .values()
+            .flat_map(|state| state.topics.keys().copied())
+            .collect();
+        let mut size = GossipCoreSize {
+            timers: self.timers.len(),
+            ..GossipCoreSize::default()
+        };
+        for stats in topics
+            .iter()
+            .filter_map(|topic| self.core.topic_stats(topic))
+        {
+            size.topics += 1;
+            size.neighbours += stats.neighbours;
+            size.tracked_operations += stats.tracked_operations;
+        }
+        *self
+            .shared
+            .core_size
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = size;
     }
 
     /// The soonest of the core's timers, the next nudge and the next

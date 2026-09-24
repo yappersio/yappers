@@ -2,12 +2,17 @@
 //! `ScopedLink`/`ScopedDialer`/`ScopedListener` traits run over an in-memory
 //! network with a paused clock, and once over real Iroh (`LocalOnly`).
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use hub_core::{ids::IrohEndpointId, message::MessageType};
 use hub_net::{
     EndpointConfig, EndpointMode, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
-    ScopedDialer, ScopedLinkError, ScopedListener, read_frame_generic, write_frame_generic,
+    ScopedDialer, ScopedLinkError, ScopedListener, read_frame_generic,
+    scoped_link::{MemoryStreamWrite, MemoryWriteTap},
+    write_frame_generic,
 };
 use iroh::SecretKey;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -382,6 +387,123 @@ async fn memory_stream_default_window_is_effectively_unbounded() {
     assert!(
         wall_clock_start.elapsed() < Duration::from_secs(5),
         "the default window must never make a write wait at all"
+    );
+}
+
+/// ADR 0055 plan slice M11g: with a link delay
+/// (`MemoryNetwork::with_link_delay`), a write returns at once, but its
+/// bytes reach the reader exactly the delay later, in order, in both
+/// directions, and a finish reaches it the same way -- on a paused clock,
+/// without spending the delay in wall time.
+#[tokio::test(start_paused = true)]
+async fn memory_link_delay_holds_every_write_back_by_the_delay() {
+    const DELAY: Duration = Duration::from_millis(50);
+
+    let network = MemoryNetwork::new().with_link_delay(DELAY);
+    let (server_public, server_id) = endpoint_id_from_seed(19);
+    let (_client_public, client_id) = endpoint_id_from_seed(20);
+    let listener = network.listen(server_id, TEST_ALPN);
+    let dialer = network.dialer(client_id);
+
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(iroh::EndpointAddr::new(server_public), TEST_ALPN),
+        listener.accept()
+    );
+    let client_link = dial_result.expect("dial succeeds");
+    let server_link = accept_result.expect("accept succeeds");
+
+    let wall_clock_start = std::time::Instant::now();
+    let (mut client_send, mut client_recv) = client_link.open_bi().await.expect("open_bi");
+    let sent_at = tokio::time::Instant::now();
+    client_send.write_all(b"ping").await.expect("write ping");
+    client_send.write_all(b"-2").await.expect("write the rest");
+    assert_eq!(
+        tokio::time::Instant::now(),
+        sent_at,
+        "a delayed write must still return at once"
+    );
+
+    let (mut server_send, mut server_recv) = server_link.accept_bi().await.expect("accept_bi");
+    let mut received = [0_u8; 6];
+    server_recv
+        .read_exact(&mut received)
+        .await
+        .expect("read ping");
+    assert_eq!(&received, b"ping-2");
+    assert_eq!(
+        sent_at.elapsed(),
+        DELAY,
+        "the bytes arrive exactly the delay later"
+    );
+
+    let replied_at = tokio::time::Instant::now();
+    server_send.write_all(b"pong").await.expect("write pong");
+    server_send.shutdown().await.expect("finish the reply");
+    let mut reply = Vec::new();
+    client_recv
+        .read_to_end(&mut reply)
+        .await
+        .expect("read the reply to its finish");
+    assert_eq!(reply, b"pong");
+    assert_eq!(
+        replied_at.elapsed(),
+        DELAY,
+        "the reply and its finish arrive exactly the delay later"
+    );
+    assert!(
+        wall_clock_start.elapsed() < Duration::from_secs(5),
+        "a paused clock must advance the delay without sleeping in wall time"
+    );
+}
+
+/// ADR 0055 plan slice M11g: a write tap (`MemoryNetwork::with_write_tap`)
+/// sees every write on either end of a stream, with its writer and its
+/// stream's index on the link, and the bytes in the order they were written.
+#[tokio::test(start_paused = true)]
+async fn memory_write_tap_sees_every_write_with_its_writer_and_stream() {
+    type Seen = Vec<(IrohEndpointId, u64, Vec<u8>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let tap_seen = Arc::clone(&seen);
+    let tap: MemoryWriteTap = Arc::new(move |write: MemoryStreamWrite<'_>| {
+        tap_seen
+            .lock()
+            .expect("tap lock")
+            .push((write.writer, write.stream, write.bytes.to_vec()));
+    });
+    let network = MemoryNetwork::new().with_write_tap(tap);
+    let (server_public, server_id) = endpoint_id_from_seed(21);
+    let (_client_public, client_id) = endpoint_id_from_seed(22);
+    let listener = network.listen(server_id, TEST_ALPN);
+    let dialer = network.dialer(client_id);
+
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(iroh::EndpointAddr::new(server_public), TEST_ALPN),
+        listener.accept()
+    );
+    let client_link = dial_result.expect("dial succeeds");
+    let server_link = accept_result.expect("accept succeeds");
+
+    let (mut first_send, _first_recv) = client_link.open_bi().await.expect("open the first");
+    first_send.write_all(b"one").await.expect("write one");
+    let (mut second_send, _second_recv) = client_link.open_bi().await.expect("open the second");
+    second_send.write_all(b"two").await.expect("write two");
+    let (_accepted_first_send, _accepted_first_recv) =
+        server_link.accept_bi().await.expect("accept the first");
+    let (mut accepted_second_send, _accepted_second_recv) =
+        server_link.accept_bi().await.expect("accept the second");
+    accepted_second_send
+        .write_all(b"back")
+        .await
+        .expect("write back");
+
+    let seen = seen.lock().expect("tap lock").clone();
+    assert_eq!(
+        seen,
+        vec![
+            (client_id, 0, b"one".to_vec()),
+            (client_id, 1, b"two".to_vec()),
+            (server_id, 1, b"back".to_vec()),
+        ]
     );
 }
 

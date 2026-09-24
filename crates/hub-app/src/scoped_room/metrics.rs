@@ -51,10 +51,23 @@
 //! genuinely cheap statements (a `BTreeMap` insert, a handful of lookups
 //! against an already-folded state) share the timer's tail; see each call
 //! site's own comment for exactly what it brackets.
+//!
+//! # Writer-queue backlog watch
+//!
+//! ADR 0055 plan slice M11g's B1 delivery measurement also needs to know how
+//! far behind the sessions' writer queues fall: [`observe_writer_backlog`],
+//! called by `super::sync` whenever a queue takes a frame or its writer task
+//! writes one, records the largest backlog and the longest stretch any queue
+//! held more than its soft budget. It records nothing until a test calls
+//! [`watch_writer_backlogs`], and is as process-wide as the phase timers.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
+    collections::{BTreeMap, btree_map},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 /// One phase of the admission/read path B1a measures. See this module's own
@@ -255,5 +268,104 @@ pub(super) fn snapshot() -> [(&'static str, PhaseSnapshot); PHASE_COUNT] {
 pub(super) fn reset() {
     for counter in &COUNTERS {
         counter.reset();
+    }
+}
+
+// ---------------------------------------------------------------------
+// Writer-queue backlog watch (ADR 0055 plan slice M11g).
+// ---------------------------------------------------------------------
+
+/// Whether [`observe_writer_backlog`] records anything: off until a B1 test
+/// calls [`watch_writer_backlogs`], so every other test pays one relaxed
+/// load per enqueue and write.
+static BACKLOG_WATCH_ON: AtomicBool = AtomicBool::new(false);
+
+/// What the writer-queue watch has seen since [`watch_writer_backlogs`].
+static BACKLOG_WATCH: Mutex<BacklogWatch> = Mutex::new(BacklogWatch {
+    over_since: BTreeMap::new(),
+    max_backlog_bytes: 0,
+    max_over_soft: Duration::ZERO,
+    queues_over_soft: 0,
+});
+
+struct BacklogWatch {
+    /// Since when each queue above its soft budget has been, by queue key.
+    over_since: BTreeMap<usize, Instant>,
+    max_backlog_bytes: usize,
+    /// The longest a queue stayed above its soft budget, of the stretches
+    /// that ended.
+    max_over_soft: Duration,
+    /// How many times a queue went above its soft budget.
+    queues_over_soft: u64,
+}
+
+/// The session writer queues' backlog as [`observe_writer_backlog`] saw it
+/// since [`watch_writer_backlogs`]: the most bytes any one queue held
+/// waiting for its writer task, every class counted; the longest any queue
+/// held more than its soft budget -- a stretch still running counts up to
+/// the moment of the snapshot; and how many times a queue went above it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct WriterBacklogSnapshot {
+    pub(super) max_backlog_bytes: usize,
+    pub(super) max_over_soft: Duration,
+    pub(super) queues_over_soft: u64,
+}
+
+fn backlog_watch() -> std::sync::MutexGuard<'static, BacklogWatch> {
+    BACKLOG_WATCH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Starts the writer-queue watch afresh, forgetting everything it saw.
+pub(super) fn watch_writer_backlogs() {
+    let mut watch = backlog_watch();
+    watch.over_since.clear();
+    watch.max_backlog_bytes = 0;
+    watch.max_over_soft = Duration::ZERO;
+    watch.queues_over_soft = 0;
+    BACKLOG_WATCH_ON.store(true, Ordering::Relaxed);
+}
+
+/// Records one writer queue's backlog, called by `super::sync` whenever a
+/// queue takes a frame or its writer task writes one: `queue` tells queues
+/// apart while they live, `backlog_bytes` is what waits in every class,
+/// and `over_soft` whether the class the soft budget bounds holds more than
+/// it. A queue whose writer task failed while it held more keeps its
+/// stretch open until another queue reuses its key.
+pub(super) fn observe_writer_backlog(queue: usize, backlog_bytes: usize, over_soft: bool) {
+    if !BACKLOG_WATCH_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = Instant::now();
+    let mut guard = backlog_watch();
+    let watch = &mut *guard;
+    watch.max_backlog_bytes = watch.max_backlog_bytes.max(backlog_bytes);
+    if over_soft {
+        if let btree_map::Entry::Vacant(entry) = watch.over_since.entry(queue) {
+            entry.insert(now);
+            watch.queues_over_soft += 1;
+        }
+    } else if let Some(since) = watch.over_since.remove(&queue) {
+        watch.max_over_soft = watch
+            .max_over_soft
+            .max(now.saturating_duration_since(since));
+    }
+}
+
+/// What the writer-queue watch has seen so far.
+pub(super) fn writer_backlog_snapshot() -> WriterBacklogSnapshot {
+    let now = Instant::now();
+    let watch = backlog_watch();
+    let running = watch
+        .over_since
+        .values()
+        .map(|since| now.saturating_duration_since(*since))
+        .max()
+        .unwrap_or_default();
+    WriterBacklogSnapshot {
+        max_backlog_bytes: watch.max_backlog_bytes,
+        max_over_soft: watch.max_over_soft.max(running),
+        queues_over_soft: watch.queues_over_soft,
     }
 }
