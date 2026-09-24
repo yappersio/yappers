@@ -502,6 +502,9 @@ pub struct HubApp {
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
     voice_devices: audio_runtime::VoiceDeviceClaims,
+    /// Plan slice M07g2: notified whenever an authored operation is queued
+    /// for Space mailbox upload, waking the account's fan-out runtime.
+    space_mailbox_fanout_wake: tokio::sync::Notify,
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
@@ -626,6 +629,7 @@ impl HubApp {
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
+            space_mailbox_fanout_wake: tokio::sync::Notify::new(),
         }
     }
 

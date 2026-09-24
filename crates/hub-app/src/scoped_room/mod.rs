@@ -95,6 +95,7 @@ mod join_tests;
 // operations queued for Space mailbox upload, and the batches built from
 // them.
 mod mailbox_fanout;
+pub(crate) mod mailbox_fanout_runtime;
 pub(crate) mod mailbox_ingress;
 // Plan slice M07d, owner decision 41: the local account's Space mailbox
 // routes, kept beside its session runtime while it receives at a hosted

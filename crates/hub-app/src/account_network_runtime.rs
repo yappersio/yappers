@@ -23,7 +23,10 @@ use crate::scoped_attachment_fetch::{
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
     fetch_scoped_space_avatar_ciphertext,
 };
-use crate::scoped_room::{ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper};
+use crate::scoped_room::{
+    ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper,
+    mailbox_fanout_runtime::SpaceMailboxFanoutRuntime,
+};
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -111,6 +114,7 @@ pub enum AccountNetworkChildRuntime {
     MailboxPoll,
     AccountRecoveryDiscovery,
     ScopedRoomSessions,
+    SpaceMailboxFanout,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -128,6 +132,7 @@ impl AccountNetworkChildRuntime {
             Self::MailboxPoll => "mailbox_poll",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::ScopedRoomSessions => "scoped_room_sessions",
+            Self::SpaceMailboxFanout => "space_mailbox_fanout",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -160,6 +165,7 @@ pub struct AccountNetworkRuntime {
     account_sync: AccountSyncRuntime,
     route_publication: RoutePublicationRuntime,
     scoped_room_sessions: ScopedRoomSessionRuntime,
+    space_mailbox_fanout: SpaceMailboxFanoutRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -384,6 +390,7 @@ impl AccountNetworkRuntime {
                     account_sync: backgrounds.account_sync,
                     route_publication: backgrounds.route_publication,
                     scoped_room_sessions: backgrounds.scoped_room_sessions,
+                    space_mailbox_fanout: backgrounds.space_mailbox_fanout,
                     inbox_processing,
                     recovery_discovery: backgrounds.recovery_discovery,
                     relationship_publication,
@@ -576,6 +583,16 @@ impl AccountNetworkRuntime {
             Arc::new(ChannelScopedListener::new(scoped_room_inbound)) as Arc<dyn ScopedListener>,
         );
         backgrounds.scoped_room_sessions = Some(scoped_room_sessions);
+        // Plan slice M07g2: this device's authored operations go to their
+        // readers' hosted mailboxes, dialled from the account's endpoint, the
+        // account's own mailbox by the address it is configured with.
+        backgrounds.space_mailbox_fanout = Some(SpaceMailboxFanoutRuntime::spawn(
+            Arc::clone(&app),
+            identity.account_id(),
+            Arc::clone(&device),
+            endpoint.clone(),
+            [mailbox.destination()],
+        ));
         let inbox = match MailboxInbox::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
@@ -1024,6 +1041,7 @@ impl AccountNetworkRuntime {
             account_sync,
             route_publication,
             scoped_room_sessions,
+            space_mailbox_fanout,
             relationship_publication,
             inbox_processing,
             recovery_discovery,
@@ -1032,6 +1050,13 @@ impl AccountNetworkRuntime {
             ..
         } = self;
         let mut first_failed = None;
+        // First, while the endpoint still runs: its shutdown flush submits
+        // what is queued (plan slice M07g2).
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::SpaceMailboxFanout,
+            space_mailbox_fanout.shutdown().await.is_err(),
+        );
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::MailboxPoll,
@@ -1306,6 +1331,7 @@ struct AccountNetworkBackgrounds {
     account_sync: AccountSyncRuntime,
     route_publication: RoutePublicationRuntime,
     scoped_room_sessions: ScopedRoomSessionRuntime,
+    space_mailbox_fanout: SpaceMailboxFanoutRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -1316,6 +1342,7 @@ struct StartingBackgrounds {
     account_sync: Option<AccountSyncRuntime>,
     route_publication: Option<RoutePublicationRuntime>,
     scoped_room_sessions: Option<ScopedRoomSessionRuntime>,
+    space_mailbox_fanout: Option<SpaceMailboxFanoutRuntime>,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -1328,6 +1355,7 @@ impl StartingBackgrounds {
             account_sync: None,
             route_publication: None,
             scoped_room_sessions: None,
+            space_mailbox_fanout: None,
             recovery_discovery: None,
         }
     }
@@ -1369,12 +1397,22 @@ impl StartingBackgrounds {
             scoped_room_sessions: self
                 .scoped_room_sessions
                 .expect("staged scoped room sessions is present"),
+            space_mailbox_fanout: self
+                .space_mailbox_fanout
+                .expect("staged Space mailbox fan-out is present"),
             recovery_discovery: self.recovery_discovery,
         }
     }
 
     async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
         let mut first_failed = None;
+        if let Some(space_mailbox_fanout) = self.space_mailbox_fanout {
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::SpaceMailboxFanout,
+                space_mailbox_fanout.shutdown().await.is_err(),
+            );
+        }
         if let Some(mailbox_poll) = self.mailbox_poll {
             observe_child_shutdown(
                 &mut first_failed,
@@ -1437,10 +1475,16 @@ impl AccountNetworkBackgrounds {
             account_sync,
             route_publication,
             scoped_room_sessions,
+            space_mailbox_fanout,
             recovery_discovery,
             ..
         } = self;
         let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::SpaceMailboxFanout,
+            space_mailbox_fanout.shutdown().await.is_err(),
+        );
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::MailboxPoll,
