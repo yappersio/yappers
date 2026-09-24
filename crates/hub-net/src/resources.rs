@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     future::Future,
     net::IpAddr,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -10,11 +10,8 @@ use hub_core::{
     account_governance::MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES,
     frame::FRAME_HEADER_LEN,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-    ids::{AccountId, IrohEndpointId as CoreEndpointId},
-    limits::{
-        ARTIFACT_AUTHORITY_SESSION_BYTES, ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT,
-        ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT,
-    },
+    ids::IrohEndpointId as CoreEndpointId,
+    limits::ARTIFACT_AUTHORITY_SESSION_BYTES,
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
@@ -29,7 +26,6 @@ const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
 const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
-pub const ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT: usize = 4;
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
 /// normal relay throughput so valid large account closures have room to finish.
@@ -435,27 +431,9 @@ impl ProtocolLimits {
                 PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
             ),
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
-            HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 15, 5),
-            HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
-            // Account admission (4 concurrent sessions) happens after the
-            // carrier proves its account; endpoint admission is transport-side.
-            HubProtocol::RoomJoin => Self::new(64, 2, 1, 30, 30, 30, 30),
-            HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
-            HubProtocol::RoomSiblingBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
-            HubProtocol::SpaceBlobPreflight => Self::new(8, 2, 1, 10, 125, 15, 15),
-            HubProtocol::RoomTerminalGovernance => Self::new(8, 2, 1, 10, 125, 15, 15),
-            HubProtocol::RoomTerminalGovernanceAcceptance => Self::new(8, 2, 1, 10, 30, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
-        }
-    }
-
-    #[must_use]
-    pub(crate) const fn transport_max_bi_streams(self, protocol: HubProtocol) -> usize {
-        match protocol {
-            HubProtocol::RoomLive => 8,
-            _ => self.max_bi_streams,
         }
     }
 
@@ -658,31 +636,6 @@ impl ProtocolRuntime {
     }
 }
 
-#[cfg(test)]
-mod protocol_runtime_tests {
-    use super::*;
-
-    #[test]
-    fn room_live_stream_limit_is_shared_and_bounded_at_thirty_two() {
-        let runtime = ProtocolRuntime::new(ProtocolLimits::for_protocol(HubProtocol::RoomLive));
-        let clone = runtime.clone();
-        let mut permits = Vec::new();
-        for index in 0..32 {
-            permits.push(if index % 2 == 0 {
-                runtime.try_acquire_stream().unwrap()
-            } else {
-                clone.try_acquire_stream().unwrap()
-            });
-        }
-        assert_eq!(
-            clone.try_acquire_stream().unwrap_err(),
-            ProtocolResourceError::StreamLimit
-        );
-        drop(permits.pop());
-        assert!(runtime.try_acquire_stream().is_ok());
-    }
-}
-
 /// RAII admission for one authenticated inbound connection.
 #[derive(Debug)]
 pub struct InboundConnectionPermit {
@@ -699,104 +652,6 @@ impl Drop for InboundConnectionPermit {
             .unwrap_or_else(|error| error.into_inner());
         decrement_count(&mut counts, self.endpoint_id);
     }
-}
-
-/// Two-stage admission for authenticated inbound room-live sessions.
-#[derive(Clone, Debug)]
-pub struct RoomLiveInboundSessions {
-    inner: Arc<Mutex<RoomLiveInboundSessionCounts>>,
-    max_per_endpoint: usize,
-    max_per_account: usize,
-}
-
-impl RoomLiveInboundSessions {
-    #[must_use]
-    pub fn new(max_per_endpoint: usize, max_per_account: usize) -> Self {
-        assert!(
-            max_per_endpoint > 0,
-            "endpoint session limit must be nonzero"
-        );
-        assert!(max_per_account > 0, "account session limit must be nonzero");
-        Self {
-            inner: Arc::new(Mutex::new(RoomLiveInboundSessionCounts::default())),
-            max_per_endpoint,
-            max_per_account,
-        }
-    }
-
-    pub fn try_acquire_endpoint(
-        &self,
-        endpoint_id: CoreEndpointId,
-    ) -> Result<RoomLiveEndpointSessionPermit, ProtocolResourceError> {
-        let mut counts = self.counts();
-        let count = counts.by_endpoint.entry(endpoint_id).or_default();
-        if *count >= self.max_per_endpoint {
-            return Err(ProtocolResourceError::RoomLiveEndpointSessionLimit);
-        }
-        *count += 1;
-        drop(counts);
-        Ok(RoomLiveEndpointSessionPermit {
-            sessions: self.clone(),
-            endpoint_id,
-        })
-    }
-
-    fn counts(&self) -> MutexGuard<'_, RoomLiveInboundSessionCounts> {
-        self.inner.lock().unwrap_or_else(|error| error.into_inner())
-    }
-}
-
-impl Default for RoomLiveInboundSessions {
-    fn default() -> Self {
-        Self::new(
-            ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT,
-            ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT,
-        )
-    }
-}
-
-#[derive(Debug, Default)]
-struct RoomLiveInboundSessionCounts {
-    by_endpoint: HashMap<CoreEndpointId, usize>,
-    by_account: HashMap<AccountId, usize>,
-}
-
-#[derive(Debug)]
-pub struct RoomLiveEndpointSessionPermit {
-    sessions: RoomLiveInboundSessions,
-    endpoint_id: CoreEndpointId,
-}
-
-impl RoomLiveEndpointSessionPermit {
-    pub fn try_acquire_account(
-        self,
-        account_id: AccountId,
-    ) -> Result<RoomLiveSessionPermit, ProtocolResourceError> {
-        let mut counts = self.sessions.counts();
-        let count = counts.by_account.entry(account_id).or_default();
-        if *count >= self.sessions.max_per_account {
-            return Err(ProtocolResourceError::RoomLiveAccountSessionLimit);
-        }
-        *count += 1;
-        drop(counts);
-        Ok(RoomLiveSessionPermit {
-            endpoint: self,
-            account_id,
-        })
-    }
-}
-
-impl Drop for RoomLiveEndpointSessionPermit {
-    fn drop(&mut self) {
-        let mut counts = self.sessions.counts();
-        decrement_count(&mut counts.by_endpoint, self.endpoint_id);
-    }
-}
-
-#[derive(Debug)]
-pub struct RoomLiveSessionPermit {
-    endpoint: RoomLiveEndpointSessionPermit,
-    account_id: AccountId,
 }
 
 /// Process-local admission and retained-byte budget for pairing authority pages.
@@ -992,22 +847,15 @@ impl Drop for PairingPreAuthorizationSessionPermit {
     }
 }
 
-impl Drop for RoomLiveSessionPermit {
-    fn drop(&mut self) {
-        let mut counts = self.endpoint.sessions.counts();
-        decrement_count(&mut counts.by_account, self.account_id);
-    }
-}
-
 fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize>, key: K) {
     let remove = match counts.get_mut(&key) {
         Some(count) => {
-            debug_assert!(*count > 0, "room-live session count underflow");
+            debug_assert!(*count > 0, "admission count underflow");
             *count = count.saturating_sub(1);
             *count == 0
         }
         None => {
-            debug_assert!(false, "room-live session permit missing its count");
+            debug_assert!(false, "admission permit missing its count");
             false
         }
     };
@@ -1128,8 +976,6 @@ mod authority_transfer_resource_tests {
 
 #[cfg(test)]
 mod authority_transfer_tests {
-    use std::time::Duration;
-
     use hub_core::{
         governance::GovernanceRefs,
         ids::{
@@ -1152,7 +998,6 @@ mod authority_transfer_tests {
         AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
         AuthorityExchangePolicy, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
         PEER_GOVERNANCE_EXCHANGE_HARD_MAX, ProtocolLimits, ProtocolResourceError,
-        ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessions,
         authority_page_frame_timeout_for_body_bytes, manifest_authority_exchange_timeout,
     };
 
@@ -1344,34 +1189,6 @@ mod authority_transfer_tests {
     }
 
     #[test]
-    fn room_join_limits_are_short_lived_and_stranger_bounded() {
-        let limits = ProtocolLimits::for_protocol(HubProtocol::RoomJoin);
-        assert_eq!(limits.max_connections, 64);
-        assert_eq!(limits.max_inbound_connections_per_endpoint, 2);
-        assert_eq!(limits.max_bi_streams, 1);
-        assert_eq!(limits.max_uni_streams, 0);
-        assert_eq!(limits.connection_timeout, Duration::from_secs(30));
-        assert_eq!(limits.handler_timeout, Some(Duration::from_secs(30)));
-        assert_eq!(limits.frame_read_timeout, Duration::from_secs(30));
-        assert_eq!(limits.frame_write_timeout, Duration::from_secs(30));
-    }
-
-    #[test]
-    fn room_join_verified_account_book_limits_and_releases() {
-        let sessions = RoomJoinAccountSessions::default();
-        let account = AccountId::from_bytes([42; 32]);
-        let permits = (0..ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT)
-            .map(|_| sessions.try_acquire(account).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            sessions.try_acquire(account).unwrap_err(),
-            ProtocolResourceError::RoomJoinAccountSessionLimit
-        );
-        drop(permits);
-        sessions.try_acquire(account).unwrap();
-    }
-
-    #[test]
     fn direct_artifact_protocols_select_artifact_authority_outer_limits() {
         let friend_request = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
         assert_eq!(
@@ -1447,12 +1264,6 @@ pub enum ProtocolResourceError {
     EndpointConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
-    #[error("room-live inbound session limit reached for authenticated endpoint")]
-    RoomLiveEndpointSessionLimit,
-    #[error("room-live inbound session limit reached for authenticated account")]
-    RoomLiveAccountSessionLimit,
-    #[error("room-join inbound session limit reached for verified account")]
-    RoomJoinAccountSessionLimit,
     #[error("admitted pairing pre-authorization session limit reached")]
     PairingPreAuthorizationSessionLimit,
     #[error("admitted pairing pre-authorization endpoint session limit reached")]
@@ -1475,64 +1286,6 @@ pub enum ProtocolResourceError {
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]
     ConnectionTimeout,
-}
-
-/// Account-bound room-join admission. Call only after complete carrier and
-/// device authority verification; untrusted hello claims never consume it.
-#[derive(Clone, Debug)]
-pub struct RoomJoinAccountSessions {
-    inner: Arc<Mutex<HashMap<AccountId, usize>>>,
-    max_per_account: usize,
-}
-
-impl RoomJoinAccountSessions {
-    #[must_use]
-    pub fn new(max_per_account: usize) -> Self {
-        assert!(max_per_account > 0, "account session limit must be nonzero");
-        Self {
-            inner: Arc::new(Mutex::new(HashMap::new())),
-            max_per_account,
-        }
-    }
-
-    pub fn try_acquire(
-        &self,
-        account_id: AccountId,
-    ) -> Result<RoomJoinAccountSessionPermit, ProtocolResourceError> {
-        let mut sessions = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        let count = sessions.entry(account_id).or_default();
-        if *count >= self.max_per_account {
-            return Err(ProtocolResourceError::RoomJoinAccountSessionLimit);
-        }
-        *count += 1;
-        Ok(RoomJoinAccountSessionPermit {
-            sessions: self.clone(),
-            account_id,
-        })
-    }
-}
-
-impl Default for RoomJoinAccountSessions {
-    fn default() -> Self {
-        Self::new(ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT)
-    }
-}
-
-#[derive(Debug)]
-pub struct RoomJoinAccountSessionPermit {
-    sessions: RoomJoinAccountSessions,
-    account_id: AccountId,
-}
-
-impl Drop for RoomJoinAccountSessionPermit {
-    fn drop(&mut self) {
-        let mut sessions = self
-            .sessions
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        decrement_count(&mut sessions, self.account_id);
-    }
 }
 
 /// Resource-bounded outbound connector for one Hub ALPN.
@@ -1588,9 +1341,7 @@ impl HubDialer {
         .await
         .map_err(|_| HubConnectError::Timeout)??;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime
-                .limits()
-                .transport_max_bi_streams(self.protocol) as u32,
+            self.runtime.limits().max_bi_streams as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
@@ -1682,11 +1433,6 @@ impl HubConnection {
     /// Waits until the authenticated Iroh connection closes.
     pub async fn closed(&self) -> iroh::endpoint::ConnectionError {
         self.inner.closed().await
-    }
-
-    #[must_use]
-    pub(crate) fn close_reason(&self) -> Option<iroh::endpoint::ConnectionError> {
-        self.inner.close_reason()
     }
 
     #[must_use]
@@ -1932,11 +1678,6 @@ impl HubBiStream {
         self.await_response_ack(deadline).await
     }
 
-    /// Finishes a response with clean EOF without waiting for QUIC transport acknowledgement.
-    pub fn finish_response_clean_eof(&mut self) -> Result<(), HubStreamError> {
-        self.send.finish().map_err(HubStreamError::Finish)
-    }
-
     /// Requires response EOF after the request direction was half-closed.
     pub async fn require_response_end(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
         timeout(deadline, self.recv.read_to_end(0))
@@ -1944,18 +1685,6 @@ impl HubBiStream {
             .map_err(|_| HubStreamError::FinishTimeout)?
             .map_err(HubStreamError::FinishRead)?;
         self.await_response_ack(deadline).await
-    }
-
-    /// Requires clean response EOF without waiting for QUIC transport acknowledgement.
-    pub async fn require_response_clean_eof(
-        &mut self,
-        deadline: Duration,
-    ) -> Result<(), HubStreamError> {
-        timeout(deadline, self.recv.read_to_end(0))
-            .await
-            .map_err(|_| HubStreamError::FinishTimeout)?
-            .map_err(HubStreamError::FinishRead)?;
-        Ok(())
     }
 
     /// Finishes the local direction and requires the peer to finish its

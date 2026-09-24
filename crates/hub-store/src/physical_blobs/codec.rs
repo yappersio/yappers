@@ -1,4 +1,4 @@
-use hub_core::ids::{ContentId, RoomAttachmentId, RoomBrandingId};
+use hub_core::ids::ContentId;
 use serde::{Deserialize, Serialize};
 
 use super::model::{
@@ -10,16 +10,12 @@ use super::model::{
 
 const VERSION: u16 = 2;
 // Store schema 60 dropped the legacy room-branding and Space-attachment
-// owners and lease scopes, so every owner and lease now names exactly one
-// content id: kind 1 is plain content, kind 2 a scoped attachment (ADR 0055
-// plan slices S23b2 and S23c1).
+// owners, lease scopes and claim tags, so every owner, lease and claim tag
+// now names exactly one content id: kind 1 is plain content, kind 2 a scoped
+// attachment (ADR 0055 plan slices S23b2 and S23c1).
 const OWNER_VERSION: u16 = 4;
 const LEASE_VERSION: u16 = 4;
-// ADR 0055 plan slice S23b2: bumped from 3 to add `PhysicalBlobTag::ScopedAttachment`
-// (tag kind 4, reusing the existing `content_id` field exactly as tag kind 1
-// does), so a stale-shape row fails its checksum/version check cleanly
-// instead of ever being misread.
-const CLAIM_VERSION: u16 = 4;
+const CLAIM_VERSION: u16 = 5;
 const CHECKSUM_BYTES: usize = 32;
 const MAX_RECORD_BYTES: usize = 256;
 const MAX_OWNER_BYTES: usize = 512;
@@ -69,9 +65,7 @@ struct StoredClaim {
 #[derive(Serialize, Deserialize)]
 struct StoredTag {
     kind: u8,
-    content_id: Option<ContentId>,
-    branding_id: Option<RoomBrandingId>,
-    attachment_id: Option<RoomAttachmentId>,
+    content_id: ContentId,
 }
 
 fn encode<T: Serialize>(
@@ -321,32 +315,16 @@ pub(super) fn encode_claim(value: &PhysicalBlobGcClaim) -> Result<Vec<u8>, Physi
                 .map(|tag| match tag {
                     PhysicalBlobTag::Content(content_id) => StoredTag {
                         kind: 1,
-                        content_id: Some(*content_id),
-                        branding_id: None,
-                        attachment_id: None,
-                    },
-                    PhysicalBlobTag::Branding(branding_id) => StoredTag {
-                        kind: 2,
-                        content_id: None,
-                        branding_id: Some(*branding_id),
-                        attachment_id: None,
-                    },
-                    PhysicalBlobTag::SpaceAttachment(attachment_id) => StoredTag {
-                        kind: 3,
-                        content_id: None,
-                        branding_id: None,
-                        attachment_id: Some(*attachment_id),
+                        content_id: *content_id,
                     },
                     PhysicalBlobTag::ScopedAttachment(content_id) => StoredTag {
-                        kind: 4,
-                        content_id: Some(*content_id),
-                        branding_id: None,
-                        attachment_id: None,
+                        kind: 2,
+                        content_id: *content_id,
                     },
                 })
                 .collect(),
         },
-        "hub.physical-blob-gc-claim.v4",
+        "hub.physical-blob-gc-claim.v5",
         MAX_CLAIM_BYTES,
     )
 }
@@ -354,26 +332,18 @@ pub(super) fn decode_claim(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
-    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v4", MAX_CLAIM_BYTES)?;
+    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v5", MAX_CLAIM_BYTES)?;
     if value.version != CLAIM_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
     let expected_tags = value
         .expected_tags
         .into_iter()
-        .map(
-            |tag| match (tag.kind, tag.content_id, tag.branding_id, tag.attachment_id) {
-                (1, Some(content_id), None, None) => Ok(PhysicalBlobTag::Content(content_id)),
-                (2, None, Some(branding_id), None) => Ok(PhysicalBlobTag::Branding(branding_id)),
-                (3, None, None, Some(attachment_id)) => {
-                    Ok(PhysicalBlobTag::SpaceAttachment(attachment_id))
-                }
-                (4, Some(content_id), None, None) => {
-                    Ok(PhysicalBlobTag::ScopedAttachment(content_id))
-                }
-                _ => Err(PhysicalBlobStoreError::InvalidRecord),
-            },
-        )
+        .map(|tag| match tag.kind {
+            1 => Ok(PhysicalBlobTag::Content(tag.content_id)),
+            2 => Ok(PhysicalBlobTag::ScopedAttachment(tag.content_id)),
+            _ => Err(PhysicalBlobStoreError::InvalidRecord),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     validate_expected_tags(&expected_tags)?;
     Ok(PhysicalBlobGcClaim {
@@ -393,8 +363,6 @@ pub(super) fn validate_expected_tags(
         || tags.windows(2).any(|pair| pair[0] >= pair[1])
         || tags.iter().any(|tag| match tag {
             PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
-            PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
-            PhysicalBlobTag::SpaceAttachment(attachment_id) => attachment_id.as_bytes() == &[0; 32],
             PhysicalBlobTag::ScopedAttachment(content_id) => content_id.as_bytes() == &[0; 32],
         })
     {
@@ -508,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn claim_tag_codec_is_bounded_and_rejects_old_or_ambiguous_rows() {
+    fn claim_tag_codec_is_bounded_and_rejects_old_or_unknown_rows() {
         let key = PhysicalBlobKey::from_bytes([1; 32]);
         let token = PhysicalBlobGcClaimToken::from_bytes([2; 16]);
         let expected_tags = (0..MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM)
@@ -545,7 +513,7 @@ mod tests {
             Err(PhysicalBlobStoreError::InvalidRecord)
         ));
 
-        let ambiguous = StoredClaim {
+        let unknown = StoredClaim {
             version: CLAIM_VERSION,
             hash: *key.as_bytes(),
             exact_bytes: 10,
@@ -553,16 +521,13 @@ mod tests {
             token,
             claimed_at_ms: 1,
             expected_tags: vec![StoredTag {
-                kind: 1,
-                content_id: Some(ContentId::from_bytes([3; 32])),
-                branding_id: Some(RoomBrandingId::from_bytes([4; 32])),
-                attachment_id: None,
+                kind: 3,
+                content_id: ContentId::from_bytes([3; 32]),
             }],
         };
-        let ambiguous =
-            encode(&ambiguous, "hub.physical-blob-gc-claim.v3", MAX_CLAIM_BYTES).unwrap();
+        let unknown = encode(&unknown, "hub.physical-blob-gc-claim.v5", MAX_CLAIM_BYTES).unwrap();
         assert!(matches!(
-            decode_claim(key, &ambiguous),
+            decode_claim(key, &unknown),
             Err(PhysicalBlobStoreError::InvalidRecord)
         ));
     }

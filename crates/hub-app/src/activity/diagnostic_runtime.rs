@@ -107,19 +107,9 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::DeviceCatalog => LocalDiagnosticProtocol::DeviceCatalog,
             HubProtocol::PeerGovernance => LocalDiagnosticProtocol::PeerGovernance,
             HubProtocol::ManifestRefresh => LocalDiagnosticProtocol::ManifestRefresh,
-            HubProtocol::RoomLive => LocalDiagnosticProtocol::RoomLive,
-            HubProtocol::RoomSync => LocalDiagnosticProtocol::RoomSync,
-            HubProtocol::RoomBootstrap => LocalDiagnosticProtocol::RoomBootstrap,
-            HubProtocol::RoomSiblingBootstrap => LocalDiagnosticProtocol::RoomSiblingBootstrap,
-            HubProtocol::RoomTerminalGovernance => LocalDiagnosticProtocol::RoomTerminalGovernance,
-            HubProtocol::RoomTerminalGovernanceAcceptance => {
-                LocalDiagnosticProtocol::RoomTerminalGovernance
-            }
-            HubProtocol::RoomJoin => LocalDiagnosticProtocol::RoomJoin,
             HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
             HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
             HubProtocol::AccountRecovery => LocalDiagnosticProtocol::AccountRecovery,
-            HubProtocol::SpaceBlobPreflight => LocalDiagnosticProtocol::ContentProvider,
         },
         outcome: match event.outcome {
             HubTransportDiagnosticOutcome::Malformed => LocalDiagnosticOutcome::Malformed,

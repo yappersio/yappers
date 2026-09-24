@@ -21,17 +21,16 @@ use hub_core::{
 use iroh::protocol::AcceptError;
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::resources::ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 #[cfg(test)]
 use crate::resources::AUTHORITY_TRANSFER_HARD_MAX;
-use crate::resources::{ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, AUTHORITY_PAGE_FRAME_TIMEOUT};
 use crate::{
     AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
     AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnection,
     HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr,
-    ProtocolLimits, ProtocolResourceError, read_frame_with_authority_admission,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    write_frame_until, write_wire_body,
+    ProtocolLimits, ProtocolResourceError, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, write_frame_until,
 };
 
 use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
@@ -641,36 +640,6 @@ async fn write_artifact_authority_pages_until(
     Ok(())
 }
 
-pub(crate) async fn read_inbound_authority_pages(
-    stream: &mut crate::HubBiStream,
-    authority: &ManifestAuthorityCarrier,
-    admission: &mut AuthorityTransferPermit,
-) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
-    if !authority.requires_pages() {
-        return Ok(Vec::new());
-    }
-    let mut reader = ManifestAuthorityPageReader::new(authority)?;
-    let mut pages = Vec::new();
-    loop {
-        reader.ensure_next_page_admissible()?;
-        let page: ManifestAuthorityPage = read_frame_with_authority_admission(
-            stream.recv_mut(),
-            &[MessageType::ManifestAuthority],
-            AUTHORITY_PAGE_FRAME_TIMEOUT,
-            admission,
-        )
-        .await?
-        .decode()?;
-        let complete = reader.accept(&page)?;
-        pages.push(page);
-        if complete {
-            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
-                .map_err(|_| invalid_authority_pages())?;
-            return Ok(pages);
-        }
-    }
-}
-
 pub(crate) struct ManifestAuthorityPageReader<'a> {
     authority: &'a ManifestAuthorityCarrier,
     page_index: u32,
@@ -749,21 +718,6 @@ impl<'a> ManifestAuthorityPageReader<'a> {
         self.complete = page.complete;
         Ok(self.complete)
     }
-
-    pub(crate) fn ensure_next_page_admissible(&self) -> Result<(), FrameIoError> {
-        let commitment = &self.authority.binding.unsigned.commitment;
-        if self.complete
-            || self.page_index as usize >= MAX_MANIFEST_AUTHORITY_PAGES
-            || self.record_count >= commitment.operation_count as usize
-            || self.closure_bytes >= commitment.aggregate_closure_byte_count as usize
-            || self.closure_bytes >= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
-            || self.session_bytes >= MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES
-        {
-            Err(invalid_authority_pages())
-        } else {
-            Ok(())
-        }
-    }
 }
 
 fn reserve_authority_closure_bytes(
@@ -801,20 +755,6 @@ fn reserve_authority_session_bytes(
         .checked_add(additional)
         .filter(|total| *total <= MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES)
         .ok_or_else(invalid_authority_pages)
-}
-
-pub(crate) async fn write_authority_pages(
-    stream: &mut crate::HubBiStream,
-    authority: &ManifestAuthorityCarrier,
-    pages: &[ManifestAuthorityPage],
-) -> Result<(), FrameIoError> {
-    if authority.requires_pages() == pages.is_empty() {
-        return Err(invalid_authority_pages());
-    }
-    for page in pages {
-        write_wire_body(stream.send_mut(), page, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
-    }
-    Ok(())
 }
 
 fn invalid_authority_pages() -> FrameIoError {

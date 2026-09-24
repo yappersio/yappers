@@ -2,21 +2,11 @@
 
 pub mod providers;
 
-use std::{
-    collections::HashSet,
-    io::{Read, Seek},
-    ops::Deref,
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc, time::Duration};
 
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
-    ids::{CiphertextBlobHash, ContentId, RoomAttachmentId, RoomBrandingBlobHash, RoomBrandingId},
-    room_metadata::{
-        RoomAvatarContentRef, derive_room_branding_blob_hash, derive_room_branding_id,
-    },
+    ids::{CiphertextBlobHash, ContentId},
 };
 use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use iroh_blobs::{
@@ -30,37 +20,29 @@ use iroh_blobs::{
     store::fs::{FsStore, options::Options},
 };
 use n0_future::StreamExt;
-use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{
-    ValidatedRoomAvatar,
     blob_gc::{BlobGcController, BlobGcControllerError},
     blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
     space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get},
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
-const ROOM_BRANDING_PIN_PREFIX: &[u8] = b"hub/room-branding/";
-const SPACE_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/space-attachment/";
-/// ADR 0055 plan slice S23b2, owner decision 21: the scoped-protocol
-/// successor to [`SPACE_ATTACHMENT_PIN_PREFIX`], kept as its own prefix
-/// (rather than reusing `hub/content/`, whose [`PhysicalBlobPin::Content`]
-/// pins a functionally unrelated, single-recipient content-DM blob) so a
+/// ADR 0055 plan slice S23b2, owner decision 21: scoped attachments keep
+/// their own prefix (rather than reusing `hub/content/`, whose
+/// [`PhysicalBlobPin::Content`] pins a functionally unrelated,
+/// single-recipient content-DM blob) so a
 /// scoped attachment's custody stays distinguishable and independently
 /// accountable in both this store's tag namespace and hub-store's own
 /// `PhysicalBlobTag`/`PhysicalBlobOwnerKind::ScopedAttachment` ledger.
 const SCOPED_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/scoped-attachment/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
-pub const MAX_ROOM_BRANDING_PINS: usize = 10_000;
-pub const MAX_SPACE_ATTACHMENT_PINS: usize = 10_000;
 pub const MAX_SCOPED_ATTACHMENT_PINS: usize = 10_000;
 pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTENT_PIN_SCAN_RESERVE: usize = 256;
 const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
-const MAX_PHYSICAL_PIN_SCAN: usize = MAX_CONTENT_PIN_SCAN
-    + MAX_ROOM_BRANDING_PINS
-    + MAX_SPACE_ATTACHMENT_PINS
-    + MAX_SCOPED_ATTACHMENT_PINS;
+const MAX_PHYSICAL_PIN_SCAN: usize = MAX_CONTENT_PIN_SCAN + MAX_SCOPED_ATTACHMENT_PINS;
 pub const MAX_GC_PROTECTED_BLOBS: usize = MAX_PHYSICAL_PIN_SCAN;
 
 #[derive(Clone, Debug)]
@@ -169,62 +151,10 @@ impl FilesystemBlobStore {
         })
     }
 
-    pub async fn acquire_verified_space_attachment_lease(
-        &self,
-        pin: SpaceAttachmentPin,
-        exact_bytes: u64,
-    ) -> Result<CiphertextBlobLease, BlobStoreError> {
-        if pin.attachment_id.as_bytes() == &[0; 32] || exact_bytes == 0 {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let operation = Arc::clone(&self.operations).read_owned().await;
-        let expected = Hash::from_bytes(pin.hash.into_bytes());
-        let named = self
-            .inner
-            .tags()
-            .get(&space_attachment_pin_name(pin.attachment_id))
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
-            .ok_or(BlobStoreError::IncompleteSpaceAttachment)?;
-        if named.format != BlobFormat::Raw || named.hash != expected {
-            return Err(BlobStoreError::SpaceAttachmentPinChanged(pin.attachment_id));
-        }
-        match self
-            .inner
-            .blobs()
-            .status(expected)
-            .await
-            .map_err(|error| BlobStoreError::upstream("verify Space attachment lease", error))?
-        {
-            BlobStatus::Complete { size } if size == exact_bytes => {}
-            BlobStatus::Complete { .. } => {
-                return Err(BlobStoreError::SpaceAttachmentSizeMismatch(
-                    pin.attachment_id,
-                ));
-            }
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteSpaceAttachment);
-            }
-        }
-        let inner = self
-            .inner
-            .tags()
-            .temp_tag(HashAndFormat::raw(expected))
-            .await
-            .map_err(|error| {
-                BlobStoreError::upstream("lease Space attachment ciphertext", error)
-            })?;
-        Ok(CiphertextBlobLease {
-            inner,
-            _operation: operation,
-        })
-    }
-
-    /// ADR 0055 plan slice S23c1, owner decision 21: the scoped-attachment
-    /// counterpart of [`Self::acquire_verified_space_attachment_lease`],
-    /// keyed by [`ContentId`] through [`ScopedAttachmentPin`] rather than a
-    /// legacy [`RoomAttachmentId`] -- otherwise identical: reject a zero pin
-    /// or empty size, require the durable named pin
+    /// ADR 0055 plan slice S23c1, owner decision 21: leases one scoped
+    /// attachment's ciphertext, keyed by [`ContentId`] through
+    /// [`ScopedAttachmentPin`]: reject a zero pin or empty size, require the
+    /// durable named pin
     /// ([`Self::import_pinned_scoped_attachment_ciphertext`] already wrote
     /// it) to still bind the exact expected hash, require the underlying
     /// blob to be complete at exactly `exact_bytes`, and only then take a
@@ -279,30 +209,6 @@ impl FilesystemBlobStore {
         })
     }
 
-    /// Reports whether the durable named pin for this attachment currently binds the exact
-    /// raw ciphertext hash.
-    ///
-    /// Read-only: mirrors the tag validation of
-    /// [`Self::acquire_verified_space_attachment_lease`] without taking any lease or tag.
-    pub async fn has_space_attachment_pin(
-        &self,
-        attachment_id: RoomAttachmentId,
-        hash: CiphertextBlobHash,
-    ) -> Result<bool, BlobStoreError> {
-        if attachment_id.as_bytes() == &[0; 32] {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let _operation = self.operations.read().await;
-        let expected = Hash::from_bytes(hash.into_bytes());
-        let named = self
-            .inner
-            .tags()
-            .get(&space_attachment_pin_name(attachment_id))
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?;
-        Ok(named.is_some_and(|named| named.format == BlobFormat::Raw && named.hash == expected))
-    }
-
     pub async fn import_pinned_ciphertext(
         &self,
         path: impl AsRef<Path>,
@@ -329,50 +235,6 @@ impl FilesystemBlobStore {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
             ciphertext_size,
         })
-    }
-
-    pub async fn hash_space_attachment_ciphertext_file(
-        &self,
-        mut file: std::fs::File,
-    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
-        tokio::task::spawn_blocking(move || {
-            let metadata = file
-                .metadata()
-                .map_err(|error| BlobStoreError::upstream("read ciphertext metadata", error))?;
-            if !metadata.file_type().is_file() {
-                return Err(BlobStoreError::upstream(
-                    "validate ciphertext source",
-                    "ciphertext source is not a regular file",
-                ));
-            }
-            let ciphertext_size = metadata.len();
-            if ciphertext_size == 0 || ciphertext_size > CONTENT_MAX_CIPHERTEXT_BYTES {
-                return Err(BlobStoreError::upstream(
-                    "validate ciphertext size",
-                    "ciphertext size is outside protocol bounds",
-                ));
-            }
-            file.rewind()
-                .map_err(|error| BlobStoreError::upstream("rewind ciphertext", error))?;
-            let mut hasher = blake3::Hasher::new();
-            let hashed_bytes = std::io::copy(
-                &mut file.take(ciphertext_size.saturating_add(1)),
-                &mut hasher,
-            )
-            .map_err(|error| BlobStoreError::upstream("hash ciphertext", error))?;
-            if hashed_bytes != ciphertext_size {
-                return Err(BlobStoreError::upstream(
-                    "hash ciphertext",
-                    "ciphertext size changed while hashing",
-                ));
-            }
-            Ok(StoredCiphertextBlob {
-                hash: CiphertextBlobHash::from_bytes(*hasher.finalize().as_bytes()),
-                ciphertext_size,
-            })
-        })
-        .await
-        .map_err(|error| BlobStoreError::upstream("join ciphertext hash task", error))?
     }
 
     pub async fn download_ciphertext(
@@ -469,123 +331,9 @@ impl FilesystemBlobStore {
             .await
     }
 
-    /// Plans one exact, bounded room-branding raw-blob fetch without a durable pin.
-    pub async fn prepare_room_branding_fetch(
-        &self,
-        expected: &RoomAvatarContentRef,
-    ) -> Result<RoomBrandingFetchPreparation, BlobStoreError> {
-        validate_room_branding_reference(expected)?;
-        let _operation = self.operations.read().await;
-        let hash = Hash::from_bytes(expected.blob_hash.into_bytes());
-        let local = self
-            .inner
-            .remote()
-            .local(HashAndFormat::raw(hash))
-            .await
-            .map_err(|error| BlobStoreError::upstream("plan room branding download", error))?;
-        if local.is_complete() {
-            return self
-                .verified_room_branding_download_owned(expected)
-                .await
-                .map(RoomBrandingFetchPreparation::Local);
-        }
-        let get = prepare_space_blob_get(local.missing())
-            .map_err(|error| BlobStoreError::upstream("bound room branding download", error))?;
-        Ok(RoomBrandingFetchPreparation::Remote(
-            PreparedRoomBrandingFetch {
-                get,
-                expected: expected.clone(),
-            },
-        ))
-    }
-
-    /// Executes exactly the room-branding GET produced by
-    /// [`Self::prepare_room_branding_fetch`]. No persistent tag or pin is created.
-    pub async fn execute_room_branding_fetch(
-        &self,
-        connection: Connection,
-        prepared: PreparedRoomBrandingFetch,
-    ) -> Result<VerifiedRoomBrandingDownload, BlobStoreError> {
-        let _operation = self.operations.read().await;
-        let stalled_connection = connection.clone();
-        let progress = self
-            .inner
-            .remote()
-            .execute_get(connection, prepared.get.into_request())
-            .stream();
-        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
-        if result.is_err() {
-            stalled_connection.close(1_u8.into(), b"Room branding GET failed");
-        }
-        result?;
-        self.verified_room_branding_download_owned(&prepared.expected)
-            .await
-    }
-
-    pub async fn import_pinned_space_attachment_ciphertext(
-        &self,
-        path: impl AsRef<Path>,
-        attachment_id: RoomAttachmentId,
-        expected_hash: CiphertextBlobHash,
-        expected_bytes: u64,
-    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
-        if attachment_id.as_bytes() == &[0; 32] || expected_bytes == 0 {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let _operation = self.operations.write().await;
-        let path = path.as_ref();
-        let ciphertext_size = std::fs::metadata(path)
-            .map_err(|error| {
-                BlobStoreError::upstream("read Space attachment import metadata", error)
-            })?
-            .len();
-        if ciphertext_size != expected_bytes {
-            return Err(BlobStoreError::SpaceAttachmentSizeMismatch(attachment_id));
-        }
-        let imported = self
-            .inner
-            .blobs()
-            .add_path(path)
-            .temp_tag()
-            .await
-            .map_err(|error| {
-                BlobStoreError::upstream("import Space attachment ciphertext", error)
-            })?;
-        if imported.format() != BlobFormat::Raw {
-            return Err(BlobStoreError::UnexpectedBlobFormat);
-        }
-        let hash = imported.hash();
-        if hash.as_bytes() != expected_hash.as_bytes() {
-            return Err(BlobStoreError::SpaceAttachmentHashMismatch(attachment_id));
-        }
-        match self
-            .inner
-            .blobs()
-            .status(hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("verify Space attachment import", error))?
-        {
-            BlobStatus::Complete { size } if size == expected_bytes => {}
-            BlobStatus::Complete { .. } => {
-                return Err(BlobStoreError::SpaceAttachmentSizeMismatch(attachment_id));
-            }
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteSpaceAttachment);
-            }
-        }
-        self.pin_space_attachment_hash_owned(attachment_id, hash)
-            .await?;
-        Ok(StoredCiphertextBlob {
-            hash: expected_hash,
-            ciphertext_size,
-        })
-    }
-
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
-    /// (ADR 0055 plan slice S23b2, owner decision 21), exactly the same
-    /// import-then-verify-then-pin shape
-    /// [`Self::import_pinned_space_attachment_ciphertext`] already uses for
-    /// the legacy attachment path: import through `add_path`/`temp_tag`
+    /// (ADR 0055 plan slice S23b2, owner decision 21) in an
+    /// import-then-verify-then-pin shape: import through `add_path`/`temp_tag`
     /// (so the blob is protected from the moment it is known, even before
     /// this pin is durably named), then reject a size or hash that does not
     /// match what the caller -- which has already streamed and hashed this
@@ -654,116 +402,21 @@ impl FilesystemBlobStore {
         })
     }
 
-    pub async fn ensure_space_attachment_pin(
-        &self,
-        pin: SpaceAttachmentPin,
-        exact_bytes: u64,
-    ) -> Result<(), BlobStoreError> {
-        if pin.attachment_id.as_bytes() == &[0; 32] || exact_bytes == 0 {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let _operation = self.operations.write().await;
-        let hash = Hash::from_bytes(pin.hash.into_bytes());
-        match self
-            .inner
-            .blobs()
-            .status(hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment status", error))?
-        {
-            BlobStatus::Complete { size } if size == exact_bytes => {}
-            BlobStatus::Complete { .. } => {
-                return Err(BlobStoreError::SpaceAttachmentSizeMismatch(
-                    pin.attachment_id,
-                ));
-            }
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteSpaceAttachment);
-            }
-        }
-        self.pin_space_attachment_hash_owned(pin.attachment_id, hash)
-            .await
-    }
-
-    /// Installs the persistent Space pin for this exact verified fetch result.
-    ///
-    /// Callers hold their app-level physical-blob barrier until the matching
-    /// durable owner is committed. A crash before that commit leaves only an
-    /// orphan pin, which attachment reconciliation removes safely.
-    pub async fn install_verified_space_attachment_pin(
-        &self,
-        verified: &VerifiedSpaceBlobDownload,
-        pin: SpaceAttachmentPin,
-    ) -> Result<SpaceAttachmentPinInstall, BlobStoreError> {
-        let stored = verified.stored;
-        if pin.attachment_id.as_bytes() == &[0; 32] || pin.hash != stored.hash {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let _operation = self.operations.write().await;
-        let hash = Hash::from_bytes(stored.hash.into_bytes());
-        match self.inner.blobs().status(hash).await.map_err(|error| {
-            BlobStoreError::upstream("reverify Space attachment download", error)
-        })? {
-            BlobStatus::Complete { size } if size == stored.ciphertext_size => {}
-            BlobStatus::Complete { size } => {
-                return Err(BlobStoreError::SpaceBlobFetchSizeMismatch {
-                    expected: stored.ciphertext_size,
-                    actual: size,
-                });
-            }
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteDownload);
-            }
-        }
-        let name = space_attachment_pin_name(pin.attachment_id);
-        if let Some(existing) = self
-            .inner
-            .tags()
-            .get(&name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
-        {
-            if existing.format != BlobFormat::Raw || existing.hash != hash {
-                return Err(BlobStoreError::SpaceAttachmentPinConflict(
-                    pin.attachment_id,
-                ));
-            }
-            return Ok(SpaceAttachmentPinInstall::Existing);
-        }
-        if self.list_space_attachment_pins_owned().await?.len() >= MAX_SPACE_ATTACHMENT_PINS {
-            return Err(BlobStoreError::SpaceAttachmentPinQuotaExceeded);
-        }
-        self.inner
-            .tags()
-            .set(name, hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("write Space attachment pin", error))?;
-        Ok(SpaceAttachmentPinInstall::Inserted)
-    }
-
-    /// ADR 0055 plan slice S23c2b, owner decision 21: the scoped-attachment
-    /// counterpart of [`Self::install_verified_space_attachment_pin`] --
-    /// installs the persistent scoped-attachment pin for one attachment
-    /// downloaded from a peer, keyed by [`ContentId`] through
-    /// [`ScopedAttachmentPin`] rather than a legacy [`RoomAttachmentId`],
-    /// otherwise identical: re-verifies the downloaded blob is still
-    /// complete at exactly its own recorded size before naming the pin, and
-    /// returns [`SpaceAttachmentPinInstall::Existing`] rather than erroring
-    /// if a matching pin already exists (the same idempotent-retry shape
-    /// every other pin-install call in this module already gives -- a
-    /// fetch use case that races itself, or resumes after a partial
-    /// failure, must be able to call this again for the same content
-    /// without it becoming a hard error). Reuses [`SpaceAttachmentPinInstall`]
-    /// rather than a second, functionally identical result enum, matching
-    /// how [`hub_store::PhysicalBlobOwnerKind::ScopedAttachment`]'s own doc
-    /// already treats a scoped attachment as the legacy Space attachment's
-    /// structural sibling.
+    /// ADR 0055 plan slice S23c2b, owner decision 21: installs the persistent
+    /// scoped-attachment pin for one attachment downloaded from a peer, keyed
+    /// by [`ContentId`] through [`ScopedAttachmentPin`]: re-verifies the
+    /// downloaded blob is still complete at exactly its own recorded size
+    /// before naming the pin, and returns
+    /// [`SpaceAttachmentPinInstall::Existing`] rather than erroring if a
+    /// matching pin already exists (a fetch use case that races itself, or
+    /// resumes after a partial failure, must be able to call this again for
+    /// the same content without it becoming a hard error).
     ///
     /// Callers hold their own app-level physical-blob barrier until the
     /// matching durable `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`
     /// owner is committed -- a crash before that commit leaves only an
-    /// orphan pin, reclaimed the same way [`Self::collect_exact_physical_blob`]'s
-    /// own generic sweep already reclaims one for the legacy path.
+    /// orphan pin, which [`Self::collect_exact_physical_blob`]'s generic sweep
+    /// reclaims.
     pub async fn install_verified_scoped_attachment_pin(
         &self,
         verified: &VerifiedSpaceBlobDownload,
@@ -856,195 +509,6 @@ impl FilesystemBlobStore {
         ))
     }
 
-    pub async fn import_pinned_room_branding(
-        &self,
-        avatar: &ValidatedRoomAvatar,
-    ) -> Result<StoredRoomBrandingBlob, BlobStoreError> {
-        let reference = avatar.reference();
-        validate_room_branding_reference(reference)?;
-        let encoded = avatar.encoded();
-        let actual_size =
-            u64::try_from(encoded.len()).map_err(|_| BlobStoreError::RoomBrandingSizeOverflow)?;
-        ensure_room_branding_size(reference, actual_size)?;
-        if derive_room_branding_id(encoded) != reference.branding_id {
-            return Err(BlobStoreError::RoomBrandingIdMismatch(
-                reference.branding_id,
-            ));
-        }
-        if derive_room_branding_blob_hash(encoded) != reference.blob_hash {
-            return Err(BlobStoreError::RoomBrandingHashMismatch(
-                reference.blob_hash,
-            ));
-        }
-
-        let _operation = self.operations.write().await;
-        let imported = self
-            .inner
-            .blobs()
-            .add_bytes(encoded.to_vec())
-            .temp_tag()
-            .await
-            .map_err(|error| BlobStoreError::upstream("import room branding", error))?;
-        if imported.format() != BlobFormat::Raw {
-            return Err(BlobStoreError::UnexpectedRoomBrandingBlobFormat);
-        }
-        let expected_hash = Hash::from_bytes(reference.blob_hash.into_bytes());
-        if imported.hash() != expected_hash {
-            return Err(BlobStoreError::RoomBrandingHashMismatch(
-                reference.blob_hash,
-            ));
-        }
-        self.pin_room_branding_hash_owned(reference.branding_id, expected_hash)
-            .await?;
-        Ok(StoredRoomBrandingBlob::from_reference(reference))
-    }
-
-    pub async fn room_branding_status(
-        &self,
-        reference: &RoomAvatarContentRef,
-    ) -> Result<RoomBrandingBlobStatus, BlobStoreError> {
-        validate_room_branding_reference(reference)?;
-        let _operation = self.operations.read().await;
-        let status = self
-            .inner
-            .blobs()
-            .status(Hash::from_bytes(reference.blob_hash.into_bytes()))
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
-        match status {
-            BlobStatus::NotFound => Ok(RoomBrandingBlobStatus::Missing),
-            BlobStatus::Partial { size } => Ok(RoomBrandingBlobStatus::Partial { size }),
-            BlobStatus::Complete { size } => {
-                ensure_room_branding_size(reference, size)?;
-                Ok(RoomBrandingBlobStatus::Complete {
-                    size: reference.encoded_bytes,
-                })
-            }
-        }
-    }
-
-    pub async fn ensure_room_branding_pin(
-        &self,
-        reference: &RoomAvatarContentRef,
-    ) -> Result<(), BlobStoreError> {
-        validate_room_branding_reference(reference)?;
-        let _operation = self.operations.write().await;
-        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
-        let status = self
-            .inner
-            .blobs()
-            .status(hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
-        match status {
-            BlobStatus::Complete { size } => ensure_room_branding_size(reference, size)?,
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteRoomBranding);
-            }
-        }
-        self.pin_room_branding_hash_owned(reference.branding_id, hash)
-            .await
-    }
-
-    pub async fn acquire_room_branding_lease(
-        &self,
-        reference: &RoomAvatarContentRef,
-    ) -> Result<RoomBrandingBlobLease, BlobStoreError> {
-        validate_room_branding_reference(reference)?;
-        let operation = Arc::clone(&self.operations).read_owned().await;
-        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
-        let status = self
-            .inner
-            .blobs()
-            .status(hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
-        match status {
-            BlobStatus::Complete { size } => ensure_room_branding_size(reference, size)?,
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteRoomBranding);
-            }
-        }
-        let pin = self
-            .inner
-            .tags()
-            .get(room_branding_pin_name(reference.branding_id))
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
-            .ok_or(BlobStoreError::UnpinnedRoomBranding)?;
-        if pin.format != BlobFormat::Raw || pin.hash != hash {
-            return Err(BlobStoreError::RoomBrandingPinConflict(
-                reference.branding_id,
-            ));
-        }
-        let inner = self
-            .inner
-            .tags()
-            .temp_tag(HashAndFormat::raw(hash))
-            .await
-            .map_err(|error| BlobStoreError::upstream("acquire room branding temp tag", error))?;
-        Ok(RoomBrandingBlobLease {
-            inner,
-            _operation: operation,
-        })
-    }
-
-    pub async fn open_verified_room_branding(
-        &self,
-        reference: &RoomAvatarContentRef,
-    ) -> Result<(StoredRoomBrandingBlob, RoomBrandingBlobReader), BlobStoreError> {
-        let lease = self.acquire_room_branding_lease(reference).await?;
-        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
-        Ok((
-            StoredRoomBrandingBlob::from_reference(reference),
-            RoomBrandingBlobReader {
-                inner: self.inner.blobs().reader(hash),
-                _lease: lease,
-            },
-        ))
-    }
-
-    pub async fn list_room_branding_pins(&self) -> Result<Vec<RoomBrandingPin>, BlobStoreError> {
-        let _operation = self.operations.read().await;
-        self.list_room_branding_pins_owned().await
-    }
-
-    pub async fn remove_room_branding_pin_if_hash(
-        &self,
-        pin: RoomBrandingPin,
-    ) -> Result<bool, BlobStoreError> {
-        let _operation = self.operations.write().await;
-        self.remove_room_branding_pin_if_hash_owned(pin).await
-    }
-
-    async fn remove_room_branding_pin_if_hash_owned(
-        &self,
-        pin: RoomBrandingPin,
-    ) -> Result<bool, BlobStoreError> {
-        let name = room_branding_pin_name(pin.branding_id);
-        let Some(current) = self
-            .inner
-            .tags()
-            .get(&name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
-        else {
-            return Ok(false);
-        };
-        if current.format != BlobFormat::Raw
-            || RoomBrandingBlobHash::from_bytes(*current.hash.as_bytes()) != pin.hash
-        {
-            return Err(BlobStoreError::RoomBrandingPinChanged(pin.branding_id));
-        }
-        let removed = self
-            .inner
-            .tags()
-            .delete(name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("remove room branding pin", error))?;
-        Ok(removed != 0)
-    }
-
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
         let removed = self
@@ -1061,34 +525,12 @@ impl FilesystemBlobStore {
         self.list_content_pins_owned().await
     }
 
-    pub async fn list_space_attachment_pins(
-        &self,
-    ) -> Result<Vec<SpaceAttachmentPin>, BlobStoreError> {
-        let _operation = self.operations.read().await;
-        self.list_space_attachment_pins_owned().await
-    }
-
-    pub async fn remove_space_attachment_pin_if_hash(
-        &self,
-        pin: SpaceAttachmentPin,
-    ) -> Result<bool, BlobStoreError> {
-        if pin.attachment_id.as_bytes() == &[0; 32] {
-            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-        }
-        let _operation = self.operations.write().await;
-        self.remove_space_attachment_pin_if_hash_owned(pin).await
-    }
-
-    /// ADR 0055 plan slice S23c2b, owner decision 21: the scoped-attachment
-    /// counterpart of [`Self::remove_space_attachment_pin_if_hash`] --
-    /// closes the gap [`Self::remove_scoped_attachment_pin_if_hash_owned`]'s
-    /// own doc comment recorded for this slice. A scoped attachment fetch
-    /// use case that installs [`Self::install_verified_scoped_attachment_pin`]'s
-    /// pin and then fails a later step (recording durable ownership in
+    /// ADR 0055 plan slice S23c2b, owner decision 21: a scoped attachment
+    /// fetch use case that installs
+    /// [`Self::install_verified_scoped_attachment_pin`]'s pin and then fails a
+    /// later step (recording durable ownership in
     /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`) calls this to
-    /// roll the pin back alone, the same "install, then unpin alone on a
-    /// later failure" shape the legacy Space attachment fetch path already
-    /// uses (`hub_app::space_attachment_fetch::promote_ciphertext`).
+    /// roll the pin back alone.
     pub async fn remove_scoped_attachment_pin_if_hash(
         &self,
         pin: ScopedAttachmentPin,
@@ -1180,16 +622,6 @@ impl FilesystemBlobStore {
                 pins.push(PhysicalBlobPin::Content(pin.content_id));
             }
         }
-        for pin in self.list_room_branding_pins_owned().await? {
-            if pin.hash.as_bytes() == target.as_bytes() {
-                pins.push(PhysicalBlobPin::RoomBranding(pin.branding_id));
-            }
-        }
-        for pin in self.list_space_attachment_pins_owned().await? {
-            if pin.hash.as_bytes() == target.as_bytes() {
-                pins.push(PhysicalBlobPin::SpaceAttachment(pin.attachment_id));
-            }
-        }
         for pin in self.list_scoped_attachment_pins_owned().await? {
             if pin.hash.as_bytes() == target.as_bytes() {
                 pins.push(PhysicalBlobPin::ScopedAttachment(pin.content_id));
@@ -1257,26 +689,6 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::PhysicalPinSetIncomplete);
             }
         }
-        for pin in self.list_room_branding_pins_owned().await? {
-            let physical_pin = PhysicalBlobPin::RoomBranding(pin.branding_id);
-            if expected.contains(&physical_pin) {
-                if pin.hash.as_bytes() != target.as_bytes() {
-                    return Err(BlobStoreError::RoomBrandingPinChanged(pin.branding_id));
-                }
-            } else if pin.hash.as_bytes() == target.as_bytes() {
-                return Err(BlobStoreError::PhysicalPinSetIncomplete);
-            }
-        }
-        for pin in self.list_space_attachment_pins_owned().await? {
-            let physical_pin = PhysicalBlobPin::SpaceAttachment(pin.attachment_id);
-            if expected.contains(&physical_pin) {
-                if pin.hash.as_bytes() != target.as_bytes() {
-                    return Err(BlobStoreError::SpaceAttachmentPinChanged(pin.attachment_id));
-                }
-            } else if pin.hash.as_bytes() == target.as_bytes() {
-                return Err(BlobStoreError::PhysicalPinSetIncomplete);
-            }
-        }
         for pin in self.list_scoped_attachment_pins_owned().await? {
             let physical_pin = PhysicalBlobPin::ScopedAttachment(pin.content_id);
             if expected.contains(&physical_pin) {
@@ -1292,20 +704,6 @@ impl FilesystemBlobStore {
                 PhysicalBlobPin::Content(content_id) => {
                     self.remove_content_pin_if_hash_owned(ContentPin {
                         content_id,
-                        hash: CiphertextBlobHash::from_bytes(target.into_bytes()),
-                    })
-                    .await?;
-                }
-                PhysicalBlobPin::RoomBranding(branding_id) => {
-                    self.remove_room_branding_pin_if_hash_owned(RoomBrandingPin {
-                        branding_id,
-                        hash: RoomBrandingBlobHash::from_bytes(target.into_bytes()),
-                    })
-                    .await?;
-                }
-                PhysicalBlobPin::SpaceAttachment(attachment_id) => {
-                    self.remove_space_attachment_pin_if_hash_owned(SpaceAttachmentPin {
-                        attachment_id,
                         hash: CiphertextBlobHash::from_bytes(target.into_bytes()),
                     })
                     .await?;
@@ -1335,26 +733,6 @@ impl FilesystemBlobStore {
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
         if let Some(pin) = expected_pin {
             self.remove_content_pin_if_hash_owned(pin).await?;
-        }
-        if self
-            .list_room_branding_pins_owned()
-            .await?
-            .iter()
-            .any(|pin| pin.hash.as_bytes() == target.as_bytes())
-        {
-            return Ok(CiphertextGcGuard {
-                _exclusive: exclusive,
-            });
-        }
-        if self
-            .list_space_attachment_pins_owned()
-            .await?
-            .iter()
-            .any(|pin| pin.hash.as_bytes() == target.as_bytes())
-        {
-            return Ok(CiphertextGcGuard {
-                _exclusive: exclusive,
-            });
         }
         let target = Hash::from_bytes(target.into_bytes());
         let stream = self
@@ -1445,55 +823,6 @@ impl FilesystemBlobStore {
         })
     }
 
-    async fn verified_room_branding_download_owned(
-        &self,
-        expected: &RoomAvatarContentRef,
-    ) -> Result<VerifiedRoomBrandingDownload, BlobStoreError> {
-        validate_room_branding_reference(expected)?;
-        let hash = Hash::from_bytes(expected.blob_hash.into_bytes());
-        match self
-            .inner
-            .blobs()
-            .status(hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("verify room branding download", error))?
-        {
-            BlobStatus::Complete { size } => ensure_room_branding_size(expected, size)?,
-            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
-                return Err(BlobStoreError::IncompleteRoomBranding);
-            }
-        }
-
-        let maximum = u64::from(expected.encoded_bytes) + 1;
-        let mut encoded = Vec::with_capacity(usize::try_from(expected.encoded_bytes).unwrap_or(0));
-        self.inner
-            .blobs()
-            .reader(hash)
-            .take(maximum)
-            .read_to_end(&mut encoded)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding download", error))?;
-        let actual =
-            u64::try_from(encoded.len()).map_err(|_| BlobStoreError::RoomBrandingSizeOverflow)?;
-        ensure_room_branding_size(expected, actual)?;
-        let validated = crate::validate_room_avatar(encoded)
-            .map_err(|_| BlobStoreError::InvalidRoomBrandingReference)?;
-        if validated.reference() != expected {
-            return Err(BlobStoreError::RoomBrandingReferenceMismatch);
-        }
-
-        let temp_tag = self
-            .inner
-            .tags()
-            .temp_tag(HashAndFormat::raw(hash))
-            .await
-            .map_err(|error| BlobStoreError::upstream("tag verified room branding", error))?;
-        Ok(VerifiedRoomBrandingDownload {
-            stored: StoredRoomBrandingBlob::from_reference(expected),
-            _temp_tag: temp_tag,
-        })
-    }
-
     async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
         let pin_name = content_pin_name(content_id);
         if let Some(existing) = self
@@ -1515,93 +844,8 @@ impl FilesystemBlobStore {
             .map_err(|error| BlobStoreError::upstream("write content pin", error))
     }
 
-    async fn pin_room_branding_hash_owned(
-        &self,
-        branding_id: RoomBrandingId,
-        hash: Hash,
-    ) -> Result<(), BlobStoreError> {
-        let pin_name = room_branding_pin_name(branding_id);
-        if let Some(existing) = self
-            .inner
-            .tags()
-            .get(&pin_name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
-        {
-            if existing.format != BlobFormat::Raw || existing.hash != hash {
-                return Err(BlobStoreError::RoomBrandingPinConflict(branding_id));
-            }
-            return Ok(());
-        }
-        if self.list_room_branding_pins_owned().await?.len() >= MAX_ROOM_BRANDING_PINS {
-            return Err(BlobStoreError::RoomBrandingPinQuotaExceeded);
-        }
-        self.inner
-            .tags()
-            .set(pin_name, hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("write room branding pin", error))
-    }
-
-    async fn pin_space_attachment_hash_owned(
-        &self,
-        attachment_id: RoomAttachmentId,
-        hash: Hash,
-    ) -> Result<(), BlobStoreError> {
-        let pin_name = space_attachment_pin_name(attachment_id);
-        if let Some(existing) = self
-            .inner
-            .tags()
-            .get(&pin_name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
-        {
-            if existing.format != BlobFormat::Raw || existing.hash != hash {
-                return Err(BlobStoreError::SpaceAttachmentPinConflict(attachment_id));
-            }
-            return Ok(());
-        }
-        if self.list_space_attachment_pins_owned().await?.len() >= MAX_SPACE_ATTACHMENT_PINS {
-            return Err(BlobStoreError::SpaceAttachmentPinQuotaExceeded);
-        }
-        self.inner
-            .tags()
-            .set(pin_name, hash)
-            .await
-            .map_err(|error| BlobStoreError::upstream("write Space attachment pin", error))
-    }
-
-    async fn remove_space_attachment_pin_if_hash_owned(
-        &self,
-        pin: SpaceAttachmentPin,
-    ) -> Result<bool, BlobStoreError> {
-        let name = space_attachment_pin_name(pin.attachment_id);
-        let Some(current) = self
-            .inner
-            .tags()
-            .get(&name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
-        else {
-            return Ok(false);
-        };
-        if current.format != BlobFormat::Raw
-            || CiphertextBlobHash::from_bytes(*current.hash.as_bytes()) != pin.hash
-        {
-            return Err(BlobStoreError::SpaceAttachmentPinChanged(pin.attachment_id));
-        }
-        let removed = self
-            .inner
-            .tags()
-            .delete(name)
-            .await
-            .map_err(|error| BlobStoreError::upstream("remove Space attachment pin", error))?;
-        Ok(removed != 0)
-    }
-
-    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
-    /// [`Self::pin_space_attachment_hash_owned`], keyed by [`ContentId`]
-    /// rather than [`hub_core::ids::RoomAttachmentId`].
+    /// ADR 0055 plan slice S23b2: pins one scoped attachment's ciphertext,
+    /// keyed by [`ContentId`].
     async fn pin_scoped_attachment_hash_owned(
         &self,
         content_id: ContentId,
@@ -1630,15 +874,12 @@ impl FilesystemBlobStore {
             .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))
     }
 
-    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
-    /// [`Self::remove_space_attachment_pin_if_hash_owned`]. Expects the
-    /// caller already holds `self.operations`'s write guard -- both
+    /// ADR 0055 plan slice S23b2. Expects the caller already holds
+    /// `self.operations`'s write guard -- both
     /// [`Self::remove_scoped_attachment_pin_if_hash`] (ADR 0055 plan slice
     /// S23c2b, a fetch use case rolling back its own failed pin install) and
     /// [`Self::collect_exact_physical_owned`]'s own generic per-pin removal
-    /// loop already do, so this stays `async fn` rather than `pub` for the
-    /// same reason its sibling `remove_space_attachment_pin_if_hash_owned`
-    /// does.
+    /// loop already do, so this stays private.
     async fn remove_scoped_attachment_pin_if_hash_owned(
         &self,
         pin: ScopedAttachmentPin,
@@ -1667,8 +908,7 @@ impl FilesystemBlobStore {
         Ok(removed != 0)
     }
 
-    /// ADR 0055 plan slice S23b2: the scoped-attachment counterpart of
-    /// [`Self::list_space_attachment_pins_owned`].
+    /// ADR 0055 plan slice S23b2: lists every scoped attachment pin.
     async fn list_scoped_attachment_pins_owned(
         &self,
     ) -> Result<Vec<ScopedAttachmentPin>, BlobStoreError> {
@@ -1704,76 +944,6 @@ impl FilesystemBlobStore {
             });
         }
         pins.sort_unstable_by_key(|pin| pin.content_id);
-        Ok(pins)
-    }
-
-    async fn list_space_attachment_pins_owned(
-        &self,
-    ) -> Result<Vec<SpaceAttachmentPin>, BlobStoreError> {
-        let stream = self
-            .inner
-            .tags()
-            .list_prefix(SPACE_ATTACHMENT_PIN_PREFIX)
-            .await
-            .map_err(|error| BlobStoreError::upstream("list Space attachment pins", error))?;
-        tokio::pin!(stream);
-        let mut pins = Vec::new();
-        while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_SPACE_ATTACHMENT_PINS {
-                return Err(BlobStoreError::SpaceAttachmentPinQuotaExceeded);
-            }
-            let item =
-                item.map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?;
-            if item.format != BlobFormat::Raw {
-                return Err(BlobStoreError::UnexpectedBlobFormat);
-            }
-            let attachment_id: [u8; 32] = item
-                .name
-                .as_ref()
-                .strip_prefix(SPACE_ATTACHMENT_PIN_PREFIX)
-                .and_then(|suffix| suffix.try_into().ok())
-                .ok_or(BlobStoreError::InvalidSpaceAttachmentPin)?;
-            if attachment_id == [0; 32] {
-                return Err(BlobStoreError::InvalidSpaceAttachmentPin);
-            }
-            pins.push(SpaceAttachmentPin {
-                attachment_id: RoomAttachmentId::from_bytes(attachment_id),
-                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
-            });
-        }
-        pins.sort_unstable_by_key(|pin| pin.attachment_id);
-        Ok(pins)
-    }
-
-    async fn list_room_branding_pins_owned(&self) -> Result<Vec<RoomBrandingPin>, BlobStoreError> {
-        let stream = self
-            .inner
-            .tags()
-            .list_prefix(ROOM_BRANDING_PIN_PREFIX)
-            .await
-            .map_err(|error| BlobStoreError::upstream("list room branding pins", error))?;
-        tokio::pin!(stream);
-        let mut pins = Vec::new();
-        while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_ROOM_BRANDING_PINS {
-                return Err(BlobStoreError::RoomBrandingPinQuotaExceeded);
-            }
-            let item =
-                item.map_err(|error| BlobStoreError::upstream("read room branding pin", error))?;
-            if item.format != BlobFormat::Raw {
-                return Err(BlobStoreError::UnexpectedRoomBrandingBlobFormat);
-            }
-            let name = item.name.as_ref();
-            let branding_id: [u8; 32] = name
-                .strip_prefix(ROOM_BRANDING_PIN_PREFIX)
-                .and_then(|suffix| suffix.try_into().ok())
-                .ok_or(BlobStoreError::InvalidRoomBrandingPin)?;
-            pins.push(RoomBrandingPin {
-                branding_id: RoomBrandingId::from_bytes(branding_id),
-                hash: RoomBrandingBlobHash::from_bytes(*item.hash.as_bytes()),
-            });
-        }
-        pins.sort_unstable_by_key(|pin| pin.branding_id);
         Ok(pins)
     }
 
@@ -1895,84 +1065,10 @@ impl std::fmt::Debug for VerifiedSpaceBlobDownload {
     }
 }
 
-/// Prepared missing-data room-branding fetch. Its Iroh GET remains opaque.
-pub struct PreparedRoomBrandingFetch {
-    get: PreparedSpaceBlobGet,
-    expected: RoomAvatarContentRef,
-}
-
-impl PreparedRoomBrandingFetch {
-    #[must_use]
-    pub const fn intent(&self) -> &hub_core::space_blob_get::SpaceBlobGetIntentV1 {
-        self.get.intent()
-    }
-}
-
-impl std::fmt::Debug for PreparedRoomBrandingFetch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("PreparedRoomBrandingFetch([REDACTED])")
-    }
-}
-
-/// Result of local room-branding verification or a prepared remote fetch.
-pub enum RoomBrandingFetchPreparation {
-    Local(VerifiedRoomBrandingDownload),
-    Remote(PreparedRoomBrandingFetch),
-}
-
-impl std::fmt::Debug for RoomBrandingFetchPreparation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = match self {
-            Self::Local(_) => "Local",
-            Self::Remote(_) => "Remote",
-        };
-        formatter
-            .debug_tuple("RoomBrandingFetchPreparation")
-            .field(&state)
-            .finish()
-    }
-}
-
-/// Complete, image-validated room branding protected only for this process lifetime.
-pub struct VerifiedRoomBrandingDownload {
-    stored: StoredRoomBrandingBlob,
-    _temp_tag: TempTag,
-}
-
-impl VerifiedRoomBrandingDownload {
-    #[must_use]
-    pub const fn stored(&self) -> StoredRoomBrandingBlob {
-        self.stored
-    }
-}
-
-impl std::fmt::Debug for VerifiedRoomBrandingDownload {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("VerifiedRoomBrandingDownload([PUBLIC IMAGE BYTES])")
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredCiphertextBlob {
     pub hash: CiphertextBlobHash,
     pub ciphertext_size: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StoredRoomBrandingBlob {
-    pub branding_id: RoomBrandingId,
-    pub hash: RoomBrandingBlobHash,
-    pub encoded_bytes: u32,
-}
-
-impl StoredRoomBrandingBlob {
-    fn from_reference(reference: &RoomAvatarContentRef) -> Self {
-        Self {
-            branding_id: reference.branding_id,
-            hash: reference.blob_hash,
-            encoded_bytes: reference.encoded_bytes,
-        }
-    }
 }
 
 pub struct CiphertextBlobLease {
@@ -1983,16 +1079,6 @@ pub struct CiphertextBlobLease {
 pub struct CiphertextBlobReader {
     inner: BlobReader,
     _lease: CiphertextBlobLease,
-}
-
-pub struct RoomBrandingBlobLease {
-    inner: TempTag,
-    _operation: tokio::sync::OwnedRwLockReadGuard<()>,
-}
-
-pub struct RoomBrandingBlobReader {
-    inner: BlobReader,
-    _lease: RoomBrandingBlobLease,
 }
 
 pub struct CiphertextGcGuard {
@@ -2011,23 +1097,7 @@ impl std::fmt::Debug for CiphertextBlobReader {
     }
 }
 
-impl std::fmt::Debug for RoomBrandingBlobReader {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("RoomBrandingBlobReader([PUBLIC IMAGE BYTES])")
-    }
-}
-
 impl AsyncRead for CiphertextBlobReader {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(context, buffer)
-    }
-}
-
-impl AsyncRead for RoomBrandingBlobReader {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         context: &mut std::task::Context<'_>,
@@ -2044,13 +1114,6 @@ impl std::fmt::Debug for CiphertextBlobLease {
     }
 }
 
-impl std::fmt::Debug for RoomBrandingBlobLease {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let _ = &self.inner;
-        formatter.write_str("RoomBrandingBlobLease([PUBLIC IMAGE BYTES])")
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiphertextBlobStatus {
     Missing,
@@ -2059,35 +1122,15 @@ pub enum CiphertextBlobStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RoomBrandingBlobStatus {
-    Missing,
-    Partial { size: Option<u64> },
-    Complete { size: u32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentPin {
     pub content_id: ContentId,
-    pub hash: CiphertextBlobHash,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoomBrandingPin {
-    pub branding_id: RoomBrandingId,
-    pub hash: RoomBrandingBlobHash,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpaceAttachmentPin {
-    pub attachment_id: RoomAttachmentId,
     pub hash: CiphertextBlobHash,
 }
 
 /// ADR 0055 plan slice S23b2, owner decision 21: one scoped ATTACHMENT
 /// channel object's custody pin, keyed by [`ContentId`] -- see
 /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`'s own doc comment
-/// for why this is the right identity, in place of
-/// [`SpaceAttachmentPin`]'s legacy `RoomAttachmentId`.
+/// for why this is the right identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScopedAttachmentPin {
     pub content_id: ContentId,
@@ -2123,8 +1166,6 @@ impl PhysicalBlobHash {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalBlobPin {
     Content(ContentId),
-    RoomBranding(RoomBrandingId),
-    SpaceAttachment(RoomAttachmentId),
     /// ADR 0055 plan slice S23b2: mirrors
     /// `hub_store::PhysicalBlobOwnerKind::ScopedAttachment`/`PhysicalBlobTag::ScopedAttachment`.
     ScopedAttachment(ContentId),
@@ -2146,28 +1187,6 @@ pub enum BlobStoreError {
     DuplicatePhysicalPin,
     #[error("physical blob still has a known persistent pin outside the expected set")]
     PhysicalPinSetIncomplete,
-    #[error("room branding id already pins a different blob: {0:?}")]
-    RoomBrandingPinConflict(RoomBrandingId),
-    #[error("room branding pin changed during reconciliation: {0:?}")]
-    RoomBrandingPinChanged(RoomBrandingId),
-    #[error("room branding pin name is malformed")]
-    InvalidRoomBrandingPin,
-    #[error("room branding pin count exceeds local quota")]
-    RoomBrandingPinQuotaExceeded,
-    #[error("Space attachment id or persistent pin is malformed")]
-    InvalidSpaceAttachmentPin,
-    #[error("Space attachment id already pins different ciphertext: {0:?}")]
-    SpaceAttachmentPinConflict(RoomAttachmentId),
-    #[error("Space attachment pin changed during reconciliation: {0:?}")]
-    SpaceAttachmentPinChanged(RoomAttachmentId),
-    #[error("Space attachment pin count exceeds local quota")]
-    SpaceAttachmentPinQuotaExceeded,
-    #[error("Space attachment ciphertext hash does not match its descriptor: {0:?}")]
-    SpaceAttachmentHashMismatch(RoomAttachmentId),
-    #[error("Space attachment ciphertext size does not match its descriptor: {0:?}")]
-    SpaceAttachmentSizeMismatch(RoomAttachmentId),
-    #[error("Space attachment ciphertext is missing or incomplete")]
-    IncompleteSpaceAttachment,
     #[error("scoped attachment content id or persistent pin is malformed")]
     InvalidScopedAttachmentPin,
     #[error("scoped attachment content id already pins different ciphertext: {0:?}")]
@@ -2182,24 +1201,6 @@ pub enum BlobStoreError {
     ScopedAttachmentSizeMismatch(ContentId),
     #[error("scoped attachment ciphertext is missing or incomplete")]
     IncompleteScopedAttachment,
-    #[error("room branding reference is invalid")]
-    InvalidRoomBrandingReference,
-    #[error("room branding encoded size overflowed the physical store")]
-    RoomBrandingSizeOverflow,
-    #[error("room branding encoded size differs: expected {expected}, actual {actual}")]
-    RoomBrandingSizeMismatch { expected: u64, actual: u64 },
-    #[error("room branding id does not match imported bytes: {0:?}")]
-    RoomBrandingIdMismatch(RoomBrandingId),
-    #[error("room branding hash does not match imported bytes: {0:?}")]
-    RoomBrandingHashMismatch(RoomBrandingBlobHash),
-    #[error("Iroh Blobs returned a non-raw format for room branding")]
-    UnexpectedRoomBrandingBlobFormat,
-    #[error("room branding blob is not locally complete")]
-    IncompleteRoomBranding,
-    #[error("room branding bytes do not reproduce their complete reference")]
-    RoomBrandingReferenceMismatch,
-    #[error("room branding blob has no exact local branding pin")]
-    UnpinnedRoomBranding,
     #[error("Iroh Blobs returned a non-raw format for ciphertext")]
     UnexpectedBlobFormat,
     #[error("Iroh Blobs download did not reach complete verified state")]
@@ -2244,8 +1245,6 @@ impl BlobStoreError {
         matches!(
             self,
             Self::ContentPinChanged(_)
-                | Self::RoomBrandingPinChanged(_)
-                | Self::SpaceAttachmentPinChanged(_)
                 | Self::ScopedAttachmentPinChanged(_)
                 | Self::PhysicalPinSetIncomplete
         )
@@ -2271,45 +1270,11 @@ fn content_pin_name(content_id: ContentId) -> Vec<u8> {
     name
 }
 
-fn room_branding_pin_name(branding_id: RoomBrandingId) -> Vec<u8> {
-    let mut name = Vec::with_capacity(ROOM_BRANDING_PIN_PREFIX.len() + RoomBrandingId::BYTE_LEN);
-    name.extend_from_slice(ROOM_BRANDING_PIN_PREFIX);
-    name.extend_from_slice(branding_id.as_bytes());
-    name
-}
-
-fn space_attachment_pin_name(attachment_id: RoomAttachmentId) -> Vec<u8> {
-    let mut name =
-        Vec::with_capacity(SPACE_ATTACHMENT_PIN_PREFIX.len() + RoomAttachmentId::BYTE_LEN);
-    name.extend_from_slice(SPACE_ATTACHMENT_PIN_PREFIX);
-    name.extend_from_slice(attachment_id.as_bytes());
-    name
-}
-
 fn scoped_attachment_pin_name(content_id: ContentId) -> Vec<u8> {
     let mut name = Vec::with_capacity(SCOPED_ATTACHMENT_PIN_PREFIX.len() + ContentId::BYTE_LEN);
     name.extend_from_slice(SCOPED_ATTACHMENT_PIN_PREFIX);
     name.extend_from_slice(content_id.as_bytes());
     name
-}
-
-fn validate_room_branding_reference(
-    reference: &RoomAvatarContentRef,
-) -> Result<(), BlobStoreError> {
-    reference
-        .validate_shape()
-        .map_err(|_| BlobStoreError::InvalidRoomBrandingReference)
-}
-
-fn ensure_room_branding_size(
-    reference: &RoomAvatarContentRef,
-    actual: u64,
-) -> Result<(), BlobStoreError> {
-    let expected = u64::from(reference.encoded_bytes);
-    if actual != expected {
-        return Err(BlobStoreError::RoomBrandingSizeMismatch { expected, actual });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

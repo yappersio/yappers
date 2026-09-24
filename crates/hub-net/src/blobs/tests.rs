@@ -1,5 +1,4 @@
 use super::*;
-use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
 #[tokio::test]
 async fn stalled_space_blob_get_hits_idle_deadline() {
@@ -268,255 +267,7 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
 }
 
 #[tokio::test]
-async fn ensure_room_branding_pin_repins_complete_blob_without_named_tag() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let reference = avatar.reference().clone();
-    let _temp = store
-        .inner
-        .blobs()
-        .add_bytes(avatar.encoded().to_vec())
-        .temp_tag()
-        .await
-        .unwrap();
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-
-    store.ensure_room_branding_pin(&reference).await.unwrap();
-
-    assert_eq!(
-        store.list_room_branding_pins().await.unwrap(),
-        [RoomBrandingPin {
-            branding_id: reference.branding_id,
-            hash: reference.blob_hash,
-        }]
-    );
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn ensure_room_branding_pin_is_idempotent_for_exact_named_tag() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let reference = avatar.reference().clone();
-    store.import_pinned_room_branding(&avatar).await.unwrap();
-
-    store.ensure_room_branding_pin(&reference).await.unwrap();
-    store.ensure_room_branding_pin(&reference).await.unwrap();
-
-    assert_eq!(
-        store.list_room_branding_pins().await.unwrap(),
-        [RoomBrandingPin {
-            branding_id: reference.branding_id,
-            hash: reference.blob_hash,
-        }]
-    );
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn ensure_room_branding_pin_rejects_conflicting_named_tag_without_overwrite() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let reference = avatar.reference().clone();
-    store.import_pinned_room_branding(&avatar).await.unwrap();
-    let wrong_hash = Hash::from_bytes([0x77; 32]);
-    {
-        let _operation = store.operations.write().await;
-        store
-            .inner
-            .tags()
-            .set(
-                room_branding_pin_name(reference.branding_id),
-                HashAndFormat::raw(wrong_hash),
-            )
-            .await
-            .unwrap();
-    }
-
-    assert!(matches!(
-        store.ensure_room_branding_pin(&reference).await,
-        Err(BlobStoreError::RoomBrandingPinConflict(id)) if id == reference.branding_id
-    ));
-    let wrong_tag = store
-        .inner
-        .tags()
-        .get(room_branding_pin_name(reference.branding_id))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(wrong_tag.format, BlobFormat::Raw);
-    assert_eq!(wrong_tag.hash, wrong_hash);
-
-    let expected_hash = Hash::from_bytes(reference.blob_hash.into_bytes());
-    {
-        let _operation = store.operations.write().await;
-        store
-            .inner
-            .tags()
-            .set(
-                room_branding_pin_name(reference.branding_id),
-                HashAndFormat::hash_seq(expected_hash),
-            )
-            .await
-            .unwrap();
-    }
-    assert!(matches!(
-        store.ensure_room_branding_pin(&reference).await,
-        Err(BlobStoreError::RoomBrandingPinConflict(id)) if id == reference.branding_id
-    ));
-    let non_raw_tag = store
-        .inner
-        .tags()
-        .get(room_branding_pin_name(reference.branding_id))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(non_raw_tag.format, BlobFormat::HashSeq);
-    assert_eq!(non_raw_tag.hash, expected_hash);
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn ensure_room_branding_pin_rejects_incomplete_blob_without_creating_tag() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let reference = avatar.reference().clone();
-
-    assert!(matches!(
-        store.ensure_room_branding_pin(&reference).await,
-        Err(BlobStoreError::IncompleteRoomBranding)
-    ));
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn space_attachment_import_requires_exact_hash_and_size() {
-    let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("attachment.bin");
-    std::fs::write(&source, [43; 64]).unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let attachment_id = RoomAttachmentId::from_bytes([44; 32]);
-    let source_file = std::fs::File::open(&source).unwrap();
-    let preflight = store
-        .hash_space_attachment_ciphertext_file(source_file)
-        .await
-        .unwrap();
-    assert_eq!(preflight.ciphertext_size, 64);
-    let imported = store
-        .inner
-        .blobs()
-        .add_path(&source)
-        .temp_tag()
-        .await
-        .unwrap();
-    let expected_hash = CiphertextBlobHash::from_bytes(*imported.hash().as_bytes());
-    assert_eq!(preflight.hash, expected_hash);
-
-    let stored = store
-        .import_pinned_space_attachment_ciphertext(&source, attachment_id, expected_hash, 64)
-        .await
-        .unwrap();
-    assert_eq!(stored.hash, expected_hash);
-    std::fs::write(&source, [99; 64]).unwrap();
-    assert_eq!(
-        store.ciphertext_status(expected_hash).await.unwrap(),
-        CiphertextBlobStatus::Complete { size: 64 }
-    );
-    assert_eq!(
-        store.list_space_attachment_pins().await.unwrap(),
-        [SpaceAttachmentPin {
-            attachment_id,
-            hash: expected_hash,
-        }]
-    );
-
-    let wrong_id = RoomAttachmentId::from_bytes([45; 32]);
-    assert!(matches!(
-        store
-            .import_pinned_space_attachment_ciphertext(
-                &source,
-                wrong_id,
-                CiphertextBlobHash::from_bytes([46; 32]),
-                64,
-            )
-            .await,
-        Err(BlobStoreError::SpaceAttachmentHashMismatch(id)) if id == wrong_id
-    ));
-    assert!(matches!(
-        store
-            .import_pinned_space_attachment_ciphertext(
-                &source,
-                wrong_id,
-                expected_hash,
-                63,
-            )
-            .await,
-        Err(BlobStoreError::SpaceAttachmentSizeMismatch(id)) if id == wrong_id
-    ));
-    assert_eq!(store.list_space_attachment_pins().await.unwrap().len(), 1);
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn concurrent_space_attachment_promotion_never_overwrites_the_winner() {
-    let directory = tempfile::tempdir().unwrap();
-    let first_source = directory.path().join("first-attachment.bin");
-    let second_source = directory.path().join("second-attachment.bin");
-    std::fs::write(&first_source, [47; 64]).unwrap();
-    std::fs::write(&second_source, [48; 64]).unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let first = store
-        .inner
-        .blobs()
-        .add_path(&first_source)
-        .temp_tag()
-        .await
-        .unwrap();
-    let second = store
-        .inner
-        .blobs()
-        .add_path(&second_source)
-        .temp_tag()
-        .await
-        .unwrap();
-    let attachment_id = RoomAttachmentId::from_bytes([49; 32]);
-    let first_pin = SpaceAttachmentPin {
-        attachment_id,
-        hash: CiphertextBlobHash::from_bytes(*first.hash().as_bytes()),
-    };
-    let second_pin = SpaceAttachmentPin {
-        attachment_id,
-        hash: CiphertextBlobHash::from_bytes(*second.hash().as_bytes()),
-    };
-    let first_store = store.clone();
-    let second_store = store.clone();
-    let (first_result, second_result) = tokio::join!(
-        first_store.ensure_space_attachment_pin(first_pin, 64),
-        second_store.ensure_space_attachment_pin(second_pin, 64),
-    );
-
-    assert!(first_result.is_ok() ^ second_result.is_ok());
-    assert!(matches!(
-        first_result.as_ref().err().or(second_result.as_ref().err()),
-        Some(BlobStoreError::SpaceAttachmentPinConflict(id)) if *id == attachment_id
-    ));
-    let pins = store.list_space_attachment_pins().await.unwrap();
-    assert_eq!(pins.len(), 1);
-    assert!(pins[0] == first_pin || pins[0] == second_pin);
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn verified_fetch_installs_recoverable_space_attachment_pin() {
+async fn verified_fetch_installs_recoverable_scoped_attachment_pin() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("downloaded-attachment.bin");
     std::fs::write(&source, [52; 64]).unwrap();
@@ -536,29 +287,32 @@ async fn verified_fetch_installs_recoverable_space_attachment_pin() {
     else {
         panic!("complete local ciphertext must verify without a network fetch");
     };
-    let pin = SpaceAttachmentPin {
-        attachment_id: RoomAttachmentId::from_bytes([53; 32]),
+    let pin = ScopedAttachmentPin {
+        content_id: ContentId::from_bytes([53; 32]),
         hash,
     };
 
     assert_eq!(
         store
-            .install_verified_space_attachment_pin(&verified, pin)
+            .install_verified_scoped_attachment_pin(&verified, pin)
             .await
             .unwrap(),
         SpaceAttachmentPinInstall::Inserted
     );
     assert_eq!(
         store
-            .install_verified_space_attachment_pin(&verified, pin)
+            .install_verified_scoped_attachment_pin(&verified, pin)
             .await
             .unwrap(),
         SpaceAttachmentPinInstall::Existing
     );
-    assert_eq!(store.list_space_attachment_pins().await.unwrap(), [pin]);
+    assert_eq!(
+        store.list_scoped_attachment_pins_owned().await.unwrap(),
+        [pin]
+    );
     assert!(
         store
-            .remove_space_attachment_pin_if_hash(pin)
+            .remove_scoped_attachment_pin_if_hash(pin)
             .await
             .unwrap()
     );
@@ -566,14 +320,14 @@ async fn verified_fetch_installs_recoverable_space_attachment_pin() {
 }
 
 #[tokio::test]
-async fn verified_space_attachment_lease_holds_exact_live_pin() {
+async fn verified_scoped_attachment_lease_holds_exact_live_pin() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("leased-attachment.bin");
     std::fs::write(&source, [50; 64]).unwrap();
     let store = FilesystemBlobStore::load(directory.path().join("blobs"))
         .await
         .unwrap();
-    let attachment_id = RoomAttachmentId::from_bytes([51; 32]);
+    let content_id = ContentId::from_bytes([51; 32]);
     let imported = store
         .inner
         .blobs()
@@ -581,23 +335,24 @@ async fn verified_space_attachment_lease_holds_exact_live_pin() {
         .temp_tag()
         .await
         .unwrap();
-    let pin = SpaceAttachmentPin {
-        attachment_id,
-        hash: CiphertextBlobHash::from_bytes(*imported.hash().as_bytes()),
-    };
-    store.ensure_space_attachment_pin(pin, 64).await.unwrap();
+    let hash = CiphertextBlobHash::from_bytes(*imported.hash().as_bytes());
+    let pin = ScopedAttachmentPin { content_id, hash };
+    store
+        .import_pinned_scoped_attachment_ciphertext(&source, content_id, hash, 64)
+        .await
+        .unwrap();
 
     assert!(matches!(
-        store.acquire_verified_space_attachment_lease(pin, 63).await,
-        Err(BlobStoreError::SpaceAttachmentSizeMismatch(id)) if id == attachment_id
+        store.acquire_verified_scoped_attachment_lease(pin, 63).await,
+        Err(BlobStoreError::ScopedAttachmentSizeMismatch(id)) if id == content_id
     ));
     let lease = store
-        .acquire_verified_space_attachment_lease(pin, 64)
+        .acquire_verified_scoped_attachment_lease(pin, 64)
         .await
         .unwrap();
     let mut removing = {
         let store = store.clone();
-        tokio::spawn(async move { store.remove_space_attachment_pin_if_hash(pin).await })
+        tokio::spawn(async move { store.remove_scoped_attachment_pin_if_hash(pin).await })
     };
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(20), &mut removing)
@@ -607,142 +362,12 @@ async fn verified_space_attachment_lease_holds_exact_live_pin() {
     drop(lease);
     assert!(removing.await.unwrap().unwrap());
     assert!(matches!(
-        store.acquire_verified_space_attachment_lease(pin, 64).await,
-        Err(BlobStoreError::IncompleteSpaceAttachment)
+        store
+            .acquire_verified_scoped_attachment_lease(pin, 64)
+            .await,
+        Err(BlobStoreError::IncompleteScopedAttachment)
     ));
     store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn prepare_room_branding_fetch_locally_validates_exact_avatar_without_pinning() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let reference = avatar.reference().clone();
-    let source = store
-        .inner
-        .blobs()
-        .add_bytes(avatar.encoded().to_vec())
-        .temp_tag()
-        .await
-        .unwrap();
-    drop(source);
-
-    let RoomBrandingFetchPreparation::Local(verified) =
-        store.prepare_room_branding_fetch(&reference).await.unwrap()
-    else {
-        panic!("complete local branding must not require a network fetch");
-    };
-    assert_eq!(
-        verified.stored(),
-        StoredRoomBrandingBlob::from_reference(&reference)
-    );
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    let tags = store.inner.tags().list_temp_tags().await.unwrap();
-    tokio::pin!(tags);
-    assert_eq!(
-        tags.next().await.unwrap().hash,
-        Hash::from_bytes(reference.blob_hash.into_bytes())
-    );
-    assert!(tags.next().await.is_none());
-    drop(verified);
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn prepare_room_branding_fetch_requires_full_matching_avatar_reference() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let source = store
-        .inner
-        .blobs()
-        .add_bytes(avatar.encoded().to_vec())
-        .temp_tag()
-        .await
-        .unwrap();
-    drop(source);
-
-    let mut wrong_dimensions = avatar.reference().clone();
-    wrong_dimensions.pixel_width = 3;
-    assert!(matches!(
-        store.prepare_room_branding_fetch(&wrong_dimensions).await,
-        Err(BlobStoreError::RoomBrandingReferenceMismatch)
-    ));
-    let mut wrong_media = avatar.reference().clone();
-    wrong_media.media_type = hub_core::room_metadata::RoomAvatarMediaType::JPEG;
-    assert!(matches!(
-        store.prepare_room_branding_fetch(&wrong_media).await,
-        Err(BlobStoreError::RoomBrandingReferenceMismatch)
-    ));
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn prepare_room_branding_fetch_rejects_size_and_hash_failures_without_pinning() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let avatar = crate::validate_room_avatar(test_png()).unwrap();
-    let source = store
-        .inner
-        .blobs()
-        .add_bytes(avatar.encoded().to_vec())
-        .temp_tag()
-        .await
-        .unwrap();
-    drop(source);
-
-    let mut wrong_size = avatar.reference().clone();
-    wrong_size.encoded_bytes += 1;
-    assert!(matches!(
-        store.prepare_room_branding_fetch(&wrong_size).await,
-        Err(BlobStoreError::RoomBrandingSizeMismatch { .. })
-    ));
-    let mut zero_hash = avatar.reference().clone();
-    zero_hash.blob_hash = RoomBrandingBlobHash::from_bytes([0; 32]);
-    assert!(matches!(
-        store.prepare_room_branding_fetch(&zero_hash).await,
-        Err(BlobStoreError::InvalidRoomBrandingReference)
-    ));
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    store.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn prepare_room_branding_fetch_missing_blob_prepares_bounded_remote_get_without_tag() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
-        .await
-        .unwrap();
-    let reference = crate::validate_room_avatar(test_png())
-        .unwrap()
-        .reference()
-        .clone();
-
-    assert!(matches!(
-        store.prepare_room_branding_fetch(&reference).await.unwrap(),
-        RoomBrandingFetchPreparation::Remote(_)
-    ));
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    let tags = store.inner.tags().list_temp_tags().await.unwrap();
-    tokio::pin!(tags);
-    assert!(tags.next().await.is_none());
-    store.shutdown().await.unwrap();
-}
-
-fn test_png() -> Vec<u8> {
-    let mut encoded = Vec::new();
-    PngEncoder::new(&mut encoded)
-        .write_image(&[0; 24], 2, 3, ExtendedColorType::Rgba8)
-        .unwrap();
-    encoded
 }
 
 #[tokio::test]
@@ -843,33 +468,21 @@ async fn physical_collection_requires_every_persistent_namespace() {
         .await
         .unwrap();
     let content_id = ContentId::from_bytes([38; 32]);
-    let branding_id = RoomBrandingId::from_bytes([39; 32]);
-    let attachment_id = RoomAttachmentId::from_bytes([40; 32]);
+    let attachment_id = ContentId::from_bytes([40; 32]);
     let stored = store
         .import_pinned_ciphertext(&source, content_id)
         .await
         .unwrap();
-    {
-        let _operation = store.operations.write().await;
-        store
-            .pin_room_branding_hash_owned(branding_id, Hash::from_bytes(stored.hash.into_bytes()))
-            .await
-            .unwrap();
-        store
-            .pin_space_attachment_hash_owned(
-                attachment_id,
-                Hash::from_bytes(stored.hash.into_bytes()),
-            )
-            .await
-            .unwrap();
-    }
+    store
+        .import_pinned_scoped_attachment_ciphertext(&source, attachment_id, stored.hash, 32)
+        .await
+        .unwrap();
     let target = PhysicalBlobHash::from_bytes(stored.hash.into_bytes());
     assert_eq!(
         store.physical_pins_for_hash(target).await.unwrap(),
         vec![
             PhysicalBlobPin::Content(content_id),
-            PhysicalBlobPin::RoomBranding(branding_id),
-            PhysicalBlobPin::SpaceAttachment(attachment_id),
+            PhysicalBlobPin::ScopedAttachment(attachment_id),
         ]
     );
 
@@ -880,23 +493,33 @@ async fn physical_collection_requires_every_persistent_namespace() {
         Err(BlobStoreError::PhysicalPinSetIncomplete)
     ));
     assert_eq!(store.list_content_pins().await.unwrap().len(), 1);
-    assert_eq!(store.list_room_branding_pins().await.unwrap().len(), 1);
-    assert_eq!(store.list_space_attachment_pins().await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .list_scoped_attachment_pins_owned()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     store
         .collect_exact_physical_blob(
             target,
             vec![
                 PhysicalBlobPin::Content(content_id),
-                PhysicalBlobPin::RoomBranding(branding_id),
-                PhysicalBlobPin::SpaceAttachment(attachment_id),
+                PhysicalBlobPin::ScopedAttachment(attachment_id),
             ],
         )
         .await
         .unwrap();
     assert!(store.list_content_pins().await.unwrap().is_empty());
-    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
-    assert!(store.list_space_attachment_pins().await.unwrap().is_empty());
+    assert!(
+        store
+            .list_scoped_attachment_pins_owned()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store.ciphertext_status(stored.hash).await.unwrap(),
         CiphertextBlobStatus::Missing

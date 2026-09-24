@@ -8,9 +8,7 @@ use std::{
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_JOIN, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
-    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE,
 };
 use iroh::{
     Endpoint,
@@ -29,12 +27,16 @@ const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
 // Direct peers behind one NAT (and hermetic multi-process clients on loopback)
 // share an IP load-shedding key. Reserve global capacity for other sources,
 // while allowing one legitimate source to fan out across Hub's independent
-// RoomLive, RoomSync, and account protocols without deterministic starvation.
+// account, content and scoped room protocols without deterministic starvation.
 const VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES: usize = 4;
 const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize =
     VALIDATED_HANDSHAKES_PER_WINDOW - VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES;
 
 /// Versioned protocols owned by the Hub application.
+///
+/// The retired legacy room protocols (room live, sync, join, bootstrap,
+/// sibling bootstrap, terminal governance and its acceptance, and Space blob
+/// preflight) have no variant; their ALPNs stay reserved and are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HubProtocol {
     FriendRequest,
@@ -45,14 +47,6 @@ pub enum HubProtocol {
     DeviceCatalog,
     PeerGovernance,
     ManifestRefresh,
-    RoomLive,
-    RoomSync,
-    RoomJoin,
-    RoomBootstrap,
-    RoomSiblingBootstrap,
-    SpaceBlobPreflight,
-    RoomTerminalGovernance,
-    RoomTerminalGovernanceAcceptance,
     ByteStream,
     LiveAudio,
     AccountRecovery,
@@ -70,14 +64,6 @@ impl HubProtocol {
             Self::DeviceCatalog => ALPN_DEVICE_CATALOG,
             Self::PeerGovernance => ALPN_PEER_GOVERNANCE,
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
-            Self::RoomLive => ALPN_ROOM_LIVE,
-            Self::RoomSync => ALPN_ROOM_SYNC,
-            Self::RoomJoin => ALPN_ROOM_JOIN,
-            Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
-            Self::RoomSiblingBootstrap => ALPN_ROOM_SIBLING_BOOTSTRAP,
-            Self::SpaceBlobPreflight => ALPN_SPACE_BLOB_PREFLIGHT,
-            Self::RoomTerminalGovernance => ALPN_ROOM_TERMINAL_GOVERNANCE,
-            Self::RoomTerminalGovernanceAcceptance => ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
@@ -95,14 +81,6 @@ impl HubProtocol {
             Self::DeviceCatalog => "device-catalog",
             Self::PeerGovernance => "peer-governance",
             Self::ManifestRefresh => "manifest-refresh",
-            Self::RoomLive => "room-live",
-            Self::RoomSync => "room-sync",
-            Self::RoomJoin => "room-join",
-            Self::RoomBootstrap => "room-bootstrap",
-            Self::RoomSiblingBootstrap => "room-sibling-bootstrap",
-            Self::SpaceBlobPreflight => "space-blob-preflight",
-            Self::RoomTerminalGovernance => "room-terminal-governance",
-            Self::RoomTerminalGovernanceAcceptance => "room-terminal-governance-acceptance",
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecovery => "account-recovery",
@@ -296,9 +274,7 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             .try_acquire_inbound_connection(connection.remote_id())
             .map_err(iroh::protocol::AcceptError::from_err)?;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime
-                .limits()
-                .transport_max_bi_streams(self.protocol) as u32,
+            self.runtime.limits().max_bi_streams as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,

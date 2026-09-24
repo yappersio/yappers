@@ -5,7 +5,7 @@ use super::{
     PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
     transaction,
 };
-use hub_core::ids::{ContentId, RoomAttachmentId, RoomBrandingId};
+use hub_core::ids::ContentId;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 fn setup() -> (tempfile::TempDir, redb::Database) {
@@ -423,8 +423,7 @@ fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
     let owner = content(2);
     let token = PhysicalBlobGcClaimToken::from_bytes([4; 16]);
     let content_tag = PhysicalBlobTag::Content(ContentId::from_bytes([7; 32]));
-    let branding_tag = PhysicalBlobTag::Branding(RoomBrandingId::from_bytes([8; 32]));
-    let space_tag = PhysicalBlobTag::SpaceAttachment(RoomAttachmentId::from_bytes([9; 32]));
+    let scoped_tag = PhysicalBlobTag::ScopedAttachment(ContentId::from_bytes([8; 32]));
     let write = database.begin_write().unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
     let (record, _) =
@@ -437,17 +436,14 @@ fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
             exact_bytes: 100,
             record_revision: record.revision,
             token,
-            expected_tags: vec![space_tag, branding_tag, content_tag],
+            expected_tags: vec![scoped_tag, content_tag],
             now_ms: eligible,
         },
         2,
     )
     .unwrap();
     assert_eq!(apply, PhysicalBlobApply::Inserted);
-    assert_eq!(
-        claim.expected_tags,
-        vec![content_tag, branding_tag, space_tag]
-    );
+    assert_eq!(claim.expected_tags, vec![content_tag, scoped_tag]);
     let (retry, apply) = transaction::claim_in_write(
         &write,
         super::PhysicalBlobClaimInput {
@@ -455,7 +451,7 @@ fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
             exact_bytes: 100,
             record_revision: record.revision,
             token,
-            expected_tags: vec![space_tag, branding_tag, content_tag],
+            expected_tags: vec![scoped_tag, content_tag],
             now_ms: eligible + 1,
         },
         2,
@@ -566,7 +562,7 @@ fn claim_tags_are_unique_across_claims_and_bounded() {
         .map(|index| {
             let mut id = [0_u8; 32];
             id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
-            PhysicalBlobTag::Branding(RoomBrandingId::from_bytes(id))
+            PhysicalBlobTag::ScopedAttachment(ContentId::from_bytes(id))
         })
         .collect();
     assert!(matches!(
@@ -588,7 +584,7 @@ fn claim_tags_are_unique_across_claims_and_bounded() {
         .map(|index| {
             let mut id = [0_u8; 32];
             id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
-            PhysicalBlobTag::Branding(RoomBrandingId::from_bytes(id))
+            PhysicalBlobTag::ScopedAttachment(ContentId::from_bytes(id))
         })
         .collect();
     assert!(matches!(

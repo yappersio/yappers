@@ -1,6 +1,6 @@
 use core::fmt;
 
-use hub_core::ids::{ContentId, RoomAttachmentId, RoomBrandingId};
+use hub_core::ids::ContentId;
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
@@ -144,8 +144,6 @@ pub struct PhysicalBlobGcClaim {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalBlobTag {
     Content(ContentId),
-    Branding(RoomBrandingId),
-    SpaceAttachment(RoomAttachmentId),
     /// ADR 0055 plan slice S23b2: mirrors [`PhysicalBlobOwnerKind::ScopedAttachment`].
     ScopedAttachment(ContentId),
 }

@@ -18,16 +18,13 @@ mod room_gossip;
 pub mod router;
 mod scoped_attachment_permit;
 pub mod scoped_link;
-mod space_blob_permit;
 mod space_blob_request;
 pub mod streams;
 
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_JOIN, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
-    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT, MVP_ALPNS,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -46,13 +43,10 @@ pub use blobs::providers::{
 };
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
-    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, MAX_ROOM_BRANDING_PINS,
-    MAX_SCOPED_ATTACHMENT_PINS, MAX_SPACE_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin,
-    PreparedRoomBrandingFetch, PreparedSpaceBlobFetch, RoomBrandingBlobLease,
-    RoomBrandingBlobReader, RoomBrandingBlobStatus, RoomBrandingFetchPreparation, RoomBrandingPin,
-    ScopedAttachmentPin, SpaceAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    StoredCiphertextBlob, StoredRoomBrandingBlob, VerifiedRoomBrandingDownload,
-    VerifiedSpaceBlobDownload,
+    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS,
+    MAX_SCOPED_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
+    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
+    StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
@@ -64,9 +58,9 @@ pub use endpoint::{
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError,
     MailboxFetchResponseFrameBudget, OwnedFrame, read_frame, read_frame_generic, read_frame_or_eof,
-    read_frame_with_authority_admission, read_frame_with_authority_exchange_admission,
-    read_frame_with_authority_exchange_budget, read_frame_with_byte_budget, read_wire_body,
-    write_frame, write_frame_generic, write_frame_until, write_wire_body,
+    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
+    read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
+    write_frame_until, write_wire_body,
 };
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -91,43 +85,9 @@ pub use protocols::{
     PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
-    PreparedPairingResponse, RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,
-    RoomBootstrapInitiatorService, RoomBootstrapIoError, RoomBootstrapProtocolError,
-    RoomBootstrapResponderService, RoomBootstrapServiceError, RoomBootstrapSession,
-    RoomBootstrapSessionIo, RoomJoinClient, RoomJoinClientError, RoomJoinExporterError,
-    RoomJoinHandler, RoomJoinIoError, RoomJoinProviderPreAuthIo, RoomJoinResponderService,
-    RoomJoinServiceError, RoomJoinSession, RoomJoinSessionIo, RoomLiveClient, RoomLiveClientError,
-    RoomLiveHandler, RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError,
-    RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession, RoomLiveSessionBinding,
-    RoomLiveSessionIdentity, RoomLiveSessionIo, RoomSiblingBootstrapClient,
-    RoomSiblingBootstrapClientError, RoomSiblingBootstrapClientFrameStage,
-    RoomSiblingBootstrapClientServiceStage, RoomSiblingBootstrapHandler,
-    RoomSiblingBootstrapInitiatorService, RoomSiblingBootstrapIoError,
-    RoomSiblingBootstrapProtocolError, RoomSiblingBootstrapResponderService,
-    RoomSiblingBootstrapServiceError, RoomSiblingBootstrapSession, RoomSiblingBootstrapSessionIo,
-    RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
-    RoomSyncIoError, RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError,
-    RoomSyncSession, RoomSyncSessionIo, RoomTerminalGovernanceAcceptanceClient,
-    RoomTerminalGovernanceAcceptanceClientError, RoomTerminalGovernanceAcceptanceCompletionError,
-    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceAcceptanceInitiatorService,
-    RoomTerminalGovernanceAcceptanceIoError, RoomTerminalGovernanceAcceptanceProtocolError,
-    RoomTerminalGovernanceAcceptanceResponderService, RoomTerminalGovernanceAcceptanceServiceError,
-    RoomTerminalGovernanceAcceptanceSession, RoomTerminalGovernanceAcceptanceSessionIo,
-    RoomTerminalGovernanceClient, RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
-    RoomTerminalGovernanceInitiatorIoStage, RoomTerminalGovernanceInitiatorService,
-    RoomTerminalGovernanceIoError, RoomTerminalGovernanceProtocolError,
-    RoomTerminalGovernanceResponderService, RoomTerminalGovernanceServiceError,
-    RoomTerminalGovernanceSession, RoomTerminalGovernanceSessionIo,
-    SessionBoundContentProviderClaim, SessionBoundRoomBrandingProviderClaim,
-    SessionBoundRoomDurabilityClaim, SessionBoundRoomLiveHeads, SessionBoundRoomLiveKeepalive,
-    SessionBoundRoomLiveOperation, SessionBoundRoomLiveRecord, SessionBoundRoomPresence,
-    SessionBoundRoomProviderHint, SessionBoundRoomTyping, SpaceBlobPreflightClient,
-    SpaceBlobPreflightClientError, SpaceBlobPreflightHandler, SpaceBlobPreflightInitiatorService,
-    SpaceBlobPreflightProtocolError, SpaceBlobPreflightResponderService,
-    SpaceBlobPreflightServiceError, SpaceBlobPreflightSession, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
+    PreparedPairingResponse, UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
+    reserve_fetch_response_bytes, reserve_fetch_response_components,
 };
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
@@ -137,7 +97,6 @@ pub use resources::{
     AuthorityTransferResources, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
     PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessionPermit, RoomJoinAccountSessions,
     manifest_authority_exchange_timeout,
 };
 pub use resources::{
@@ -160,10 +119,6 @@ pub use scoped_link::{
     MemoryScopedDialer, MemoryScopedListener, ScopedDialer, ScopedLink, ScopedLinkClosed,
     ScopedLinkError, ScopedLinkFuture, ScopedListener, ScopedRecvStream, ScopedSendStream,
 };
-pub use space_blob_permit::{
-    SPACE_BLOB_PERMIT_GLOBAL_LIMIT, SPACE_BLOB_PERMIT_TTL_MS, SpaceBlobPermitAuthority,
-    SpaceBlobPermitBook, SpaceBlobPermitError,
-};
 pub use space_blob_request::{
     SpaceBlobRequestTranslationError, translate_space_blob_get, translate_space_blob_get_request,
 };
@@ -184,14 +139,6 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_DEVICE_CATALOG => Some("device-catalog"),
         ALPN_PEER_GOVERNANCE => Some("peer-governance"),
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
-        ALPN_ROOM_LIVE => Some("room-live"),
-        ALPN_ROOM_SYNC => Some("room-sync"),
-        ALPN_ROOM_JOIN => Some("room-join"),
-        ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
-        ALPN_ROOM_SIBLING_BOOTSTRAP => Some("room-sibling-bootstrap"),
-        ALPN_SPACE_BLOB_PREFLIGHT => Some("space-blob-preflight"),
-        ALPN_ROOM_TERMINAL_GOVERNANCE => Some("room-terminal-governance"),
-        ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE => Some("room-terminal-governance-acceptance"),
         ALPN_BYTE_STREAM => Some("byte-stream"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY => Some("account-recovery"),

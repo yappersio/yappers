@@ -1,31 +1,22 @@
 //! Memory-only, one-use authorization permits for scoped `ATTACHMENT` Blob
 //! GETs (ADR 0055 plan slice S23c1, owner decision 21).
 //!
-//! Mirrors `space_blob_permit`'s own one-use, TTL-bound reservation/
-//! consumption model exactly -- the same key shape (requester endpoint plus
-//! the GET intent's own canonical digest), the same 15s validity
-//! ([`SCOPED_ATTACHMENT_PERMIT_TTL_MS`], reused from
-//! [`crate::space_blob_permit::SPACE_BLOB_PERMIT_TTL_MS`] rather than
-//! restated), the same per-endpoint/account/room/global quotas -- but keeps
-//! its own [`ScopedAttachmentPermitAuthority`] rather than bending
-//! `SpaceBlobPermitAuthority`'s legacy fields (`message_id`,
-//! `attachment_id: RoomAttachmentId`, `descriptor_commitment:
-//! RoomAttachmentDescriptorCommitment`, `accepted_message_operation_id`) to
-//! mean something else: a scoped `ATTACHMENT` channel object has none of
-//! those -- it has a [`ContentId`] (owner decision 21's own
-//! `ChannelObjectIdentity`) and an origin [`RoomOperationId`] instead, and
-//! its "is this permit still good" anchor is a live message reference,
-//! never a legacy accepted-message operation id.
+//! A permit is keyed by the requester endpoint plus the GET intent's own
+//! canonical digest, stays valid for [`SCOPED_ATTACHMENT_PERMIT_TTL_MS`] and
+//! is bounded by per-endpoint, account, room and global quotas. A scoped
+//! `ATTACHMENT` channel object is named by its [`ContentId`] (owner decision
+//! 21's own `ChannelObjectIdentity`) and an origin [`RoomOperationId`], and
+//! its "is this permit still good" anchor is a live message reference.
 //!
 //! Granted from inside the authenticated scoped room session
 //! (`hub_app::scoped_room::sync`) rather than a separate preflight protocol
-//! -- decision 21's whole point -- so, unlike `space_blob_permit`, nothing
-//! here ever runs a handshake or authenticates a peer of its own: the
-//! session that already authenticated the peer is this book's only caller,
-//! and the peer's own authenticated transport endpoint id
-//! (`hub_net::ScopedLink::remote`) is exactly what [`ScopedAttachmentPermitBook::reserve`]
-//! binds the permit to, and what a serve-time GET must present again to
-//! [`ScopedAttachmentPermitBook::consume`] it.
+//! -- decision 21's whole point -- so nothing here ever runs a handshake or
+//! authenticates a peer of its own: the session that already authenticated
+//! the peer is this book's only caller, and the peer's own authenticated
+//! transport endpoint id (`hub_net::ScopedLink::remote`) is exactly what
+//! [`ScopedAttachmentPermitBook::reserve`] binds the permit to, and what a
+//! serve-time GET must present again to [`ScopedAttachmentPermitBook::consume`]
+//! it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,10 +32,8 @@ use hub_core::{
     space_blob_get::SpaceBlobGetIntentV1,
 };
 
-/// Reused unchanged from the legacy Space attachment permit book: decision
-/// 21 gives no reason a scoped attachment's own permit should live longer or
-/// shorter than a legacy one already does for the same class of blob.
-pub use crate::space_blob_permit::SPACE_BLOB_PERMIT_TTL_MS as SCOPED_ATTACHMENT_PERMIT_TTL_MS;
+/// How long a reserved permit stays consumable by its serve-time GET.
+pub const SCOPED_ATTACHMENT_PERMIT_TTL_MS: u64 = 15_000;
 
 pub const SCOPED_ATTACHMENT_PERMIT_ENDPOINT_LIMIT: usize = 32;
 pub const SCOPED_ATTACHMENT_PERMIT_ACCOUNT_LIMIT: usize = 256;
@@ -52,10 +41,8 @@ pub const SCOPED_ATTACHMENT_PERMIT_ROOM_LIMIT: usize = 1_024;
 pub const SCOPED_ATTACHMENT_PERMIT_GLOBAL_LIMIT: usize = 4_096;
 pub const SCOPED_ATTACHMENT_PERMIT_RECORD_BYTES: usize = 2 * 1_024;
 
-// Key, counters and fixed selectors remain comfortably under 512 bytes (this
-// authority is smaller than the legacy one it mirrors); the canonical intent
-// consumes the remaining budget, exactly as `space_blob_permit`'s own
-// identical constant documents.
+// Key, counters and fixed selectors remain comfortably under 512 bytes; the
+// canonical intent consumes the remaining budget.
 const SCOPED_ATTACHMENT_PERMIT_FIXED_BYTES: usize = 512;
 
 type PermitKey = (IrohEndpointId, SpaceBlobGetIntentDigest);
@@ -64,9 +51,7 @@ type PermitKey = (IrohEndpointId, SpaceBlobGetIntentDigest);
 /// finish admitting a scoped attachment once its permit is consumed:
 /// exactly the facts the granting session resolved and is willing to
 /// re-verify are still true a second time at serve, the same "reserve now,
-/// revalidate again before actually serving" shape
-/// `hub_app::content_serve::admit_space_get` already uses for the legacy
-/// path via `SpaceBlobPermitAuthority`.
+/// revalidate again before actually serving" shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedAttachmentPermitAuthority {
     pub requester_account_id: AccountId,

@@ -8,27 +8,6 @@ mod pairing;
 mod pairing_dispatch;
 mod pairing_recovery;
 mod peer_governance;
-mod room_bootstrap;
-mod room_bootstrap_flow;
-mod room_bootstrap_io;
-mod room_bootstrap_transfer_flow;
-mod room_join;
-mod room_join_io;
-mod room_live;
-mod room_live_admission;
-mod room_live_io;
-mod room_live_pool;
-mod room_session_transport;
-mod room_sibling_bootstrap;
-mod room_sibling_bootstrap_io;
-mod room_sync;
-mod room_sync_flow;
-mod room_sync_io;
-mod room_terminal_governance;
-mod room_terminal_governance_acceptance;
-mod room_terminal_governance_acceptance_io;
-mod room_terminal_governance_io;
-mod space_blob_preflight;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -73,64 +52,4 @@ pub use pairing_recovery::{
 pub use peer_governance::{
     MAX_PEER_GOVERNANCE_RESPONSE_BYTES, PeerGovernanceClient, PeerGovernanceClientError,
     PeerGovernanceHandler, PeerGovernanceService, PeerGovernanceServiceError,
-};
-pub use room_bootstrap::{
-    RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,
-    RoomBootstrapInitiatorService, RoomBootstrapProtocolError, RoomBootstrapResponderService,
-    RoomBootstrapServiceError, RoomBootstrapSession,
-};
-pub use room_bootstrap_io::{RoomBootstrapIoError, RoomBootstrapSessionIo};
-pub use room_join::{
-    RoomJoinClient, RoomJoinClientError, RoomJoinExporterError, RoomJoinHandler,
-    RoomJoinProviderPreAuthIo, RoomJoinResponderService, RoomJoinServiceError, RoomJoinSession,
-};
-pub use room_join_io::{RoomJoinIoError, RoomJoinSessionIo};
-pub use room_live::{
-    RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
-    RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
-};
-pub use room_live_io::{
-    RoomLiveIoError, RoomLiveSessionBinding, RoomLiveSessionIdentity, RoomLiveSessionIo,
-    SessionBoundContentProviderClaim, SessionBoundRoomBrandingProviderClaim,
-    SessionBoundRoomDurabilityClaim, SessionBoundRoomLiveHeads, SessionBoundRoomLiveKeepalive,
-    SessionBoundRoomLiveOperation, SessionBoundRoomLiveRecord, SessionBoundRoomPresence,
-    SessionBoundRoomProviderHint, SessionBoundRoomTyping,
-};
-pub use room_sibling_bootstrap::{
-    RoomSiblingBootstrapClient, RoomSiblingBootstrapClientError,
-    RoomSiblingBootstrapClientFrameStage, RoomSiblingBootstrapClientServiceStage,
-    RoomSiblingBootstrapHandler, RoomSiblingBootstrapInitiatorService,
-    RoomSiblingBootstrapProtocolError, RoomSiblingBootstrapResponderService,
-    RoomSiblingBootstrapServiceError, RoomSiblingBootstrapSession,
-};
-pub use room_sibling_bootstrap_io::{RoomSiblingBootstrapIoError, RoomSiblingBootstrapSessionIo};
-pub use room_sync::{
-    RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
-    RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession,
-};
-pub use room_sync_io::{RoomSyncIoError, RoomSyncSessionIo};
-pub use room_terminal_governance::{
-    RoomTerminalGovernanceClient, RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
-    RoomTerminalGovernanceInitiatorIoStage, RoomTerminalGovernanceInitiatorService,
-    RoomTerminalGovernanceProtocolError, RoomTerminalGovernanceResponderService,
-    RoomTerminalGovernanceServiceError, RoomTerminalGovernanceSession,
-};
-pub use room_terminal_governance_acceptance::{
-    RoomTerminalGovernanceAcceptanceClient, RoomTerminalGovernanceAcceptanceClientError,
-    RoomTerminalGovernanceAcceptanceCompletionError, RoomTerminalGovernanceAcceptanceHandler,
-    RoomTerminalGovernanceAcceptanceInitiatorService,
-    RoomTerminalGovernanceAcceptanceProtocolError,
-    RoomTerminalGovernanceAcceptanceResponderService, RoomTerminalGovernanceAcceptanceServiceError,
-    RoomTerminalGovernanceAcceptanceSession,
-};
-pub use room_terminal_governance_acceptance_io::{
-    RoomTerminalGovernanceAcceptanceIoError, RoomTerminalGovernanceAcceptanceSessionIo,
-};
-pub use room_terminal_governance_io::{
-    RoomTerminalGovernanceIoError, RoomTerminalGovernanceSessionIo,
-};
-pub use space_blob_preflight::{
-    SpaceBlobPreflightClient, SpaceBlobPreflightClientError, SpaceBlobPreflightHandler,
-    SpaceBlobPreflightInitiatorService, SpaceBlobPreflightProtocolError,
-    SpaceBlobPreflightResponderService, SpaceBlobPreflightServiceError, SpaceBlobPreflightSession,
 };

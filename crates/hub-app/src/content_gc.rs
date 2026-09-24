@@ -171,10 +171,6 @@ async fn execute_claim(
 fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
     match pin {
         PhysicalBlobPin::Content(content_id) => PhysicalBlobTag::Content(content_id),
-        PhysicalBlobPin::RoomBranding(branding_id) => PhysicalBlobTag::Branding(branding_id),
-        PhysicalBlobPin::SpaceAttachment(attachment_id) => {
-            PhysicalBlobTag::SpaceAttachment(attachment_id)
-        }
         // ADR 0055 plan slice S23b2: a scoped attachment's own owner row is
         // added directly by its authoring use case
         // (`hub_app::scoped_room::attachment_authoring`), never through this
@@ -190,10 +186,6 @@ fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
 fn net_pin(tag: PhysicalBlobTag) -> PhysicalBlobPin {
     match tag {
         PhysicalBlobTag::Content(content_id) => PhysicalBlobPin::Content(content_id),
-        PhysicalBlobTag::Branding(branding_id) => PhysicalBlobPin::RoomBranding(branding_id),
-        PhysicalBlobTag::SpaceAttachment(attachment_id) => {
-            PhysicalBlobPin::SpaceAttachment(attachment_id)
-        }
         PhysicalBlobTag::ScopedAttachment(content_id) => {
             PhysicalBlobPin::ScopedAttachment(content_id)
         }
@@ -230,7 +222,6 @@ impl ContentGcError {
             self,
             Self::BlobStore(
                 hub_net::BlobStoreError::ContentPinChanged(_)
-                    | hub_net::BlobStoreError::RoomBrandingPinChanged(_)
                     | hub_net::BlobStoreError::PhysicalPinSetIncomplete
                     | hub_net::BlobStoreError::GcBusy
                     | hub_net::BlobStoreError::GcTargetStillPresent

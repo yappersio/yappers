@@ -147,27 +147,6 @@ pub async fn read_frame(
         .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
 }
 
-/// Reads one authority page frame after reserving its declared bytes.
-///
-/// Call only for inbound paged authority. The supplied permit retains every
-/// successful reservation until its owner drops it after trusted use ends.
-pub async fn read_frame_with_authority_admission(
-    recv: &mut RecvStream,
-    allowed: &[MessageType],
-    deadline: Duration,
-    admission: &mut AuthorityTransferPermit,
-) -> Result<OwnedFrame, FrameIoError> {
-    read_frame_inner(
-        recv,
-        allowed,
-        deadline,
-        false,
-        Some(FrameAdmission::Authority(admission)),
-    )
-    .await?
-    .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
-}
-
 /// Reads one frame after reserving its declared complete wire size in a local
 /// response budget, before body allocation or read.
 pub async fn read_frame_with_byte_budget(
@@ -176,15 +155,9 @@ pub async fn read_frame_with_byte_budget(
     deadline: Duration,
     budget: &mut MailboxFetchResponseFrameBudget,
 ) -> Result<OwnedFrame, FrameIoError> {
-    read_frame_inner(
-        recv,
-        allowed,
-        deadline,
-        false,
-        Some(FrameAdmission::MailboxFetchResponse(budget)),
-    )
-    .await?
-    .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
+    read_frame_inner(recv, allowed, deadline, false, Some(budget))
+        .await?
+        .ok_or(FrameIoError::ReadHeader(ReadExactError::FinishedEarly(0)))
 }
 
 /// Reads one frame with separate absolute header and body deadlines.
@@ -351,7 +324,7 @@ async fn read_frame_inner(
     allowed: &[MessageType],
     deadline: Duration,
     allow_eof: bool,
-    mut admission: Option<FrameAdmission<'_>>,
+    mut budget: Option<&mut MailboxFetchResponseFrameBudget>,
 ) -> Result<Option<OwnedFrame>, FrameIoError> {
     let result = timeout(deadline, async {
         let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
@@ -367,13 +340,10 @@ async fn read_frame_inner(
             });
         }
 
-        let byte_limit_error = admission.as_ref().map_or(
-            ProtocolResourceError::MailboxFetchResponseByteLimit,
-            FrameAdmission::byte_limit_error,
-        );
+        let byte_limit_error = ProtocolResourceError::MailboxFetchResponseByteLimit;
         let body_len = usize::try_from(header.body_len()).map_err(|_| byte_limit_error)?;
-        if let Some(admission) = admission.as_mut() {
-            admission.reserve_frame_bytes(
+        if let Some(budget) = budget.as_mut() {
+            budget.reserve_frame_bytes(
                 FRAME_HEADER_LEN
                     .checked_add(body_len)
                     .ok_or(byte_limit_error)?,
@@ -396,27 +366,6 @@ async fn read_frame_inner(
         Err(_) => {
             let _ = recv.stop(frame_abort_code());
             Err(FrameIoError::ReadTimeout)
-        }
-    }
-}
-
-enum FrameAdmission<'a> {
-    Authority(&'a mut AuthorityTransferPermit),
-    MailboxFetchResponse(&'a mut MailboxFetchResponseFrameBudget),
-}
-
-impl FrameAdmission<'_> {
-    const fn byte_limit_error(&self) -> ProtocolResourceError {
-        match self {
-            Self::Authority(_) => ProtocolResourceError::AuthorityTransferByteLimit,
-            Self::MailboxFetchResponse(_) => ProtocolResourceError::MailboxFetchResponseByteLimit,
-        }
-    }
-
-    fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
-        match self {
-            Self::Authority(admission) => admission.reserve_frame_bytes(bytes),
-            Self::MailboxFetchResponse(budget) => budget.reserve_frame_bytes(bytes),
         }
     }
 }
@@ -640,7 +589,7 @@ mod tests {
     fn authority_exchange_rejects_cumulative_declared_headers_before_body_allocation_and_releases_permit()
      {
         let limit = AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT as usize;
-        let header = FrameHeader::new(MessageType::RoomSync, 1).unwrap();
+        let header = FrameHeader::new(MessageType::DeviceCatalog, 1).unwrap();
         let declared = FRAME_HEADER_LEN + 1;
         let prior = limit - declared + 1;
         let resources = AuthorityTransferResources::new(limit);
