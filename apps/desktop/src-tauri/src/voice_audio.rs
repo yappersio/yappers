@@ -1,0 +1,211 @@
+//! The audio devices a voice channel captures from and plays to (plan slice
+//! V8), behind one small interface so the voice state never touches a device
+//! itself: [`platform_voice_audio`] is `hub-audio-platform`'s Windows capture
+//! and playback (see `audio.rs`) and unsupported on every other platform, and
+//! tests hand the state a backend with no device at all.
+//!
+//! Opened streams feed a voice session's media handle: capture goes into it
+//! while [`VoiceTransmitGate`] lets it through, and its playback mix comes
+//! out of it. A device fault stops the media handle, as `hub-audio-platform`'s
+//! worker does, and [`VoiceAudioStreams::shutdown`] reports the fault.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use hub_app::LiveAudioMediaHandle;
+use serde::{Deserialize, Serialize};
+
+/// One audio device the system offers, by the id a selection names it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(dead_code, reason = "only the Windows backend lists devices")
+)]
+pub(crate) struct VoiceAudioDevice {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// The system's default device of its direction.
+    pub(crate) is_default: bool,
+}
+
+/// Every capture and every playback device the system offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(dead_code, reason = "only the Windows backend lists devices")
+)]
+pub(crate) struct VoiceAudioDevices {
+    pub(crate) inputs: Vec<VoiceAudioDevice>,
+    pub(crate) outputs: Vec<VoiceAudioDevice>,
+}
+
+/// The devices a voice channel uses, by id; `None` follows the system
+/// default of that direction.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct VoiceDeviceSelection {
+    pub(crate) input_device_id: Option<String>,
+    pub(crate) output_device_id: Option<String>,
+}
+
+/// Why audio devices could not be listed, opened or kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(dead_code, reason = "only the Windows backend meets device faults")
+)]
+pub(crate) enum VoiceAudioError {
+    /// This platform has no voice audio yet.
+    Unsupported,
+    /// The selected device is gone, changed or unknown.
+    DeviceUnavailable,
+    /// The system refused access to the device.
+    PermissionDenied,
+    /// Another program holds the device.
+    DeviceBusy,
+    /// Anything else the audio stack reported.
+    Failed,
+}
+
+impl VoiceAudioError {
+    /// The stable code the bridge reports a media error under.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::DeviceUnavailable => "device_unavailable",
+            Self::PermissionDenied => "permission_denied",
+            Self::DeviceBusy => "device_busy",
+            Self::Failed => "audio_failed",
+        }
+    }
+}
+
+/// The push-to-talk gate of this device's voice media: while push-to-talk is
+/// on, capture is sent only while the gate is held open. It is local only --
+/// it never changes presence and is never a mute -- so it is read by the
+/// capture path alone, lock-free.
+#[derive(Debug, Default)]
+pub(crate) struct VoiceTransmitGate {
+    push_to_talk: AtomicBool,
+    held: AtomicBool,
+}
+
+impl VoiceTransmitGate {
+    pub(crate) fn push_to_talk(&self) -> bool {
+        self.push_to_talk.load(Ordering::Acquire)
+    }
+
+    /// Turns push-to-talk on or off; the gate closes either way.
+    pub(crate) fn set_push_to_talk(&self, push_to_talk: bool) {
+        self.held.store(false, Ordering::Release);
+        self.push_to_talk.store(push_to_talk, Ordering::Release);
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_held(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
+    }
+
+    /// Whether capture is sent now: always without push-to-talk, only while
+    /// the gate is held with it.
+    pub(crate) fn transmits(&self) -> bool {
+        !self.push_to_talk() || self.held()
+    }
+}
+
+/// Lists and opens audio devices (see the module doc). Both may block on the
+/// system's audio stack, so callers run them on a blocking thread.
+pub(crate) trait VoiceAudioBackend: Send + Sync {
+    fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError>;
+
+    /// Opens `selection`'s devices and starts moving audio between them and
+    /// `media`, capture passing only while `gate` transmits.
+    fn open(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError>;
+}
+
+/// Devices a backend opened, moving audio until shut down or until a fault.
+pub(crate) trait VoiceAudioStreams: Send {
+    /// Stops the streams, leaving the media handle as it is, and reports the
+    /// fault that stopped them first, if one did. Blocks until they stopped.
+    fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError>;
+}
+
+/// This platform's voice audio.
+pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(crate::audio::PlatformVoiceAudio)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Arc::new(UnsupportedVoiceAudio)
+    }
+}
+
+/// Voice audio where `hub-audio-platform` has no devices yet.
+#[cfg(not(target_os = "windows"))]
+struct UnsupportedVoiceAudio;
+
+#[cfg(not(target_os = "windows"))]
+impl VoiceAudioBackend for UnsupportedVoiceAudio {
+    fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+        Err(VoiceAudioError::Unsupported)
+    }
+
+    fn open(
+        &self,
+        _selection: &VoiceDeviceSelection,
+        _media: Arc<LiveAudioMediaHandle>,
+        _gate: Arc<VoiceTransmitGate>,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        Err(VoiceAudioError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_to_talk_transmits_only_while_the_gate_is_held() {
+        let gate = VoiceTransmitGate::default();
+        assert!(gate.transmits(), "without push-to-talk capture is sent");
+        gate.set_push_to_talk(true);
+        assert!(!gate.transmits());
+        gate.set_held(true);
+        assert!(gate.transmits());
+        gate.set_held(false);
+        assert!(!gate.transmits());
+        gate.set_held(true);
+        gate.set_push_to_talk(false);
+        assert!(gate.transmits());
+        assert!(!gate.held(), "turning push-to-talk off closes the gate");
+    }
+
+    #[test]
+    fn a_selection_reads_back_what_it_wrote_and_defaults_missing_fields() {
+        let selection = VoiceDeviceSelection {
+            input_device_id: Some("mic".to_owned()),
+            output_device_id: None,
+        };
+        let written = serde_json::to_string(&selection).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VoiceDeviceSelection>(&written).unwrap(),
+            selection
+        );
+        assert_eq!(
+            serde_json::from_str::<VoiceDeviceSelection>("{}").unwrap(),
+            VoiceDeviceSelection::default()
+        );
+    }
+}

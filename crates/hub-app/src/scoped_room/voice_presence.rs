@@ -1140,6 +1140,18 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
+    /// The voice channel this device takes part in now, by its Space and
+    /// channel ids (plan slice V8); `None` when it is in none. Its flags are
+    /// its own entry of [`Self::voice_participants`].
+    #[must_use]
+    pub fn local_voice_channel(&self) -> Option<(RoomId, RoomChannelId)> {
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .local_participation()
+            .map(|local| (local.room_id, local.channel_id))
+    }
+
     /// Leaves the voice channel this device is in (plan slice V4) with a
     /// leaving state sent to every session whose peer reads it, and stops
     /// its voice session with every voice link (plan slice V5b); nothing

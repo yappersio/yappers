@@ -10,6 +10,8 @@ use hub_audio::FRAME_SAMPLES_PER_CHANNEL;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::voice_activity::VoiceActivity;
+
 const MEDIA_QUEUE_FRAMES: usize = 8;
 
 pub struct AudioCaptureFrame {
@@ -102,6 +104,7 @@ pub struct LiveAudioMediaHandle {
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
+    activity: Arc<VoiceActivity>,
     stop: CancellationToken,
 }
 
@@ -115,13 +118,15 @@ pub struct LiveAudioMediaIo {
     /// whatever the handle's own mute says.
     server_muted: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
+    /// Who speaks in the voice session this media feeds (plan slice V8).
+    activity: Arc<VoiceActivity>,
     stop: CancellationToken,
 }
 
 /// Mute, deafen and server mute of one voice session's media, set from
 /// beside its capture and playout handle (plan slice V5b): a Space voice
 /// channel keeps them one state with the device's presence flags and its
-/// voice standing.
+/// voice standing. Also who speaks in the session (plan slice V8).
 #[derive(Clone)]
 pub(crate) struct LiveAudioMediaControls {
     capture: Arc<BoundedQueue<AudioCaptureFrame>>,
@@ -130,6 +135,7 @@ pub(crate) struct LiveAudioMediaControls {
     deafened: Arc<AtomicBool>,
     server_muted: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
+    activity: Arc<VoiceActivity>,
 }
 
 /// Builds the paired capture/playout handle and consumer for one voice
@@ -141,6 +147,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let muted = Arc::new(AtomicBool::new(false));
     let deafened = Arc::new(AtomicBool::new(false));
     let transmit_gate = Arc::new(Mutex::new(()));
+    let activity = Arc::new(VoiceActivity::default());
     let stop = CancellationToken::new();
     (
         LiveAudioMediaHandle {
@@ -149,6 +156,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             muted: Arc::clone(&muted),
             deafened: Arc::clone(&deafened),
             transmit_gate: Arc::clone(&transmit_gate),
+            activity: Arc::clone(&activity),
             stop: stop.clone(),
         },
         LiveAudioMediaIo {
@@ -158,22 +166,26 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             deafened,
             server_muted: Arc::new(AtomicBool::new(false)),
             transmit_gate,
+            activity,
             stop,
         },
     )
 }
 
-/// Mutes or unmutes under the transmit gate; muting drops queued capture.
+/// Mutes or unmutes under the transmit gate; muting drops queued capture
+/// and ends this device's speaking at once.
 fn apply_mute(
     gate: &Mutex<()>,
     flag: &AtomicBool,
     capture: &BoundedQueue<AudioCaptureFrame>,
+    activity: &VoiceActivity,
     muted: bool,
 ) {
     let _gate = gate.lock().expect("live-audio transmit gate poisoned");
     flag.store(muted, Ordering::Release);
     if muted {
         capture.clear();
+        activity.clear_local();
     }
 }
 
@@ -198,7 +210,13 @@ impl LiveAudioMediaHandle {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        apply_mute(&self.transmit_gate, &self.muted, &self.capture, muted);
+        apply_mute(
+            &self.transmit_gate,
+            &self.muted,
+            &self.capture,
+            &self.activity,
+            muted,
+        );
     }
 
     #[must_use]
@@ -231,6 +249,12 @@ impl LiveAudioMediaHandle {
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.stop.is_cancelled()
+    }
+
+    /// Resolves once the media stops, whoever stops it: this handle, its
+    /// voice session ending, or the session's owner detaching it.
+    pub async fn stopped(&self) {
+        self.stop.cancelled().await;
     }
 
     pub fn stop(&self) {
@@ -276,7 +300,13 @@ impl LiveAudioMediaIo {
             deafened: Arc::clone(&self.deafened),
             server_muted: Arc::clone(&self.server_muted),
             transmit_gate: Arc::clone(&self.transmit_gate),
+            activity: Arc::clone(&self.activity),
         }
+    }
+
+    /// Who speaks in the voice session this media feeds.
+    pub(crate) fn activity(&self) -> Arc<VoiceActivity> {
+        Arc::clone(&self.activity)
     }
 
     pub(crate) fn is_deafened(&self) -> bool {
@@ -303,7 +333,13 @@ impl LiveAudioMediaIo {
 impl LiveAudioMediaControls {
     /// The same mute as [`LiveAudioMediaHandle::set_muted`].
     pub(crate) fn set_muted(&self, muted: bool) {
-        apply_mute(&self.transmit_gate, &self.muted, &self.capture, muted);
+        apply_mute(
+            &self.transmit_gate,
+            &self.muted,
+            &self.capture,
+            &self.activity,
+            muted,
+        );
     }
 
     /// The same deafen as [`LiveAudioMediaHandle::set_deafened`].
@@ -318,13 +354,24 @@ impl LiveAudioMediaControls {
             &self.transmit_gate,
             &self.server_muted,
             &self.capture,
+            &self.activity,
             server_muted,
         );
+    }
+
+    /// Muted by its own mute or by a server mute: nothing is sent.
+    pub(crate) fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Acquire) || self.server_muted.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
     pub(crate) fn is_server_muted(&self) -> bool {
         self.server_muted.load(Ordering::Acquire)
+    }
+
+    /// Who speaks in the voice session this media feeds.
+    pub(crate) fn activity(&self) -> &Arc<VoiceActivity> {
+        &self.activity
     }
 }
 

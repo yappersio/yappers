@@ -41,6 +41,8 @@ pub(crate) enum ScopedErrorKind {
     Rejected,
     NetworkUnavailable,
     StorageUnavailable,
+    /// This machine's audio devices could not be listed (plan slice V8).
+    AudioUnavailable,
     Internal,
 }
 
@@ -54,6 +56,7 @@ impl ScopedErrorKind {
             Self::Rejected => "scoped_rejected",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
+            Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::Internal => "scoped_internal",
         }
     }

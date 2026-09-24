@@ -1,5 +1,6 @@
-//! In-process tests for plan slice V5b: this device's voice links
-//! (`super::voice_links`) over `hub_net::voice_link::MemoryVoiceNetwork`,
+//! In-process tests for plan slices V5b and V8: this device's voice links
+//! (`super::voice_links`), and who speaks over them, over
+//! `hub_net::voice_link::MemoryVoiceNetwork`,
 //! with voice presence carried over real sessions on
 //! `hub_net::MemoryNetwork` and a paused clock, which also moves the
 //! presence clock. Media is synthetic: tone frames go into a device's
@@ -1078,4 +1079,103 @@ async fn a_busy_peer_is_dialed_again_after_its_retry_hint() {
 
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// Who speaks at `account`, by (account id, device id).
+fn speakers(account: &TestAccount) -> Vec<(AccountId, DeviceId)> {
+    account.app.scoped_rooms().voice_speakers()
+}
+
+/// Plan slice V8: a device saying tone counts as speaking at every device of
+/// the channel, itself included, within one frame interval of its first
+/// voiced frame -- the second of its speech -- and stops counting 300 ms
+/// after its last one; a self-muted device saying the same never counts
+/// anywhere.
+#[tokio::test(start_paused = true)]
+async fn speaking_follows_voiced_frames_and_never_a_muted_device() {
+    let a = TestAccount::create("v8-speak-a").await;
+    let b = TestAccount::create("v8-speak-b").await;
+    let c = TestAccount::create("v8-speak-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let voice = open_voice_channel(&b, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (a_session, b_with_a) = session_with_owner(&network, &a, &b, room_id, (80, 81)).await;
+    let (c_session, b_with_c) = session_with_owner(&network, &c, &b, room_id, (82, 83)).await;
+    let sessions = [&a_session, &b_with_a, &c_session, &b_with_c];
+    wait_known(&[&a, &c], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&a, &b, &c];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let [a_media, b_media, c_media] =
+        everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the three devices never linked every pair"
+    );
+    c.app
+        .scoped_rooms()
+        .set_voice_flags(true, false)
+        .expect("C mutes itself");
+    quiet(&[&a_media, &b_media, &c_media]).await;
+    for account in everyone {
+        assert!(speakers(account).is_empty(), "somebody speaks in silence");
+    }
+
+    // A's first frame after the quiet may be a lone comfort noise refresh;
+    // speech counts from the frame that continues it.
+    let tone_frame = || {
+        AudioCaptureFrame::new(tone(), presence_now_ms() * 1_000)
+            .expect("a well-formed capture frame")
+    };
+    let frame_interval = Duration::from_millis(u64::from(hub_audio::FRAME_DURATION_MS));
+    let first_frame = Instant::now();
+    let _ = a_media.submit_capture(tone_frame());
+    tokio::time::sleep_until(first_frame + frame_interval).await;
+    let _ = a_media.submit_capture(tone_frame());
+    let heard_everywhere = || {
+        everyone
+            .iter()
+            .all(|account| speakers(account) == [a.key()])
+    };
+    assert!(
+        eventually(frame_interval, &sessions, heard_everywhere).await,
+        "A was not speaking everywhere within one frame interval of its second frame"
+    );
+
+    // A few frames more on the same cadence, then silence.
+    for frame in 2..5_u32 {
+        tokio::time::sleep_until(first_frame + frame_interval * frame).await;
+        let _ = a_media.submit_capture(tone_frame());
+    }
+    let last_frame = first_frame + frame_interval * 4;
+    tokio::time::sleep_until(last_frame + Duration::from_millis(250)).await;
+    assert!(
+        everyone
+            .iter()
+            .all(|account| speakers(account) == [a.key()]),
+        "A stopped counting within 300 ms of its last voiced frame"
+    );
+    tokio::time::sleep_until(last_frame + Duration::from_millis(350)).await;
+    for account in everyone {
+        assert!(
+            speakers(account).is_empty(),
+            "A still counts 350 ms after its last voiced frame"
+        );
+    }
+
+    speak(&c_media).await;
+    for account in everyone {
+        assert!(
+            speakers(account).is_empty(),
+            "a self-muted device counts as speaking"
+        );
+    }
+
+    for session in [a_session, b_with_a, c_session, b_with_c] {
+        let _ = session.stop().await;
+    }
 }

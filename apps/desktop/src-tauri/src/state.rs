@@ -83,6 +83,7 @@ mod scoped_moderation;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
+mod scoped_voice;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
@@ -106,6 +107,11 @@ pub use scoped_spaces::{
     ScopedDeleteMessageResponse, ScopedInviteLinkResponse, ScopedMarkChannelReadResponse,
     ScopedMessagePageResponse, ScopedMessageSentResponse, ScopedRedeemInviteLinkResponse,
     ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
+};
+use scoped_voice::DesktopVoice;
+pub use scoped_voice::{
+    ScopedVoiceDevicesResponse, ScopedVoiceParticipantsResponse, ScopedVoiceSpeakersResponse,
+    ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
 };
 
 pub struct DesktopState {
@@ -167,6 +173,8 @@ pub struct DesktopState {
     shutdown_teardown_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
+    /// Voice channels (plan slice V8; see `state/scoped_voice.rs`).
+    voice: Arc<DesktopVoice>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -861,6 +869,7 @@ impl DesktopState {
             tokio::sync::watch::channel(ContentResourceSignals::unknown());
         let (network_generation, _) = tokio::sync::broadcast::channel(1);
         let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let voice = DesktopVoice::open(Arc::clone(&app));
         Ok(Self {
             app,
             session_id,
@@ -918,6 +927,7 @@ impl DesktopState {
             shutdown_teardown_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            voice,
         })
     }
 
@@ -2135,6 +2145,7 @@ impl DesktopState {
             let _ =
                 self.record_shutdown_failure(DesktopNetworkFailure::JoinerPairingShutdown, false);
         }
+        self.shutdown_voice().await;
 
         let content_operations_drained = self
             .app

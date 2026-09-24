@@ -1,0 +1,359 @@
+//! Voice channel Tauri commands and events (plan slice V8). Each command
+//! forwards straight to its `DesktopState` method; see
+//! `state/scoped_voice.rs` for the media lifecycle, DTOs and error mapping.
+//!
+//! ## Events
+//!
+//! Participants and their flags reach the frontend as the existing
+//! `app-state-changed` event's `spaceChannel` invalidation, which voice
+//! presence already publishes for every change of who is in a channel or of
+//! their flags. This module adds two events, fed by subscriptions and never
+//! by polling:
+//!
+//! - `scoped-voice-changed` invalidates: `{ "kind": "state" }` at every
+//!   change of the local voice state (joined, left, flags, push-to-talk,
+//!   devices, media attached, detached or failed), `{ "kind": "links" }`
+//!   when this device's voice links change; the frontend asks
+//!   `scoped_voice_state` or `scoped_voice_participants` again.
+//! - `scoped-voice-speaking` carries the current speaking set
+//!   ([`ScopedVoiceSpeakersResponse`]) whenever it changes.
+//!
+//! The links and speaking events are each held to at most one per
+//! [`VOICE_EVENT_INTERVAL`]: a change inside the interval is sent once the
+//! interval has passed, reading the state as it is then.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::{sync::watch, time::Instant};
+
+use crate::commands::CommandError;
+use crate::state::{
+    DesktopState, ScopedVoiceDevicesResponse, ScopedVoiceParticipantsResponse,
+    ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
+};
+
+pub(crate) const VOICE_CHANGED_EVENT: &str = "scoped-voice-changed";
+pub(crate) const VOICE_SPEAKING_EVENT: &str = "scoped-voice-speaking";
+
+/// The least time between two links events, and between two speaking
+/// events: ten a second at most.
+const VOICE_EVENT_INTERVAL: Duration = Duration::from_millis(100);
+
+#[tauri::command]
+pub async fn scoped_voice_devices(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceDevicesResponse, CommandError> {
+    state.scoped_voice_devices().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_select_devices(
+    input_device_id: Option<String>,
+    output_device_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_select_devices(input_device_id, output_device_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_join(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_join(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_leave(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state.scoped_voice_leave().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_set_flags(
+    muted: bool,
+    deafened: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_set_flags(muted, deafened)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_set_push_to_talk(
+    enabled: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_set_push_to_talk(enabled)
+        .await
+        .map_err(Into::into)
+}
+
+/// Lock-free, so it answers at once on the main thread.
+#[tauri::command]
+pub fn scoped_voice_set_transmit(
+    held: bool,
+    state: State<'_, DesktopState>,
+) -> ScopedVoiceTransmitResponse {
+    state.scoped_voice_set_transmit(held)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_state(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state.scoped_voice_state().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_participants(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceParticipantsResponse, CommandError> {
+    state
+        .scoped_voice_participants(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn scoped_voice_speakers(state: State<'_, DesktopState>) -> ScopedVoiceSpeakersResponse {
+    state.scoped_voice_speakers()
+}
+
+/// The `scoped-voice-changed` event's payload: which query to ask again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum VoiceChangedEvent {
+    State,
+    Links,
+}
+
+/// Holds one kind of event to at most one per interval (see the module
+/// doc's "Events").
+#[derive(Debug)]
+struct EventThrottle {
+    interval: Duration,
+    last: Option<Instant>,
+    held: bool,
+}
+
+impl EventThrottle {
+    const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
+            held: false,
+        }
+    }
+
+    /// Takes a change at `now`: `true` when its event goes out now, `false`
+    /// when it waits for [`Self::due`].
+    fn change(&mut self, now: Instant) -> bool {
+        if self.last.is_some_and(|last| now < last + self.interval) {
+            self.held = true;
+            return false;
+        }
+        self.last = Some(now);
+        self.held = false;
+        true
+    }
+
+    /// When a held change's event goes out, if one is held.
+    fn due(&self) -> Option<Instant> {
+        self.last
+            .filter(|_| self.held)
+            .map(|last| last + self.interval)
+    }
+
+    /// Takes the time `now`: `true` when a held change's event goes out now.
+    fn fire(&mut self, now: Instant) -> bool {
+        if self.due().is_some_and(|due| due <= now) {
+            self.last = Some(now);
+            self.held = false;
+            return true;
+        }
+        false
+    }
+}
+
+/// One step of the events task, decided inside its `select!` and handled
+/// outside it.
+enum EventStep {
+    State,
+    Links,
+    Speakers,
+    Due,
+    /// A subscription's sender is gone.
+    Closed(Subscription),
+}
+
+#[derive(Clone, Copy)]
+enum Subscription {
+    State,
+    Links,
+    Speakers,
+}
+
+/// Starts the task that turns voice changes into the desktop's voice events
+/// (see the module doc's "Events"); it ends once every subscription closed.
+pub(crate) fn spawn_events(app: AppHandle) {
+    let (mut changes, mut links, mut speakers) = {
+        let state = app.state::<DesktopState>();
+        (
+            Some(state.subscribe_voice_changes()),
+            Some(state.subscribe_voice_links()),
+            Some(state.subscribe_voice_speakers()),
+        )
+    };
+    tauri::async_runtime::spawn(async move {
+        let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
+        let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
+        while changes.is_some() || links.is_some() || speakers.is_some() {
+            let due = [links_throttle.due(), speakers_throttle.due()]
+                .into_iter()
+                .flatten()
+                .min();
+            let step = tokio::select! {
+                changed = next_change(&mut changes) => {
+                    if changed { EventStep::State } else { EventStep::Closed(Subscription::State) }
+                }
+                changed = next_change(&mut links) => {
+                    if changed { EventStep::Links } else { EventStep::Closed(Subscription::Links) }
+                }
+                changed = next_change(&mut speakers) => {
+                    if changed {
+                        EventStep::Speakers
+                    } else {
+                        EventStep::Closed(Subscription::Speakers)
+                    }
+                }
+                () = until(due) => EventStep::Due,
+            };
+            let now = Instant::now();
+            match step {
+                EventStep::State => emit_changed(&app, VoiceChangedEvent::State),
+                EventStep::Links => {
+                    if links_throttle.change(now) {
+                        emit_changed(&app, VoiceChangedEvent::Links);
+                    }
+                }
+                EventStep::Speakers => {
+                    if speakers_throttle.change(now) {
+                        emit_speakers(&app);
+                    }
+                }
+                EventStep::Due => {
+                    if links_throttle.fire(now) {
+                        emit_changed(&app, VoiceChangedEvent::Links);
+                    }
+                    if speakers_throttle.fire(now) {
+                        emit_speakers(&app);
+                    }
+                }
+                // A closed subscription resolves at once on every poll: it
+                // is followed no more.
+                EventStep::Closed(Subscription::State) => changes = None,
+                EventStep::Closed(Subscription::Links) => links = None,
+                EventStep::Closed(Subscription::Speakers) => speakers = None,
+            }
+        }
+    });
+}
+
+fn emit_changed(app: &AppHandle, event: VoiceChangedEvent) {
+    let _ = app.emit(VOICE_CHANGED_EVENT, event);
+}
+
+/// Sends the speaking set as it is now.
+fn emit_speakers(app: &AppHandle) {
+    let speakers = app.state::<DesktopState>().scoped_voice_speakers();
+    let _ = app.emit(VOICE_SPEAKING_EVENT, speakers);
+}
+
+/// Whether `receiver`'s value changed; `false` once its sender is gone, and
+/// never resolves without a receiver.
+async fn next_change<T>(receiver: &mut Option<watch::Receiver<T>>) -> bool {
+    match receiver {
+        Some(receiver) => receiver.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves at `deadline`, or never without one.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_inside_the_interval_waits_for_it_and_goes_out_once() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(100);
+        let mut throttle = EventThrottle::new(interval);
+        assert!(throttle.change(start), "the first change goes out at once");
+        assert_eq!(throttle.due(), None);
+
+        assert!(!throttle.change(start + Duration::from_millis(30)));
+        assert!(!throttle.change(start + Duration::from_millis(60)));
+        assert_eq!(throttle.due(), Some(start + interval));
+        assert!(!throttle.fire(start + Duration::from_millis(99)));
+        assert!(throttle.fire(start + interval), "held changes go out once");
+        assert_eq!(throttle.due(), None);
+        assert!(!throttle.fire(start + Duration::from_millis(300)));
+
+        assert!(
+            throttle.change(start + Duration::from_millis(250)),
+            "a change after a quiet interval goes out at once"
+        );
+    }
+
+    #[test]
+    fn at_most_ten_events_a_second_go_out_under_a_change_every_frame() {
+        let start = Instant::now();
+        let mut throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
+        let mut sent = 0;
+        for frame in 0..50_u64 {
+            let now = start + Duration::from_millis(20 * frame);
+            if throttle.fire(now) {
+                sent += 1;
+            }
+            if throttle.change(now) {
+                sent += 1;
+            }
+        }
+        assert!(sent <= 10, "{sent} events in one second");
+    }
+
+    #[test]
+    fn a_voice_changed_event_names_what_to_ask_again() {
+        assert_eq!(
+            serde_json::to_value(VoiceChangedEvent::State).unwrap(),
+            serde_json::json!({ "kind": "state" })
+        );
+        assert_eq!(
+            serde_json::to_value(VoiceChangedEvent::Links).unwrap(),
+            serde_json::json!({ "kind": "links" })
+        );
+    }
+}

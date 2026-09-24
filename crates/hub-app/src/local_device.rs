@@ -61,6 +61,15 @@ impl UnlockedLocalDevice {
         self.vault.lock();
     }
 
+    /// The device key bundle alone, shared, for work that signs for as long
+    /// as it runs: a voice channel participation signs its heartbeats until
+    /// it ends (plan slice V8). The endpoint secret is dropped.
+    #[must_use]
+    pub fn into_shared_signing_device(self) -> Arc<hub_crypto::DeviceKeyBundle> {
+        let (device, _endpoint_secret) = self.vault.into_parts();
+        Arc::new(device)
+    }
+
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         self.bind_with_local_port(mode, None).await
     }

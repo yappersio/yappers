@@ -10,9 +10,11 @@ mod scoped_commands;
 mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
+mod scoped_voice_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
+mod voice_audio;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
 mod window_lifecycle;
@@ -65,6 +67,7 @@ pub fn run() {
             app.manage(state);
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
+            scoped_voice_commands::spawn_events(app.handle().clone());
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
@@ -151,7 +154,17 @@ pub fn run() {
             scoped_role_commands::scoped_remove_admin,
             scoped_channel_access_commands::scoped_channel_access,
             scoped_channel_access_commands::scoped_grant_channel_access,
-            scoped_channel_access_commands::scoped_revoke_channel_access
+            scoped_channel_access_commands::scoped_revoke_channel_access,
+            scoped_voice_commands::scoped_voice_devices,
+            scoped_voice_commands::scoped_voice_select_devices,
+            scoped_voice_commands::scoped_voice_join,
+            scoped_voice_commands::scoped_voice_leave,
+            scoped_voice_commands::scoped_voice_set_flags,
+            scoped_voice_commands::scoped_voice_set_push_to_talk,
+            scoped_voice_commands::scoped_voice_set_transmit,
+            scoped_voice_commands::scoped_voice_state,
+            scoped_voice_commands::scoped_voice_participants,
+            scoped_voice_commands::scoped_voice_speakers
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -471,5 +484,50 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
+    }
+
+    /// Plan slice V8: the voice channel commands, registered beside the
+    /// other scoped commands, and the task sending their events started
+    /// with the state invalidations'.
+    #[test]
+    fn run_registers_every_scoped_voice_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_voice_commands::scoped_voice_devices",
+            "scoped_voice_commands::scoped_voice_select_devices",
+            "scoped_voice_commands::scoped_voice_join",
+            "scoped_voice_commands::scoped_voice_leave",
+            "scoped_voice_commands::scoped_voice_set_flags",
+            "scoped_voice_commands::scoped_voice_set_push_to_talk",
+            "scoped_voice_commands::scoped_voice_set_transmit",
+            "scoped_voice_commands::scoped_voice_state",
+            "scoped_voice_commands::scoped_voice_participants",
+            "scoped_voice_commands::scoped_voice_speakers",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let voice_events = setup
+            .find("scoped_voice_commands::spawn_events(app.handle().clone());")
+            .expect("the voice events task is spawned during setup");
+        assert!(
+            invalidations < voice_events,
+            "the voice events task starts beside the state invalidations'"
+        );
     }
 }

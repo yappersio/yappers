@@ -5,12 +5,18 @@ use hub_app::{
     LiveAudioTransportError, MediaQueuePush, live_audio_media_channel, run_live_audio_session,
 };
 use hub_audio_platform::{
-    AudioDeviceSelection, AudioPlatformError, DesktopAudioBridge, DesktopAudioCaptureFrame,
+    AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
+    AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
     DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
     SelectedAudioDevices,
 };
 use hub_net::live_audio::LiveAudioSession;
 use tokio::task::{JoinError, JoinHandle};
+
+use crate::voice_audio::{
+    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams,
+    VoiceDeviceSelection, VoiceTransmitGate,
+};
 
 pub struct DesktopLiveAudioSession {
     media: Arc<LiveAudioMediaHandle>,
@@ -32,6 +38,7 @@ impl DesktopLiveAudioSession {
             streams,
             HubDesktopAudioBridge {
                 media: Arc::clone(&media),
+                gate: Arc::default(),
             },
         )?;
         let transport = tokio::spawn(run_live_audio_session(session, io));
@@ -83,13 +90,18 @@ impl Drop for DesktopLiveAudioSession {
     }
 }
 
+/// Moves audio between the worker and a media handle. Capture counts as muted
+/// while the handle is muted or `gate` holds it back (push-to-talk, plan
+/// slice V8), so the worker drains it unsent either way; a DIRECT call's gate
+/// never holds anything back.
 struct HubDesktopAudioBridge {
     media: Arc<LiveAudioMediaHandle>,
+    gate: Arc<VoiceTransmitGate>,
 }
 
 impl DesktopAudioBridge for HubDesktopAudioBridge {
     fn is_muted(&self) -> bool {
-        self.media.is_muted()
+        self.media.is_muted() || !self.gate.transmits()
     }
 
     fn is_stopped(&self) -> bool {
@@ -131,4 +143,146 @@ pub enum DesktopLiveAudioError {
     Join(#[from] JoinError),
     #[error(transparent)]
     Transport(#[from] LiveAudioTransportError),
+}
+
+/// A voice channel's audio on Windows (plan slice V8): the devices
+/// `hub-audio-platform` lists, opened as streams one audio worker moves
+/// between the devices and the voice media.
+pub(crate) struct PlatformVoiceAudio;
+
+impl VoiceAudioBackend for PlatformVoiceAudio {
+    fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
+        let catalog = AudioDeviceCatalog::system_default().map_err(|error| match error {
+            AudioDeviceCatalogError::UnsupportedPlatform => VoiceAudioError::Unsupported,
+            AudioDeviceCatalogError::Enumeration => VoiceAudioError::Failed,
+        })?;
+        let device = |info: &AudioDeviceInfo, is_default: bool| VoiceAudioDevice {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            is_default,
+        };
+        Ok(VoiceAudioDevices {
+            inputs: catalog
+                .devices
+                .iter()
+                .filter(|info| info.supports_input)
+                .map(|info| device(info, info.default_input))
+                .collect(),
+            outputs: catalog
+                .devices
+                .iter()
+                .filter(|info| info.supports_output)
+                .map(|info| device(info, info.default_output))
+                .collect(),
+        })
+    }
+
+    fn open(
+        &self,
+        selection: &VoiceDeviceSelection,
+        media: Arc<LiveAudioMediaHandle>,
+        gate: Arc<VoiceTransmitGate>,
+    ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
+            input_device_id: selection.input_device_id.clone(),
+            output_device_id: selection.output_device_id.clone(),
+        })
+        .map_err(platform_voice_error)?;
+        let worker = DesktopAudioWorker::spawn(streams, HubDesktopAudioBridge { media, gate })
+            .map_err(worker_voice_error)?;
+        Ok(Box::new(PlatformVoiceStreams { worker }))
+    }
+}
+
+/// A voice channel's open devices on Windows: their audio worker.
+struct PlatformVoiceStreams {
+    worker: DesktopAudioWorker,
+}
+
+impl VoiceAudioStreams for PlatformVoiceStreams {
+    fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
+        self.worker.shutdown().map_err(worker_voice_error)
+    }
+}
+
+fn platform_voice_error(error: AudioPlatformError) -> VoiceAudioError {
+    match error {
+        AudioPlatformError::DeviceId | AudioPlatformError::DeviceUnavailable => {
+            VoiceAudioError::DeviceUnavailable
+        }
+        AudioPlatformError::Configuration | AudioPlatformError::UnsupportedFormat => {
+            VoiceAudioError::Failed
+        }
+        AudioPlatformError::BuildInput(fault)
+        | AudioPlatformError::BuildOutput(fault)
+        | AudioPlatformError::StartInput(fault)
+        | AudioPlatformError::StartOutput(fault)
+        | AudioPlatformError::PauseInput(fault)
+        | AudioPlatformError::PauseOutput(fault) => fault_voice_error(fault),
+    }
+}
+
+fn worker_voice_error(error: DesktopAudioWorkerError) -> VoiceAudioError {
+    match error {
+        DesktopAudioWorkerError::StreamFault(fault) => fault_voice_error(fault),
+        DesktopAudioWorkerError::Platform(error) => platform_voice_error(error),
+        DesktopAudioWorkerError::Spawn
+        | DesktopAudioWorkerError::Panicked
+        | DesktopAudioWorkerError::SampleRate
+        | DesktopAudioWorkerError::PlayoutSamples(_)
+        | DesktopAudioWorkerError::Pipeline(_) => VoiceAudioError::Failed,
+    }
+}
+
+const fn fault_voice_error(fault: AudioStreamFault) -> VoiceAudioError {
+    match fault {
+        AudioStreamFault::DeviceBusy => VoiceAudioError::DeviceBusy,
+        AudioStreamFault::DeviceChanged
+        | AudioStreamFault::DeviceUnavailable
+        | AudioStreamFault::StreamInvalidated => VoiceAudioError::DeviceUnavailable,
+        AudioStreamFault::PermissionDenied => VoiceAudioError::PermissionDenied,
+        AudioStreamFault::RealtimeDenied
+        | AudioStreamFault::Xrun
+        | AudioStreamFault::ResourceExhausted
+        | AudioStreamFault::Backend => VoiceAudioError::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_or_changed_device_is_reported_unavailable() {
+        for fault in [
+            AudioStreamFault::DeviceChanged,
+            AudioStreamFault::DeviceUnavailable,
+            AudioStreamFault::StreamInvalidated,
+        ] {
+            assert_eq!(
+                worker_voice_error(DesktopAudioWorkerError::StreamFault(fault)),
+                VoiceAudioError::DeviceUnavailable
+            );
+        }
+        assert_eq!(
+            platform_voice_error(AudioPlatformError::DeviceId),
+            VoiceAudioError::DeviceUnavailable
+        );
+        assert_eq!(
+            platform_voice_error(AudioPlatformError::StartInput(
+                AudioStreamFault::PermissionDenied
+            )),
+            VoiceAudioError::PermissionDenied
+        );
+        assert_eq!(
+            worker_voice_error(DesktopAudioWorkerError::StreamFault(
+                AudioStreamFault::DeviceBusy
+            )),
+            VoiceAudioError::DeviceBusy
+        );
+        assert_eq!(
+            worker_voice_error(DesktopAudioWorkerError::Panicked),
+            VoiceAudioError::Failed
+        );
+    }
 }

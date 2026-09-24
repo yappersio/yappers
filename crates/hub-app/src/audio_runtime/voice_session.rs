@@ -17,7 +17,8 @@ use std::{
 };
 
 use hub_audio::{
-    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceProcessingConfig,
+    FLAG_DISCONTINUOUS, MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
+    VoiceProcessingConfig,
 };
 use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
@@ -35,6 +36,7 @@ use super::{
     LiveAudioSessionReport, LiveAudioTransportError, runtime_time_ms,
     space_link::{SpaceLink, SpaceLinkEnd, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
+    voice_activity::VoiceActivity,
     voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind},
 };
 use crate::HubApp;
@@ -196,6 +198,9 @@ struct SessionCore {
     engine: VoiceEngine,
     bitrate: VoiceBitrate,
     local_device: DeviceId,
+    /// Who speaks: every voiced frame this device encodes and each link's
+    /// remote sender delivers (plan slice V8).
+    activity: Arc<VoiceActivity>,
     links: BTreeMap<VoiceLinkId, SessionLink>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
@@ -330,6 +335,7 @@ impl VoiceSession {
                 engine,
                 bitrate,
                 local_device,
+                activity: media.activity(),
                 links: BTreeMap::new(),
                 finished: Vec::new(),
                 event_sender,
@@ -423,6 +429,9 @@ impl VoiceSession {
                         Ok(outgoing) => outgoing,
                         Err(error) => break Err(error.into()),
                     };
+                    if self.core.engine.last_frame_voiced() {
+                        self.core.activity.voiced_local(Instant::now());
+                    }
                     if outgoing.is_empty() {
                         continue;
                     }
@@ -579,10 +588,17 @@ impl SessionCore {
         let now_ms = runtime_time_ms()?;
         let outcome = match kind {
             LinkEventKind::Media(envelope) => match entry.open_media(&envelope, now_ms) {
-                Ok(Some(frame)) => self
-                    .engine
-                    .ingest(link, frame, arrival_us)
-                    .map_err(Into::into),
+                Ok(Some(frame)) => {
+                    // Voiced: it continues the sender's packet before it,
+                    // unlike the first packet after a pause, which may be
+                    // discontinuous transmission refreshing comfort noise.
+                    let voiced = frame.flags & FLAG_DISCONTINUOUS == 0;
+                    let ingested = self.engine.ingest(link, frame, arrival_us);
+                    if ingested.is_ok() && voiced {
+                        self.activity.voiced(link, Instant::now());
+                    }
+                    ingested.map_err(Into::into)
+                }
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             },
@@ -669,6 +685,7 @@ impl SessionCore {
         let Some(entry) = self.links.remove(&link) else {
             return Ok(());
         };
+        self.activity.forget(link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
             Err(error) => {

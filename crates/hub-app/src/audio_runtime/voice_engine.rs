@@ -83,6 +83,11 @@ pub(super) struct VoiceEngine {
     links: BTreeMap<VoiceLinkId, EngineLink>,
     muted: bool,
     deafened: bool,
+    /// The last capture frame was voiced (plan slice V8): encoded to a packet
+    /// that continues the packet before it.
+    voiced: bool,
+    /// The sequence of the last capture frame encoded to a packet.
+    last_packet: Option<u64>,
 }
 
 impl VoiceEngine {
@@ -96,6 +101,8 @@ impl VoiceEngine {
             links: BTreeMap::new(),
             muted: false,
             deafened: false,
+            voiced: false,
+            last_packet: None,
         })
     }
 
@@ -168,6 +175,7 @@ impl VoiceEngine {
         capture_timestamp_us: u64,
         discontinuous: bool,
     ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
+        self.voiced = false;
         if self.muted {
             return Ok(Vec::new());
         }
@@ -177,6 +185,10 @@ impl VoiceEngine {
         else {
             return Ok(Vec::new());
         };
+        self.voiced = self
+            .last_packet
+            .is_some_and(|last| frame.sequence == last.wrapping_add(1));
+        self.last_packet = Some(frame.sequence);
         Ok(frame
             .recipients
             .iter()
@@ -186,6 +198,16 @@ impl VoiceEngine {
                     .map(|state| (recipient.link, frame.datagram(*recipient, state.binding)))
             })
             .collect())
+    }
+
+    /// Whether the last capture frame [`Self::encode_capture`] took was
+    /// voiced, whether or not any link was sending: encoded to a packet that
+    /// continues the packet before it. A muted frame, one left to
+    /// discontinuous transmission, and the first packet after a pause -- as
+    /// the isolated packet discontinuous transmission sends now and then to
+    /// refresh comfort noise is -- are not.
+    pub(super) const fn last_frame_voiced(&self) -> bool {
+        self.voiced
     }
 
     /// Queues one frame from the link's remote sender. A frame for a link no

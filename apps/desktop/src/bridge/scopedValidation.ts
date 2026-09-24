@@ -37,6 +37,7 @@ export type ScopedErrorCode =
   | "scoped_rejected"
   | "scoped_network_unavailable"
   | "scoped_storage_unavailable"
+  | "scoped_audio_unavailable"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {

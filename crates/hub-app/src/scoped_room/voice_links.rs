@@ -57,9 +57,25 @@
 //! its link closed `DONE` and removed from the session at once: the book's
 //! change notifications and the Space's admissions of standing changes drive
 //! it, with a 5-second recheck as a backstop only.
+//!
+//! ## Speaking
+//!
+//! Plan slice V8: who speaks in the channel, this device included
+//! ([`ScopedRoomUseCases::voice_speakers`]). This device speaks while it
+//! encoded a voiced frame less than 300 ms ago and is not muted; a peer while
+//! its link delivered a voiced frame less than 300 ms ago and its presence is
+//! not self-muted. A frame is voiced when discontinuous transmission sent it
+//! and it continues the frame before it, so the lone packets that refresh
+//! comfort noise in silence never count (`audio_runtime::voice_activity`). A
+//! muted device sends nothing, so it never counts. The link
+//! manager recomputes the set when a sender starts speaking, when this device
+//! mutes, at every other step it takes, and when the first speaker would stop
+//! counting -- never on a timer of its own -- and publishes it only when it
+//! changed. How each link stands is published the same way
+//! ([`ScopedRoomUseCases::subscribe_voice_links`]).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -82,7 +98,7 @@ use hub_net::{
 };
 use hub_room::ScopedVoiceStanding;
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout},
 };
@@ -139,11 +155,25 @@ pub enum ScopedVoiceMediaError {
 
 /// This device's voice links (see the module doc): the transport they dial
 /// over, the link cap its dials and accepts share, and its attached media
-/// with how each link stands. Held by [`HubApp`].
-#[derive(Default)]
+/// with how each link stands and who speaks. Held by [`HubApp`].
 pub(crate) struct ScopedVoiceLinks {
     capacity: VoiceLinkCapacity,
     state: Mutex<LinksState>,
+    /// How each link stands, for [`ScopedRoomUseCases::subscribe_voice_links`].
+    links: watch::Sender<Vec<ScopedVoiceLinkStatus>>,
+    /// Who speaks, for [`ScopedRoomUseCases::voice_speakers`].
+    speakers: watch::Sender<Vec<PeerKey>>,
+}
+
+impl Default for ScopedVoiceLinks {
+    fn default() -> Self {
+        Self {
+            capacity: VoiceLinkCapacity::default(),
+            state: Mutex::default(),
+            links: watch::Sender::new(Vec::new()),
+            speakers: watch::Sender::new(Vec::new()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -201,28 +231,26 @@ impl ScopedVoiceLinks {
 
     fn statuses(&self) -> Vec<ScopedVoiceLinkStatus> {
         let state = self.state();
-        let Some(media) = state.media.as_ref() else {
-            return Vec::new();
-        };
-        media
-            .status
-            .iter()
-            .map(|((account_id, device_id), status)| ScopedVoiceLinkStatus {
-                account_id: *account_id,
-                device_id: *device_id,
-                state: match status {
-                    LinkStatus::Dialing => ScopedVoiceLinkState::Dialing,
-                    LinkStatus::AwaitingPeer => ScopedVoiceLinkState::AwaitingPeer,
-                    LinkStatus::Connected { link, initiator } => ScopedVoiceLinkState::Connected {
-                        path: link.path(),
-                        initiator: *initiator,
-                    },
-                    LinkStatus::Retrying(reason) => {
-                        ScopedVoiceLinkState::Retrying { reason: *reason }
-                    }
-                },
-            })
-            .collect()
+        state
+            .media
+            .as_ref()
+            .map(|media| link_statuses(&media.status))
+            .unwrap_or_default()
+    }
+
+    /// Tells the followers of the links and the speakers that no media is
+    /// attached any more.
+    fn publish_detached(&self) {
+        self.links.send_if_modified(|links| {
+            let changed = !links.is_empty();
+            links.clear();
+            changed
+        });
+        self.speakers.send_if_modified(|speakers| {
+            let changed = !speakers.is_empty();
+            speakers.clear();
+            changed
+        });
     }
 
     /// Test-only: whether the attached media is server-muted, `None`
@@ -234,6 +262,39 @@ impl ScopedVoiceLinks {
             .as_ref()
             .map(|media| media.controls.is_server_muted())
     }
+}
+
+/// How each link of `status` stands, in (account id, device id) order, each
+/// open link on the path it takes now.
+fn link_statuses(status: &BTreeMap<PeerKey, LinkStatus>) -> Vec<ScopedVoiceLinkStatus> {
+    status
+        .iter()
+        .map(|((account_id, device_id), status)| ScopedVoiceLinkStatus {
+            account_id: *account_id,
+            device_id: *device_id,
+            state: match status {
+                LinkStatus::Dialing => ScopedVoiceLinkState::Dialing,
+                LinkStatus::AwaitingPeer => ScopedVoiceLinkState::AwaitingPeer,
+                LinkStatus::Connected { link, initiator } => ScopedVoiceLinkState::Connected {
+                    path: link.path(),
+                    initiator: *initiator,
+                },
+                LinkStatus::Retrying(reason) => ScopedVoiceLinkState::Retrying { reason: *reason },
+            },
+        })
+        .collect()
+}
+
+/// Makes `followed` hold `value`, telling its followers only when that
+/// changes it.
+fn publish_changed<T: PartialEq>(followed: &watch::Sender<T>, value: T) {
+    followed.send_if_modified(|current| {
+        if *current == value {
+            return false;
+        }
+        *current = value;
+        true
+    });
 }
 
 impl ScopedRoomUseCases {
@@ -298,6 +359,31 @@ impl ScopedRoomUseCases {
     pub fn voice_links(&self) -> Vec<ScopedVoiceLinkStatus> {
         self.app.scoped_voice_links.statuses()
     }
+
+    /// Follows how this device's voice links stand (plan slice V8): the
+    /// value is [`Self::voice_links`] as of its last change, and moves only
+    /// when that changes; empty without media attached. An open link's path
+    /// is the one it took when its state last changed.
+    #[must_use]
+    pub fn subscribe_voice_links(&self) -> watch::Receiver<Vec<ScopedVoiceLinkStatus>> {
+        self.app.scoped_voice_links.links.subscribe()
+    }
+
+    /// Who speaks in this device's voice channel now (plan slice V8; see
+    /// `voice_links`' module doc): each speaking participant device by
+    /// (account id, device id), in that order, this device included. Empty
+    /// without media attached.
+    #[must_use]
+    pub fn voice_speakers(&self) -> Vec<(AccountId, DeviceId)> {
+        self.app.scoped_voice_links.speakers.borrow().clone()
+    }
+
+    /// Follows [`Self::voice_speakers`]: the value moves only when the set
+    /// changes.
+    #[must_use]
+    pub fn subscribe_voice_speakers(&self) -> watch::Receiver<Vec<(AccountId, DeviceId)>> {
+        self.app.scoped_voice_links.speakers.subscribe()
+    }
 }
 
 /// Takes the account's voice link transport: `dialer` dials from its
@@ -318,12 +404,13 @@ pub(crate) fn attach_voice_link_transport(
     tokio::spawn(drain_inbound(Arc::downgrade(app), transport, inbound));
 }
 
-/// Stops the attached media's voice session with every link; nothing
-/// without media attached.
+/// Stops the attached media's voice session with every link, and tells the
+/// followers of the links and the speakers; nothing without media attached.
 pub(super) fn detach_media(app: &HubApp) {
-    let media = app.scoped_voice_links.state().media.take();
-    if let Some(media) = media {
+    let mut state = app.scoped_voice_links.state();
+    if let Some(media) = state.media.take() {
         media.stop.cancel();
+        app.scoped_voice_links.publish_detached();
     }
 }
 
@@ -724,6 +811,9 @@ enum Step {
     Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
     Recheck,
     DialDue,
+    /// A sender started speaking, this device muted, or a speaker stops
+    /// counting.
+    Speaking,
 }
 
 /// The attached media's link manager (see the module doc): one task, from
@@ -762,10 +852,12 @@ impl LinkManager {
         drop(app);
         let mut recheck = interval_at(Instant::now() + RECHECK_INTERVAL, RECHECK_INTERVAL);
         recheck.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let activity = Arc::clone(self.controls.activity());
 
         let mut flow = self.refresh().await;
         while flow == Flow::Continue {
             self.publish();
+            let speaking_changes = self.publish_speakers();
             if self.local.room_id != live_room {
                 // Joined a channel of another Space: follow its admissions.
                 live_room = self.local.room_id;
@@ -791,7 +883,9 @@ impl LinkManager {
                 }
                 admission = next_admission(&mut live) => Step::Admission(admission),
                 _ = recheck.tick() => Step::Recheck,
-                () = dial_due(next_dial) => Step::DialDue,
+                () = until(next_dial) => Step::DialDue,
+                () = activity.changed() => Step::Speaking,
+                () = until(speaking_changes) => Step::Speaking,
             };
             flow = match step {
                 Step::Stop => Flow::Stop,
@@ -825,6 +919,8 @@ impl LinkManager {
                     self.start_due_dials();
                     Flow::Continue
                 }
+                // Who speaks is read again at the top of the loop.
+                Step::Speaking => Flow::Continue,
             };
         }
         // The session closes every link it holds as it stops; a dial still
@@ -834,6 +930,9 @@ impl LinkManager {
             let mut state = app.scoped_voice_links.state();
             if state.media.as_ref().map(|media| media.id) == Some(self.media) {
                 state.media = None;
+            }
+            if state.media.is_none() {
+                app.scoped_voice_links.publish_detached();
             }
         }
     }
@@ -1187,7 +1286,8 @@ impl LinkManager {
         };
     }
 
-    /// Shows how each link stands to [`ScopedRoomUseCases::voice_links`].
+    /// Shows how each link stands to [`ScopedRoomUseCases::voice_links`] and
+    /// its followers.
     fn publish(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -1200,8 +1300,60 @@ impl LinkManager {
             .collect();
         let mut state = app.scoped_voice_links.state();
         if let Some(media) = state.media.as_mut().filter(|media| media.id == self.media) {
+            let statuses = link_statuses(&status);
             media.status = status;
+            publish_changed(&app.scoped_voice_links.links, statuses);
         }
+    }
+
+    /// Shows who speaks now to [`ScopedRoomUseCases::voice_speakers`] (see
+    /// the module doc's "Speaking"); returns when the first speaker stops
+    /// counting unless it speaks again.
+    fn publish_speakers(&self) -> Option<Instant> {
+        let app = self.app.upgrade()?;
+        let speaking = self.controls.activity().speaking(Instant::now());
+        let self_muted: BTreeSet<AccountId> = app
+            .scoped_room_runtime
+            .voice_presence()
+            .participants(self.local.room_id, self.local.channel_id)
+            .into_iter()
+            .filter(|participant| participant.muted)
+            .map(|participant| participant.account_id)
+            .collect();
+        let linked: BTreeMap<VoiceLinkId, PeerKey> = self
+            .peers
+            .iter()
+            .filter_map(|(key, peer)| match &peer.state {
+                PeerState::Linked(linked) => Some((linked.engine_link, *key)),
+                _ => None,
+            })
+            .collect();
+        let mut speakers = Vec::new();
+        let mut first_stop: Option<Instant> = None;
+        if let Some(stops) = speaking.local.filter(|_| !self.controls.is_muted()) {
+            speakers.push(self.local_key());
+            first_stop = Some(stops);
+        }
+        for (link, stops) in speaking.links {
+            let Some(key) = linked.get(&link) else {
+                continue;
+            };
+            if self_muted.contains(&key.0) {
+                continue;
+            }
+            speakers.push(*key);
+            first_stop = Some(first_stop.map_or(stops, |first| first.min(stops)));
+        }
+        speakers.sort_unstable();
+        let state = app.scoped_voice_links.state();
+        if state
+            .media
+            .as_ref()
+            .is_some_and(|media| media.id == self.media)
+        {
+            publish_changed(&app.scoped_voice_links.speakers, speakers);
+        }
+        first_stop
     }
 }
 
@@ -1217,7 +1369,7 @@ async fn next_admission(
 }
 
 /// Resolves at `deadline`, or never without one.
-async fn dial_due(deadline: Option<Instant>) {
+async fn until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => sleep_until(deadline).await,
         None => std::future::pending().await,

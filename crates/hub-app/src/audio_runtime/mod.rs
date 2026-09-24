@@ -8,6 +8,7 @@ mod media_io;
 mod responder;
 mod space_link;
 mod transport;
+mod voice_activity;
 mod voice_engine;
 mod voice_session;
 

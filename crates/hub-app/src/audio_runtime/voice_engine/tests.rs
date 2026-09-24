@@ -408,6 +408,43 @@ fn session_holds_99_peer_links_and_one_gateway() {
         .unwrap();
 }
 
+/// Plan slice V8: a frame is voiced when it continues the packet before it,
+/// with or without a link to send it on; neither a muted frame nor the first
+/// packet after a pause is.
+#[test]
+fn only_a_packet_continuing_the_one_before_is_voiced() {
+    let mut engine = engine();
+    engine
+        .encode_capture(&tone(440), timestamp(0), false)
+        .unwrap();
+    assert!(
+        !engine.last_frame_voiced(),
+        "a first packet may be a lone comfort noise refresh"
+    );
+    engine
+        .encode_capture(&tone(440), timestamp(1), false)
+        .unwrap();
+    assert!(engine.last_frame_voiced(), "speech goes on, with no link");
+
+    engine.set_muted(true);
+    engine
+        .encode_capture(&tone(440), timestamp(2), false)
+        .unwrap();
+    assert!(!engine.last_frame_voiced(), "a muted frame is never voiced");
+    engine.set_muted(false);
+    engine
+        .encode_capture(&tone(440), timestamp(3), false)
+        .unwrap();
+    assert!(
+        !engine.last_frame_voiced(),
+        "speech after a pause starts anew"
+    );
+    engine
+        .encode_capture(&tone(440), timestamp(4), false)
+        .unwrap();
+    assert!(engine.last_frame_voiced());
+}
+
 #[test]
 fn one_encode_is_sealed_once_for_each_of_99_links() {
     let mut links = sealed_links(99);
