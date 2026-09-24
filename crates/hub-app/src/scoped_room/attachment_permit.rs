@@ -16,9 +16,7 @@
 //! interception calls it again, unchanged, through
 //! [`ScopedRoomUseCases::revalidate_scoped_attachment_permit`] to check
 //! nothing has changed in the up-to-15s window between reservation and the
-//! Blob GET actually arriving -- the same "decide once, re-decide identically
-//! at serve time" shape `hub_app::sync::revalidate_space_blob_permit_authority`
-//! already uses for the legacy path. Neither caller re-implements any of the
+//! Blob GET actually arriving. Neither caller re-implements any of the
 //! four grant conditions itself. The two callers differ in one respect, ADR
 //! 0055 plan slice S23c2a: the sync loop always has this device's own
 //! `DeviceKeyBundle` to give the liveness condition (step 4) below, since
@@ -334,11 +332,9 @@ impl ScopedRoomUseCases {
     /// origin id.
     ///
     /// A permit-book failure (a duplicate reservation, an exhausted quota)
-    /// propagates as a hard [`ScopedRoomError`], the same treatment
-    /// `hub_app::sync`'s own legacy preflight service gives an equivalent
-    /// `SpaceBlobPermitBook::reserve` failure (`SpaceBlobPreflightServiceError::Unavailable`):
-    /// both are rare, protective conditions, never a normal per-request
-    /// outcome a typed wire refusal should have to model.
+    /// propagates as a hard [`ScopedRoomError`] rather than a typed wire
+    /// refusal: both are rare, protective conditions, never a normal
+    /// per-request outcome a typed refusal should have to model.
     ///
     /// `local_device` (ADR 0055 plan slice S23c2a): the sync loop's own
     /// device, always available here (unlike
@@ -426,11 +422,9 @@ impl ScopedRoomUseCases {
     /// (`hub_net::ScopedAttachmentPermitBook::consume`) -- and requires the
     /// freshly resolved facts to match exactly what the permit recorded.
     /// `pub(crate)`: `crate::content_serve` (outside `scoped_room`) is this
-    /// method's only caller, at serve time, the same "revalidate what a
-    /// permit's own TTL window could have let change" role
-    /// `hub_app::sync::revalidate_space_blob_permit_authority` already
-    /// plays for the legacy path -- deletion and lost channel access are
-    /// exactly the two facts a fresh call to
+    /// method's only caller, at serve time, to revalidate what a permit's
+    /// own TTL window could have let change -- deletion and lost channel
+    /// access are exactly the two facts a fresh call to
     /// [`Self::resolve_scoped_attachment_permit`] re-checks from scratch.
     pub(crate) fn revalidate_scoped_attachment_permit(
         &self,

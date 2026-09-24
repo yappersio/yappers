@@ -38,6 +38,12 @@ pub enum LocalDiagnosticDirection {
     Internal,
 }
 
+// Tags 10-12 and 17-19 (`RoomLive`, `RoomSync`, `RoomBootstrap`,
+// `RoomSiblingBootstrap`, `RoomTerminalGovernance`, `RoomJoin`) were the
+// legacy (non-scoped) room protocols' own diagnostics; those protocols are
+// deleted and nothing produces these variants any more, so they are removed
+// here -- see `protocol_tag`/`decode_protocol` for why the numeric tags
+// themselves stay reserved rather than being reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalDiagnosticProtocol {
     FriendRequest,
@@ -49,16 +55,10 @@ pub enum LocalDiagnosticProtocol {
     PeerGovernance,
     Mailbox,
     Resolver,
-    RoomLive,
-    RoomSync,
-    RoomBootstrap,
     ContentProvider,
     ByteStream,
     LiveAudio,
     AccountRecovery,
-    RoomSiblingBootstrap,
-    RoomTerminalGovernance,
-    RoomJoin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,45 +430,6 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionExistingRecoverySegmentBaseLaneMismatch = 339,
     SessionExistingRecoverySelectedSegmentDependencyMissing = 340,
     SessionExistingRecoveryStableReceiptMissing = 341,
-}
-
-impl LocalDiagnosticRoomSyncFailure {
-    const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155 | 165..=220 | 228..=251)
-    }
-
-    const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
-        match self {
-            Self::SessionDocumentMissingDependencies
-            | Self::SessionDocumentRemoteHeadsMismatch
-            | Self::SessionDocumentConcurrentChange
-            | Self::SessionDocumentSessionSnapshotChanged
-            | Self::SessionDocumentRegistryRevisionChanged
-            | Self::SessionDocumentCommitRevisionConflict
-            | Self::SessionDocumentPeerStateConflict
-            | Self::SessionDocumentSegmentAlreadyAccepted
-            | Self::SessionDocumentNoNewOperations
-            | Self::SessionDocumentPendingRetentionConflict => {
-                matches!(outcome, LocalDiagnosticOutcome::RetryScheduled)
-            }
-            Self::SessionDocumentScope
-            | Self::SessionDocumentMalformed
-            | Self::SessionDocumentStore
-            | Self::SessionDocumentEngine => {
-                matches!(outcome, LocalDiagnosticOutcome::Rejected)
-            }
-            Self::SessionDocumentAuthority => matches!(
-                outcome,
-                LocalDiagnosticOutcome::AuthorityUnavailable
-                    | LocalDiagnosticOutcome::AuthorityConflict
-            ),
-            Self::SessionDocumentBudget => matches!(
-                outcome,
-                LocalDiagnosticOutcome::Rejected | LocalDiagnosticOutcome::TimedOut
-            ),
-            _ => true,
-        }
-    }
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1045,7 +1006,10 @@ fn decode_record(
         direction: decode_direction(body[10])?,
         protocol,
         outcome: decode_outcome(body[12])?,
-        room_sync_failure: decode_room_sync_failure(protocol, scoped_failure)?,
+        // The legacy (non-scoped) room protocols this once decoded a
+        // failure detail for are deleted; no protocol can carry one any
+        // more (`validate_observation`), so this is always `None`.
+        room_sync_failure: None,
         byte_count: u64::from_be_bytes(body[16..24].try_into().expect("diagnostic byte count")),
         provider_detail,
         stream_detail,
@@ -1110,12 +1074,7 @@ fn decode_details(
             "diagnostic provider flags are inconsistent",
         ));
     }
-    if !matches!(
-        protocol,
-        LocalDiagnosticProtocol::FriendPacket
-            | LocalDiagnosticProtocol::RoomSync
-            | LocalDiagnosticProtocol::RoomSiblingBootstrap
-    ) && body[14..16] != [0; 2]
+    if protocol != LocalDiagnosticProtocol::FriendPacket && body[14..16] != [0; 2]
         || !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
         || !detail_present && body[32..40] != [0; PROVIDER_PREFIX_BYTES]
         || !endpoint_present && body[40..48] != [0; PROVIDER_PREFIX_BYTES]
@@ -1158,18 +1117,10 @@ fn validate_observation(
         || observation.stream_detail.is_some()
             && observation.protocol != LocalDiagnosticProtocol::ByteStream
         || observation.provider_detail.is_some() && observation.stream_detail.is_some()
-        || observation.room_sync_failure.is_some_and(|failure| {
-            matches!(
-                observation.protocol,
-                LocalDiagnosticProtocol::RoomSiblingBootstrap
-            ) != failure.is_sibling()
-                || !matches!(
-                    observation.protocol,
-                    LocalDiagnosticProtocol::RoomSync
-                        | LocalDiagnosticProtocol::RoomSiblingBootstrap
-                )
-                || !failure.accepts_outcome(observation.outcome)
-        })
+        // The legacy (non-scoped) room protocols this once scoped a failure
+        // detail to are deleted (`LocalDiagnosticProtocol`'s own doc
+        // comment), so no protocol can ever carry one any more.
+        || observation.room_sync_failure.is_some()
     {
         return Err(LocalDiagnosticStoreError::InvalidObservation);
     }
@@ -1229,360 +1180,6 @@ fn decode_friend_packet_failure(
     Ok(Some(failure))
 }
 
-fn decode_room_sync_failure(
-    protocol: LocalDiagnosticProtocol,
-    bytes: [u8; 2],
-) -> Result<Option<LocalDiagnosticRoomSyncFailure>, LocalDiagnosticStoreError> {
-    let tag = u16::from_be_bytes(bytes);
-    if !matches!(
-        protocol,
-        LocalDiagnosticProtocol::RoomSync | LocalDiagnosticProtocol::RoomSiblingBootstrap
-    ) {
-        return Ok(None);
-    }
-    let failure = match tag {
-        0 => return Ok(None),
-        1 => LocalDiagnosticRoomSyncFailure::ConnectionAuthority,
-        2 => LocalDiagnosticRoomSyncFailure::ConnectionServiceRejected,
-        3 => LocalDiagnosticRoomSyncFailure::ConnectionServiceUnavailable,
-        4 => LocalDiagnosticRoomSyncFailure::ConnectionTransport,
-        5 => LocalDiagnosticRoomSyncFailure::ConnectionConnect,
-        6 => LocalDiagnosticRoomSyncFailure::ConnectionStream,
-        7 => LocalDiagnosticRoomSyncFailure::ConnectionFrame,
-        8 => LocalDiagnosticRoomSyncFailure::ConnectionProtocol,
-        9 => LocalDiagnosticRoomSyncFailure::ConnectionIo,
-        10 => LocalDiagnosticRoomSyncFailure::SessionInvalidBudget,
-        11 => LocalDiagnosticRoomSyncFailure::SessionInvalidSelection,
-        12 => LocalDiagnosticRoomSyncFailure::SessionInventoryRevisionChanged,
-        13 => LocalDiagnosticRoomSyncFailure::SessionInvalidRecoveryInventory,
-        14 => LocalDiagnosticRoomSyncFailure::SessionInvalidLocalHeads,
-        15 => LocalDiagnosticRoomSyncFailure::SessionInvalidContentProviderRequest,
-        16 => LocalDiagnosticRoomSyncFailure::SessionUnexpectedRecord,
-        17 => LocalDiagnosticRoomSyncFailure::SessionAuthorityRecoveryRequired,
-        18 => LocalDiagnosticRoomSyncFailure::SessionForwardAuthorityRecoveryRequired,
-        19 => LocalDiagnosticRoomSyncFailure::SessionLocalIdentityUnavailable,
-        20 => LocalDiagnosticRoomSyncFailure::SessionInvalidLocalAuthorityEvidence,
-        21 => LocalDiagnosticRoomSyncFailure::SessionAuthorityRecordLimit,
-        22 => LocalDiagnosticRoomSyncFailure::SessionInvalidReceivedAuthoritySet,
-        23 => LocalDiagnosticRoomSyncFailure::SessionCurrentAuthorityTransferChanged,
-        24 => LocalDiagnosticRoomSyncFailure::SessionInvalidReceivedAuthority,
-        25 => LocalDiagnosticRoomSyncFailure::SessionAccountAuthorityUnavailable,
-        26 => LocalDiagnosticRoomSyncFailure::SessionMissingAuthorityRecoveryTarget,
-        27 => LocalDiagnosticRoomSyncFailure::SessionMultipleAuthorityRecoveryTargets,
-        28 => LocalDiagnosticRoomSyncFailure::SessionMutualAuthorityRecoveryRequired,
-        29 => LocalDiagnosticRoomSyncFailure::SessionBudgetExceeded,
-        30 => LocalDiagnosticRoomSyncFailure::SessionInvalidAutomergeMessage,
-        31 => LocalDiagnosticRoomSyncFailure::SessionForwardProviderMutation,
-        32 => LocalDiagnosticRoomSyncFailure::SessionIo,
-        33 => LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
-        34 => LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
-        35 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthority,
-        36 => LocalDiagnosticRoomSyncFailure::SessionInventory,
-        37 => LocalDiagnosticRoomSyncFailure::SessionRecord,
-        38 => LocalDiagnosticRoomSyncFailure::SessionAuthorityEvidence,
-        39 => LocalDiagnosticRoomSyncFailure::SessionAuthorityTransfer,
-        40 => LocalDiagnosticRoomSyncFailure::SessionAccountAuthority,
-        41 => LocalDiagnosticRoomSyncFailure::SessionAccountAuthorityStore,
-        42 => LocalDiagnosticRoomSyncFailure::SessionManifestAuthority,
-        43 => LocalDiagnosticRoomSyncFailure::SessionEntropy,
-        44 => LocalDiagnosticRoomSyncFailure::SessionRoomFreeze,
-        45 => LocalDiagnosticRoomSyncFailure::SessionRoomGenesisFreeze,
-        46 => LocalDiagnosticRoomSyncFailure::SessionManifestStore,
-        47 => LocalDiagnosticRoomSyncFailure::SessionStore,
-        60 => LocalDiagnosticRoomSyncFailure::RepeatedInventoryCursor,
-        61 => LocalDiagnosticRoomSyncFailure::NonProgressInventoryCursor,
-        62 => LocalDiagnosticRoomSyncFailure::SessionLimitExceeded,
-        63 => LocalDiagnosticRoomSyncFailure::AggregateOverflow,
-        64 => LocalDiagnosticRoomSyncFailure::EqualityUnavailable,
-        65 => LocalDiagnosticRoomSyncFailure::EqualityRevisionChanged,
-        66 => LocalDiagnosticRoomSyncFailure::EqualityCatalogChanged,
-        67 => LocalDiagnosticRoomSyncFailure::EqualityHeadsChanged,
-        68 => LocalDiagnosticRoomSyncFailure::EqualitySnapshot,
-        69 => LocalDiagnosticRoomSyncFailure::EqualityAuthority,
-        70 => LocalDiagnosticRoomSyncFailure::SessionIoAuthority,
-        71 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminal,
-        72 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkInvalidSession,
-        73 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkWrongRoom,
-        74 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkUnexpectedFlow,
-        75 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkDuplicateOffer,
-        76 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkInventoryOrder,
-        77 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkInventoryExhausted,
-        78 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkInvalidDocument,
-        79 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkDocumentNotOffered,
-        80 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkRecoveryPlanMismatch,
-        81 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkDocumentNotSelected,
-        82 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkBudgetExceeded,
-        83 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkRecordLimit,
-        84 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkNotConverged,
-        85 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkSequenceExhausted,
-        86 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkUnexpectedSequence,
-        87 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkRecord,
-        88 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkFrame,
-        89 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkStream,
-        90 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkAuthorityTransfer,
-        91 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkResource,
-        92 => LocalDiagnosticRoomSyncFailure::SessionIoInventory,
-        93 => LocalDiagnosticRoomSyncFailure::SessionIoAdmission,
-        94 => LocalDiagnosticRoomSyncFailure::SessionIoContentProvider,
-        95 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfile,
-        96 => LocalDiagnosticRoomSyncFailure::SessionIoRoomFreeze,
-        97 => LocalDiagnosticRoomSyncFailure::SessionIoRecord,
-        98 => LocalDiagnosticRoomSyncFailure::SessionIoUnexpectedRecoveryRecord,
-        99 => LocalDiagnosticRoomSyncFailure::SessionIoInvalidMemberProfile,
-        100 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileLocalIdentityMismatch,
-        101 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAccessDenied,
-        102 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAccountNotMember,
-        103 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAuthorityUnavailable,
-        104 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileLocalProfileUnavailable,
-        105 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileInvalid,
-        106 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileProjectionChanged,
-        107 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAuthority,
-        108 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileManifestAuthority,
-        109 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileRoomAccountAuthority,
-        110 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAccountView,
-        111 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileCache,
-        112 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation,
-        113 => LocalDiagnosticRoomSyncFailure::ConnectionSigning,
-        114 => LocalDiagnosticRoomSyncFailure::SessionNetwork,
-        115 => LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
-        116 => LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
-        120 => LocalDiagnosticRoomSyncFailure::SiblingPrepareAuthority,
-        121 => LocalDiagnosticRoomSyncFailure::SiblingEstablishAuthority,
-        122 => LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect,
-        123 => LocalDiagnosticRoomSyncFailure::SiblingEstablishStream,
-        124 => LocalDiagnosticRoomSyncFailure::SiblingEstablishFrame,
-        125 => LocalDiagnosticRoomSyncFailure::SiblingEstablishService,
-        126 => LocalDiagnosticRoomSyncFailure::SiblingEstablishProtocol,
-        127 => LocalDiagnosticRoomSyncFailure::SiblingEstablishIo,
-        128 => LocalDiagnosticRoomSyncFailure::SiblingEstablishUnavailable,
-        129 => LocalDiagnosticRoomSyncFailure::SiblingAttemptTimedOut,
-        130 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidBudget,
-        131 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidPlan,
-        132 => LocalDiagnosticRoomSyncFailure::SiblingReceiverUnexpectedRecord,
-        133 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidClosure,
-        134 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorityRecordLimit,
-        135 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorityTransfer,
-        136 => LocalDiagnosticRoomSyncFailure::SiblingReceiverHeadMismatch,
-        137 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInstalledMismatch,
-        138 => LocalDiagnosticRoomSyncFailure::SiblingReceiverChangeBudgetExceeded,
-        139 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidAutomergeMessage,
-        140 => LocalDiagnosticRoomSyncFailure::SiblingReceiverIoAuthority,
-        141 => LocalDiagnosticRoomSyncFailure::SiblingReceiverIoProtocol,
-        142 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorization,
-        143 => LocalDiagnosticRoomSyncFailure::SiblingReceiverRecord,
-        144 => LocalDiagnosticRoomSyncFailure::SiblingReceiverShape,
-        145 => LocalDiagnosticRoomSyncFailure::SiblingReceiverCanonical,
-        146 => LocalDiagnosticRoomSyncFailure::SiblingReceiverLimit,
-        147 => LocalDiagnosticRoomSyncFailure::SiblingReceiverDocument,
-        148 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAdmission,
-        149 => LocalDiagnosticRoomSyncFailure::SiblingReceiverRegistry,
-        150 => LocalDiagnosticRoomSyncFailure::SiblingReceiverNetwork,
-        151 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceAuthorityPages,
-        152 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceVerifyProvider,
-        153 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceAuthorizeProvider,
-        154 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceRevalidate,
-        155 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceSignReceiver,
-        156 => LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
-        157 => LocalDiagnosticRoomSyncFailure::SessionDocumentRemoteHeadsMismatch,
-        158 => LocalDiagnosticRoomSyncFailure::SessionDocumentConcurrentChange,
-        159 => LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
-        160 => LocalDiagnosticRoomSyncFailure::SessionDocumentMalformed,
-        161 => LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
-        162 => LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
-        163 => LocalDiagnosticRoomSyncFailure::SessionDocumentStore,
-        164 => LocalDiagnosticRoomSyncFailure::SessionDocumentEngine,
-        165 => LocalDiagnosticRoomSyncFailure::SiblingProviderCurrentAuthorityChanged,
-        166 => LocalDiagnosticRoomSyncFailure::SiblingProviderPeerAuthorityInvalid,
-        167 => LocalDiagnosticRoomSyncFailure::SiblingProviderManifest,
-        168 => LocalDiagnosticRoomSyncFailure::SiblingProviderRoomAuthority,
-        169 => LocalDiagnosticRoomSyncFailure::SiblingProviderRoomReference,
-        170 => LocalDiagnosticRoomSyncFailure::SiblingProviderShape,
-        171 => LocalDiagnosticRoomSyncFailure::SiblingProviderCrypto,
-        172 => LocalDiagnosticRoomSyncFailure::SiblingProviderEntropy,
-        173 => LocalDiagnosticRoomSyncFailure::SiblingProviderClock,
-        174 => LocalDiagnosticRoomSyncFailure::SiblingProviderNonce,
-        175 => LocalDiagnosticRoomSyncFailure::SiblingProviderRecoveryPlan,
-        176 => LocalDiagnosticRoomSyncFailure::SiblingProviderPreparedStateChanged,
-        177 => LocalDiagnosticRoomSyncFailure::SiblingProviderIntentUnavailable,
-        178 => LocalDiagnosticRoomSyncFailure::SiblingProviderAccountViewUnavailable,
-        179 => LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidAccountView,
-        180 => LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidPrepared,
-        181 => LocalDiagnosticRoomSyncFailure::SiblingProviderStore,
-        182 => LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverHelloWrite,
-        183 => LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverAuthorityPagesWrite,
-        184 => LocalDiagnosticRoomSyncFailure::SiblingFrameProviderHelloRead,
-        185 => LocalDiagnosticRoomSyncFailure::SiblingFrameProviderAuthorityPagesRead,
-        186 => LocalDiagnosticRoomSyncFailure::SiblingFrameProviderProofRead,
-        187 => LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverProofWrite,
-        188 => LocalDiagnosticRoomSyncFailure::SiblingFrameReadyRead,
-        189 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadTimeout,
-        190 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadHeader,
-        191 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadBody,
-        192 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedMessageType,
-        193 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadResource,
-        194 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadMalformedFrame,
-        195 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadCanonical,
-        196 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedWrite,
-        197 => LocalDiagnosticRoomSyncFailure::SiblingProviderDriver,
-        198 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidBudget,
-        199 => LocalDiagnosticRoomSyncFailure::SiblingDriverLocalIdentityUnavailable,
-        200 => LocalDiagnosticRoomSyncFailure::SiblingDriverSnapshotChanged,
-        201 => LocalDiagnosticRoomSyncFailure::SiblingDriverDocumentLimit,
-        202 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityRecordLimit,
-        203 => LocalDiagnosticRoomSyncFailure::SiblingDriverMissingProviderMessage,
-        204 => LocalDiagnosticRoomSyncFailure::SiblingDriverUnexpectedRecord,
-        205 => LocalDiagnosticRoomSyncFailure::SiblingDriverHeadMismatch,
-        206 => LocalDiagnosticRoomSyncFailure::SiblingDriverInstalledMismatch,
-        207 => LocalDiagnosticRoomSyncFailure::SiblingDriverChangeBudgetExceeded,
-        208 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidAutomergeMessage,
-        209 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidRetention,
-        210 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidMetadataReceipt,
-        211 => LocalDiagnosticRoomSyncFailure::SiblingDriverBootstrap,
-        212 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorization,
-        213 => LocalDiagnosticRoomSyncFailure::SiblingDriverIo,
-        214 => LocalDiagnosticRoomSyncFailure::SiblingDriverCanonical,
-        215 => LocalDiagnosticRoomSyncFailure::SiblingDriverRecord,
-        216 => LocalDiagnosticRoomSyncFailure::SiblingDriverShape,
-        217 => LocalDiagnosticRoomSyncFailure::SiblingDriverLimit,
-        218 => LocalDiagnosticRoomSyncFailure::SiblingDriverDocument,
-        219 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityTransfer,
-        220 => LocalDiagnosticRoomSyncFailure::SiblingDriverStore,
-        221 => LocalDiagnosticRoomSyncFailure::SessionDocumentSessionSnapshotChanged,
-        222 => LocalDiagnosticRoomSyncFailure::SessionDocumentRegistryRevisionChanged,
-        223 => LocalDiagnosticRoomSyncFailure::SessionDocumentCommitRevisionConflict,
-        224 => LocalDiagnosticRoomSyncFailure::SessionDocumentPeerStateConflict,
-        225 => LocalDiagnosticRoomSyncFailure::SessionDocumentSegmentAlreadyAccepted,
-        226 => LocalDiagnosticRoomSyncFailure::SessionDocumentNoNewOperations,
-        227 => LocalDiagnosticRoomSyncFailure::SessionDocumentPendingRetentionConflict,
-        228 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoAuthority,
-        229 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoTerminal,
-        230 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoInvalidSession,
-        231 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoInstalledBindingMismatch,
-        232 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoNotComplete,
-        233 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoSequenceExhausted,
-        234 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoRecord,
-        235 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoFlow,
-        236 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoFrame,
-        237 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoStream,
-        238 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoResource,
-        239 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSessionState,
-        240 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowScope,
-        241 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowInventory,
-        242 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowMetadataOrder,
-        243 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRetentionOrder,
-        244 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowUnexpected,
-        245 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowLimit,
-        246 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSequence,
-        247 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRecord,
-        248 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowFrame,
-        249 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowStream,
-        250 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowAuthorityTransfer,
-        251 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowResource,
-        252 => LocalDiagnosticRoomSyncFailure::ConnectionConnectResource,
-        253 => LocalDiagnosticRoomSyncFailure::ConnectionConnectTimeout,
-        254 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohSetup,
-        255 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnecting,
-        256 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnection,
-        257 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohOther,
-        258 => LocalDiagnosticRoomSyncFailure::ConnectionFrameReadTimeout,
-        259 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteTimeout,
-        260 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderEarly,
-        261 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderTransport,
-        262 => LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyEarly,
-        263 => LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyTransport,
-        264 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteStopped,
-        265 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteConnectionLost,
-        266 => LocalDiagnosticRoomSyncFailure::ConnectionFrameUnexpectedMessageType,
-        267 => LocalDiagnosticRoomSyncFailure::ConnectionFrameResource,
-        268 => LocalDiagnosticRoomSyncFailure::ConnectionFrameShape,
-        269 => LocalDiagnosticRoomSyncFailure::ConnectionFrameCanonical,
-        270 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupSelfConnect,
-        271 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoAddress,
-        272 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoq,
-        273 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInternal,
-        274 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupLocallyRejected,
-        275 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupEndpointClosed,
-        276 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInvalidAlpn,
-        277 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
-        278 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
-        279 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
-        280 => LocalDiagnosticRoomSyncFailure::ProviderNoPath,
-        281 => LocalDiagnosticRoomSyncFailure::AuthorityCrossAccountNoPath,
-        282 => LocalDiagnosticRoomSyncFailure::AuthoritySameAccountNoPath,
-        283 => LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
-        284 => LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
-        285 => LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
-        286 => LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
-        287 => LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
-        288 => LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
-        289 => LocalDiagnosticRoomSyncFailure::IncompletePostCommitAuthority,
-        290 => LocalDiagnosticRoomSyncFailure::IncompleteCloseWrite,
-        291 => LocalDiagnosticRoomSyncFailure::IncompleteRemoteClose,
-        292 => LocalDiagnosticRoomSyncFailure::IncompleteCleanEof,
-        293 => LocalDiagnosticRoomSyncFailure::SessionRetryWithoutClose,
-        294 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
-        295 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
-        296 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
-        297 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
-        298 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
-        299 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
-        300 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
-        301 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
-        302 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
-        303 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
-        304 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
-        305 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
-        306 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
-        307 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
-        308 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
-        309 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
-        310 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
-        311 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
-        312 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
-        313 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
-        314 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
-        315 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
-        316 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
-        317 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
-        318 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
-        319 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
-        320 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
-        321 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
-        322 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
-        323 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
-        324 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
-        325 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
-        326 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
-        327 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
-        328 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
-        329 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
-        330 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
-        331 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
-        332 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
-        333 => {
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch
-        }
-        334 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
-        335 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
-        336 => {
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch
-        }
-        337 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
-        338 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
-        339 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
-        340 => {
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing
-        }
-        341 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMissing,
-        _ => {
-            return Err(LocalDiagnosticStoreError::Corrupt(
-                "room-sync diagnostic failure is invalid",
-            ));
-        }
-    };
-    Ok(Some(failure))
-}
-
 const fn stream_transport_path_tag(value: LocalDiagnosticStreamTransportPath) -> u8 {
     match value {
         LocalDiagnosticStreamTransportPath::Unknown => 1,
@@ -1634,16 +1231,16 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::PeerGovernance => 7,
         LocalDiagnosticProtocol::Mailbox => 8,
         LocalDiagnosticProtocol::Resolver => 9,
-        LocalDiagnosticProtocol::RoomLive => 10,
-        LocalDiagnosticProtocol::RoomSync => 11,
-        LocalDiagnosticProtocol::RoomBootstrap => 12,
+        // 10-12: reserved, formerly RoomLive/RoomSync/RoomBootstrap. Never
+        // reassign -- an old persisted record may still carry one of these
+        // tags, and it must keep decoding to "invalid", not to whatever
+        // protocol takes the number next.
         LocalDiagnosticProtocol::ContentProvider => 13,
         LocalDiagnosticProtocol::ByteStream => 14,
         LocalDiagnosticProtocol::LiveAudio => 15,
         LocalDiagnosticProtocol::AccountRecovery => 16,
-        LocalDiagnosticProtocol::RoomSiblingBootstrap => 17,
-        LocalDiagnosticProtocol::RoomTerminalGovernance => 18,
-        LocalDiagnosticProtocol::RoomJoin => 19,
+        // 17-19: reserved, formerly RoomSiblingBootstrap/
+        // RoomTerminalGovernance/RoomJoin. Same rule as 10-12 above.
     }
 }
 
@@ -1658,16 +1255,11 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         7 => Ok(LocalDiagnosticProtocol::PeerGovernance),
         8 => Ok(LocalDiagnosticProtocol::Mailbox),
         9 => Ok(LocalDiagnosticProtocol::Resolver),
-        10 => Ok(LocalDiagnosticProtocol::RoomLive),
-        11 => Ok(LocalDiagnosticProtocol::RoomSync),
-        12 => Ok(LocalDiagnosticProtocol::RoomBootstrap),
+        // 10-12, 17-19: reserved, see `protocol_tag`.
         13 => Ok(LocalDiagnosticProtocol::ContentProvider),
         14 => Ok(LocalDiagnosticProtocol::ByteStream),
         15 => Ok(LocalDiagnosticProtocol::LiveAudio),
         16 => Ok(LocalDiagnosticProtocol::AccountRecovery),
-        17 => Ok(LocalDiagnosticProtocol::RoomSiblingBootstrap),
-        18 => Ok(LocalDiagnosticProtocol::RoomTerminalGovernance),
-        19 => Ok(LocalDiagnosticProtocol::RoomJoin),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -1770,530 +1362,6 @@ mod tests {
     }
 
     #[test]
-    fn room_sync_failure_round_trips_and_is_protocol_scoped() {
-        let account_id = AccountId::from_bytes([7; 32]);
-        let mut observation = LocalDiagnosticObservation {
-            direction: LocalDiagnosticDirection::Outbound,
-            protocol: LocalDiagnosticProtocol::RoomSync,
-            outcome: LocalDiagnosticOutcome::RetryScheduled,
-            room_sync_failure: Some(
-                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
-            ),
-            byte_count: 0,
-            provider_detail: None,
-            stream_detail: None,
-        };
-        let document_failures = [
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
-                LocalDiagnosticOutcome::RetryScheduled,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentRemoteHeadsMismatch,
-                LocalDiagnosticOutcome::RetryScheduled,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentConcurrentChange,
-                LocalDiagnosticOutcome::RetryScheduled,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentMalformed,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
-                LocalDiagnosticOutcome::AuthorityConflict,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
-                LocalDiagnosticOutcome::TimedOut,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentStore,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentEngine,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-        ];
-        for (offset, (failure, outcome)) in document_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            observation.outcome = outcome;
-            let sequence = u64::try_from(offset + 1).unwrap();
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(156_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(account_id, &diagnostic_key(account_id, sequence), &encoded)
-                    .unwrap()
-                    .observation,
-                observation
-            );
-        }
-        let document_conflict_failures = [
-            LocalDiagnosticRoomSyncFailure::SessionDocumentSessionSnapshotChanged,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentRegistryRevisionChanged,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentCommitRevisionConflict,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentPeerStateConflict,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentSegmentAlreadyAccepted,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentNoNewOperations,
-            LocalDiagnosticRoomSyncFailure::SessionDocumentPendingRetentionConflict,
-        ];
-        observation.outcome = LocalDiagnosticOutcome::RetryScheduled;
-        for (offset, failure) in document_conflict_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(221_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 120).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
-        let encoded = encode_record(9, observation, None);
-        assert!(
-            decode_record(account_id, &diagnostic_key(account_id, 140), &encoded).is_err(),
-            "RoomSync document subtype must be rejected for sibling protocol"
-        );
-        observation.protocol = LocalDiagnosticProtocol::RoomSync;
-
-        let provider_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingProviderCurrentAuthorityChanged,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderPeerAuthorityInvalid,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderManifest,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderRoomAuthority,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderRoomReference,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderShape,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderCrypto,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderEntropy,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderClock,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderNonce,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderRecoveryPlan,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderPreparedStateChanged,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderIntentUnavailable,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderAccountViewUnavailable,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidAccountView,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidPrepared,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderStore,
-        ];
-        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
-        observation.outcome = LocalDiagnosticOutcome::Rejected;
-        for (offset, failure) in provider_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(165_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 30).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        let frame_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverHelloWrite,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverAuthorityPagesWrite,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameProviderHelloRead,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameProviderAuthorityPagesRead,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameProviderProofRead,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverProofWrite,
-            LocalDiagnosticRoomSyncFailure::SiblingFrameReadyRead,
-        ];
-        for (offset, failure) in frame_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(182_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 50).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        let ready_and_driver_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadTimeout,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadHeader,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadBody,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedMessageType,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadResource,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadMalformedFrame,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadCanonical,
-            LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedWrite,
-            LocalDiagnosticRoomSyncFailure::SiblingProviderDriver,
-        ];
-        for (offset, failure) in ready_and_driver_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(189_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 70).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        let driver_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidBudget,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverLocalIdentityUnavailable,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverSnapshotChanged,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverDocumentLimit,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityRecordLimit,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverMissingProviderMessage,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverUnexpectedRecord,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverHeadMismatch,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverInstalledMismatch,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverChangeBudgetExceeded,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidAutomergeMessage,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidRetention,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidMetadataReceipt,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverBootstrap,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorization,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIo,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverCanonical,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverRecord,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverShape,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverLimit,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverDocument,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityTransfer,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverStore,
-        ];
-        for (offset, failure) in driver_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(198_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 90).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        let sibling_io_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoAuthority,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoTerminal,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoInvalidSession,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoInstalledBindingMismatch,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoNotComplete,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoSequenceExhausted,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoRecord,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoFlow,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoFrame,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoStream,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverIoResource,
-        ];
-        for (offset, failure) in sibling_io_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(228_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 160).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        observation.protocol = LocalDiagnosticProtocol::RoomSync;
-        let encoded = encode_record(9, observation, None);
-        assert!(
-            decode_record(account_id, &diagnostic_key(account_id, 180), &encoded).is_err(),
-            "sibling IO subtype must be rejected for RoomSync protocol"
-        );
-        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
-        let sibling_flow_failures = [
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSessionState,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowScope,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowInventory,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowMetadataOrder,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRetentionOrder,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowUnexpected,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowLimit,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSequence,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRecord,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowFrame,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowStream,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowAuthorityTransfer,
-            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowResource,
-        ];
-        for (offset, failure) in sibling_flow_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(239_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 190).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        observation.protocol = LocalDiagnosticProtocol::RoomSync;
-        let encoded = encode_record(9, observation, None);
-        assert!(
-            decode_record(account_id, &diagnostic_key(account_id, 210), &encoded).is_err(),
-            "sibling flow subtype must be rejected for RoomSync protocol"
-        );
-        let connection_failures = [
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectResource,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectTimeout,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohSetup,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnecting,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnection,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohOther,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameReadTimeout,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteTimeout,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderEarly,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderTransport,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyEarly,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyTransport,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteStopped,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteConnectionLost,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameUnexpectedMessageType,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameResource,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameShape,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameCanonical,
-        ];
-        for (offset, failure) in connection_failures.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(252_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 220).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        let connection_refinements = [
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupSelfConnect,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoAddress,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoq,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInternal,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupLocallyRejected,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupEndpointClosed,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInvalidAlpn,
-            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
-            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
-            LocalDiagnosticRoomSyncFailure::ProviderNoPath,
-            LocalDiagnosticRoomSyncFailure::AuthorityCrossAccountNoPath,
-            LocalDiagnosticRoomSyncFailure::AuthoritySameAccountNoPath,
-        ];
-        for (offset, failure) in connection_refinements.into_iter().enumerate() {
-            observation.room_sync_failure = Some(failure);
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &(270_u16 + offset as u16).to_be_bytes());
-            assert_eq!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 240).unwrap()),
-                    &encoded,
-                )
-                .unwrap()
-                .observation,
-                observation
-            );
-        }
-        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
-        let encoded = encode_record(9, observation, None);
-        assert!(
-            decode_record(account_id, &diagnostic_key(account_id, 250), &encoded).is_err(),
-            "RoomSync connection subtype must be rejected for sibling protocol"
-        );
-        observation.protocol = LocalDiagnosticProtocol::RoomSync;
-
-        for failure in [
-            LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
-            LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
-            LocalDiagnosticRoomSyncFailure::SessionNetwork,
-            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
-            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing,
-        ] {
-            observation.room_sync_failure = Some(failure);
-            observation.outcome = if matches!(
-                failure,
-                LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
-                    | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
-                    | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
-            ) {
-                LocalDiagnosticOutcome::AuthorityConflict
-            } else {
-                LocalDiagnosticOutcome::Rejected
-            };
-            let encoded = encode_record(9, observation, None);
-            assert_eq!(&encoded[14..16], &failure.code().to_be_bytes());
-            assert_eq!(
-                decode_record(account_id, &diagnostic_key(account_id, 10), &encoded)
-                    .unwrap()
-                    .observation,
-                observation
-            );
-        }
-
-        observation.room_sync_failure =
-            Some(LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation);
-        let encoded = encode_record(10, observation, None);
-        assert_eq!(&encoded[14..16], &112_u16.to_be_bytes());
-        assert_eq!(
-            decode_record(account_id, &diagnostic_key(account_id, 2), &encoded)
-                .unwrap()
-                .observation,
-            observation
-        );
-
-        observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionProtocol);
-        observation.outcome = LocalDiagnosticOutcome::Rejected;
-        let encoded = encode_record(11, observation, None);
-        assert_eq!(&encoded[14..16], &8_u16.to_be_bytes());
-        assert_eq!(
-            decode_record(account_id, &diagnostic_key(account_id, 3), &encoded)
-                .unwrap()
-                .observation,
-            observation
-        );
-
-        observation.protocol = LocalDiagnosticProtocol::FriendPacket;
-        assert!(matches!(
-            validate_observation(observation),
-            Err(LocalDiagnosticStoreError::InvalidObservation)
-        ));
-
-        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
-        observation.room_sync_failure =
-            Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect);
-        let encoded = encode_record(12, observation, None);
-        assert_eq!(&encoded[14..16], &122_u16.to_be_bytes());
-        assert_eq!(
-            decode_record(account_id, &diagnostic_key(account_id, 4), &encoded)
-                .unwrap()
-                .observation,
-            observation
-        );
-
-        observation.room_sync_failure =
-            Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceVerifyProvider);
-        let encoded = encode_record(13, observation, None);
-        assert_eq!(&encoded[14..16], &152_u16.to_be_bytes());
-        assert_eq!(
-            decode_record(account_id, &diagnostic_key(account_id, 5), &encoded)
-                .unwrap()
-                .observation,
-            observation
-        );
-
-        observation.room_sync_failure =
-            Some(LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies);
-        observation.outcome = LocalDiagnosticOutcome::RetryScheduled;
-        let encoded = encode_record(14, observation, None);
-        assert_eq!(&encoded[14..16], &156_u16.to_be_bytes());
-        assert!(matches!(
-            decode_record(account_id, &diagnostic_key(account_id, 6), &encoded),
-            Err(LocalDiagnosticStoreError::Corrupt(
-                "diagnostic provider detail is invalid"
-            ))
-        ));
-
-        observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionTransport);
-        assert!(matches!(
-            validate_observation(observation),
-            Err(LocalDiagnosticStoreError::InvalidObservation)
-        ));
-    }
-
-    #[test]
     fn friend_packet_failure_round_trips_and_is_protocol_scoped() {
         let account_id = AccountId::from_bytes([9; 32]);
         let observation = LocalDiagnosticObservation {
@@ -2370,201 +1438,6 @@ mod tests {
             ),
             Err(LocalDiagnosticStoreError::InvalidObservation)
         ));
-    }
-
-    #[test]
-    fn refined_room_sync_failures_persist_across_reopen() {
-        let account_id = AccountId::from_bytes([10; 32]);
-        let failures = [
-            LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
-            LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
-            LocalDiagnosticRoomSyncFailure::SessionNetwork,
-            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
-            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
-            LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
-            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
-            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing,
-        ];
-        assert_eq!(
-            failures.map(LocalDiagnosticRoomSyncFailure::code),
-            [
-                33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
-                300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
-                316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331,
-                332, 333, 334, 335, 336, 337, 338, 339, 340,
-            ]
-        );
-
-        for chunk in failures.as_slice().chunks(MAX_RECENT_LOCAL_DIAGNOSTICS) {
-            let temp = tempfile::tempdir().unwrap();
-            {
-                let store = Store::open(Some(temp.path())).unwrap();
-                for (offset, failure) in chunk.iter().copied().enumerate() {
-                    let outcome = if matches!(
-                        failure,
-                        LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
-                            | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
-                            | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
-                    ) {
-                        LocalDiagnosticOutcome::AuthorityConflict
-                    } else {
-                        LocalDiagnosticOutcome::Rejected
-                    };
-                    store
-                        .local_diagnostics()
-                        .append(
-                            account_id,
-                            u64::try_from(offset + 1).unwrap(),
-                            LocalDiagnosticObservation {
-                                direction: LocalDiagnosticDirection::Outbound,
-                                protocol: LocalDiagnosticProtocol::RoomSync,
-                                outcome,
-                                room_sync_failure: Some(failure),
-                                byte_count: 0,
-                                provider_detail: None,
-                                stream_detail: None,
-                            },
-                        )
-                        .unwrap();
-                }
-            }
-            let reopened = Store::open(Some(temp.path())).unwrap();
-            let mut persisted = reopened
-                .local_diagnostics()
-                .recent(account_id, chunk.len())
-                .unwrap()
-                .into_iter()
-                .map(|record| record.observation.room_sync_failure.unwrap().code())
-                .collect::<Vec<_>>();
-            persisted.sort_unstable();
-            assert_eq!(
-                persisted,
-                chunk
-                    .iter()
-                    .copied()
-                    .map(LocalDiagnosticRoomSyncFailure::code)
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-
-    #[test]
-    fn document_failure_outcome_pairs_are_fail_closed_on_append_and_decode() {
-        let account_id = AccountId::from_bytes([8; 32]);
-        let temp = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(temp.path())).unwrap();
-        let invalid_pairs = [
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
-                LocalDiagnosticOutcome::RetryScheduled,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
-                LocalDiagnosticOutcome::Rejected,
-            ),
-            (
-                LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
-                LocalDiagnosticOutcome::AuthorityConflict,
-            ),
-        ];
-
-        for (offset, (failure, outcome)) in invalid_pairs.into_iter().enumerate() {
-            let observation = LocalDiagnosticObservation {
-                direction: LocalDiagnosticDirection::Outbound,
-                protocol: LocalDiagnosticProtocol::RoomSync,
-                outcome,
-                room_sync_failure: Some(failure),
-                byte_count: 0,
-                provider_detail: None,
-                stream_detail: None,
-            };
-            assert!(matches!(
-                store.local_diagnostics().append(
-                    account_id,
-                    u64::try_from(offset + 1).unwrap(),
-                    observation,
-                ),
-                Err(LocalDiagnosticStoreError::InvalidObservation)
-            ));
-
-            let encoded = encode_record(9, observation, None);
-            assert!(matches!(
-                decode_record(
-                    account_id,
-                    &diagnostic_key(account_id, u64::try_from(offset + 1).unwrap()),
-                    &encoded,
-                ),
-                Err(LocalDiagnosticStoreError::Corrupt(
-                    "diagnostic provider detail is invalid"
-                ))
-            ));
-        }
-        assert!(
-            store
-                .local_diagnostics()
-                .recent(account_id, 1)
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[test]
@@ -2700,34 +1573,10 @@ mod tests {
 
     #[test]
     fn extended_protocol_tags_are_stable() {
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomLive), 10);
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomSync), 11);
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomBootstrap), 12);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::ContentProvider), 13);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::ByteStream), 14);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::LiveAudio), 15);
         assert_eq!(protocol_tag(LocalDiagnosticProtocol::AccountRecovery), 16);
-        assert_eq!(
-            protocol_tag(LocalDiagnosticProtocol::RoomSiblingBootstrap),
-            17
-        );
-        assert_eq!(
-            protocol_tag(LocalDiagnosticProtocol::RoomTerminalGovernance),
-            18
-        );
-        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomJoin), 19);
-        assert_eq!(
-            decode_protocol(10).unwrap(),
-            LocalDiagnosticProtocol::RoomLive
-        );
-        assert_eq!(
-            decode_protocol(11).unwrap(),
-            LocalDiagnosticProtocol::RoomSync
-        );
-        assert_eq!(
-            decode_protocol(12).unwrap(),
-            LocalDiagnosticProtocol::RoomBootstrap
-        );
         assert_eq!(
             decode_protocol(13).unwrap(),
             LocalDiagnosticProtocol::ContentProvider
@@ -2744,17 +1593,25 @@ mod tests {
             decode_protocol(16).unwrap(),
             LocalDiagnosticProtocol::AccountRecovery
         );
-        assert_eq!(
-            decode_protocol(17).unwrap(),
-            LocalDiagnosticProtocol::RoomSiblingBootstrap
-        );
-        assert_eq!(
-            decode_protocol(18).unwrap(),
-            LocalDiagnosticProtocol::RoomTerminalGovernance
-        );
-        assert_eq!(
-            decode_protocol(19).unwrap(),
-            LocalDiagnosticProtocol::RoomJoin
-        );
+    }
+
+    /// Tags 10-12 and 17-19 belonged to the legacy (non-scoped) room
+    /// protocols' own `LocalDiagnosticProtocol` variants, deleted along with
+    /// those protocols (see the enum's own doc comment); they must keep
+    /// decoding to "invalid" rather than ever being reassigned to a protocol
+    /// added later.
+    #[test]
+    fn retired_room_protocol_tags_stay_reserved() {
+        for tag in [10, 11, 12, 17, 18, 19] {
+            assert!(
+                matches!(
+                    decode_protocol(tag),
+                    Err(LocalDiagnosticStoreError::Corrupt(
+                        "diagnostic protocol is invalid"
+                    ))
+                ),
+                "tag {tag} was retired with the legacy room protocols and must stay reserved"
+            );
+        }
     }
 }

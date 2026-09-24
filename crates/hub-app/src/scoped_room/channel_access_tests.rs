@@ -22,21 +22,24 @@ use std::{
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
+    content::ContentFileName,
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    wire::ContentType,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::FilesystemBlobStore;
 use hub_room::{ScopedRejectReason, ScopedSpaceState};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedProjectionError, ScopedRoomError,
-    authoring, sync,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
+    ScopedProjectionError, ScopedRoomError, authoring, sync,
 };
 
 const READ_WRITE: RoomChannelAccessMode = RoomChannelAccessMode::READ_WRITE;
@@ -699,6 +702,71 @@ fn a_read_only_channel_refuses_a_members_send() {
         channel_contents(&bob, room_id, news),
         vec![available("news")]
     );
+}
+
+/// The same refusal [`a_read_only_channel_refuses_a_members_send`] proves
+/// for a text-only send holds for a send with attachments too, and just as
+/// early: [`super::ScopedRoomUseCases::stage_attachments`] reaches the same
+/// `authoring::writing_membership` check right after resolving channel
+/// access, before it ever encrypts, imports or pins the attachment's
+/// ciphertext -- so the send is refused before anything is staged, signed
+/// or committed, not merely before it is signed.
+#[tokio::test]
+async fn a_read_only_channel_refuses_a_members_attachment_send() {
+    let owner = TestAccount::create("s23b2-read-only-owner");
+    let bob = TestAccount::create("s23b2-read-only-bob");
+    let room_id = space_with_members(&owner, &[&bob], 1_000);
+    let news = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "news",
+            &[(RoomChannelAccessGrantee::Everyone, READ_ONLY)],
+            2_000,
+        )
+        .expect("create an announcement channel");
+    import_channel(&owner, &bob, room_id, news);
+
+    let news_scope = authoring::channel_scope(room_id, news);
+    let channel_operations = || {
+        authoring::fetch_scope_operations(bob.app.store(), news_scope)
+            .expect("read the channel scope")
+            .len()
+    };
+    let before = channel_operations();
+
+    let blob_dir = tempfile::tempdir().expect("create a blob directory");
+    let blobs = FilesystemBlobStore::load(blob_dir.path())
+        .await
+        .expect("load a blob store");
+    let staging_dir = tempfile::tempdir().expect("create a staging directory");
+    let source_dir = tempfile::tempdir().expect("create a source directory");
+    let source_path = source_dir.path().join("proposal.txt");
+    std::fs::write(&source_path, b"may I attach this?").expect("write a test source file");
+    let attachment = ScopedOutgoingAttachment {
+        source_path,
+        file_name: ContentFileName::new("proposal.txt".to_owned()).unwrap(),
+        media_type: ContentType::new("text/plain".to_owned()).unwrap(),
+    };
+
+    let refused = bob
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            bob.device(),
+            &blobs,
+            room_id,
+            news,
+            "may I?",
+            vec![attachment],
+            staging_dir.path(),
+            2_100,
+        )
+        .await;
+    assert!(is_rejected(refused, ScopedRejectReason::ChannelReadOnly));
+    assert_eq!(channel_operations(), before);
 }
 
 /// Every channel access use case refuses, before anything is signed, what

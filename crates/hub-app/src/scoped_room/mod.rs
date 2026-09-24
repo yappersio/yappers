@@ -50,6 +50,7 @@ mod b1_measurement_tests;
 mod channel_access_tests;
 // ADR 0055 plan slice S7b1a: granting a channel to every current member one
 // by one, which only a private channel still leaves anyone out of.
+#[cfg(test)]
 mod channel_members;
 // ADR 0055 plan slices S31b and S34a, owner decisions 28 and 33: kick, ban,
 // unban and leave, and the loss batches every revocation is authored in --
@@ -196,8 +197,8 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // `pub(crate)`: `crate::account_network_runtime` (outside this module)
 // names this per-account runtime directly in its own struct definition and
 // starts/stops it the same way it already does for every other background
-// runtime; it is not part of this crate's own public API, matching
-// `JoinedSpaceLifecycleRuntime`'s own visibility.
+// runtime; it is not part of this crate's own public API, the same
+// visibility every other such runtime already has.
 pub(crate) use session_runtime::ScopedRoomSessionRuntime;
 // `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR
 // 0055 plan slice S15's `ScopedRoomSessionRuntime::redeem_invite` has no
@@ -3368,11 +3369,10 @@ impl ScopedRoomUseCases {
     /// same author, never one admitted from a peer -- that path is
     /// `admission::ScopedRoomUseCases::admit_batch`, which publishes for
     /// itself once its own commit lands. Publishing is best-effort exactly
-    /// like every other `publish_state_invalidation` caller in this crate
-    /// (see `crate::rooms::read_state`'s own call for the house pattern
-    /// this mirrors): a discarded error here -- nobody currently
-    /// subscribed, or a publisher fault -- must never unwind a write that,
-    /// by this point, has already committed. A caller with nothing to
+    /// like every other `publish_state_invalidation` caller in this crate:
+    /// a discarded error here -- nobody currently subscribed, or a
+    /// publisher fault -- must never unwind a write that, by this point,
+    /// has already committed. A caller with nothing to
     /// commit (`operations` empty) is a no-op: nothing is written and
     /// nothing is published.
     fn commit_operations(

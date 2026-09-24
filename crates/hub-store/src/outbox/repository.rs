@@ -1275,7 +1275,7 @@ impl<'store> OutboxRepository<'store> {
         }))
     }
 
-    pub fn require_pending_generic_delivery_for_route(
+    pub fn require_pending_delivery_for_route(
         &self,
         local_account_id: AccountId,
         peer_account_id: AccountId,
@@ -1662,16 +1662,6 @@ impl<'store> OutboxRepository<'store> {
     }
 
     pub fn pending_due_for_route(
-        &self,
-        now_ms: u64,
-        local_account: AccountId,
-        peer_account: AccountId,
-        limit: usize,
-    ) -> Result<Vec<OutboxDelivery>, OutboxStoreError> {
-        self.pending_due_inner(now_ms, limit, Some(local_account), Some(peer_account))
-    }
-
-    pub fn pending_generic_due_for_route(
         &self,
         now_ms: u64,
         local_account: AccountId,

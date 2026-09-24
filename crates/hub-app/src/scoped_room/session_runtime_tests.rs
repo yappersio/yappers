@@ -84,8 +84,8 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 /// `Arc<DeviceKeyBundle>` (never just a borrow), since
 /// `ScopedRoomSessionRuntime::spawn` -- unlike every S11a/b/b2 function this
 /// file's siblings drive directly -- must hold the device for its own
-/// long-running task, exactly like `JoinedSpaceLifecycleRuntime`/
-/// `RoomLiveSessionRuntime` already do for the same reason.
+/// long-running task, exactly like every other per-account background
+/// runtime already does for the same reason.
 struct TestAccount {
     _dir: tempfile::TempDir,
     app: Arc<HubApp>,

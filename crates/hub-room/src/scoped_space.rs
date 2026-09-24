@@ -5636,7 +5636,7 @@ fn publication_standing(
 }
 
 /// Direct-dependency resolution for one writer-lane operation, generalising
-/// the same structural rule `author_lane::scoped::validate_scoped_support_dependency`
+/// the same structural rule `scoped_support_dependency::validate_scoped_support_dependency`
 /// checks against a signature-verified operation pair: same-lane
 /// (account/device/device-generation) predecessors must be the exact next
 /// sequence, same-lane causal parents must be strictly earlier, cross-lane

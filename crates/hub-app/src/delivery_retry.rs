@@ -912,13 +912,9 @@ impl<'app> DeliveryRetry<'app> {
                 self.app
                     .store()
                     .outbox()
-                    .require_pending_generic_delivery_for_route(
-                        local_account,
-                        peer_account,
-                        delivery_id,
-                    )?,
+                    .require_pending_delivery_for_route(local_account, peer_account, delivery_id)?,
             ],
-            None => self.app.store().outbox().pending_generic_due_for_route(
+            None => self.app.store().outbox().pending_due_for_route(
                 if reset_backoff { u64::MAX } else { now_ms },
                 local_account,
                 peer_account,
@@ -946,11 +942,7 @@ impl<'app> DeliveryRetry<'app> {
                 .app
                 .store()
                 .outbox()
-                .require_pending_generic_delivery_for_route(
-                    local_account,
-                    peer_account,
-                    delivery_id,
-                )?;
+                .require_pending_delivery_for_route(local_account, peer_account, delivery_id)?;
             match self.validate_final_friend_packet_content(&delivery.envelope) {
                 Ok(()) => {}
                 Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {

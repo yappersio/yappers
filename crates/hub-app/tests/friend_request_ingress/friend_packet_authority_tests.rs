@@ -1316,20 +1316,20 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
             .len(),
         1
     );
-    let route_generic_due = sender_app
+    let route_due = sender_app
         .store()
         .outbox()
-        .pending_generic_due_for_route(u64::MAX, sender_account, receiver_account, 10)
+        .pending_due_for_route(u64::MAX, sender_account, receiver_account, 10)
         .unwrap();
     assert_eq!(
-        route_generic_due.len(),
+        route_due.len(),
         1,
-        "expected one generic owner for sender-to-receiver route; got {}",
-        route_generic_due.len()
+        "expected one owner for sender-to-receiver route; got {}",
+        route_due.len()
     );
     assert_eq!(
-        route_generic_due[0].envelope.delivery_id, delivery_id,
-        "generic owner selected a different delivery"
+        route_due[0].envelope.delivery_id, delivery_id,
+        "route query selected a different delivery"
     );
     let scheduled_retry = sender_app
         .store()

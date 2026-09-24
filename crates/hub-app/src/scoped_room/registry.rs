@@ -92,12 +92,15 @@ fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
 }
 
 /// Bounds one room's live-admission broadcast (ADR 0055 plan slice S11b1):
-/// how many [`ScopedLiveAdmission`] events the room's gossip driver, its one
-/// subscriber, may fall behind by before
+/// how many [`ScopedLiveAdmission`] events a subscriber -- the room's
+/// gossip driver, or (ADR 0055 plan slice S34d) the sweep watcher
+/// (`super::sweep`) -- may fall behind by before
 /// [`tokio::sync::broadcast::error::RecvError::Lagged`]. Generous for one
-/// room's realistic live traffic; what a lagging driver missed travels by
-/// anti-entropy alone, and it recomputes its topic neighbours (see
-/// `super::gossip`'s module doc).
+/// room's realistic live traffic; what a lagging subscriber missed travels
+/// by anti-entropy alone: the gossip driver recomputes its topic neighbours
+/// (see `super::gossip`'s module doc), and a lagging sweep watcher just
+/// sweeps every channel it holds, since it cannot tell what it missed (see
+/// `super::sweep`'s module doc).
 const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
 
 /// How one live-admitted operation reached this device (ADR 0055 plan slice
@@ -131,12 +134,14 @@ pub(super) struct ScopedLiveOperation {
 /// One live-admitted batch, published by every authoring and inbound
 /// admission commit path (`super::mod::ScopedRoomUseCases::commit_one`,
 /// `super::admission::ScopedRoomUseCases::admit_batch_with_arrival` and the
-/// two entry points over it) to the room's gossip driver (ADR 0055 plan
-/// slices M11c and M11d), this broadcast's one subscriber, which fans it
-/// out to the room's sessions without waiting for the next anti-entropy
-/// tick. Carries only the newly admitted operations, each with its
-/// [`ScopedAdmissionPath`], which decides what the driver's fan-out core is
-/// fed.
+/// two entry points over it) to `room_id`'s live-admission broadcast (ADR
+/// 0055 plan slices M11c and M11d), read by two subscribers: the room's
+/// gossip driver, which fans it out to the room's sessions without waiting
+/// for the next anti-entropy tick, and (ADR 0055 plan slice S34d) the sweep
+/// watcher (`super::sweep`), which schedules a sweep from it. Carries only
+/// the newly admitted operations, each with its [`ScopedAdmissionPath`],
+/// which decides what the driver's fan-out core is fed and lets the sweep
+/// watcher skip what this device authored itself.
 ///
 /// ADR 0055 plan slice S26: `origin` is the peer account whose session this
 /// batch arrived on -- `Some` for anything admitted from a peer's session
@@ -159,9 +164,7 @@ pub(super) struct ScopedLiveAdmission {
 /// casually duplicate one); this registry keeps it behind an `Arc` so a
 /// lookup can hand back a shared reference and the caller rebuilds an owned
 /// copy only where the store API actually requires one (see
-/// [`super::ScopedRoomUseCases::resolve_authority`]), the same
-/// rebuild-from-parts pattern `sync::room_authority` already uses for the
-/// legacy path.
+/// [`super::ScopedRoomUseCases::resolve_authority`]).
 /// `pub(crate)`: `HubApp` (crate root) holds one of these per app instance
 /// and must be able to name the type in its own struct definition and
 /// default-construct it; only [`super`] (`scoped_room`) calls its methods.
@@ -182,10 +185,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
     /// ADR 0055 plan slice S23c1, owner decision 21: one-use permits this
-    /// device has granted for a scoped `ATTACHMENT` Blob GET, mirroring
-    /// `hub_net::SpaceBlobPermitBook`'s own memory-only, TTL-bound shape.
-    /// Kept here -- reached through `HubApp` (via `super::sync`'s grant
-    /// path) exactly the way `channel_epoch_keys` above already is --
+    /// device has granted for a scoped `ATTACHMENT` Blob GET, memory-only
+    /// and TTL-bound. Kept here -- reached through `HubApp` (via
+    /// `super::sync`'s grant path) exactly the way `channel_epoch_keys`
+    /// above already is --
     /// rather than threaded as a parameter through every `super::sync`
     /// session call, since `crate::content_serve`'s own serve-time
     /// interception (a separate task, spawned once per account
@@ -281,8 +284,9 @@ impl ScopedRoomRuntime {
 
     /// Subscribes to `room_id`'s live-admission broadcast, creating it (with
     /// [`SCOPED_ROOM_LIVE_BROADCAST_CAPACITY`]) if this is the first
-    /// subscriber. The room's gossip driver subscribes as it starts, for its
-    /// own lifetime.
+    /// subscriber. The room's gossip driver and (ADR 0055 plan slice S34d)
+    /// its sweep watcher (`super::sweep`) each subscribe as they start, for
+    /// their own lifetime.
     pub(super) fn subscribe_live(
         &self,
         room_id: RoomId,

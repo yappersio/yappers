@@ -110,13 +110,11 @@ impl ScopedRoomUseCases {
         let candidate =
             RoomScopedReadMarkerPosition::new(cursor.created_at_ms(), cursor.operation_id());
         // ADR 0055 plan slice S18: capture the position this device held
-        // *before* advancing it. Unlike the legacy path's own
-        // `SpaceReadMarkerWriteOutcome`, this table's own
+        // *before* advancing it. This table's own
         // `advance_room_scoped_read_marker` returns only the winning
         // position, never an outcome enum (see that method's own doc), so
-        // the "did this call actually move the marker" test legacy's
-        // `rooms::read_state::mark_channel_read_with_entropy` gets for free
-        // is reconstructed here from a read taken just before the write.
+        // whether this call actually moved the marker is reconstructed here
+        // from a read taken just before the write.
         let previous = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
         let selected = store.advance_room_scoped_read_marker(
             local_account_id,

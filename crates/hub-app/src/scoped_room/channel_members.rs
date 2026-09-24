@@ -1,13 +1,16 @@
-//! Granting a channel to every current Space member one by one (ADR 0055
-//! plan slice S7b1a).
+//! Test-only helper that grants a private channel to every current Space
+//! member, one member at a time (ADR 0055 plan slice S7b1a).
 //!
 //! Since ADR 0055 plan slice S34d, [`ScopedRoomUseCases::create_channel`]
 //! founds an open channel, whose grant to everyone already gives every
 //! current and future member access, so
 //! [`ScopedRoomUseCases::grant_channel_access_to_members`] finds nobody to
 //! grant there; it grants only the members a private channel leaves out.
-//! The desktop still calls it right after `create_channel`, which is all
-//! that keeps it.
+//! The desktop no longer calls it -- only `epoch_rotation_tests` and
+//! `projection_tests` do, to catch a private channel up on a member it was
+//! founded without -- so this whole module is compiled only under
+//! `#[cfg(test)]` (see `scoped_room/mod.rs`'s own
+//! `#[cfg(test)] mod channel_members;`).
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},

@@ -128,10 +128,8 @@ use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
 
-/// Bounds one [`ScopedRoomUseCases::messages`] page, matching the legacy
-/// room projection's own `MAX_ROOM_HISTORY_PAGE_MESSAGES` order of
-/// magnitude ([`hub_room`]/`hub-app::rooms`). A request naming a larger
-/// `limit` is silently clamped down to this, never rejected.
+/// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
+/// larger `limit` is silently clamped down to this, never rejected.
 pub const MAX_SCOPED_MESSAGE_PAGE_MESSAGES: usize = 100;
 
 /// Cap on [`ScopedChannelSummary::unread_count`] (ADR 0055 plan slice S7a):
@@ -355,9 +353,8 @@ impl ScopedMessageCursor {
 
     /// This cursor's fixed-size byte form (ADR 0055 plan slice S7b1a), for a
     /// caller that has to carry it across a process boundary and hand it
-    /// back unchanged -- the desktop's IPC -- the same shape
-    /// [`crate::rooms::RoomMemberCursor::encode`] already gives a legacy
-    /// cursor. Still opaque to that caller: only [`Self::decode`] reads it.
+    /// back unchanged -- the desktop's IPC. Still opaque to that caller:
+    /// only [`Self::decode`] reads it.
     #[must_use]
     pub fn encode(self) -> [u8; SCOPED_MESSAGE_CURSOR_BYTES] {
         let mut encoded = [0; SCOPED_MESSAGE_CURSOR_BYTES];
@@ -606,13 +603,11 @@ pub enum ScopedAttachmentState {
     Invalid,
 }
 
-/// One projected scoped message. Mirrors the fields of
-/// [`hub_room::RoomMessageView`] that this slice's data model actually has:
-/// reactions, pins, mentions, attachments and thread parents are all
-/// deferred (M05/M07/M10 per the plan) and simply do not exist as scoped
-/// operations yet, so unlike `RoomMessageView` this view carries no
-/// placeholder fields for them. Edit and delete (ADR 0055 plan slice S21)
-/// *are* modelled, in `content` and `edited` below.
+/// One projected scoped message. Reactions, pins, mentions, attachments and
+/// thread parents are all deferred (M05/M07/M10 per the plan) and simply do
+/// not exist as scoped operations yet, so this view carries no placeholder
+/// fields for them. Edit and delete (ADR 0055 plan slice S21) *are*
+/// modelled, in `content` and `edited` below.
 ///
 /// `message_id`, `create_operation_id`, `author_account_id`,
 /// `author_device_id` and `created_at_ms` are always this message's
@@ -753,10 +748,9 @@ impl ScopedRoomUseCases {
     /// never again be any channel's active bucket -- [`Self::channels`]
     /// itself resolves a placement naming one as uncategorised -- and
     /// showing a category nothing can be grouped under, or acted on further,
-    /// in a live list would be a dead entry. This mirrors the legacy
+    /// in a live list would be a dead entry. This mirrors what the legacy
     /// (pre-scoped) category projection's own `!category.archived` filter
-    /// (`crate::rooms::query`'s `detail`), the closest comparable projection
-    /// already in this codebase.
+    /// did, before that projection was deleted.
     pub fn categories(
         &self,
         room_id: RoomId,

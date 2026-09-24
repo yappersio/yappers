@@ -16,11 +16,9 @@
 //! commits, so a caller that serializes its writes behind a lock of its own
 //! (the desktop's operation lock) holds that lock only for the commit;
 //! `send_with_attachments` runs the two back to back. The stage takes the
-//! blob store as a parameter, exactly as the legacy attachment path does
-//! (`crate::rooms::attachment_authoring::RoomUseCases::stage_attachment_message`
-//! takes `blobs: &hub_net::FilesystemBlobStore`); [`crate::HubApp`] itself
-//! gains no dependency on it or on the account network runtime that owns
-//! one (`crate::AccountNetworkRuntime`/`crate::AccountContentRuntimeConfig::blobs`).
+//! blob store as a parameter, so [`crate::HubApp`] itself gains no
+//! dependency on it or on the account network runtime that owns one
+//! (`crate::AccountNetworkRuntime`/`crate::AccountContentRuntimeConfig::blobs`).
 //!
 //! # Order and failure
 //!
@@ -257,7 +255,12 @@ impl ScopedRoomUseCases {
     /// Refuses more than [`CHANNEL_MESSAGE_ATTACHMENT_REFS`] attachments, or
     /// any single attachment over [`SCOPED_ATTACHMENT_MAX_FILE_BYTES`], with
     /// a typed [`ScopedRoomError`] before encrypting anything or touching
-    /// the channel's epoch key at all.
+    /// the channel's epoch key at all. Also refused there, before any
+    /// attachment is encrypted: [`ScopedRoomError::NoChannelAccess`] when
+    /// the local account does not read the channel, and
+    /// [`ScopedRoomError::Rejected`] carrying `ChannelReadOnly` when it
+    /// reads it only (`authoring::writing_membership`, the same check
+    /// [`Self::send_text`] makes).
     #[allow(clippy::too_many_arguments)]
     pub async fn stage_attachments(
         &self,
@@ -297,13 +300,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let membership = context_state
-            .channel_lane_basis(channel_id, account_id)
-            .ok_or(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id,
-            })?;
+        let membership =
+            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -419,15 +417,17 @@ impl ScopedRoomUseCases {
     /// Runs the send path's rotation hook again under the room lock (ADR
     /// 0055 plan slice S32, [`Self::refresh_channel_epoch`]), then reads the
     /// channel again before it signs anything. Refuses with
-    /// [`ScopedRoomError::NoChannelAccess`] if the local account holds no
-    /// access to the channel any more, and with
-    /// [`ScopedRoomError::StagedAttachmentsStale`] if the membership
-    /// incarnation it writes under or the channel's current epoch is no
-    /// longer the one `staged` was built against -- as it is once a member
-    /// who lost access since the stage made that hook rotate it. Either way
-    /// the staged ciphertexts stay pinned and owned (this module's own
-    /// "Order and failure" doc); stage again to send. Every publication
-    /// binds the staged epoch.
+    /// [`ScopedRoomError::NoChannelAccess`] if the local account no longer
+    /// reads the channel, and with [`ScopedRoomError::Rejected`] carrying
+    /// `ChannelReadOnly` if it now reads the channel only
+    /// (`authoring::writing_membership`, the same check [`Self::send_text`]
+    /// makes), and with [`ScopedRoomError::StagedAttachmentsStale`] if the
+    /// membership incarnation it writes under or the channel's current
+    /// epoch is no longer the one `staged` was built against -- as it is
+    /// once a member who lost access since the stage made that hook rotate
+    /// it. Either way the staged ciphertexts stay pinned and owned (this
+    /// module's own "Order and failure" doc); stage again to send. Every
+    /// publication binds the staged epoch.
     ///
     /// Each operation chains after whatever this device's writer lane holds
     /// when the commit runs, not when `staged` was built, so a message this
@@ -468,13 +468,8 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
-        let current_membership = context_state
-            .channel_lane_basis(channel_id, account_id)
-            .ok_or(ScopedRoomError::NoChannelAccess {
-                room_id,
-                channel_id,
-                account_id,
-            })?;
+        let current_membership =
+            authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
