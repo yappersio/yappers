@@ -202,10 +202,17 @@
 //! every other attempt. A pair that already has a session or an attempt in
 //! flight is never dialed a second time in parallel; see that method's own
 //! doc for exactly what this reports then.
+//!
+//! ## Introductions (ADR 0055 plan slice S34f)
+//!
+//! A use case that gives accounts a private channel they could not read
+//! queues them in [`ScopedIntroductions`], and the next reconcile pass dials
+//! the ones this device holds no session with, so they hear of the channel
+//! from a reader at once; see that type's own doc.
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -222,7 +229,7 @@ use hub_net::{
 use hub_room::ScopedSpaceState;
 use hub_store::LocalIdentity;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior},
 };
@@ -356,6 +363,109 @@ const SESSION_ROTATION_JITTER: Duration = Duration::from_secs(30);
 /// topic without a neighbour while it grafts; anti-entropy would repair it,
 /// but the topic should not have to wait for that.
 const SESSION_ROTATION_MIN_SESSIONS: usize = 3;
+
+/// ADR 0055 plan slice S34f: the most accounts one operation's introduction
+/// dials (see [`ScopedIntroductions`]); the rest learn of their access
+/// through their own cover and rotation.
+const MAX_INTRODUCTIONS_PER_OPERATION: usize = 8;
+
+/// ADR 0055 plan slice S34f: the most operations' introductions one
+/// runtime's inbox holds before its loop takes them; a further one drops the
+/// oldest.
+const MAX_QUEUED_INTRODUCTIONS: usize = 16;
+
+/// The accounts one committed operation gave a private channel in `room_id`
+/// they could not read.
+struct Introduction {
+    room_id: RoomId,
+    accounts: Vec<AccountId>,
+}
+
+/// ADR 0055 plan slice S34f (owner decisions 32 and 35): the introductions
+/// use cases ask of each local account's session runtime. A channel's scope
+/// and grants travel only to its readers, so an account newly given a
+/// private channel learns it exists only from a session with one of them,
+/// and a reader dials it for its cover ([`PrivateChannelCover`]) only while
+/// that cover is short: in a larger channel it would wait minutes for a
+/// random dial or a rotation. So once a channel access grant, a role
+/// assignment or an Admin appointment commits that gives accounts a private
+/// channel they could not read, its use case queues them here
+/// ([`Self::request`]) and never waits; the account's runtime, woken, takes
+/// them on its next reconcile pass and dials, per operation, up to
+/// [`MAX_INTRODUCTIONS_PER_OPERATION`] of them it holds no session with and
+/// is not dialing already. Like [`ScopedRoomSessionRuntime::ensure_session_with`]
+/// those dials pass the outbound target and any retry cooldown, but each
+/// still needs a free slot under the room's session cap
+/// ([`RoomSessionSlots::take_dial_slots`]). A grant to everyone opens the
+/// channel and asks for none.
+///
+/// Held by the app's `registry::ScopedRoomRuntime`, since a use case reaches
+/// no runtime. An account's inbox exists only while its runtime runs, so an
+/// operation committed with no runtime to dial queues nothing.
+#[derive(Default)]
+pub(super) struct ScopedIntroductions {
+    /// Per local account whose runtime runs: the introductions its loop has
+    /// not taken yet, oldest first.
+    inboxes: Mutex<BTreeMap<AccountId, VecDeque<Introduction>>>,
+    /// Wakes every runtime waiting in its loop once one is queued.
+    queued: Notify,
+}
+
+impl ScopedIntroductions {
+    /// Queues `accounts`, whom one operation `local_account_id` committed in
+    /// `room_id` gave a private channel they could not read, for that
+    /// account's runtime to dial, and wakes it. A no-op for no accounts, or
+    /// when the account runs no runtime.
+    pub(super) fn request(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        accounts: Vec<AccountId>,
+    ) {
+        if accounts.is_empty() {
+            return;
+        }
+        {
+            let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(inbox) = inboxes.get_mut(&local_account_id) else {
+                return;
+            };
+            if inbox.len() >= MAX_QUEUED_INTRODUCTIONS {
+                inbox.pop_front();
+            }
+            inbox.push_back(Introduction { room_id, accounts });
+        }
+        self.queued.notify_waiters();
+    }
+
+    /// Opens `local_account_id`'s inbox as its runtime starts.
+    fn open(&self, local_account_id: AccountId) {
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        inboxes.insert(local_account_id, VecDeque::new());
+    }
+
+    /// Drops `local_account_id`'s inbox as its runtime stops.
+    fn close(&self, local_account_id: AccountId) {
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        inboxes.remove(&local_account_id);
+    }
+
+    /// Every introduction queued for `local_account_id`, oldest first,
+    /// leaving its inbox empty.
+    fn take(&self, local_account_id: AccountId) -> Vec<Introduction> {
+        let mut inboxes = self.inboxes.lock().unwrap_or_else(PoisonError::into_inner);
+        inboxes
+            .get_mut(&local_account_id)
+            .map(|inbox| inbox.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// Resolves once an introduction is queued for any account while this
+    /// waits.
+    async fn requested(&self) {
+        self.queued.notified().await;
+    }
+}
 
 /// The private channels of one room this device reads, each by its other
 /// current readers (ADR 0055 plan slice M11f, owner decisions 35 and 37):
@@ -1253,6 +1363,10 @@ async fn run(
     // or dials a session in, started by the reconcile pass below before the
     // room's first session admits anything (see `super::sweep`).
     let mut sweeps = ScopedSweeps::new(cancel.clone());
+    // ADR 0055 plan slice S34f: the introductions this account's use cases
+    // queue, taken by every reconcile pass while this loop runs.
+    let introductions = app.scoped_room_runtime.introductions();
+    introductions.open(local_account_id);
 
     // Run the first reconciliation pass immediately, before any tick has
     // fired -- this codebase's own established convention for "act once
@@ -1294,6 +1408,16 @@ async fn run(
             };
             in_flight_pairs.extend(targets.iter().copied());
             let session_keys: BTreeSet<(RoomId, AccountId)> = sessions.keys().copied().collect();
+            // ADR 0055 plan slice S34f: then the introductions this
+            // account's own operations asked for, counted as in flight too.
+            let introduced = introduction_dials(
+                introductions.take(local_account_id),
+                local_account_id,
+                &session_keys,
+                &in_flight_pairs,
+            );
+            in_flight_pairs.extend(introduced.iter().copied());
+            targets.extend(introduced);
             let outbound_session_keys: BTreeSet<(RoomId, AccountId)> = sessions
                 .iter()
                 .filter(|(_, entry)| entry.outbound)
@@ -1656,6 +1780,11 @@ async fn run(
             // `SessionEnded` to that caller exactly like every other
             // never-answered reply in this file.
             _ = permit_request_tasks.join_next(), if !permit_request_tasks.is_empty() => {}
+            // ADR 0055 plan slice S34f: a use case queued an introduction;
+            // the pass it wakes takes it.
+            () = introductions.requested() => {
+                reconcile_needed = true;
+            }
             () = tokio::time::sleep_until(rotate_at) => {
                 rotation_due = true;
                 reconcile_needed = true;
@@ -1667,6 +1796,7 @@ async fn run(
         }
     }
 
+    introductions.close(local_account_id);
     let mut shutdowns: JoinSet<()> = JoinSet::new();
     for (_, entry) in sessions {
         shutdowns.spawn(async move {
@@ -2041,6 +2171,41 @@ fn reconcile_targets(
         targets.extend(recent_first.into_iter().take(remaining));
     }
     targets
+}
+
+/// ADR 0055 plan slice S34f: the dials `introductions` asks for, in order
+/// (see [`ScopedIntroductions`]): of each introduction's accounts, the first
+/// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are not the local account and
+/// that this device holds no session with (`sessions`) and is not dialing
+/// already (`in_flight`, or an earlier introduction of this pass). A room's
+/// session cap applies to them afterwards, as to every dial of the pass;
+/// retry cooldowns and the outbound target do not.
+fn introduction_dials(
+    introductions: Vec<Introduction>,
+    local_account_id: AccountId,
+    sessions: &BTreeSet<(RoomId, AccountId)>,
+    in_flight: &BTreeSet<(RoomId, AccountId)>,
+) -> Vec<(RoomId, AccountId)> {
+    let mut dials: Vec<(RoomId, AccountId)> = Vec::new();
+    for Introduction { room_id, accounts } in introductions {
+        let mut introduced = 0;
+        for peer_account_id in accounts {
+            if introduced == MAX_INTRODUCTIONS_PER_OPERATION {
+                break;
+            }
+            let key = (room_id, peer_account_id);
+            if peer_account_id == local_account_id
+                || sessions.contains(&key)
+                || in_flight.contains(&key)
+                || dials.contains(&key)
+            {
+                continue;
+            }
+            dials.push(key);
+            introduced += 1;
+        }
+    }
+    dials
 }
 
 /// ADR 0055 plan slice M11h: one session rotation in every room that allows

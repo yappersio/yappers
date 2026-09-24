@@ -207,6 +207,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
     gossip_rooms: Mutex<BTreeMap<RoomId, gossip::ScopedGossipRoom>>,
+    /// ADR 0055 plan slice S34f: the introductions use cases ask of this
+    /// app's session runtimes; see [`Self::introductions`].
+    introductions: super::session_runtime::ScopedIntroductions,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -368,6 +371,13 @@ impl ScopedRoomRuntime {
     /// `authoring::fetch_state` folds through.
     pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
         &self.reduced_states
+    }
+
+    /// ADR 0055 plan slice S34f: the introductions a use case asks of the
+    /// local account's session runtime once it gives accounts a private
+    /// channel (see `super::session_runtime::ScopedIntroductions`).
+    pub(super) const fn introductions(&self) -> &super::session_runtime::ScopedIntroductions {
+        &self.introductions
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

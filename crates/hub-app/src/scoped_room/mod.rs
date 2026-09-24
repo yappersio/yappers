@@ -73,6 +73,10 @@ mod epoch_rotation_tests;
 mod gossip;
 #[cfg(test)]
 mod gossip_tests;
+// ADR 0055 plan slice S34f: a device giving accounts a private channel
+// introduces itself to them at once.
+#[cfg(test)]
+mod introduction_tests;
 mod join;
 // ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
 // the session exchange itself lives in `join` and `session_runtime`.
@@ -1092,7 +1096,10 @@ impl ScopedRoomUseCases {
     /// (`sweep`), as a `manage_channels` holder's next send does
     /// (`epoch_rotation`). An account that gains access through a role
     /// assigned after the grant is sealed the epoch by the assignment's own
-    /// batch (`roles`).
+    /// batch (`roles`). Once committed, a grant that leaves the channel
+    /// private asks this device's session runtime to introduce itself to
+    /// every account it gave the channel (ADR 0055 plan slice S34f,
+    /// `session_runtime::ScopedIntroductions`), without waiting on a dial.
     ///
     /// Refused before anything is signed, in the reducer's own order, as a
     /// typed [`ScopedRoomError`]: a device whose account is no member
@@ -1185,6 +1192,8 @@ impl ScopedRoomUseCases {
         operations.push(signed);
         operations.extend(sealed_operations);
 
+        let introduced = gained_private_readers(&state, &granted, channel_id);
+
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
         // ADR 0055 plan slice S18: a channel access grant changes who can
@@ -1203,6 +1212,12 @@ impl ScopedRoomUseCases {
                 },
             ],
         )?;
+        // ADR 0055 plan slice S34f: whoever the grant gave the private
+        // channel hears of it from this device at once.
+        self.app
+            .scoped_room_runtime
+            .introductions()
+            .request(account_id, room_id, introduced);
 
         Ok(operation_id)
     }
@@ -3531,6 +3546,27 @@ fn require_grantee(
         }
         _ => Ok(()),
     }
+}
+
+/// ADR 0055 plan slice S34f: every account that reads `channel_id` in
+/// `granted`, the fold with a new channel access grant, and not in `before`,
+/// the fold without it -- the accounts the authoring device introduces
+/// itself to (`session_runtime::ScopedIntroductions`). None when the grant
+/// leaves the channel open: a grant to everyone needs no introduction.
+fn gained_private_readers(
+    before: &hub_room::ScopedSpaceState,
+    granted: &hub_room::ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> Vec<AccountId> {
+    if !granted.is_private(channel_id) {
+        return Vec::new();
+    }
+    let readers = before.channel_readers(channel_id);
+    granted
+        .channel_readers(channel_id)
+        .into_iter()
+        .filter(|account_id| !readers.contains(account_id))
+        .collect()
 }
 
 /// Refuses, before anything is signed and in the reducer's own order, a

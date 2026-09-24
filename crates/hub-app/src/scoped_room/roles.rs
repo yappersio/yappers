@@ -38,7 +38,10 @@
 //! seals every admitted epoch of every channel the owner reads -- the whole
 //! retained history an Admin reads -- to the new Admin's current devices. A
 //! channel the author does not read waits for a device that does, whose
-//! sweep seals it (`super::sweep`).
+//! sweep seals it (`super::sweep`). Once one gives its subject a private
+//! channel it could not read, the author's session runtime introduces itself
+//! to the subject, so it hears of the channel at once (ADR 0055 plan slice
+//! S34f, `super::session_runtime::ScopedIntroductions`).
 //!
 //! A role write, an assignment or an appointment changes permissions, so
 //! every batch here wakes the Space's own queries -- its member list and
@@ -453,9 +456,13 @@ impl ScopedRoomUseCases {
         let grant = self.sign_role_operation(device, &author, state, control, now_ms)?;
         let operation_id = grant.unsigned.operation_id;
         let room_id = author.room_id();
+        let author_account_id = author.account_id();
         let context = [grant];
         let mut sealed = Vec::new();
+        let mut introduce = false;
         for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+            introduce = introduce
+                || self.gains_private_channel(room_id, &context, subject_account_id, channel_id)?;
             sealed.extend(self.seal_granted_channel(
                 device,
                 &author,
@@ -469,7 +476,7 @@ impl ScopedRoomUseCases {
         let mut operations = Vec::from(context);
         operations.extend(sealed);
         let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, author.account_id()), author);
+        authorities.insert((room_id, author_account_id), author);
         // A key sealed to a member shows nowhere by itself; the grant's own
         // invalidations cover what changes.
         self.commit_operations(
@@ -479,7 +486,43 @@ impl ScopedRoomUseCases {
             &authorities,
             role_invalidations(room_id),
         )?;
+        if introduce {
+            self.app.scoped_room_runtime.introductions().request(
+                author_account_id,
+                room_id,
+                vec![subject_account_id],
+            );
+        }
         Ok(operation_id)
+    }
+
+    /// ADR 0055 plan slice S34f: whether `context`, the uncommitted
+    /// assignment or appointment of `subject_account_id`, gives it
+    /// `channel_id`, a private channel it does not read without it -- what
+    /// makes [`Self::author_role_grant`] ask this device's session runtime
+    /// to introduce itself to the subject (see the module doc).
+    fn gains_private_channel(
+        &self,
+        room_id: RoomId,
+        context: &[SignedRoomScopedOperation],
+        subject_account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Result<bool, ScopedRoomError> {
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let before = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        if !before.is_private(channel_id)
+            || before
+                .channel_access(subject_account_id, channel_id)
+                .is_some()
+        {
+            return Ok(false);
+        }
+        let granted = authoring::fetch_state_with(&self.app, room_id, &[space, channel], context)?;
+        Ok(granted.is_private(channel_id)
+            && granted
+                .channel_access(subject_account_id, channel_id)
+                .is_some())
     }
 
     /// The `CHANNEL_KEY_EPOCH_SEALED` operations [`Self::author_role_grant`]
