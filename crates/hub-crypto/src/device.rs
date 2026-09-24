@@ -27,36 +27,9 @@ use hub_core::{
     },
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
-    room_approval_join::{
-        RoomApprovalJoinAdmissionUnsigned, RoomApprovalJoinDenialUnsigned,
-        RoomApprovalJoinRequestUnsigned, RoomApprovalJoinSecretProofUnsigned,
-        RoomApprovalJoinStatusResponse, RoomApprovalJoinStatusResponseUnsigned,
-        SignedRoomApprovalJoinAdmission, SignedRoomApprovalJoinDenial,
-        SignedRoomApprovalJoinRequest, SignedRoomApprovalJoinSecretProof,
-    },
-    room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
-    room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
-    room_join_session::{
-        RoomJoinSessionProofUnsigned, RoomJoinSessionRequestProofUnsigned,
-        SignedRoomJoinSessionProof, SignedRoomJoinSessionRequestProof,
-    },
-    room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
-    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
-    room_metadata_acceptance::{
-        RoomMetadataAcceptanceReceipt, RoomMetadataAcceptanceReceiptUnsigned,
-    },
-    room_open_join::{RoomOpenJoinRequestUnsigned, SignedRoomOpenJoinRequest},
-    room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, SignedRoomScopedProof},
-    room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
-    room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
-    room_terminal_governance::{
-        RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
-    },
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
-    space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
-    space_blob_preflight::{SignedSpaceBlobPreflightProof, SpaceBlobPreflightProofUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
@@ -75,17 +48,8 @@ use crate::{
         sign_manifest_refresh_request, sign_packet, sign_pairing_recovery_bootstrap,
         sign_pairing_recovery_installed, sign_pairing_recovery_request,
         sign_pairing_stable_device_proof, sign_peer_governance_page, sign_peer_governance_request,
-        sign_profile_card, sign_receipt, sign_relationship_event,
-        sign_room_approval_join_admission, sign_room_approval_join_denial,
-        sign_room_approval_join_request, sign_room_approval_join_secret_proof,
-        sign_room_approval_join_status, sign_room_branding_provider_claim,
-        sign_room_durability_claim, sign_room_join_session_proof,
-        sign_room_join_session_request_proof, sign_room_member_profile_card,
-        sign_room_metadata_acceptance_receipt, sign_room_open_join_request, sign_room_operation,
-        sign_room_provider_hint, sign_room_scoped_operation, sign_room_scoped_session_proof,
-        sign_room_session_proof, sign_room_sibling_proof,
-        sign_room_terminal_governance_acceptance_receipt, sign_space_attachment_key_grant,
-        sign_space_blob_preflight_proof, sign_stream_resume_capability, sign_stream_session_proof,
+        sign_profile_card, sign_receipt, sign_relationship_event, sign_room_scoped_operation,
+        sign_room_scoped_session_proof, sign_stream_resume_capability, sign_stream_session_proof,
         verify_device_operation, verify_device_route_signature,
     },
 };
@@ -372,21 +336,6 @@ impl DeviceKeyBundle {
         sign_relationship_event(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_room_operation(
-        &self,
-        unsigned: RoomOperationUnsigned,
-    ) -> Result<SignedRoomOperation, CryptoError> {
-        unsigned
-            .validate_integrity()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.id_body.author_device_id != self.device_id
-            || unsigned.id_body.author_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_operation(&self.signing_key.0, unsigned)
-    }
-
     pub fn sign_room_scoped_operation(
         &self,
         unsigned: RoomScopedOperationUnsigned,
@@ -402,97 +351,6 @@ impl DeviceKeyBundle {
         sign_room_scoped_operation(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_room_open_join_request(
-        &self,
-        unsigned: RoomOpenJoinRequestUnsigned,
-    ) -> Result<SignedRoomOpenJoinRequest, CryptoError> {
-        let operation = &unsigned.operation.unsigned.id_body;
-        if unsigned.requester_account_id != operation.author_account_id
-            || operation.author_device_id != self.device_id
-            || operation.author_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_open_join_request(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_approval_join_request(
-        &self,
-        unsigned: RoomApprovalJoinRequestUnsigned,
-    ) -> Result<SignedRoomApprovalJoinRequest, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.requester_device_id != self.device_id
-            || unsigned.requester_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_approval_join_request(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_approval_join_admission(
-        &self,
-        unsigned: RoomApprovalJoinAdmissionUnsigned,
-    ) -> Result<SignedRoomApprovalJoinAdmission, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.admitting_admin_device_id != self.device_id
-            || unsigned.admitting_admin_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_approval_join_admission(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_approval_join_denial(
-        &self,
-        unsigned: RoomApprovalJoinDenialUnsigned,
-    ) -> Result<SignedRoomApprovalJoinDenial, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        if unsigned.resolver_device_id != self.device_id
-            || unsigned.resolver_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_approval_join_denial(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_approval_join_status(
-        &self,
-        unsigned: RoomApprovalJoinStatusResponseUnsigned,
-    ) -> Result<RoomApprovalJoinStatusResponse, CryptoError> {
-        sign_room_approval_join_status(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_approval_join_secret_proof(
-        &self,
-        unsigned: RoomApprovalJoinSecretProofUnsigned,
-    ) -> Result<SignedRoomApprovalJoinSecretProof, CryptoError> {
-        unsigned
-            .validate_shape()
-            .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        sign_room_approval_join_secret_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_provider_hint(
-        &self,
-        unsigned: RoomProviderHintUnsigned,
-    ) -> Result<SignedRoomProviderHint, CryptoError> {
-        if unsigned.provider_device_id != self.device_id
-            || unsigned.provider_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        if let Some(route) = &unsigned.route {
-            verify_device_route_signature(self.signing_key.public_key(), route)?;
-        }
-        sign_room_provider_hint(&self.signing_key.0, unsigned)
-    }
-
     pub fn sign_content_provider_claim(
         &self,
         unsigned: ContentProviderClaimUnsigned,
@@ -506,21 +364,6 @@ impl DeviceKeyBundle {
             verify_device_route_signature(self.signing_key.public_key(), route)?;
         }
         sign_content_provider_claim(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_branding_provider_claim(
-        &self,
-        unsigned: RoomBrandingProviderClaimUnsigned,
-    ) -> Result<RoomBrandingProviderClaim, CryptoError> {
-        if unsigned.provider_device_id != self.device_id
-            || unsigned.provider_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        if let Some(route) = &unsigned.route {
-            verify_device_route_signature(self.signing_key.public_key(), route)?;
-        }
-        sign_room_branding_provider_claim(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_channel_object_key_grant(
@@ -568,30 +411,6 @@ impl DeviceKeyBundle {
         crate::signing::sign_media_key_grant(&self.signing_key.0, unsigned)
     }
 
-    pub(crate) fn sign_space_attachment_key_grant(
-        &self,
-        unsigned: SpaceAttachmentKeyGrantUnsigned,
-    ) -> Result<SpaceAttachmentKeyGrant, CryptoError> {
-        if unsigned.aad.grantor_device_id != self.device_id
-            || unsigned.aad.grantor_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_space_attachment_key_grant(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_durability_claim(
-        &self,
-        unsigned: RoomDurabilityClaimUnsigned,
-    ) -> Result<SignedRoomDurabilityClaim, CryptoError> {
-        if unsigned.provider_device_id != self.device_id
-            || unsigned.provider_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_durability_claim(&self.signing_key.0, unsigned)
-    }
-
     pub fn sign_stream_resume_capability(
         &self,
         unsigned: StreamResumeCapabilityUnsigned,
@@ -625,46 +444,11 @@ impl DeviceKeyBundle {
         sign_stream_resume_capability(&self.signing_key.0, unsigned)
     }
 
-    pub(crate) fn sign_room_session_proof(
-        &self,
-        unsigned: RoomSessionProofUnsigned,
-    ) -> Result<SignedRoomSessionProof, CryptoError> {
-        sign_room_session_proof(&self.signing_key.0, unsigned)
-    }
-
     pub(crate) fn sign_room_scoped_session_proof(
         &self,
         unsigned: RoomScopedProofUnsigned,
     ) -> Result<SignedRoomScopedProof, CryptoError> {
         sign_room_scoped_session_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_room_join_session_proof(
-        &self,
-        unsigned: RoomJoinSessionProofUnsigned,
-    ) -> Result<SignedRoomJoinSessionProof, CryptoError> {
-        sign_room_join_session_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_room_join_session_request_proof(
-        &self,
-        unsigned: RoomJoinSessionRequestProofUnsigned,
-    ) -> Result<SignedRoomJoinSessionRequestProof, CryptoError> {
-        sign_room_join_session_request_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_room_sibling_proof(
-        &self,
-        unsigned: RoomSiblingProofUnsigned,
-    ) -> Result<SignedRoomSiblingProof, CryptoError> {
-        sign_room_sibling_proof(&self.signing_key.0, unsigned)
-    }
-
-    pub(crate) fn sign_space_blob_preflight_proof(
-        &self,
-        unsigned: SpaceBlobPreflightProofUnsigned,
-    ) -> Result<SignedSpaceBlobPreflightProof, CryptoError> {
-        sign_space_blob_preflight_proof(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_stream_session_proof(
@@ -889,19 +673,6 @@ impl DeviceKeyBundle {
         sign_profile_card(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_room_member_profile_card(
-        &self,
-        unsigned: RoomMemberProfileCardUnsigned,
-    ) -> Result<RoomMemberProfileCard, CryptoError> {
-        if unsigned.signer_device_id != self.device_id
-            || unsigned.signer_device_generation != self.generation
-            || unsigned.signer_public_key != self.signing_key.public_key()
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_member_profile_card(&self.signing_key.0, unsigned)
-    }
-
     pub(crate) fn sign_packet(
         &self,
         signable: &PacketSignable,
@@ -940,30 +711,6 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_receipt(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_metadata_acceptance_receipt(
-        &self,
-        unsigned: RoomMetadataAcceptanceReceiptUnsigned,
-    ) -> Result<RoomMetadataAcceptanceReceipt, CryptoError> {
-        if unsigned.accepter_device_id != self.device_id
-            || unsigned.accepter_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_metadata_acceptance_receipt(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_room_terminal_governance_acceptance_receipt(
-        &self,
-        unsigned: RoomTerminalGovernanceAcceptanceReceiptUnsigned,
-    ) -> Result<RoomTerminalGovernanceAcceptanceReceipt, CryptoError> {
-        if unsigned.accepter_device_id != self.device_id
-            || unsigned.accepter_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_room_terminal_governance_acceptance_receipt(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_mailbox_device_command(

@@ -1,10 +1,9 @@
 //! Device-signed scoped room-session proofs bound to the authenticated
 //! [`hub_net::scoped_link::ScopedLink`] exporter secret (ADR 0055 "Scoped
-//! room session carriers", S8/S11a). Mirrors `room_session.rs`'s legacy
-//! Hello/Proof/Ready proof helpers without their legacy semantics: shape and
-//! exporter/transcript binding are checked here; manifest/account authority
-//! is exchanged separately over the scoped session (owner decision "Authority
-//! exchange" -- G11) and is never embedded in the Hello.
+//! room session carriers", S8/S11a). Shape and exporter/transcript binding
+//! are checked here; manifest/account authority is exchanged separately over
+//! the scoped session (owner decision "Authority exchange" -- G11) and is
+//! never embedded in the Hello.
 
 use std::fmt;
 
@@ -22,8 +21,7 @@ use crate::{
     verify_room_scoped_session_proof_signature as verify_device_signature,
 };
 
-/// Exporter label for [`ScopedLink::export_secret`], mirroring
-/// [`crate::ROOM_SESSION_EXPORTER_LABEL`]'s legacy counterpart.
+/// Exporter label for [`ScopedLink::export_secret`].
 pub const ROOM_SCOPED_SESSION_EXPORTER_LABEL: &[u8] = b"EXPORTER-hub-room-scoped-session-v1";
 const EXPORTER_BINDING_DOMAIN: &str = "hub.room-scoped-session-exporter-binding.v1";
 

@@ -29,24 +29,17 @@ pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_message;
-pub mod local_space_read;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
 pub mod recovery;
-pub mod room_join_session;
-pub mod room_member_profile_card;
 pub mod room_scoped_session;
-pub mod room_session;
-pub mod room_sibling_session;
 pub mod root;
 pub mod seed;
 pub mod signing;
-pub mod space_attachment_grant;
 pub mod space_avatar;
-pub mod space_blob_preflight;
 pub mod space_mailbox;
 pub mod stream_resume;
 pub mod stream_session;
@@ -106,11 +99,6 @@ pub use local_message::{
     LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
     MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
 };
-pub use local_space_read::{
-    LocalSpaceReadBinding, LocalSpaceReadError, LocalSpaceReadOrder,
-    MAX_SEALED_LOCAL_SPACE_READ_BYTES, SealedLocalSpaceRead, open_local_space_read,
-    seal_local_space_read,
-};
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,
     seal_outbox_payload,
@@ -138,39 +126,19 @@ pub use recovery::{
     create_recovery_probe_proof, create_recovery_proof, verify_recovery_probe_proof,
     verify_recovery_proof,
 };
-pub use room_join_session::{
-    ROOM_JOIN_SESSION_EXPORTER_LABEL, RoomJoinSessionExporterSecret,
-    create_room_approval_join_session_secret_proof, create_room_join_session_proof,
-    create_room_join_session_request_proof, room_join_session_exporter_context,
-    verify_room_approval_join_session_secret_proof, verify_room_join_session_proof_signature_only,
-    verify_room_join_session_request_proof_signature_only,
-};
-pub use room_member_profile_card::{
-    CryptographicallyVerifiedRoomMemberProfileCard, verify_room_member_profile_card,
-};
 pub use room_scoped_session::{
     ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,
     room_scoped_session_exporter_context, sign_room_scoped_proof,
     verify_room_scoped_proof_signature,
 };
-pub use room_session::{
-    ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
-    room_session_exporter_context, verify_room_session_proof_signature_only,
-};
-pub use room_sibling_session::{
-    ROOM_SIBLING_EXPORTER_LABEL, RoomSiblingExporterSecret, create_room_sibling_proof,
-    room_sibling_exporter_context, verify_room_sibling_proof_signature_only,
-};
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use signing::{
-    CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt, MediaAdmissionSigningKey,
-    RoomApprovalJoinSecretProofExpectation, VerifiedReceipt,
-    verify_account_governance_page_signature, verify_account_governance_request_signature,
-    verify_audio_session_proof_signature, verify_catalog_page_signature,
-    verify_catalog_request_signature, verify_content_provider_claim_signature,
-    verify_current_carriage_proof_signature, verify_device_operation,
-    verify_device_route_signature, verify_friend_cancellation_signature,
+    MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
+    verify_account_governance_request_signature, verify_audio_session_proof_signature,
+    verify_catalog_page_signature, verify_catalog_request_signature,
+    verify_content_provider_claim_signature, verify_current_carriage_proof_signature,
+    verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
@@ -180,34 +148,13 @@ pub use signing::{
     verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
     verify_pairing_stable_device_proof, verify_peer_governance_page_signature,
     verify_peer_governance_request_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_room_approval_join_admission_signature,
-    verify_room_approval_join_denial_signature, verify_room_approval_join_request_signature,
-    verify_room_approval_join_secret_proof, verify_room_approval_join_secret_proof_signature,
-    verify_room_approval_join_status_signature, verify_room_branding_provider_claim_signature,
-    verify_room_durability_claim_signature, verify_room_join_session_proof_signature,
-    verify_room_join_session_request_proof_signature,
-    verify_room_metadata_acceptance_receipt_for_manifest,
-    verify_room_metadata_acceptance_receipt_signature, verify_room_open_join_request_signature,
-    verify_room_operation_signature, verify_room_provider_hint_signature,
-    verify_room_scoped_operation_signature, verify_room_scoped_session_proof_signature,
-    verify_room_session_proof_signature, verify_room_sibling_proof_signature,
-    verify_room_target_join_request_signature,
-    verify_room_terminal_governance_acceptance_receipt_for_manifest,
-    verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
-    verify_space_attachment_key_grant_signature, verify_space_blob_preflight_proof_signature,
-    verify_stream_session_proof_signature,
-};
-pub use space_attachment_grant::{
-    open_space_attachment_key_grant, seal_space_attachment_key_grant,
+    verify_relationship_event_signature, verify_room_scoped_operation_signature,
+    verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
+    verify_root_governance, verify_stream_session_proof_signature,
 };
 pub use space_avatar::{
     EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
     encrypt_space_avatar, open_space_avatar,
-};
-pub use space_blob_preflight::{
-    SPACE_BLOB_PREFLIGHT_EXPORTER_LABEL, SpaceBlobPreflightExporterSecret,
-    create_space_blob_preflight_proof, space_blob_preflight_exporter_context,
-    verify_space_blob_preflight_proof_signature_only,
 };
 pub use space_mailbox::{
     SealedSpaceMailboxObject, SpaceMailboxBundleKey, SpaceMailboxCryptoError,

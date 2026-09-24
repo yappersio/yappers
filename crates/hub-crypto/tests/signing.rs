@@ -8,8 +8,7 @@ use hub_core::{
     },
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId, RoomId,
-        RoomOperationId,
+        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
@@ -23,28 +22,13 @@ use hub_core::{
         RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
         derive_relationship_event_id,
     },
-    room_document::{RoomDocumentIdBody, derive_room_document_id},
-    room_join::RoomMembershipWitness,
-    room_metadata_acceptance::{
-        RoomMetadataAcceptanceHeads, RoomMetadataAcceptanceReceiptUnsigned,
-        RoomMetadataAcceptanceSource, derive_room_metadata_operation_set_hash,
-    },
-    room_terminal_governance::{
-        RoomTerminalGovernanceAcceptanceReceiptUnsigned, RoomTerminalGovernanceCoreHeads,
-        RoomTerminalGovernanceHeads, RoomTerminalGovernanceKind, RoomTerminalGovernanceNotice,
-        derive_room_terminal_governance_closure_set_hash,
-    },
     sender_authority::{ArtifactSubject, CurrentCarriageProofUnsigned},
     wire::{GovernanceActionKind, ReceiptStatus, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
     verify_current_carriage_proof_signature, verify_device_route_signature,
-    verify_receipt_for_manifest, verify_relationship_event_signature,
-    verify_room_metadata_acceptance_receipt_for_manifest,
-    verify_room_metadata_acceptance_receipt_signature,
-    verify_room_terminal_governance_acceptance_receipt_for_manifest,
-    verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
+    verify_receipt_for_manifest, verify_relationship_event_signature, verify_root_governance,
 };
 
 struct PatternEntropy(u8);
@@ -298,204 +282,6 @@ fn receipt_requires_target_manifest_device() {
     assert_eq!(
         verify_receipt_for_manifest(&tampered, &manifest).unwrap_err(),
         CryptoError::InvalidSignature
-    );
-}
-
-#[test]
-fn room_metadata_acceptance_receipt_requires_exact_accepter_manifest_device() {
-    let mut entropy = PatternEntropy(90);
-    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    let accepter_account_id = AccountId::from_bytes([12; 32]);
-    let manifest = manifest(accepter_account_id, &device);
-    let room_id = RoomId::from_bytes([13; 32]);
-    let metadata_operation_ids = [RoomOperationId::from_bytes([14; 32])];
-    let unsigned = RoomMetadataAcceptanceReceiptUnsigned {
-        version: WireVersion::new(),
-        source: RoomMetadataAcceptanceSource::LOCAL_PERSISTED,
-        room_id,
-        room_revision: 1,
-        room_core_document_id: derive_room_document_id(&RoomDocumentIdBody::room_core(room_id))
-            .unwrap(),
-        room_core_heads: RoomMetadataAcceptanceHeads::new(vec![[15; 32]]).unwrap(),
-        metadata_operation_count: 1,
-        metadata_operation_set_hash: derive_room_metadata_operation_set_hash(
-            &metadata_operation_ids,
-        )
-        .unwrap(),
-        accepter_account_id,
-        accepter_device_id: device.device_id(),
-        accepter_device_generation: device.generation(),
-        accepter_manifest_id: manifest.manifest_id,
-        bootstrap_binding: None,
-    };
-    let receipt = device
-        .sign_room_metadata_acceptance_receipt(unsigned.clone())
-        .unwrap();
-
-    verify_room_metadata_acceptance_receipt_signature(device.signing_key().public_key(), &receipt)
-        .unwrap();
-    verify_room_metadata_acceptance_receipt_for_manifest(&receipt, &manifest).unwrap();
-
-    let other_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_signature(
-            other_device.signing_key().public_key(),
-            &receipt,
-        )
-        .unwrap_err(),
-        CryptoError::InvalidSignature
-    );
-
-    let mut wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_account_id = AccountId::from_bytes([16; 32]);
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_for_manifest(&wrong_selector, &manifest)
-            .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-    wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_device_id = DeviceId::from_bytes([17; 32]);
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_for_manifest(&wrong_selector, &manifest)
-            .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-    wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_device_generation += 1;
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_for_manifest(&wrong_selector, &manifest)
-            .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-    wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_manifest_id = ManifestId::from_bytes([18; 32]);
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_for_manifest(&wrong_selector, &manifest)
-            .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-
-    let mut tampered_signature = receipt.clone();
-    let mut signature = tampered_signature.device_signature.into_bytes();
-    signature[0] ^= 1;
-    tampered_signature.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
-    assert_eq!(
-        verify_room_metadata_acceptance_receipt_for_manifest(&tampered_signature, &manifest)
-            .unwrap_err(),
-        CryptoError::InvalidSignature
-    );
-
-    let mut wrong_signer = unsigned;
-    wrong_signer.accepter_device_id = DeviceId::from_bytes([19; 32]);
-    assert_eq!(
-        device
-            .sign_room_metadata_acceptance_receipt(wrong_signer)
-            .unwrap_err(),
-        CryptoError::SigningIdentityMismatch
-    );
-}
-
-#[test]
-fn terminal_governance_acceptance_receipt_requires_exact_target_manifest_device() {
-    let mut entropy = PatternEntropy(100);
-    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    let target_account_id = AccountId::from_bytes([21; 32]);
-    let manifest = manifest(target_account_id, &device);
-    let room_id = RoomId::from_bytes([22; 32]);
-    let closure = [
-        RoomOperationId::from_bytes([23; 32]),
-        RoomOperationId::from_bytes([24; 32]),
-    ];
-    let unsigned = RoomTerminalGovernanceAcceptanceReceiptUnsigned {
-        version: WireVersion::new(),
-        notice: RoomTerminalGovernanceNotice {
-            version: WireVersion::new(),
-            room_id,
-            target_account_id,
-            membership_witness: RoomMembershipWitness::admin_grant(closure[0]),
-            terminal_operation_id: closure[1],
-            provider_account_id: AccountId::from_bytes([25; 32]),
-            kind: RoomTerminalGovernanceKind::MEMBER_REVOKED,
-        },
-        accepted_room_revision: 1,
-        accepted_room_core_document_id: derive_room_document_id(&RoomDocumentIdBody::room_core(
-            room_id,
-        ))
-        .unwrap(),
-        accepted_room_core_heads: RoomTerminalGovernanceCoreHeads::new(vec![[26; 32]]).unwrap(),
-        accepted_room_governance_heads: RoomTerminalGovernanceHeads::new(vec![closure[1]]).unwrap(),
-        terminal_causal_closure_operation_count: 2,
-        terminal_causal_closure_set_hash: derive_room_terminal_governance_closure_set_hash(
-            &closure,
-        )
-        .unwrap(),
-        accepter_account_id: target_account_id,
-        accepter_device_id: device.device_id(),
-        accepter_device_generation: device.generation(),
-        accepter_manifest_id: manifest.manifest_id,
-        accepted_at_ms: 27,
-    };
-    let receipt = device
-        .sign_room_terminal_governance_acceptance_receipt(unsigned.clone())
-        .unwrap();
-    let verified =
-        verify_room_terminal_governance_acceptance_receipt_for_manifest(&receipt, &manifest)
-            .unwrap();
-    assert_eq!(verified.receipt(), &receipt);
-    verify_room_terminal_governance_acceptance_receipt_signature(
-        device.signing_key().public_key(),
-        &receipt,
-    )
-    .unwrap();
-
-    let other_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    assert_eq!(
-        verify_room_terminal_governance_acceptance_receipt_signature(
-            other_device.signing_key().public_key(),
-            &receipt,
-        )
-        .unwrap_err(),
-        CryptoError::InvalidSignature
-    );
-
-    let mut wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_device_id = DeviceId::from_bytes([28; 32]);
-    assert_eq!(
-        verify_room_terminal_governance_acceptance_receipt_for_manifest(
-            &wrong_selector,
-            &manifest,
-        )
-        .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-    wrong_selector = receipt.clone();
-    wrong_selector.unsigned.accepter_manifest_id = ManifestId::from_bytes([29; 32]);
-    assert_eq!(
-        verify_room_terminal_governance_acceptance_receipt_for_manifest(
-            &wrong_selector,
-            &manifest,
-        )
-        .unwrap_err(),
-        CryptoError::SelectorMismatch
-    );
-
-    let mut tampered = receipt.clone();
-    let mut signature = tampered.device_signature.into_bytes();
-    signature[0] ^= 1;
-    tampered.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
-    assert_eq!(
-        verify_room_terminal_governance_acceptance_receipt_for_manifest(&tampered, &manifest)
-            .unwrap_err(),
-        CryptoError::InvalidSignature
-    );
-
-    let mut wrong_signer = unsigned;
-    wrong_signer.accepter_device_id = DeviceId::from_bytes([30; 32]);
-    assert_eq!(
-        device
-            .sign_room_terminal_governance_acceptance_receipt(wrong_signer)
-            .unwrap_err(),
-        CryptoError::SigningIdentityMismatch
     );
 }
 
