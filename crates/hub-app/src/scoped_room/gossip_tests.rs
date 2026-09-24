@@ -3,6 +3,9 @@
 //! with a paused clock, and for plan slice M11e, anti-entropy by heads
 //! digest (`super::sync`'s step 5) and the room's digest cache; the digest
 //! tests count what every session writes with `sync::take_written_frames`.
+//! Plan slice P1's tests check the pull path beside gossip: what it leaves
+//! to a graft, what a nudge's pull nudges, what a pull response hands
+//! admission, and how far a `WantOps` answer walks back.
 //! Most tests drive one member's side of a session by hand ([`ManualPeer`]):
 //! a real S11a handshake with the owner, whose own session runs the real
 //! sync loop, then frames written straight onto the sync stream and every
@@ -2106,4 +2109,256 @@ async fn heads_digest_cache_follows_admissions() {
     assert_eq!(room.cached_digest(channel), Some(after));
 
     drop(session);
+}
+
+/// Whether `kind` is a `WantOps` naming `operation_id`.
+fn wants(kind: &RoomScopedFrameKind, operation_id: RoomOperationId) -> bool {
+    matches!(
+        kind,
+        RoomScopedFrameKind::WantOps { operation_ids }
+            if operation_ids.as_slice().contains(&operation_id)
+    )
+}
+
+/// An `OpsPush` of `ops` with `objects`, as a `WantOps` is answered.
+fn ops_push(
+    ops: Vec<SignedRoomScopedOperation>,
+    objects: Vec<RoomScopedObjectPush>,
+) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::OpsPush {
+        ops: RoomScopedOpsList::new(ops).expect("bounded operations"),
+        objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+    }
+}
+
+/// Plan slice P1: the pull path leaves an operation a neighbour announced to
+/// the graft the announcement starts. The member announces a message the
+/// owner lacks, then sends heads naming it: the owner grafts it from the
+/// member and asks for it by no `WantOps` within the announcement's grace.
+/// Once the grace has passed with nothing pushed, the same heads make the
+/// owner ask for it.
+#[tokio::test(start_paused = true)]
+async fn announced_operation_is_not_pulled_before_its_graft_times_out() {
+    let owner = TestAccount::create("p1-announced-owner").await;
+    let member = TestAccount::create("p1-announced-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let (message, _) = authored(&member, room_id, channel_id, "announced", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let lane = own_lane(&member, room_id, channel_id);
+    let lane_heads =
+        sync::heads_frames(member.app.store(), lane).expect("read the member's lane heads");
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (100, 101)).await;
+    let topic = channel_topic(room_id, channel_id);
+    peer.write(ihave(topic, message_id)).await;
+    for frame in &lane_heads {
+        peer.write(frame.kind.clone()).await;
+    }
+    // Within the grace: the owner grafts the message, and wants nothing.
+    let mut grafted = false;
+    let wanted = peer
+        .next_frame(Duration::from_millis(900), |kind| {
+            grafted |= grafted_operation(kind) == Some(message_id);
+            wants(kind, message_id).then_some(())
+        })
+        .await;
+    assert!(grafted, "the owner grafts the announced message");
+    assert_eq!(
+        wanted, None,
+        "the owner pulls an announced message before its graft could answer"
+    );
+
+    // Past the grace, with nothing pushed: the next heads round asks.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for frame in lane_heads {
+        peer.write(frame.kind).await;
+    }
+    let wanted = peer
+        .next_frame(LIVE_BOUND, |kind| wants(kind, message_id).then_some(()))
+        .await;
+    assert!(
+        wanted.is_some(),
+        "the owner never asked for the message its graft did not bring"
+    );
+
+    peer.stop().await;
+}
+
+/// Plan slice P1: a nudge never sets off another. The member sends the
+/// owner heads of its writer lane twice -- the second time unprompted, as a
+/// nudge would be, naming a message the owner lacks -- and answers the
+/// owner's `WantOps` for it. The owner admits the message, pulled on a
+/// nudge, and nudges nobody: a third member, on its own session with the
+/// owner, holds nothing of it before its first anti-entropy round.
+#[tokio::test(start_paused = true)]
+async fn operation_pulled_on_a_nudge_nudges_nobody() {
+    let owner = TestAccount::create("p1-cascade-owner").await;
+    let member = TestAccount::create("p1-cascade-member").await;
+    let third = TestAccount::create("p1-cascade-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let opened = open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
+    let lane = own_lane(&member, room_id, channel_id);
+    let opening_heads =
+        sync::heads_frames(member.app.store(), lane).expect("read the member's lane heads");
+
+    let network = MemoryNetwork::new();
+    let first_round = tokio::time::Instant::now() + sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
+    let (third_session, owner_session) =
+        session_with_owner(&network, &third, &owner, room_id, (110, 111)).await;
+    let sessions = [&third_session, &owner_session];
+    assert!(
+        arrives(&third, member_lane, opened, LIVE_BOUND, &sessions).await,
+        "the third member never caught up on the member's writer lane"
+    );
+    settle().await;
+
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (112, 113)).await;
+    // The member's first heads of its lane start the owner's session, as its
+    // opening round would, and name nothing the owner lacks; everything the
+    // owner sends until it falls quiet is read past.
+    for frame in opening_heads {
+        peer.write(frame.kind).await;
+    }
+    let started = peer
+        .next_frame(LIVE_BOUND, |kind| {
+            matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+        })
+        .await;
+    assert!(started.is_some(), "the owner's session never started");
+    while peer
+        .next_frame(Duration::from_millis(500), |_| Some(()))
+        .await
+        .is_some()
+    {}
+
+    let (message, objects) = authored(&member, room_id, channel_id, "nudged", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let nudge_heads =
+        sync::heads_frames(member.app.store(), lane).expect("read the member's lane heads");
+    for frame in nudge_heads {
+        peer.write(frame.kind).await;
+    }
+    let wanted = peer
+        .next_frame(LIVE_BOUND, |kind| wants(kind, message_id).then_some(()))
+        .await;
+    assert!(
+        wanted.is_some(),
+        "the owner never asked for the nudged message"
+    );
+    peer.write(ops_push(vec![message], objects)).await;
+
+    let sessions = [&third_session, &owner_session, &peer.owner_session];
+    assert!(
+        arrives(&owner, member_lane, message_id, LIVE_BOUND, &sessions).await,
+        "the owner never admitted the message it pulled"
+    );
+    let before_round = first_round
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(Duration::from_secs(1));
+    assert!(
+        !arrives(&third, member_lane, message_id, before_round, &sessions).await,
+        "the owner nudged the third member with what it pulled on a nudge"
+    );
+
+    peer.stop().await;
+    let _ = third_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice P1: an operation a pull response repeats that this device
+/// already holds never reaches admission, and so never the room lock. The
+/// member hands the owner a message by `OpsPush`, then another `OpsPush`
+/// carrying it again with the next one: the owner hands each message to
+/// admission once.
+#[tokio::test(start_paused = true)]
+async fn duplicate_in_a_pull_response_never_reaches_admission() {
+    let owner = TestAccount::create("p1-duplicate-owner").await;
+    let member = TestAccount::create("p1-duplicate-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let (first, first_objects) = authored(&member, room_id, channel_id, "first", 2_600);
+    let (second, second_objects) = authored(&member, room_id, channel_id, "second", 2_700);
+    let first_id = first.unsigned.operation_id;
+    let second_id = second.unsigned.operation_id;
+    let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (120, 121)).await;
+    peer.write(ops_push(vec![first.clone()], first_objects.clone()))
+        .await;
+    let sessions = [&peer.owner_session];
+    assert!(
+        arrives(&owner, member_lane, first_id, LIVE_BOUND, &sessions).await,
+        "the owner never admitted the first message"
+    );
+
+    let mut objects = first_objects;
+    objects.extend(second_objects);
+    peer.write(ops_push(vec![first, second], objects)).await;
+    let sessions = [&peer.owner_session];
+    assert!(
+        arrives(&owner, member_lane, second_id, LIVE_BOUND, &sessions).await,
+        "the owner never admitted the second message"
+    );
+    settle().await;
+    assert_eq!(
+        owner.admissions_of(first_id),
+        1,
+        "the repeated message reached admission again"
+    );
+    assert_eq!(owner.admissions_of(second_id), 1);
+
+    peer.stop().await;
+}
+
+/// Plan slice P1: a `WantOps` answer walks back only as far as what the
+/// asking peer showed it holds. The owner sends three messages; the member
+/// announces the second, then asks for the third: the answer carries the
+/// third alone, where it would otherwise have walked back through the
+/// second and the first to the lane's opening.
+#[tokio::test(start_paused = true)]
+async fn want_ops_answer_leaves_out_what_the_peer_showed_it_holds() {
+    let owner = TestAccount::create("p1-trim-owner").await;
+    let member = TestAccount::create("p1-trim-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let mut sent = Vec::new();
+    for (text, now_ms) in [("first", 1_500), ("second", 1_510), ("third", 1_520)] {
+        let operation_id = owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, text, now_ms)
+            .expect("the owner sends text")
+            .operation_id;
+        sent.push(operation_id);
+    }
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (130, 131)).await;
+    let topic = channel_topic(room_id, channel_id);
+    peer.write(ihave(topic, sent[1])).await;
+    let want = RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![sent[2]]).expect("one wanted id"),
+    };
+    peer.write(want).await;
+    let answered = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => Some(
+                ops.as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id)
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        answered,
+        Some(vec![sent[2]]),
+        "the answer walked back past what the member showed it holds"
+    );
+
+    peer.stop().await;
 }

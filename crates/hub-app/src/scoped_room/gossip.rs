@@ -58,12 +58,27 @@
 //! or an operation released from the pending buffer that did not arrive by
 //! eager push -- the driver sends the Heads of every scope they grew to
 //! every other registered peer that may read it, and that peer asks for
-//! what it lacks with `WantOps`, as on any heads round. The first such
+//! what it lacks with `WantOps`, as on any heads round. A scope's first such
 //! admission starts a [`GOSSIP_PULL_NUDGE_DELAY`] (250 ms) wait, and every
-//! one until it ends joins the same nudge, so a room nudges at most once per
-//! wait. The one peer a scope's operations were all pulled from already
-//! holds them and is left out of that scope's Heads. The Heads travel on the
-//! control class.
+//! one until it ends joins the same nudge; a scope is nudged at most once
+//! per [`GOSSIP_PULL_NUDGE_WINDOW`] (5 s), a later admission waiting for the
+//! window to end. A peer known to hold every operation a scope's nudge
+//! answers -- one pulled from it, pushed by it or announced by it -- is left
+//! out of that scope's Heads. The Heads travel on the control class.
+//!
+//! Plan slice P1 keeps the pull path from racing gossip and from feeding
+//! itself. Heads a peer sends unprompted, outside the session's opening
+//! round and the digest exchanges (`super::sync`'s step 5), are taken for a
+//! nudge: what a session asks for on them, and what those operations still
+//! miss, is noted for [`GOSSIP_PULL_NUDGE_WINDOW`], and an admission of any
+//! of it within the window nudges nobody, so a nudge never sets off
+//! another; the rest of the room hears of such an operation at its next
+//! digest round. And no heads round, digest mismatch, nudge or missing
+//! reference asks for an operation gossip is bringing: one a session is
+//! admitting from a push, or one a neighbour announced within
+//! [`GOSSIP_ANNOUNCED_GRACE`] (1 s), which the core grafts. Once the grace
+//! has passed without it arriving, the next round asks for it, so the pull
+//! path still recovers whatever gossip loses.
 //!
 //! ## Heads digests
 //!
@@ -94,7 +109,13 @@
 //! that copy's verdict. Admission's own duplicate check stays as the
 //! backstop. The driver consults the same table, then the store, before an
 //! announcement reaches the core, so nothing this device holds, pending
-//! included, is ever grafted.
+//! included, is ever grafted. A pull response is sorted the same way before
+//! it reaches admission (plan slice P1,
+//! [`SessionGossip::unknown_operations`]): whatever the store holds or a
+//! session is admitting is dropped. An id admission rejected is not: the
+//! rejected copy may have been a forgery, and the pull path is what recovers
+//! the genuine one. Nor is one the pending buffer holds, whose admission
+//! retries the buffer.
 //!
 //! ## Frames
 //!
@@ -118,7 +139,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, btree_map},
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque, btree_map, hash_map},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -174,6 +195,24 @@ const GOSSIP_VERDICT_WAIT: Duration = Duration::from_secs(5);
 /// nudges the room's other sessions with their Heads (see the module doc's
 /// "Pulled operations").
 const GOSSIP_PULL_NUDGE_DELAY: Duration = Duration::from_millis(250);
+
+/// Plan slice P1: the driver nudges a scope at most once per window, and an
+/// operation this device asked a peer for on that peer's nudge leads to no
+/// nudge of its own when admitted within one (see the module doc's "Pulled
+/// operations").
+const GOSSIP_PULL_NUDGE_WINDOW: Duration = Duration::from_secs(5);
+
+/// Plan slice P1: how long after a neighbour first announced an operation
+/// the pull path leaves it to the graft the announcement starts (see the
+/// module doc's "Pulled operations"). The core grafts an announcer 80 ms
+/// after its announcement and each further one 40 ms later, so a second
+/// leaves room for several grafts' round trips.
+const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_secs(1);
+
+/// Plan slice P1: operation ids one room keeps its neighbours'
+/// announcements of, and ids it keeps asked for on a nudge -- the core's
+/// own bound on ids only announced.
+const GOSSIP_RECENT_CAPACITY: usize = 4_096;
 
 /// How long a peer's control frames may keep being dropped before it leaves
 /// every topic (see the module doc's "Slow peers").
@@ -327,12 +366,92 @@ impl DigestCache {
     }
 }
 
+/// Plan slice P1: operation ids noted with the peers each was noted for,
+/// each kept for `retention` after it was first noted, the oldest leaving
+/// first past [`GOSSIP_RECENT_CAPACITY`].
+#[derive(Debug)]
+struct RecentOperations {
+    retention: Duration,
+    entries: HashMap<RoomOperationId, RecentOperation>,
+    /// Every entry's id by when it was first noted, oldest first.
+    order: VecDeque<(Instant, RoomOperationId)>,
+}
+
+#[derive(Debug)]
+struct RecentOperation {
+    /// When it was first noted.
+    since: Instant,
+    /// Every peer it was noted for.
+    peers: Vec<AccountId>,
+}
+
+impl RecentOperations {
+    fn new(retention: Duration) -> Self {
+        Self {
+            retention,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// Notes `operations` for `peer` at `now`: an id not yet kept from now
+    /// on, a kept one with `peer` added.
+    fn note(
+        &mut self,
+        peer: AccountId,
+        operations: impl IntoIterator<Item = RoomOperationId>,
+        now: Instant,
+    ) {
+        while let Some((since, oldest)) = self.order.front().copied()
+            && now.saturating_duration_since(since) >= self.retention
+        {
+            self.order.pop_front();
+            self.entries.remove(&oldest);
+        }
+        for operation in operations {
+            match self.entries.entry(operation) {
+                hash_map::Entry::Occupied(mut entry) => {
+                    let peers = &mut entry.get_mut().peers;
+                    if !peers.contains(&peer) {
+                        peers.push(peer);
+                    }
+                }
+                hash_map::Entry::Vacant(entry) => {
+                    entry.insert(RecentOperation {
+                        since: now,
+                        peers: vec![peer],
+                    });
+                    self.order.push_back((now, operation));
+                }
+            }
+        }
+        while self.entries.len() > GOSSIP_RECENT_CAPACITY
+            && let Some((_, oldest)) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    /// What is kept of `operation` at `now`, unless it is past `retention`.
+    fn get(&self, operation: &RoomOperationId, now: Instant) -> Option<&RecentOperation> {
+        self.entries
+            .get(operation)
+            .filter(|entry| now.saturating_duration_since(entry.since) < self.retention)
+    }
+}
+
 /// What one room's driver and sessions share.
-#[derive(Default)]
 struct GossipShared {
     seen: Mutex<GossipSeen>,
     /// The room's heads digests (ADR 0055 plan slice M11e).
     digests: Mutex<DigestCache>,
+    /// Plan slice P1: operations the room's sessions' peers announced on
+    /// topics they may read, with their announcers, kept for the core's own
+    /// [`ROOM_GOSSIP_DUPLICATE_WINDOW`].
+    announced: Mutex<RecentOperations>,
+    /// Plan slice P1: operations this device asked a peer for on that peer's
+    /// nudge, kept for [`GOSSIP_PULL_NUDGE_WINDOW`].
+    nudge_pulls: Mutex<RecentOperations>,
     /// Woken whenever a session records verdicts, for a session waiting on
     /// another's ([`SessionGossip::report_duplicates`]).
     verdicts: Notify,
@@ -372,6 +491,9 @@ pub(super) struct GossipStateSize {
     pub(super) seen: usize,
     /// Heads digests the room caches.
     pub(super) digests: usize,
+    /// Plan slice P1: operation ids the announcement and nudge-pull tables
+    /// keep.
+    pub(super) recent: usize,
     /// Topics the core keeps a tree for.
     pub(super) topics: usize,
     /// Neighbours, summed over those topics.
@@ -397,9 +519,15 @@ impl GossipStateSize {
         // An entry of the duplicate table and its use-order key.
         let seen = 2 * size_of::<RoomOperationId>() + size_of::<SeenEntry>() + size_of::<u64>();
         let digest = size_of::<RoomScopeId>() + size_of::<RoomScopedHeadsDigest>();
+        // An entry of a recent table, its order key, and one peer.
+        let recent = size_of::<RoomOperationId>()
+            + size_of::<RecentOperation>()
+            + size_of::<(Instant, RoomOperationId)>()
+            + size_of::<AccountId>();
         let timer = size_of::<(tokio::time::Instant, RoomGossipTimer)>();
         let tables = self.seen * seen
             + self.digests * digest
+            + self.recent * recent
             + self.neighbours * size_of::<AccountId>()
             + self.timers * timer;
         tables * 3 / 2 + self.tracked_operations * GOSSIP_TRACKED_OPERATION_BYTES
@@ -407,8 +535,51 @@ impl GossipStateSize {
 }
 
 impl GossipShared {
+    fn new() -> Self {
+        Self {
+            seen: Mutex::default(),
+            digests: Mutex::default(),
+            announced: Mutex::new(RecentOperations::new(ROOM_GOSSIP_DUPLICATE_WINDOW)),
+            nudge_pulls: Mutex::new(RecentOperations::new(GOSSIP_PULL_NUDGE_WINDOW)),
+            verdicts: Notify::new(),
+            peer_topics: Mutex::default(),
+            sessions: Mutex::default(),
+            sessions_changed: Notify::new(),
+            #[cfg(test)]
+            core_size: Mutex::default(),
+        }
+    }
+
     fn seen(&self) -> MutexGuard<'_, GossipSeen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn announced(&self) -> MutexGuard<'_, RecentOperations> {
+        self.announced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn nudge_pulls(&self) -> MutexGuard<'_, RecentOperations> {
+        self.nudge_pulls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Plan slice P1: whether gossip is bringing `operation` to this device
+    /// at `now` -- a session is admitting a push of it, or a neighbour
+    /// announced it less than [`GOSSIP_ANNOUNCED_GRACE`] ago and the core
+    /// grafts it, which it does for an id the duplicate table has no verdict
+    /// on. The two tables are read one after the other, never together.
+    fn is_arriving(&self, operation: &RoomOperationId, now: Instant) -> bool {
+        match self.seen().peek(operation) {
+            Some(SeenState::InFlight) => return true,
+            Some(_) => return false,
+            None => {}
+        }
+        self.announced().get(operation, now).is_some_and(|entry| {
+            now.saturating_duration_since(entry.since) < GOSSIP_ANNOUNCED_GRACE
+        })
     }
 
     fn digests(&self) -> MutexGuard<'_, DigestCache> {
@@ -528,7 +699,7 @@ impl ScopedGossipRoom {
             .local_identity()?
             .ok_or(ScopedRoomError::AccountNotInitialized)?
             .account_id();
-        let shared = Arc::new(GossipShared::default());
+        let shared = Arc::new(GossipShared::new());
         let (events, received) = mpsc::channel(GOSSIP_EVENT_CAPACITY);
         let driver = GossipDriver {
             app: Arc::downgrade(app),
@@ -538,7 +709,7 @@ impl ScopedGossipRoom {
             peers: BTreeMap::new(),
             timers: BinaryHeap::new(),
             pulled: BTreeMap::new(),
-            nudge_at: None,
+            nudged: BTreeMap::new(),
             slow_check_at: None,
         };
         let live = app.scoped_room_runtime.subscribe_live(room_id);
@@ -573,9 +744,11 @@ impl ScopedGossipRoom {
             .core_size
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let recent = self.shared.announced().entries.len();
         GossipStateSize {
             seen: self.shared.seen().entries.len(),
             digests: self.shared.digests().digests.len(),
+            recent: recent + self.shared.nudge_pulls().entries.len(),
             topics: core.topics,
             neighbours: core.neighbours,
             tracked_operations: core.tracked_operations,
@@ -767,6 +940,84 @@ impl SessionGossip {
         Ok(triage)
     }
 
+    /// Plan slice P1: `operations`, a pull response from this session's peer,
+    /// less every one this device already holds or is admitting -- durable,
+    /// admitted or being admitted from a push -- and every repeat, sorted
+    /// out before any signature is verified and before the room lock is
+    /// taken, as [`Self::triage`] sorts a push (decision 38). One this
+    /// device rejected is kept: the rejected copy may have been a forgery of
+    /// its id, and the pull path is what recovers the genuine one. One
+    /// waiting in the room's pending buffer is kept too, as before P1: its
+    /// admission retries the buffer, which a quiet room otherwise retries
+    /// only on its next admission. Dropping such copies left a member of the
+    /// twenty-member gossip tests without an operation past their two-minute
+    /// bound under parallel load.
+    pub(super) fn unknown_operations(
+        &self,
+        store: &Store,
+        operations: Vec<SignedRoomScopedOperation>,
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedSyncError> {
+        let mut unique = BTreeSet::new();
+        let mut unknown = Vec::with_capacity(operations.len());
+        for operation in operations {
+            let operation_id = operation.unsigned.operation_id;
+            if !unique.insert(operation_id) {
+                continue;
+            }
+            let state = self.room.shared.seen().peek(&operation_id);
+            if matches!(
+                state,
+                Some(SeenState::InFlight | SeenState::Admitted { .. })
+            ) {
+                continue;
+            }
+            // The store is read without holding the table.
+            let scope_id = derive_room_scope_id(&operation.unsigned.id_body.scope)?;
+            if store
+                .room_scoped_durable_operation(scope_id, operation_id)
+                .map_err(ScopedRoomError::from)?
+                .is_none()
+            {
+                unknown.push(operation);
+            }
+        }
+        Ok(unknown)
+    }
+
+    /// Plan slice P1: whether gossip is bringing `operation` to this device
+    /// -- a push of it being admitted, or a neighbour's announcement of it
+    /// less than [`GOSSIP_ANNOUNCED_GRACE`] old, which the core grafts -- so
+    /// the pull path leaves it out of a `WantOps` (see the module doc's
+    /// "Pulled operations"). Once the announcement is older its grafts
+    /// failed, and the next heads round, or admission, asks for it.
+    pub(super) fn is_arriving(&self, operation: &RoomOperationId) -> bool {
+        self.room.shared.is_arriving(operation, gossip_now())
+    }
+
+    /// Plan slice P1: notes that this session asked its peer for
+    /// `operations` on heads the peer sent unprompted -- a nudge, or what a
+    /// nudge's pull was still missing -- so admitting them within
+    /// [`GOSSIP_PULL_NUDGE_WINDOW`] nudges nobody in turn.
+    pub(super) fn note_nudge_pulls(&self, operations: &[RoomOperationId]) {
+        let now = gossip_now();
+        self.room
+            .shared
+            .nudge_pulls()
+            .note(self.peer, operations.iter().copied(), now);
+    }
+
+    /// Plan slice P1: whether any of `operations` is one this device asked
+    /// for on a nudge within [`GOSSIP_PULL_NUDGE_WINDOW`].
+    pub(super) fn answers_nudge(&self, operations: &[SignedRoomScopedOperation]) -> bool {
+        let now = gossip_now();
+        let nudge_pulls = self.room.shared.nudge_pulls();
+        operations.iter().any(|operation| {
+            nudge_pulls
+                .get(&operation.unsigned.operation_id, now)
+                .is_some()
+        })
+    }
+
     /// Records the verdicts of `report` in the room's table: the admission of
     /// `in_flight`, the operations this session marked, or of pulled ones
     /// (`in_flight` empty); `None` when that admission failed. An operation
@@ -857,12 +1108,25 @@ impl SessionGossip {
     }
 
     /// Hands the room's driver the operations this session's peer announced
-    /// on `topic`.
+    /// on `topic`. Plan slice P1: on a topic the peer may read, they are
+    /// first noted as announced by it, before this session reads its next
+    /// frame, so the pull path leaves them to the grafts the core starts and
+    /// a nudge leaves the peer out (see the module doc's "Pulled
+    /// operations").
     pub(super) async fn announced(
         &self,
         topic: RoomScopeId,
         announcements: &[RoomScopedGossipAnnouncement],
     ) {
+        if self.peer_may_read(&topic) {
+            let operations = announcements
+                .iter()
+                .map(|announcement| announcement.operation_id);
+            self.room
+                .shared
+                .announced()
+                .note(self.peer, operations, gossip_now());
+        }
         let announcements = announcements
             .iter()
             .map(|announcement| RoomGossipAnnouncement {
@@ -931,13 +1195,15 @@ impl GossipPeer {
     }
 }
 
-/// A scope pulled operations grew, waiting for the next nudge (see the
-/// module doc's "Pulled operations").
+/// A scope pulled operations grew, waiting for its nudge (see the module
+/// doc's "Pulled operations").
 struct PulledScope {
     scope: RoomScopeIdBody,
-    /// The one peer every such operation was pulled from, which the nudge
-    /// leaves out; `None` once they came from several, or from no session.
-    origin: Option<AccountId>,
+    /// The peers known to hold every such operation, which the nudge leaves
+    /// out: each was pulled from it, pushed by it or announced by it.
+    holders: BTreeSet<AccountId>,
+    /// When the nudge goes out.
+    due: tokio::time::Instant,
 }
 
 /// One room's gossip driver task (see the module doc).
@@ -949,10 +1215,10 @@ struct GossipDriver {
     peers: BTreeMap<AccountId, GossipPeer>,
     /// The core's timers, soonest first.
     timers: BinaryHeap<Reverse<(tokio::time::Instant, RoomGossipTimer)>>,
-    /// The scopes pulled operations grew since the last nudge, by id.
+    /// The scopes pulled operations grew since each was last nudged, by id.
     pulled: BTreeMap<RoomScopeId, PulledScope>,
-    /// When the next nudge goes out, while `pulled` holds anything.
-    nudge_at: Option<tokio::time::Instant>,
+    /// When each scope was last nudged, for [`GOSSIP_PULL_NUDGE_WINDOW`].
+    nudged: BTreeMap<RoomScopeId, tokio::time::Instant>,
     /// When slow peers are next checked, while a drop streak runs or a peer
     /// is out of the topics.
     slow_check_at: Option<tokio::time::Instant>,
@@ -1050,10 +1316,15 @@ impl GossipDriver {
     /// slow-peer check.
     fn next_wake(&self) -> Option<tokio::time::Instant> {
         let core = self.timers.peek().map(|Reverse((at, _))| *at);
-        [core, self.nudge_at, self.slow_check_at]
+        [core, self.next_nudge(), self.slow_check_at]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// When the next scope's nudge goes out, while any waits.
+    fn next_nudge(&self) -> Option<tokio::time::Instant> {
+        self.pulled.values().map(|pulled| pulled.due).min()
     }
 
     /// Registers the sessions that started and forgets those that ended
@@ -1099,9 +1370,10 @@ impl GossipDriver {
     /// Feeds one admission to the core (see the module doc), after
     /// recomputing who reads what when it admitted a Space-scope or
     /// channel-authority-scope operation: a new member then hears of it, a
-    /// removed one does not. Pulled operations are gathered for the next
-    /// nudge instead. The digest of every topic it admitted in is dropped
-    /// first (see the module doc's "Heads digests").
+    /// removed one does not. Pulled operations are gathered for their
+    /// scopes' nudges instead, unless the admission answers a nudge (plan
+    /// slice P1). The digest of every topic it admitted in is dropped first
+    /// (see the module doc's "Heads digests").
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
         let topics = admission.operations.iter().filter_map(|live| {
             derive_room_scoped_gossip_topic(&live.operation.unsigned.id_body.scope)
@@ -1119,6 +1391,16 @@ impl GossipDriver {
         }
         let origin = admission.origin;
         let now = gossip_now();
+        // Plan slice P1: what a nudge's pull brought is nudged no further.
+        let answers_nudge = {
+            let nudge_pulls = self.shared.nudge_pulls();
+            admission.operations.iter().any(|live| {
+                live.path == ScopedAdmissionPath::Pulled
+                    && nudge_pulls
+                        .get(&live.operation.unsigned.operation_id, now)
+                        .is_some()
+            })
+        };
         let mut in_hand = InHand::new();
         for live in admission.operations {
             let id = live.operation.unsigned.operation_id;
@@ -1139,12 +1421,17 @@ impl GossipDriver {
                         self.forward_push(topic, from, id, round, now)
                     }
                     None => {
-                        self.note_pulled(scope, None);
+                        if !answers_nudge {
+                            self.note_pulled(scope, id, None::<AccountId>, now);
+                        }
                         Vec::new()
                     }
                 },
                 ScopedAdmissionPath::Pulled => {
-                    self.note_pulled(scope, origin);
+                    if !answers_nudge {
+                        let pusher = arrival.map(|pushed| pushed.from);
+                        self.note_pulled(scope, id, origin.into_iter().chain(pusher), now);
+                    }
                     Vec::new()
                 }
             };
@@ -1181,25 +1468,45 @@ impl GossipDriver {
             .is_some_and(|state| !state.demoted && state.topics.contains_key(&topic))
     }
 
-    /// Adds `scope`, which pulled operations grew, to the next nudge, and
-    /// starts the nudge's wait if none runs. `origin` is the peer they were
-    /// pulled from, if any.
-    fn note_pulled(&mut self, scope: RoomScopeIdBody, origin: Option<AccountId>) {
+    /// Adds `scope`, which the pulled `operation` grew, to its nudge, due
+    /// [`GOSSIP_PULL_NUDGE_DELAY`] from now, or [`GOSSIP_PULL_NUDGE_WINDOW`]
+    /// after the scope's last nudge when that is later (plan slice P1).
+    /// `holders` are peers known to hold `operation` -- the one it was
+    /// pulled from, one that pushed it -- and every neighbour that announced
+    /// it joins them; the nudge leaves out the peers known to hold every
+    /// operation it answers.
+    fn note_pulled(
+        &mut self,
+        scope: RoomScopeIdBody,
+        operation: RoomOperationId,
+        holders: impl IntoIterator<Item = AccountId>,
+        now: Instant,
+    ) {
         let Ok(scope_id) = derive_room_scope_id(&scope) else {
             return;
         };
+        let mut holders: BTreeSet<AccountId> = holders.into_iter().collect();
+        if let Some(announced) = self.shared.announced().get(&operation, now) {
+            holders.extend(announced.peers.iter().copied());
+        }
         match self.pulled.entry(scope_id) {
             btree_map::Entry::Vacant(entry) => {
-                entry.insert(PulledScope { scope, origin });
+                let soonest = tokio::time::Instant::now() + GOSSIP_PULL_NUDGE_DELAY;
+                let due = self.nudged.get(&scope_id).map_or(soonest, |nudged| {
+                    soonest.max(*nudged + GOSSIP_PULL_NUDGE_WINDOW)
+                });
+                entry.insert(PulledScope {
+                    scope,
+                    holders,
+                    due,
+                });
             }
             btree_map::Entry::Occupied(mut entry) => {
-                if entry.get().origin != origin {
-                    entry.get_mut().origin = None;
-                }
+                entry
+                    .get_mut()
+                    .holders
+                    .retain(|peer| holders.contains(peer));
             }
-        }
-        if self.nudge_at.is_none() {
-            self.nudge_at = Some(tokio::time::Instant::now() + GOSSIP_PULL_NUDGE_DELAY);
         }
     }
 
@@ -1385,8 +1692,8 @@ impl GossipDriver {
             actions.extend(self.core.timer_fired(timer, now.into_std()));
         }
         self.perform(actions, &InHand::new());
-        if self.nudge_at.is_some_and(|at| at <= now) {
-            self.nudge();
+        if self.next_nudge().is_some_and(|at| at <= now) {
+            self.nudge(now);
         }
         if self.slow_check_at.is_some_and(|at| at <= now) {
             self.check_slow_peers(now);
@@ -1394,12 +1701,25 @@ impl GossipDriver {
     }
 
     /// Sends each registered peer still in the topics the Heads of every
-    /// scope pulled operations grew since the last nudge that it may read,
-    /// bar the scopes whose operations were all pulled from it, on the
-    /// control class (see the module doc's "Pulled operations").
-    fn nudge(&mut self) {
-        self.nudge_at = None;
-        let pulled = std::mem::take(&mut self.pulled);
+    /// scope whose nudge is due at `now` that it may read, bar the scopes
+    /// whose pulled operations it is known to hold, on the control class
+    /// (see the module doc's "Pulled operations").
+    fn nudge(&mut self, now: tokio::time::Instant) {
+        self.nudged
+            .retain(|_, nudged| now.saturating_duration_since(*nudged) < GOSSIP_PULL_NUDGE_WINDOW);
+        let due: Vec<RoomScopeId> = self
+            .pulled
+            .iter()
+            .filter(|(_, pulled)| pulled.due <= now)
+            .map(|(scope_id, _)| *scope_id)
+            .collect();
+        let mut pulled = BTreeMap::new();
+        for scope_id in due {
+            if let Some(scope) = self.pulled.remove(&scope_id) {
+                self.nudged.insert(scope_id, now);
+                pulled.insert(scope_id, scope);
+            }
+        }
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -1426,7 +1746,7 @@ impl GossipDriver {
                 let frames = pulled
                     .iter()
                     .filter(|(scope_id, pulled_scope)| {
-                        pulled_scope.origin != Some(*peer) && state.reads(scope_id)
+                        !pulled_scope.holders.contains(peer) && state.reads(scope_id)
                     })
                     .filter_map(|(scope_id, _)| heads.get(scope_id))
                     .flatten()

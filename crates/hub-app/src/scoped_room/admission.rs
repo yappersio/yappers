@@ -48,7 +48,18 @@
 //!    not share its lane.
 //! 4. **One atomic commit** -- every genuinely new admission and the channel
 //!    objects whose publication was admitted are committed together in
-//!    exactly one [`hub_store::Store::commit_room_scoped_admission`] call.
+//!    exactly one [`hub_store::Store::commit_room_scoped_admission`] call --
+//!    or, for operations that arrived from peers (pulled, pushed, imported
+//!    or staged by a Space mailbox), one
+//!    [`hub_store::Store::commit_room_scoped_relayed_admission`] call (ADR
+//!    0055 plan slice P1), which does not wait for the disk. A crash before
+//!    the store's next immediately durable commit loses such a batch, which
+//!    is safe: a peer sent every one of its operations, and anti-entropy
+//!    fetches them again, at the latest in the next session's opening heads
+//!    round; a staged one stays in the mailbox intake until the intake
+//!    removal after the commit, itself immediately durable, makes the
+//!    commit durable too. This device's own authored operations never pass
+//!    through here, and stay immediately durable.
 //!    Nothing this module rejects, and no object this module cannot verify,
 //!    is ever stored. A sealed channel epoch key travels as an ordinary
 //!    `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan slice S27b2,
@@ -615,11 +626,21 @@ impl ScopedRoomUseCases {
             #[cfg(test)]
             let _admission_commit_timer =
                 super::metrics::Timer::start(super::metrics::Phase::AdmissionCommit);
-            store.commit_room_scoped_admission(
-                &batch,
-                &authorities_for_commit,
-                authoring::SCOPED_ROOM_WORK_LIMIT,
-            )?;
+            // ADR 0055 plan slice P1: operations that arrived from peers are
+            // committed without waiting for the disk (see the module doc);
+            // the joiner's acceptance the issuer of a join exchange admits
+            // stays immediately durable, since the issuer confirms it to the
+            // joiner.
+            let authorities = &authorities_for_commit;
+            let limit = authoring::SCOPED_ROOM_WORK_LIMIT;
+            match arrival {
+                ScopedArrival::JoinAcceptance { .. } => {
+                    store.commit_room_scoped_admission(&batch, authorities, limit)?
+                }
+                ScopedArrival::Pulled { .. } | ScopedArrival::Pushed { .. } => {
+                    store.commit_room_scoped_relayed_admission(&batch, authorities, limit)?
+                }
+            };
             #[cfg(test)]
             drop(_admission_commit_timer);
             // ADR 0055 plan slice S11b1: publish exactly the operations this

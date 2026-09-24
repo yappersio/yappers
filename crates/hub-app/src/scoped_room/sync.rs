@@ -31,21 +31,34 @@
 //!    against this device's durable per-scope store
 //!    ([`hub_store::Store::room_scoped_durable_operation`]); anything not
 //!    already known is requested with [`RoomScopedFrameKind::WantOps`]
-//!    (paginated at [`hub_core::limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS`]).
+//!    (paginated at [`hub_core::limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS`]),
+//!    bar what gossip is bringing (plan slice P1): an operation a session is
+//!    admitting from a push, or one a neighbour announced within the last
+//!    second, which the gossip core grafts. A later round asks for it should
+//!    it not come. Heads the peer sends unprompted -- neither its first of a
+//!    scope in the session nor an answer to this side's digest -- are taken
+//!    for a pull nudge, and what they ask for nudges nobody in turn (see
+//!    [`gossip`]'s "Pulled operations").
 //! 3. **On an incoming `WantOps`:** resolve every requested id against the
 //!    *same* visible-scope set this side would send heads for (never a
 //!    scope the peer may not see), then answer with
-//!    [`RoomScopedFrameKind::OpsPush`] batches -- the resolved operations
+//!    [`RoomScopedFrameKind::OpsPush`] batches -- the resolved operations,
+//!    their same-scope ancestors the peer has not shown it holds (plan
+//!    slice P1: named in its heads or announcements, or sent in its pushes),
 //!    and each `MESSAGE` operation's channel object -- chunked to respect
 //!    the frame's per-kind bounds. A sealed channel epoch key travels as an
 //!    ordinary `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan
 //!    slice S27b2, owner decision 26), so it needs no separate resolution
 //!    here; see "Channel epoch key grants" below.
-//! 4. **On an incoming `OpsPush`:** feed the operations and objects into
-//!    [`super::ScopedRoomUseCases::admit_batch`] in one call. Operations
-//!    still `Pending` on a named missing reference are chased with one more
-//!    `WantOps` naming exactly those ids; see "Unknown-reference rounds"
-//!    below for the bound on this.
+//! 4. **On an incoming `OpsPush`:** drop every operation this device already
+//!    holds or is admitting from a push, but not one waiting in its pending
+//!    buffer, before any signature is verified and before the room lock is taken
+//!    (plan slice P1, as a gossip push is sorted), then feed the rest and
+//!    the objects into [`super::ScopedRoomUseCases::admit_batch`] in one
+//!    call. Operations still `Pending` on a named missing reference are
+//!    chased with one more `WantOps` naming exactly those ids, bar what
+//!    gossip is bringing; see "Unknown-reference rounds" below for the
+//!    bound on this.
 //! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, owner decisions
 //!    37 and 39):** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
 //!    [`tokio::time::interval`], so a paused-clock test can drive it), send
@@ -76,7 +89,8 @@
 //!    `CHANNEL_ACCESS_GRANTED` for it) gets an immediate heads round, so it
 //!    reads a channel's existing history at once. An operation pulled in
 //!    steps 2-4 never enters a tree; the driver instead sends the heads of
-//!    the scopes it grew to the room's other sessions, debounced per room.
+//!    the scopes it grew to the room's other sessions, each scope at most
+//!    once per nudge window, unless it answered a nudge itself.
 //!    The session serves the gossip frames its peer sends: a `GossipPush` on
 //!    a topic the peer may read goes through [`gossip::SessionGossip::triage`],
 //!    which keeps every operation this device already knows away from
@@ -410,7 +424,7 @@
 //! `AttachmentPermitResponse` arm already extends to every unmatched reply.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -591,6 +605,14 @@ const SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY: usize =
 /// the *same* question forever, never the room's overall chance of
 /// eventually resolving it.
 pub(super) const SCOPED_SYNC_MAX_AUTHORITY_REQUEST_ATTEMPTS: u32 = 3;
+/// Plan slice P1: how many operation ids one session remembers its peer
+/// showing it holds ([`PeerKnowledge`]) -- about a hundred seconds of a busy
+/// channel, well past what one `WantOps` answer walks back.
+const SCOPED_SYNC_PEER_HELD_CAPACITY: usize = 1_024;
+/// Plan slice P1: how long after this side sends its peer a heads digest of
+/// a topic the peer's heads of that topic count as the digest exchange's
+/// answer rather than a nudge ([`PeerKnowledge::unprompted_heads`]).
+const SCOPED_SYNC_DIGEST_ANSWER_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedSyncError {
@@ -1693,6 +1715,9 @@ async fn run_scoped_sync_loop_body(
     // mismatch for with its heads since its own last anti-entropy round --
     // see `handle_heads_digest`. Cleared by every round.
     let mut answered_digests: BTreeSet<RoomScopeId> = BTreeSet::new();
+    // Plan slice P1: what this session learns of its peer's operations and
+    // heads rounds -- see `PeerKnowledge`.
+    let mut peer = PeerKnowledge::default();
     // Set once every sender for `permit_commands` has been dropped, which
     // disables that arm below for the rest of this session. It must: a
     // closed `mpsc` channel's `recv()` resolves to `None` immediately on
@@ -1753,7 +1778,7 @@ async fn run_scoped_sync_loop_body(
             LoopStep::WriterFailed(error) => return Err(error),
             LoopStep::Tick => {
                 answered_digests.clear();
-                send_all_digests(app, room_id, peer_account_id, queue, gossip)?;
+                send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing
                 // anti-entropy tick rather than a dedicated timer -- see
                 // the module doc's "Account authority relay".
@@ -1775,6 +1800,7 @@ async fn run_scoped_sync_loop_body(
                     &mut pending_permit_requests,
                     &mut authority_relay,
                     &mut answered_digests,
+                    &mut peer,
                     gossip,
                     voice,
                 )
@@ -1846,12 +1872,27 @@ async fn handle_inbound_frame(
     pending_permit_requests: &mut HashMap<RoomScopedAttachmentPermitNonce, AttachmentPermitReply>,
     authority_relay: &mut AuthorityRelayState,
     answered_digests: &mut BTreeSet<RoomScopeId>,
+    peer: &mut PeerKnowledge,
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
-        RoomScopedFrameKind::Heads { scope, heads, .. } => {
-            handle_heads(app.store(), queue, scope, heads.as_slice()).await?;
+        RoomScopedFrameKind::Heads {
+            scope,
+            heads,
+            page,
+            ..
+        } => {
+            handle_heads(
+                app.store(),
+                queue,
+                gossip,
+                peer,
+                scope,
+                heads.as_slice(),
+                page,
+            )
+            .await?;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::WantOps { operation_ids } => {
@@ -1860,6 +1901,7 @@ async fn handle_inbound_frame(
                 room_id,
                 peer_account_id,
                 queue,
+                peer,
                 operation_ids.as_slice(),
             )
             .await?;
@@ -1875,6 +1917,7 @@ async fn handle_inbound_frame(
                 objects.into_inner(),
                 chase_budget,
                 authority_relay,
+                peer,
                 gossip,
             )
             .await?;
@@ -1970,6 +2013,12 @@ async fn handle_inbound_frame(
             entries,
             objects,
         } => {
+            let entries = entries.into_inner();
+            peer.note_held(
+                entries
+                    .iter()
+                    .map(|entry| entry.operation.unsigned.operation_id),
+            );
             handle_gossip_push(
                 app,
                 room_id,
@@ -1977,7 +2026,7 @@ async fn handle_inbound_frame(
                 queue,
                 gossip,
                 topic,
-                entries.into_inner(),
+                entries,
                 objects.into_inner(),
                 chase_budget,
                 authority_relay,
@@ -1989,7 +2038,9 @@ async fn handle_inbound_frame(
             topic,
             announcements,
         } => {
-            gossip.announced(topic, announcements.as_slice()).await;
+            let announced = announcements.as_slice();
+            peer.note_held(announced.iter().map(|announcement| announcement.operation_id));
+            gossip.announced(topic, announced).await;
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::GossipGraft {
@@ -2018,6 +2069,7 @@ async fn handle_inbound_frame(
                 queue,
                 gossip,
                 answered_digests,
+                peer,
                 topic,
                 digest,
                 request,
@@ -2518,13 +2570,15 @@ async fn send_all_heads(
 /// one `HeadsDigest`, `request` unset, per topic of the scopes the peer may
 /// see, each digest from the room's cache ([`gossip::SessionGossip::heads_digest`]).
 /// On the control class: a digest the class drops only waits for the next
-/// round.
+/// round. Each digest sent is noted in `peer`, so the heads answering it are
+/// never taken for a nudge (plan slice P1).
 fn send_all_digests(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
+    peer: &mut PeerKnowledge,
 ) -> Result<(), ScopedSyncError> {
     let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     let mut topics = BTreeSet::new();
@@ -2533,7 +2587,9 @@ fn send_all_digests(
     }
     for topic in topics {
         let digest = gossip.heads_digest(app.store(), room_id, topic)?;
-        queue.enqueue_control(heads_digest_frame(topic, digest, false))?;
+        if queue.enqueue_control(heads_digest_frame(topic, digest, false))? {
+            peer.digest_sent(topic);
+        }
     }
     Ok(())
 }
@@ -2548,7 +2604,8 @@ fn send_all_digests(
 /// this side's per-scope heads for the scopes of `topic` the peer may see,
 /// read afresh (ADR 0055 plan slice S34e), must-deliver like every heads
 /// round, and, when `digest` was no request itself, this side's digest with
-/// `request` set, which the peer answers with its own heads.
+/// `request` set, which the peer answers with its own heads -- noted in
+/// `peer`, so those heads are never taken for a nudge (plan slice P1).
 async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2556,6 +2613,7 @@ async fn handle_heads_digest(
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     answered_digests: &mut BTreeSet<RoomScopeId>,
+    peer: &mut PeerKnowledge,
     topic: RoomScopeId,
     digest: RoomScopedHeadsDigest,
     request: bool,
@@ -2579,8 +2637,8 @@ async fn handle_heads_digest(
     }
     answered_digests.insert(topic);
     send_heads_for_scopes(app.store(), &scopes, queue).await?;
-    if !request {
-        queue.enqueue_control(heads_digest_frame(topic, own, true))?;
+    if !request && queue.enqueue_control(heads_digest_frame(topic, own, true))? {
+        peer.digest_sent(topic);
     }
     Ok(())
 }
@@ -2725,22 +2783,35 @@ pub(super) fn heads_frames(
     Ok(frames)
 }
 
+/// Answers one page of the peer's heads of `scope` (module doc step 2): asks
+/// with `WantOps` for every head this device does not hold, bar those
+/// gossip is bringing it ([`gossip::SessionGossip::is_arriving`], plan slice
+/// P1), which the grafts of the announcements behind them fetch; once an
+/// announcement's grace has passed, a later round asks for it. Every head is
+/// noted in `peer` as held there, and what is asked for on heads the peer
+/// sent unprompted -- a nudge ([`PeerKnowledge::unprompted_heads`]) -- is
+/// noted as a nudge's pull, which nudges nobody in turn (see [`gossip`]'s
+/// "Pulled operations").
 async fn handle_heads(
     store: &Store,
     queue: &WriterQueue,
+    gossip: &gossip::SessionGossip,
+    peer: &mut PeerKnowledge,
     scope: RoomScopeIdBody,
     heads: &[RoomOperationId],
+    page: u16,
 ) -> Result<(), ScopedSyncError> {
-    if heads.is_empty() {
-        return Ok(());
-    }
     let scope_id = derive_room_scope_id(&scope)?;
+    let topic = derive_room_scoped_gossip_topic(&scope)?;
+    let unprompted = peer.unprompted_heads(scope_id, topic, page);
+    peer.note_held(heads.iter().copied());
     let mut unknown = Vec::new();
     for head in heads {
         if store
             .room_scoped_durable_operation(scope_id, *head)
             .map_err(ScopedRoomError::from)?
             .is_none()
+            && !gossip.is_arriving(head)
         {
             unknown.push(*head);
         }
@@ -2750,6 +2821,9 @@ async fn handle_heads(
     }
     unknown.sort_unstable();
     unknown.dedup();
+    if unprompted {
+        gossip.note_nudge_pulls(&unknown);
+    }
     for chunk in unknown.chunks(ROOM_SCOPED_SESSION_WANT_OPERATIONS) {
         send_want_ops(queue, chunk).await?;
     }
@@ -2786,12 +2860,16 @@ async fn send_want_ops(
 /// reducer's own model: `causal_parents`/`previous_operation_id` are
 /// same-scope only), so this never has to re-check scope visibility --
 /// staying inside a scope this device already resolved the seed operation
-/// from is exactly as safe as that seed lookup already was.
+/// from is exactly as safe as that seed lookup already was. The walk stops
+/// at every ancestor the peer showed it holds (`peer`, plan slice P1): the
+/// peer admitted it, and so its ancestors, and B1 found answers carrying
+/// about thirty such operations each. What was asked for is always sent.
 async fn serve_want_ops(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     queue: &WriterQueue,
+    peer: &PeerKnowledge,
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
     let store = app.store();
@@ -2833,7 +2911,7 @@ async fn serve_want_ops(
             if resolved.len() >= ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS {
                 break;
             }
-            if !seen.insert(ancestor_id) {
+            if !seen.insert(ancestor_id) || peer.holds(&ancestor_id) {
                 continue;
             }
             if let Some(ancestor) = store
@@ -2852,6 +2930,12 @@ async fn serve_want_ops(
     send_ops_push_batches(store, queue, ops).await
 }
 
+/// Serves one `OpsPush` (module doc step 4). Plan slice P1: every operation
+/// of it is noted in `peer` as held there, and every one this device already
+/// holds or is admitting is dropped before admission, while one still
+/// pending here is kept ([`gossip::SessionGossip::unknown_operations`]); a
+/// push left with nothing reaches no admission at all. What a nudge's pull still misses is noted as
+/// a nudge's pull too, so it nudges nobody either.
 async fn handle_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2861,8 +2945,25 @@ async fn handle_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
+    peer: &mut PeerKnowledge,
     gossip: &gossip::SessionGossip,
 ) -> Result<(), ScopedSyncError> {
+    peer.note_held(ops.iter().map(|operation| operation.unsigned.operation_id));
+    let answers_nudge = gossip.answers_nudge(&ops);
+    let supplied = !ops.is_empty();
+    let ops = gossip.unknown_operations(app.store(), ops)?;
+    if supplied && ops.is_empty() {
+        return Ok(());
+    }
+    if answers_nudge {
+        // Every operation the answer brings, ancestors included, so the
+        // room's gossip driver knows it for one whatever was dropped above.
+        let brought: Vec<RoomOperationId> = ops
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        gossip.note_nudge_pulls(&brought);
+    }
     let outcome = process_inbound_ops_push(
         app,
         room_id,
@@ -2871,12 +2972,16 @@ async fn handle_ops_push(
         objects,
         chase_budget,
         |scope| gossip.peer_may_read_scope(scope),
+        |operation| gossip.is_arriving(operation),
     )?;
     // ADR 0055 plan slice M11c: the room's duplicate table records these
     // verdicts too, so a later push or announcement of an operation left
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
     if !outcome.missing.is_empty() {
+        if answers_nudge {
+            gossip.note_nudge_pulls(&outcome.missing);
+        }
         send_want_ops(queue, &outcome.missing).await?;
     }
     // ADR 0055 plan slice S27a: this session's own peer is exactly who
@@ -2928,10 +3033,16 @@ async fn handle_gossip_push(
             from: peer_account_id,
             rounds,
         };
-        let result =
-            process_inbound_push(app, room_id, ops, objects, arrival, chase_budget, |scope| {
-                gossip.peer_may_read_scope(scope)
-            });
+        let result = process_inbound_push(
+            app,
+            room_id,
+            ops,
+            objects,
+            arrival,
+            chase_budget,
+            |scope| gossip.peer_may_read_scope(scope),
+            |operation| gossip.is_arriving(operation),
+        );
         let report = result.as_ref().ok().map(|outcome| &outcome.report);
         gossip.settle(&in_flight, report);
         let outcome = result?;
@@ -3048,6 +3159,78 @@ pub(super) struct AuthorityRelayState {
     pub(super) attempts: BTreeMap<AccountId, u32>,
 }
 
+/// Plan slice P1: what one session learned of its peer -- the operations the
+/// peer showed it holds, which trim this side's `WantOps` answers
+/// ([`serve_want_ops`]), and which of the peer's heads rounds this side
+/// prompted, which tells a nudge apart ([`Self::unprompted_heads`]). Lives
+/// for the session, like [`ChaseBudget`].
+#[derive(Default)]
+struct PeerKnowledge {
+    /// Operations the peer named in its heads or announcements or sent in
+    /// its pushes -- all of them admitted there, so their ancestors too --
+    /// at most [`SCOPED_SYNC_PEER_HELD_CAPACITY`], the oldest leaving first.
+    held: HashSet<RoomOperationId>,
+    /// `held` by when each was first noted, oldest first.
+    held_order: VecDeque<RoomOperationId>,
+    /// Every scope the peer sent heads for in this session, with whether its
+    /// latest round of them was unprompted.
+    heads_rounds: BTreeMap<RoomScopeId, bool>,
+    /// When this side last sent the peer a heads digest of each topic.
+    digests_sent: BTreeMap<RoomScopeId, tokio::time::Instant>,
+}
+
+impl PeerKnowledge {
+    /// Notes that the peer holds `operations`.
+    fn note_held(&mut self, operations: impl IntoIterator<Item = RoomOperationId>) {
+        for operation in operations {
+            if self.held.insert(operation) {
+                self.held_order.push_back(operation);
+            }
+        }
+        while self.held.len() > SCOPED_SYNC_PEER_HELD_CAPACITY
+            && let Some(oldest) = self.held_order.pop_front()
+        {
+            self.held.remove(&oldest);
+        }
+    }
+
+    /// Whether the peer showed it holds `operation`.
+    fn holds(&self, operation: &RoomOperationId) -> bool {
+        self.held.contains(operation)
+    }
+
+    /// Notes that this side sent the peer a heads digest of `topic` now.
+    fn digest_sent(&mut self, topic: RoomScopeId) {
+        self.digests_sent.insert(topic, tokio::time::Instant::now());
+    }
+
+    /// Whether the peer's heads of `scope_id`, a scope of `topic`, at `page`
+    /// are unprompted -- taken for a nudge (see [`gossip`]'s "Pulled
+    /// operations"): not the peer's first heads of the scope in this
+    /// session, as its opening round or a newly visible scope sends, and not
+    /// an answer to a digest of the topic this side sent within
+    /// [`SCOPED_SYNC_DIGEST_ANSWER_WINDOW`]. A later page belongs to its
+    /// round's first.
+    fn unprompted_heads(
+        &mut self,
+        scope_id: RoomScopeId,
+        topic: Option<RoomScopeId>,
+        page: u16,
+    ) -> bool {
+        if page > 0
+            && let Some(unprompted) = self.heads_rounds.get(&scope_id)
+        {
+            return *unprompted;
+        }
+        let answers_digest = topic
+            .and_then(|topic| self.digests_sent.get(&topic))
+            .is_some_and(|sent| sent.elapsed() < SCOPED_SYNC_DIGEST_ANSWER_WINDOW);
+        let unprompted = self.heads_rounds.contains_key(&scope_id) && !answers_digest;
+        self.heads_rounds.insert(scope_id, unprompted);
+        unprompted
+    }
+}
+
 /// Outcome of one [`process_inbound_ops_push`] call. `missing` names which
 /// operation ids should be chased with another `WantOps` (module doc
 /// "Unknown-reference rounds"); `unknown_author_authorities` names which
@@ -3069,8 +3252,9 @@ pub(super) struct InboundOpsPushOutcome {
 /// Admits one inbound `OpsPush` batch and reports the outcome
 /// [`handle_ops_push`] acts on: [`process_inbound_push`] for a batch pulled
 /// from this session's peer, `peer_reads` saying which scopes that peer may
-/// read. `pub(super)` so `sync_tests` can drive the round bounds directly
-/// without a full network round trip per round.
+/// read and `arriving` which operations gossip is bringing. `pub(super)` so
+/// `sync_tests` can drive the round bounds directly without a full network
+/// round trip per round.
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -3079,6 +3263,7 @@ pub(super) fn process_inbound_ops_push(
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
     peer_reads: impl Fn(&RoomScopeIdBody) -> bool,
+    arriving: impl Fn(&RoomOperationId) -> bool,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let arrival = admission::ScopedArrival::Pulled {
         origin: Some(peer_account_id),
@@ -3091,6 +3276,7 @@ pub(super) fn process_inbound_ops_push(
         arrival,
         chase_budget,
         peer_reads,
+        arriving,
     )
 }
 
@@ -3113,7 +3299,10 @@ pub(super) fn process_inbound_ops_push(
 /// this device's state (`peer_reads`, ADR 0055 plan slice S34e): the buffer
 /// may hold a private channel's operations another reader pushed, and a
 /// `WantOps` naming their references would show a peer outside the channel
-/// operation ids of it.
+/// operation ids of it. No reference gossip is bringing (`arriving`, plan
+/// slice P1: a push of it being admitted, or a fresh announcement the core
+/// grafts) is asked for or charged: admitting it re-evaluates the buffer,
+/// and should it not come, the next admission or heads round asks for it.
 fn process_inbound_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -3122,6 +3311,7 @@ fn process_inbound_push(
     arrival: admission::ScopedArrival,
     chase_budget: &mut ChaseBudget,
     peer_reads: impl Fn(&RoomScopeIdBody) -> bool,
+    arriving: impl Fn(&RoomOperationId) -> bool,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     chase_budget
         .pushed_pending
@@ -3173,7 +3363,8 @@ fn process_inbound_push(
                 // pushed stays unasked in a scope this peer may not read.
                 for (scope, operation_id) in missing {
                     let askable = pushed_here || peer_reads(scope);
-                    if askable && !still_pending.contains(operation_id) {
+                    let lacking = !still_pending.contains(operation_id) && !arriving(operation_id);
+                    if askable && lacking {
                         target.insert(*operation_id);
                     }
                 }

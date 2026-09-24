@@ -53,6 +53,17 @@
 //! prefix of the current one: the cache only ever extends an entry with the
 //! newly reachable operations a fresh head set adds, so it needs no
 //! invalidation hook anywhere in this module's own commit path above.
+//!
+//! ADR 0055 plan slice P1 adds [`Store::commit_room_scoped_relayed_admission`]
+//! for operations a device received from peers: B1 at fifty members found
+//! the durable commit, one disk flush per admission, costing 12.6 ms on
+//! average. A relayed commit is visible at once but reaches the disk only
+//! with the next immediately durable commit to the store -- at the latest
+//! the relayed commit that brings its room's revision to a multiple of
+//! sixteen -- since a peer holds every such operation and anti-entropy
+//! fetches it again after a crash. Authored and every other commit stay
+//! immediately durable, and redb keeps commits in order, so a crash loses
+//! only a suffix of relayed commits and nothing durable names what it lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -382,14 +393,63 @@ fn write_grant_high_water_in_write(
     Ok(())
 }
 
+/// Every how many of one room's admissions a relayed commit is made
+/// immediately durable anyway (ADR 0055 plan slice P1; see
+/// [`Store::commit_room_scoped_relayed_admission`]): a relayed commit whose
+/// resulting room revision is a multiple of this flushes every commit before
+/// it, so a crash loses fewer than this many of the room's relayed
+/// admissions.
+const ROOM_SCOPED_RELAYED_FLUSH_EVERY: u64 = 16;
+
+/// How durable one scoped admission write transaction is made (ADR 0055 plan
+/// slice P1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopedCommitDurability {
+    /// On disk before the commit returns, with every earlier commit.
+    Immediate,
+    /// Visible to every later read at once, but on disk only once a later
+    /// commit to this store returns immediately durable -- redb's
+    /// `Durability::None`, which a crash loses until then.
+    Deferred,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the durability of every scoped admission write transaction
+    /// this thread configured, in order, since the last
+    /// [`take_commit_durabilities`].
+    static COMMIT_DURABILITIES: std::cell::RefCell<Vec<ScopedCommitDurability>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Test-only: what [`COMMIT_DURABILITIES`] recorded on this thread, starting
+/// the record afresh.
+#[cfg(test)]
+fn take_commit_durabilities() -> Vec<ScopedCommitDurability> {
+    COMMIT_DURABILITIES.take()
+}
+
 pub(crate) fn configure_durable_write(
     write: &mut redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
+    configure_write(write, ScopedCommitDurability::Immediate)
+}
+
+fn configure_write(
+    write: &mut redb::WriteTransaction,
+    durability: ScopedCommitDurability,
+) -> Result<(), RoomScopedAdmissionError> {
+    let redb_durability = match durability {
+        ScopedCommitDurability::Immediate => redb::Durability::Immediate,
+        ScopedCommitDurability::Deferred => redb::Durability::None,
+    };
     write
-        .set_durability(redb::Durability::Immediate)
+        .set_durability(redb_durability)
         .map_err(StoreError::from)?;
     write.set_two_phase_commit(true);
     write.set_quick_repair(true);
+    #[cfg(test)]
+    COMMIT_DURABILITIES.with_borrow_mut(|durabilities| durabilities.push(durability));
     Ok(())
 }
 
@@ -731,7 +791,8 @@ impl Store {
     /// 0055 plan slice S27b2, owner decision 26), admitted through the same
     /// operation path as any other -- there is no separate epoch-grant
     /// check here. Any failure aborts the whole transaction: nothing from
-    /// this batch is ever partially durable.
+    /// this batch is ever partially durable. The batch is on disk, with
+    /// every commit before it, once this returns.
     pub fn commit_room_scoped_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
@@ -745,6 +806,47 @@ impl Store {
             work_limit,
             AdmissionFault::None,
         )
+    }
+
+    /// [`Self::commit_room_scoped_admission`] for operations this device
+    /// received from peers rather than authored (ADR 0055 plan slice P1),
+    /// committed without waiting for the disk: every later read sees the
+    /// batch at once, but it reaches the disk only with the next immediately
+    /// durable commit to this store -- this device's own next authored
+    /// operation, any other durable write, the relayed commit that brings the
+    /// room's revision to a multiple of sixteen, which this call makes
+    /// durable itself, or the store closing cleanly.
+    ///
+    /// A crash before then loses the batch, and only relayed batches like it:
+    /// redb commits in order, so an immediately durable commit keeps every
+    /// commit before it, and nothing durable can refer to a lost operation.
+    /// That is safe because a relayed operation is never this device's only
+    /// copy -- a peer sent it, and the peer's heads and digests bring it
+    /// back, at the latest on the first round of the next session.
+    pub fn commit_room_scoped_relayed_admission(
+        &self,
+        batch: &RoomScopedAdmissionBatch,
+        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        work_limit: u64,
+    ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+        check_work_limit(batch, work_limit)?;
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        match commit_batch_in_transaction(&write, batch, authorities, AdmissionFault::None) {
+            Ok(outcome) => {
+                let durability = if outcome.revision % ROOM_SCOPED_RELAYED_FLUSH_EVERY == 0 {
+                    ScopedCommitDurability::Immediate
+                } else {
+                    ScopedCommitDurability::Deferred
+                };
+                configure_write(&mut write, durability)?;
+                write.commit().map_err(StoreError::from)?;
+                Ok(outcome)
+            }
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
+        }
     }
 
     /// The current head set for one scope's generation: the strictly sorted,
@@ -1020,6 +1122,22 @@ impl Store {
     }
 }
 
+/// Refuses a batch of more items than `work_limit`, before any write.
+fn check_work_limit(
+    batch: &RoomScopedAdmissionBatch,
+    work_limit: u64,
+) -> Result<(), RoomScopedAdmissionError> {
+    let total_items =
+        (batch.operations.len() + batch.objects.len() + batch.key_grants.len()) as u64;
+    if total_items > work_limit {
+        return Err(RoomScopedAdmissionError::WorkLimit {
+            items: total_items,
+            work_limit,
+        });
+    }
+    Ok(())
+}
+
 /// Shared implementation behind [`Store::commit_room_scoped_admission`].
 /// `fault` is always [`AdmissionFault::None`] in production: the public
 /// method above never constructs any other variant, so this parameter has no
@@ -1032,15 +1150,7 @@ fn commit_room_scoped_admission_inner(
     work_limit: u64,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    let total_items =
-        (batch.operations.len() + batch.objects.len() + batch.key_grants.len()) as u64;
-    if total_items > work_limit {
-        return Err(RoomScopedAdmissionError::WorkLimit {
-            items: total_items,
-            work_limit,
-        });
-    }
-
+    check_work_limit(batch, work_limit)?;
     let mut write = store.database().begin_write().map_err(StoreError::from)?;
     configure_durable_write(&mut write)?;
     match commit_batch_in_transaction(&write, batch, authorities, fault) {
@@ -1658,6 +1768,67 @@ mod tests {
             .commit_room_scoped_admission(&batch, authorities, 64)
             .unwrap();
         operation
+    }
+
+    /// ADR 0055 plan slice P1: a relayed commit leaves the disk for later --
+    /// every later read still sees it at once -- unless it brings the room's
+    /// revision to a multiple of `ROOM_SCOPED_RELAYED_FLUSH_EVERY`, which it
+    /// makes durable itself; an ordinary commit and one of this device's own
+    /// authored operations are always immediately durable.
+    #[test]
+    fn relayed_commits_defer_durability_while_authored_ones_are_immediate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let authorities =
+            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let _ = take_commit_durabilities();
+
+        let mut previous = None;
+        for seq in 1..=ROOM_SCOPED_RELAYED_FLUSH_EVERY {
+            let operation = account.message(ROOM, seq, previous, seq as u8);
+            let operation_id = operation.unsigned.operation_id;
+            store
+                .commit_room_scoped_relayed_admission(
+                    &batch_of(ROOM, vec![operation]),
+                    &authorities,
+                    64,
+                )
+                .unwrap();
+            assert!(
+                store
+                    .room_scoped_durable_operation(scope_id, operation_id)
+                    .unwrap()
+                    .is_some(),
+                "relayed commit {seq} is visible at once"
+            );
+            previous = Some(operation_id);
+        }
+        let mut expected: Vec<ScopedCommitDurability> = (1..ROOM_SCOPED_RELAYED_FLUSH_EVERY)
+            .map(|_| ScopedCommitDurability::Deferred)
+            .collect();
+        expected.push(ScopedCommitDurability::Immediate);
+        assert_eq!(take_commit_durabilities(), expected);
+
+        let ordinary = account.message(ROOM, 17, previous, 17);
+        let authored = account.message(ROOM, 18, Some(ordinary.unsigned.operation_id), 18);
+        store
+            .commit_room_scoped_admission(&batch_of(ROOM, vec![ordinary]), &authorities, 64)
+            .unwrap();
+        store
+            .commit_room_scoped_authored_admission(
+                &batch_of(ROOM, vec![authored]),
+                &authorities,
+                64,
+                &[],
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            take_commit_durabilities(),
+            vec![ScopedCommitDurability::Immediate; 2]
+        );
     }
 
     #[test]
