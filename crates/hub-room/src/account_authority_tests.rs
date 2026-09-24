@@ -217,23 +217,6 @@ fn rejects_duplicate_historical_manifest() {
     ));
 }
 
-#[test]
-fn borrowed_room_authority_uses_validated_catalog() {
-    let fixture = Fixture::new();
-    let authority = fixture.authority();
-    let borrowed = authority.as_room_authority(&[]);
-
-    assert_eq!(borrowed.account_id(), fixture.root.account_id());
-    assert_eq!(
-        borrowed.manifests.manifest(fixture.current.manifest_id),
-        Some(&fixture.current)
-    );
-    assert_eq!(
-        borrowed.manifests.manifest(fixture.historical.manifest_id),
-        Some(&fixture.historical)
-    );
-}
-
 struct MarkerEntropy(u8);
 
 impl EntropySource for MarkerEntropy {

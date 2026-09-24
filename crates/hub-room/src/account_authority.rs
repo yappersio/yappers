@@ -5,13 +5,10 @@ use hub_core::{
     ids::{AccountId, RoomId},
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
-    room_cutoff::RoomLaneFreezeOpening,
 };
 use hub_viewbase::{
     CompleteGovernance, MAX_TRUSTED_MANIFESTS, ManifestCatalog, validate_complete_governance,
 };
-
-use crate::RoomAccountAuthority;
 
 /// Validated room-scoped account authority assembled from one complete transfer.
 #[derive(Debug)]
@@ -144,18 +141,6 @@ impl AcceptedRoomAccountAuthority {
     #[must_use]
     pub fn historical_manifests(&self) -> &[DeviceManifest] {
         &self.historical_manifests
-    }
-
-    #[must_use]
-    pub fn as_room_authority<'a>(
-        &'a self,
-        room_freeze_openings: &'a [RoomLaneFreezeOpening],
-    ) -> RoomAccountAuthority<'a> {
-        RoomAccountAuthority {
-            governance: &self.governance,
-            manifests: &self.manifests,
-            room_freeze_openings,
-        }
     }
 }
 
