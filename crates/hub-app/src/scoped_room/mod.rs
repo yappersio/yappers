@@ -4,7 +4,8 @@
 //! already-signed scoped operations from another store without a network
 //! session. Every authoring method here signs and admits exactly one new
 //! operation locally (through `require_admit` and one
-//! `hub_store::Store::commit_room_scoped_admission` call); already-signed,
+//! `hub_store::Store::commit_room_scoped_authored_admission` call, which
+//! also queues it for Space mailbox upload); already-signed,
 //! externally sourced operations go through
 //! [`ScopedRoomUseCases::import_operations`], which delegates to
 //! [`ScopedRoomUseCases::admit_batch`] for the full inbound admission
@@ -90,6 +91,10 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
+// Plan slice M07g1, owner decisions 40-42: this device's authored
+// operations queued for Space mailbox upload, and the batches built from
+// them.
+mod mailbox_fanout;
 pub(crate) mod mailbox_ingress;
 // Plan slice M07d, owner decision 41: the local account's Space mailbox
 // routes, kept beside its session runtime while it receives at a hosted
@@ -3422,11 +3427,9 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             key_grants: BoundedVec::new(Vec::new())?,
         };
-        self.app.store().commit_room_scoped_admission(
-            &batch,
-            authorities,
-            authoring::SCOPED_ROOM_WORK_LIMIT,
-        )?;
+        // Plan slice M07g1: queued for Space mailbox upload in the same
+        // transaction.
+        self.commit_authored_admission(&batch, authorities)?;
         // ADR 0055 plan slice S11b1: fan the freshly committed operations
         // out to every connected sync session live, so they need not wait
         // for the next anti-entropy tick. `batch` is only ever borrowed

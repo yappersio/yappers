@@ -55,6 +55,13 @@ pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
     RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
+mod room_scoped_mailbox_fanout;
+pub use room_scoped_mailbox_fanout::{
+    MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES, MAX_ROOM_SCOPED_MAILBOX_FANOUT_LANES_PER_ROOM,
+    MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE, MAX_ROOM_SCOPED_MAILBOX_FANOUT_QUEUE_PER_ROOM,
+    RoomScopedMailboxFanoutBuilt, RoomScopedMailboxFanoutEnqueue, RoomScopedMailboxFanoutError,
+    RoomScopedMailboxFanoutLane, RoomScopedMailboxFanoutQueued,
+};
 mod room_scoped_mailbox_intake;
 pub use room_scoped_mailbox_intake::{
     MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,

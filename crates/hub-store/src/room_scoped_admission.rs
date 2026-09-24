@@ -382,7 +382,7 @@ fn write_grant_high_water_in_write(
     Ok(())
 }
 
-fn configure_durable_write(
+pub(crate) fn configure_durable_write(
     write: &mut redb::WriteTransaction,
 ) -> Result<(), RoomScopedAdmissionError> {
     write

@@ -46,6 +46,14 @@ pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
 // until admission takes them (schema 63).
 pub(crate) const ROOM_SCOPED_MAILBOX_INTAKE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_mailbox_intake");
+// ADR 0055 plan slice M07g1: this device's authored operations queued for
+// Space mailbox upload, its submission lanes and its handle key (schema 64).
+pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_QUEUE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_fanout_queue");
+pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_LANES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_fanout_lanes");
+pub(crate) const ROOM_SCOPED_MAILBOX_FANOUT_HANDLE_KEY: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("room_scoped_mailbox_fanout_handle_key");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -260,7 +268,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 115] = [
+pub(crate) const TABLE_NAMES: [&str; 118] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -282,6 +290,9 @@ pub(crate) const TABLE_NAMES: [&str; 115] = [
     "room_scoped_read_markers",
     "room_scoped_join_requests",
     "room_scoped_mailbox_intake",
+    "room_scoped_mailbox_fanout_queue",
+    "room_scoped_mailbox_fanout_lanes",
+    "room_scoped_mailbox_fanout_handle_key",
     "meta",
     "local_source_log",
     "local_source_heads",
