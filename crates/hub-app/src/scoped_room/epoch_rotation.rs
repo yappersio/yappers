@@ -18,16 +18,20 @@
 //! account that no longer holds effective access there: some admitted
 //! sealed key of the epoch targets a device of such an account
 //! ([`epoch_refresh`]). Only a `manage_channels` holder announces an epoch,
-//! and one rotates in two places:
+//! and one rotates in three places:
 //!
-//! - **Kick, ban and access revoke.** A device authoring a kick or ban
-//!   (`super::denial`) that holds `manage_channels` rotates every channel
-//!   the denial leaves exposed -- and any an earlier, unrotated loss left
-//!   exposed -- in the same atomic batch as the denial and its channel
-//!   cutoff records, each channel's rotation chained right after its record
-//!   when it has one; a revoke of a channel access grant
+//! - **Every loss.** A device authoring a kick, a ban, an unassignment, a
+//!   role deletion or an Admin removal (`super::denial`, `super::roles`)
+//!   that holds `manage_channels` rotates every channel it reads that the
+//!   loss leaves exposed -- and any an earlier, unrotated loss left exposed
+//!   -- in the same atomic batch as the revocation and its channel cutoff
+//!   records, each channel's rotation chained right after its record when
+//!   it has one; a revoke of a channel access grant
 //!   ([`ScopedRoomUseCases::revoke_channel_access`], ADR 0055 plan slice
 //!   S34d) does the same in its own channel.
+//! - **The sweep.** A device that admits another device's loss sweeps the
+//!   channels it touches a while later (`super::sweep`), rotating each one
+//!   still exposed when it holds `manage_channels` there.
 //! - **The send path, lazily.** A leave is authored by the leaver, which
 //!   holds no `manage_channels` (the owner cannot leave), so nothing rotates
 //!   with it, and neither does a kick or ban by a moderator whose roles give
@@ -64,12 +68,17 @@
 //!
 //! A member granted access after rotations is sealed the channel's current
 //! epoch, exactly as before any rotation
-//! ([`ScopedRoomUseCases::grant_channel_access`]). Earlier epochs are sealed
-//! to it only as history entitlement (plan slice S35) will decide, so until
-//! then such a member reads a channel from its last rotation on.
+//! ([`ScopedRoomUseCases::grant_channel_access`], or a role assignment's
+//! batch, `super::roles`). Earlier epochs are sealed to it only as history
+//! entitlement (plan slice S35) will decide, so until then such a member
+//! reads a channel from its last rotation on. The owner and every Admin read
+//! every channel's retained history (ADR 0055 owner decision 32): an Admin
+//! appointment's batch seals every admitted epoch of every channel the owner
+//! reads to the new Admin ([`ScopedRoomUseCases::seal_retained_epochs`]),
+//! and the sweep seals any epoch the owner or an Admin still lacks.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map},
     sync::PoisonError,
 };
 
@@ -153,6 +162,27 @@ pub(super) fn unsealed_readers(
         return Vec::new();
     };
     readers_without_key(state, channel_id, &epoch_holders(state, current.epoch_id))
+}
+
+/// The owner and every effective Admin in `state`, each under the membership
+/// incarnation it reads `channel_id` under (ADR 0055 owner decision 32): the
+/// accounts that read the channel's whole retained history, every admitted
+/// epoch of it ([`ScopedRoomUseCases::seal_retained_epochs`]).
+pub(super) fn history_readers(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> Vec<(AccountId, RoomOperationId)> {
+    let owner_account_id = state.owner_account_id();
+    state
+        .members()
+        .filter(|(account_id, _)| {
+            owner_account_id == Some(*account_id) || state.is_admin(*account_id)
+        })
+        .filter_map(|(account_id, _)| {
+            let membership = state.channel_lane_basis(channel_id, account_id)?;
+            Some((account_id, membership))
+        })
+        .collect()
 }
 
 /// Every account an admitted sealed key of `epoch_id` targets.
@@ -346,7 +376,7 @@ impl ScopedRoomUseCases {
         if !manages_channels {
             return Ok(());
         }
-        if self.complete_loss_records(device, &state, channel_id, now_ms)? {
+        if self.complete_loss_records(device, room_id, channel_id, None, now_ms)? {
             state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         }
         match epoch_refresh(&state, channel_id) {
@@ -358,10 +388,10 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// [`Self::refresh_channel_epoch`]'s rotation: authors `channel_id`'s
-    /// next epoch against `state` and commits it in its own batch, then
-    /// caches its key for the write that follows.
-    fn rotate_channel_epoch(
+    /// [`Self::refresh_channel_epoch`]'s and the sweep's rotation: authors
+    /// `channel_id`'s next epoch against `state` and commits it in its own
+    /// batch, then caches its key for the write that follows.
+    pub(super) fn rotate_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
         state: &ScopedSpaceState,
@@ -466,6 +496,72 @@ impl ScopedRoomUseCases {
                 &recipient,
                 *membership,
             )?);
+        }
+        Ok(grants)
+    }
+
+    /// Every admitted epoch of `channel_id` in `state`, current or not,
+    /// sealed as `author`'s `device` to every current device of each of
+    /// `recipients` that no admitted sealed key of that epoch targets yet,
+    /// under the membership incarnation named beside it (ADR 0055 plan slice
+    /// S34d, owner decision 32): the retained history the owner and every
+    /// Admin read, which an Admin appointment's batch (`super::roles`) and
+    /// the sweep (`super::sweep`) carry. Seals nothing of an epoch this
+    /// device cannot open, and nothing to a recipient whose authority it
+    /// cannot resolve yet.
+    pub(super) fn seal_retained_epochs(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &ScopedSpaceState,
+        channel_id: RoomChannelId,
+        recipients: &[(AccountId, RoomOperationId)],
+    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+        let room_id = state.room_id();
+        // Resolved only once some epoch lacks a recipient, and once each: a
+        // channel whose history already reached everyone costs no authority.
+        let mut resolved: BTreeMap<AccountId, Option<AcceptedRoomAccountAuthority>> =
+            BTreeMap::new();
+        let mut grants = Vec::new();
+        for epoch in state.channel_key_epochs(channel_id) {
+            let holders = epoch_holders(state, epoch.epoch_id);
+            let missing: Vec<(AccountId, RoomOperationId)> = recipients
+                .iter()
+                .filter(|(account_id, _)| !holders.contains(account_id))
+                .copied()
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let Some(epoch_key) =
+                self.resolve_channel_epoch_key(room_id, channel_id, device, epoch.epoch_id)?
+            else {
+                continue;
+            };
+            for (account_id, membership) in missing {
+                let recipient = match resolved.entry(account_id) {
+                    btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    btree_map::Entry::Vacant(entry) => {
+                        let recipient = match self.resolve_authority(room_id, account_id) {
+                            Ok(recipient) => Some(recipient),
+                            Err(ScopedRoomError::AuthorityUnavailable { .. }) => None,
+                            Err(other) => return Err(other),
+                        };
+                        entry.insert(recipient)
+                    }
+                };
+                let Some(recipient) = recipient else {
+                    continue;
+                };
+                grants.extend(seal_epoch_to_account(
+                    device,
+                    author,
+                    epoch.epoch_id,
+                    &epoch_key,
+                    recipient,
+                    membership,
+                )?);
+            }
         }
         Ok(grants)
     }

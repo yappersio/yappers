@@ -1670,6 +1670,19 @@ impl ScopedSpaceState {
             .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
     }
 
+    /// Every admitted epoch of `channel_id`, current or not, in ascending
+    /// epoch id order (ADR 0055 plan slice S34d): the channel's retained
+    /// history, which the owner and every Admin read, so an Admin
+    /// appointment seals each of them.
+    pub fn channel_key_epochs(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> impl Iterator<Item = &ScopedChannelKeyEpoch> + '_ {
+        self.channel_key_epochs
+            .values()
+            .filter(move |epoch| epoch.epoch_id_body.channel_id == channel_id)
+    }
+
     /// One category's current record, active or archived. `None` covers
     /// both "never admitted" and "not yet folded" uniformly -- the same
     /// contract [`ScopedSpaceState::channel`] already has for a channel id.

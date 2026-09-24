@@ -225,7 +225,9 @@ use super::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
         establish_and_redeem_join_link,
     },
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync, sync,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    sweep::ScopedSweeps,
+    sync,
 };
 
 /// How often the reconciliation pass re-lists known rooms/members and
@@ -1063,6 +1065,10 @@ async fn run(
     // detached from this loop's own stack while still being reaped (never
     // simply `tokio::spawn`-ed and forgotten) and aborted on shutdown.
     let mut permit_request_tasks: JoinSet<()> = JoinSet::new();
+    // ADR 0055 plan slice S34d: one sweep watcher per room this device holds
+    // or dials a session in, started by the reconcile pass below before the
+    // room's first session admits anything (see `super::sweep`).
+    let mut sweeps = ScopedSweeps::new(cancel.clone());
 
     // Run the first reconciliation pass immediately, before any tick has
     // fired -- this codebase's own established convention for "act once
@@ -1117,6 +1123,8 @@ async fn run(
                 in_flight.insert(abort_handle.id(), key);
             }
             refresh_session_slots(&sessions, &in_flight, &session_slots);
+            let rooms = sessions.keys().chain(in_flight.values());
+            sweeps.watch(&app, &device, rooms.map(|(room_id, _)| *room_id));
         }
 
         tokio::select! {
@@ -1457,6 +1465,7 @@ async fn run(
     outbound_attempts.shutdown().await;
     inbound_accepts.shutdown().await;
     permit_request_tasks.shutdown().await;
+    sweeps.shutdown().await;
     let _ = accept_loop_task.await;
 }
 
@@ -2325,7 +2334,10 @@ fn spawn_accept_loop(
     (rx, task)
 }
 
-fn current_time_ms() -> Option<u64> {
+/// The wall clock in milliseconds since the Unix epoch, `None` when it is
+/// unavailable or out of range: what this runtime, and the sweep it runs
+/// (`super::sweep`), author at.
+pub(super) fn current_time_ms() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

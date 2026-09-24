@@ -33,7 +33,11 @@
 //! holds access to -- where the subject holds a chain: a writer lane of an
 //! incarnation the loss takes from (ADR 0055 plan slice S34b), or its chain
 //! in the channel's own authority scope
-//! ([`hub_room::ScopedSpaceState::unrecorded_losses`]). The reducer admits a
+//! ([`hub_room::ScopedSpaceState::unrecorded_losses`]). A lane no grant
+//! names -- one written through the Admin class, a role grant or a grant to
+//! everyone -- shows only in a fold that holds it, so a channel's losses are
+//! decided in its loss fold, which adds the writer lanes there of the
+//! losses' subjects ([`ScopedRoomUseCases::fetch_loss_state`]). The reducer admits a
 //! record by the revocation's own author without `manage_channels` (ADR
 //! 0055 plan slice S33b), so a moderator whose roles give it `kick`, `ban`
 //! or `manage_roles` records exactly as the owner does, and a leaver states
@@ -42,16 +46,17 @@
 //! never names one of the Space's -- and a channel's records are checked
 //! together, in one fold that holds the revocations too
 //! ([`authoring::fetch_state_with`]), so a loss with many subjects costs each
-//! channel two folds, not one per subject. A kick or a ban by a
-//! `manage_channels` holder also rotates the key of every channel whose
-//! current epoch the denial leaves with a device that lost access, each
-//! rotation chained after that channel's records (ADR 0055 plan slice S32;
-//! see `super::epoch_rotation`), so nothing written there from then on is
-//! readable to the subject. Any other kick or ban leaves the rotation to a
-//! `manage_channels` holder's send path, as a leave does, and a role or
-//! Admin loss changes no one's access. Everything commits in one batch, so
-//! this device never holds a revocation without the records and rotations it
-//! wrote for it.
+//! channel two folds, not one per subject. A kick, a ban or a role or Admin
+//! loss by a `manage_channels` holder also rotates the key of every channel
+//! it reads whose current epoch the loss leaves with a device that lost
+//! access -- a denied member, the holder of a role a channel grant names, a
+//! removed Admin in a private channel -- each rotation chained after that
+//! channel's records (ADR 0055 plan slices S32 and S34d; see
+//! `super::epoch_rotation`), so nothing written there from then on is
+//! readable to the subject. Any other loss leaves the rotation to a
+//! `manage_channels` holder's sweep or send path, as a leave does.
+//! Everything commits in one batch, so this device never holds a revocation
+//! without the records and rotations it wrote for it.
 //!
 //! # Channels the author cannot see
 //!
@@ -64,8 +69,10 @@
 //! (`super::epoch_rotation`), it authors from its own store the record of
 //! every loss with effect the channel waits on and has none of yet
 //! ([`hub_room::ScopedSpaceState::unrecorded_losses`]), all in one batch
-//! ([`ScopedRoomUseCases::complete_loss_records`]). Like the rotation, the
-//! record waits for the next such holder who writes in the channel.
+//! ([`ScopedRoomUseCases::complete_loss_records`]). Every such device also
+//! sweeps the channels a loss it admitted from elsewhere touches (ADR 0055
+//! plan slice S34d, `super::sweep`), recording there only the losses whose
+//! author does not read the channel, so a record never waits for a send.
 //!
 //! # Cutoffs
 //!
@@ -99,7 +106,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::PoisonError,
+    sync::{Arc, PoisonError},
 };
 
 use hub_core::{
@@ -371,8 +378,8 @@ impl ScopedRoomUseCases {
     /// the module doc): with, in every channel this device can see, a record
     /// of each of their losses that the channel waits on
     /// ([`Self::author_loss_records`]) and then, with `rotate`, the rotation
-    /// of every channel whose current epoch they leave with a device that
-    /// lost access ([`Self::rotate_exposed_channel`]). A channel access
+    /// of every such channel whose current epoch they leave with a device
+    /// that lost access ([`Self::rotate_exposed_channel`]). A channel access
     /// revocation is a loss in its own channel only, so that channel is the
     /// only one it visits. Whether a channel is seen is read from before the
     /// batch, so a leaver records the channels it held. `invalidations` are
@@ -428,6 +435,7 @@ impl ScopedRoomUseCases {
                 }
             }
             if rotate
+                && sees_channel
                 && let Some(epoch) = self.rotate_exposed_channel(
                     device, &author, room_id, channel_id, &context, now_ms,
                 )?
@@ -455,23 +463,27 @@ impl ScopedRoomUseCases {
     /// Completes, in `channel_id`, every loss whose author could not record
     /// it there (see the module doc's "Channels the author cannot see"): the
     /// send path's hook, which [`Self::refresh_channel_epoch`] runs on a
-    /// `manage_channels` holder's device before it rotates. `state` is the
-    /// Space and channel fold; the record of each loss it reports unrecorded
-    /// there is authored from this device's own store, each after the one
-    /// before it, and all are committed in one batch -- leaving out any this
-    /// device's account does not stand in the channel to author with effect.
+    /// `manage_channels` holder's device before it rotates, and the sweep's
+    /// (`super::sweep`), which names in `revocations` the only ones it
+    /// records. The record of each loss the channel's loss fold
+    /// ([`Self::fetch_loss_state`]) reports unrecorded there is authored from
+    /// this device's own store, each after the one before it, and all are
+    /// committed in one batch -- leaving out any this device's account does
+    /// not stand in the channel to author with effect.
     /// Records nothing on a device whose account holds no access to the
     /// channel: it syncs none of the channel's lanes, so its record would cut
     /// each of them at nothing. Returns whether it committed any; for the
-    /// common channel with nothing unrecorded it costs one pass over the
-    /// fold's losses.
+    /// common channel with nothing unrecorded it costs one registry read and
+    /// one pass over the fold's losses.
     pub(super) fn complete_loss_records(
         &self,
         device: &DeviceKeyBundle,
-        state: &ScopedSpaceState,
+        room_id: RoomId,
         channel_id: RoomChannelId,
+        revocations: Option<&BTreeSet<RoomOperationId>>,
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
+        let (_, state) = self.fetch_loss_state(room_id, channel_id, revocations, &[])?;
         if state.unrecorded_losses(channel_id).is_empty() {
             return Ok(false);
         }
@@ -482,9 +494,9 @@ impl ScopedRoomUseCases {
         {
             return Ok(false);
         }
-        let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
-        let records = self.author_loss_records(device, &author, channel_id, None, &[], now_ms)?;
+        let records =
+            self.author_loss_records(device, &author, channel_id, revocations, &[], now_ms)?;
         if records.is_empty() {
             return Ok(false);
         }
@@ -511,14 +523,15 @@ impl ScopedRoomUseCases {
     /// Every record `channel_id` waits on of a loss one of `revocations`
     /// brings -- of every loss for `None` -- as `author`'s `device`, each
     /// chained after the one before it: one for each (revocation, subject)
-    /// pair [`hub_room::ScopedSpaceState::unrecorded_losses`] reports there
-    /// once `batch`, the uncommitted operations they follow in dependency
-    /// order, is folded in, stating the subject's chains as [`loss_cutoffs`]
-    /// reads them. However many subjects a loss has, this folds the channel
-    /// twice: once to find the losses, once more to check every record
-    /// against the ones before it. Only the records up to the first one
-    /// without effect are kept: a device whose account does not stand in the
-    /// channel as a record needs leaves the rest to another.
+    /// pair [`hub_room::ScopedSpaceState::unrecorded_losses`] reports in the
+    /// channel's loss fold with `batch`, the uncommitted operations they
+    /// follow in dependency order ([`Self::fetch_loss_state`]), stating the
+    /// subject's chains as [`loss_cutoffs`] reads them. However many subjects
+    /// a loss has, this folds the channel twice: once to find the losses,
+    /// once more to check every record against the ones before it. Only the
+    /// records up to the first one without effect are kept: a device whose
+    /// account does not stand in the channel as a record needs leaves the
+    /// rest to another.
     fn author_loss_records(
         &self,
         device: &DeviceKeyBundle,
@@ -530,9 +543,8 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
-        let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], batch)?;
+        let (scopes, state) = self.fetch_loss_state(room_id, channel_id, revocations, batch)?;
         if state.channel(channel_id).is_none() {
             return Ok(Vec::new());
         }
@@ -566,7 +578,7 @@ impl ScopedRoomUseCases {
         if records.is_empty() {
             return Ok(records);
         }
-        let checked = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &context)?;
+        let checked = authoring::fetch_state_with(&self.app, room_id, &scopes, &context)?;
         let kept = records
             .iter()
             .take_while(|record| checked.is_effective(record.unsigned.operation_id))
@@ -574,6 +586,74 @@ impl ScopedRoomUseCases {
         records.truncate(kept);
         Ok(records)
     }
+
+    /// The fold every record of a loss in `channel_id` is decided from --
+    /// its Space and authority scopes with `batch`, plus the writer lanes
+    /// there of the losses' subjects ([`loss_lanes`]) -- and the scopes it
+    /// folds. A subject reading the channel through the Admin class, a role
+    /// grant or a grant to everyone holds no grant naming its lane, so
+    /// [`hub_room::ScopedSpaceState::unrecorded_losses`] sees its lane only
+    /// once the lane's operations are in the fold. A channel where no
+    /// subject holds a lane folds exactly its two scopes, once.
+    pub(super) fn fetch_loss_state(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        revocations: Option<&BTreeSet<RoomOperationId>>,
+        batch: &[SignedRoomScopedOperation],
+    ) -> Result<(Vec<RoomScopeIdBody>, Arc<ScopedSpaceState>), ScopedRoomError> {
+        let mut scopes = vec![
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ];
+        let base = authoring::fetch_state_with(&self.app, room_id, &scopes, batch)?;
+        let lanes = loss_lanes(self.app.store(), &base, channel_id, revocations)?;
+        if lanes.is_empty() {
+            return Ok((scopes, base));
+        }
+        scopes.extend(lanes);
+        let state = authoring::fetch_state_with(&self.app, room_id, &scopes, batch)?;
+        Ok((scopes, state))
+    }
+}
+
+/// The writer lanes of `channel_id` this store holds whose chains a record
+/// of a loss there may state, read from its registry of known scopes and
+/// judged by `state`, the channel's Space and authority fold: with
+/// `revocations`, each lane of a membership incarnation one of them takes
+/// from the lane's account ([`hub_room::ScopedSpaceState::loss_incarnations`]);
+/// with `None` -- every loss, which the fold does not list -- each lane
+/// whose account no longer reads the channel under that lane's incarnation,
+/// the subject of a loss of access. Never every lane of the channel unless
+/// every one of them is such a subject's.
+fn loss_lanes(
+    store: &Store,
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    revocations: Option<&BTreeSet<RoomOperationId>>,
+) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    if revocations.is_some_and(BTreeSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let known = store.room_scoped_known_scopes(state.room_id())?;
+    let lanes = authoring::channel_writer_scopes_in(&known, channel_id)
+        .filter(|lane| {
+            let (Some(account_id), Some(incarnation)) =
+                (lane.subject_account_id, lane.authority_grant_id)
+            else {
+                return false;
+            };
+            match revocations {
+                Some(revocations) => revocations.iter().any(|revocation_id| {
+                    state
+                        .loss_incarnations(*revocation_id, account_id)
+                        .contains(&incarnation)
+                }),
+                None => state.channel_lane_basis(channel_id, account_id) != Some(incarnation),
+            }
+        })
+        .collect();
+    Ok(lanes)
 }
 
 /// The membership incarnation a `kind` denial of `subject_account_id` by

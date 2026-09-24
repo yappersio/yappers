@@ -137,6 +137,12 @@ mod session_tests;
 mod space_avatar;
 #[cfg(test)]
 mod space_avatar_tests;
+// ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that
+// completes, in a channel, the keys, records and rotations a batch admitted
+// from elsewhere could not carry there.
+mod sweep;
+#[cfg(test)]
+mod sweep_tests;
 mod sync;
 #[cfg(test)]
 mod sync_tests;
@@ -1081,9 +1087,11 @@ impl ScopedRoomUseCases {
     /// sealed only as history entitlement (plan slice S35) will decide. A
     /// channel with no epoch admitted yet, or one whose current epoch this
     /// device cannot open, seals nothing -- the grant itself still succeeds,
-    /// and a `manage_channels` holder's next send reseals the epoch
-    /// (`epoch_rotation`), as it does for an account that gains access
-    /// through a role assigned after the grant.
+    /// and the sweep of a device that reads the channel reseals the epoch
+    /// (`sweep`), as a `manage_channels` holder's next send does
+    /// (`epoch_rotation`). An account that gains access through a role
+    /// assigned after the grant is sealed the epoch by the assignment's own
+    /// batch (`roles`).
     ///
     /// Refused before anything is signed, in the reducer's own order, as a
     /// typed [`ScopedRoomError`]: a device whose account is no member

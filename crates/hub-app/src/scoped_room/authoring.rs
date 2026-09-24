@@ -579,20 +579,28 @@ pub(super) fn causal_parents_excluding(
 /// [`super::ScopedRoomUseCases::delete_message`] (whose own candidate
 /// operation can reference *any* member's create, not only the acting
 /// account's -- see each method's own doc) and `super::sync`'s visibility
-/// filter all need exactly this set.
+/// filter all need exactly this set; the filter reads the registry once for
+/// every channel ([`channel_writer_scopes_in`]).
 pub(super) fn channel_writer_scopes(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    Ok(app
-        .store()
-        .room_scoped_known_scopes(room_id)?
-        .into_iter()
-        .filter(|scope| {
-            scope.kind == RoomScopeKind::WRITER_LANE && scope.channel_id == Some(channel_id)
-        })
-        .collect())
+    let known = app.store().room_scoped_known_scopes(room_id)?;
+    Ok(channel_writer_scopes_in(&known, channel_id).collect())
+}
+
+/// [`channel_writer_scopes`] out of `known`, a room's registry of known
+/// scopes the caller already read (ADR 0055 plan slice S34e), so a caller
+/// visiting every channel reads the registry once rather than once per
+/// channel.
+pub(super) fn channel_writer_scopes_in(
+    known: &[RoomScopeIdBody],
+    channel_id: RoomChannelId,
+) -> impl Iterator<Item = RoomScopeIdBody> + '_ {
+    known.iter().copied().filter(move |scope| {
+        scope.kind == RoomScopeKind::WRITER_LANE && scope.channel_id == Some(channel_id)
+    })
 }
 
 /// The channel and author of the message `operation` names beside its own
