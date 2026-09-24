@@ -40,6 +40,17 @@
 //!   whatever connected graph this bounded dialing produces -- gossip
 //!   carries an operation from session to session, and anti-entropy
 //!   repairs whatever gossip misses.
+//! - Only a private channel's readers may relay it (ADR 0055 plan slice
+//!   M11f), so before that random fill each pass dials fellow readers of
+//!   every private channel this device reads until the channel holds two
+//!   live sessions with them, or with all of them when it has fewer
+//!   ([`PrivateChannelCover`]); those dials may exceed the outbound target
+//!   but not the room's session cap. And a device keeping every session
+//!   until it ends would never heal a network split whose sides each filled
+//!   their outbound dials with their own members, so once every
+//!   [`rotation_delay`] each room whose outbound dials are all in use swaps
+//!   its oldest outbound session no private channel needs for a random member
+//!   it holds no session with (ADR 0055 plan slice M11h, [`rotate_sessions`]).
 //! - For every candidate pair selected this pass -- current member, no
 //!   active session, no attempt already in flight, and no still-cooling-down
 //!   retry, now also within this room's own remaining fan-out budget -- it
@@ -193,6 +204,7 @@
 //! doc for exactly what this reports then.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -207,6 +219,7 @@ use hub_net::{
     EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
     endpoint_addr_from_device_route,
 };
+use hub_room::ScopedSpaceState;
 use hub_store::LocalIdentity;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -290,7 +303,9 @@ pub(crate) struct ScopedSessionFanout {
     /// counted by [`reconcile_targets`]; inbound sessions never count
     /// toward it. Decision 24's value is 5, "the active view size the MVP
     /// plan gives live gossip, revisited from B1's measurement" (see the
-    /// `Default` impl).
+    /// `Default` impl). The private-channel cover (ADR 0055 plan slice
+    /// M11f, [`PrivateChannelCover`]) dials past it when it must; the random
+    /// fill then dials nobody until outbound sessions drop below it.
     pub(crate) outbound_target_per_room: usize,
     /// How many sessions a room may hold on this device -- live in either
     /// direction, being dialed, or being admitted; see [`RoomSessionSlots`]
@@ -318,6 +333,173 @@ impl Default for ScopedSessionFanout {
             inbound_limit_per_room: 15,
         }
     }
+}
+
+/// ADR 0055 plan slice M11f (owner decision 35 as the M11 design amends
+/// it): how many live sessions with fellow readers each private channel this
+/// device reads keeps -- or all of its other readers, when it has fewer. See
+/// [`PrivateChannelCover`].
+const PRIVATE_CHANNEL_COVER: usize = 2;
+
+/// ADR 0055 plan slice M11h: the least time between two session rotations
+/// on this device (see [`rotate_sessions`]).
+const SESSION_ROTATION_PERIOD: Duration = Duration::from_secs(60);
+
+/// ADR 0055 plan slice M11h: how much longer than
+/// [`SESSION_ROTATION_PERIOD`] a rotation may wait, drawn afresh each period
+/// ([`rotation_delay`]), so devices that started together do not rotate in
+/// lockstep.
+const SESSION_ROTATION_JITTER: Duration = Duration::from_secs(30);
+
+/// ADR 0055 plan slice M11h: a room holding fewer live sessions than this on
+/// this device rotates none. Closing one of so few could leave a gossip
+/// topic without a neighbour while it grafts; anti-entropy would repair it,
+/// but the topic should not have to wait for that.
+const SESSION_ROTATION_MIN_SESSIONS: usize = 3;
+
+/// The private channels of one room this device reads, each by its other
+/// current readers (ADR 0055 plan slice M11f, owner decisions 35 and 37):
+/// only a channel's readers may relay it, so each keeps
+/// [`PRIVATE_CHANNEL_COVER`] live sessions whose peer reads it too -- or all
+/// of its other readers, when it has fewer. [`reconcile_targets`] dials the
+/// missing ones ([`Self::dials`]) before its random fill, and
+/// [`rotate_sessions`] never closes a session one needs ([`Self::needs`]).
+#[derive(Debug, Default)]
+pub(super) struct PrivateChannelCover {
+    /// Per private channel this device reads: every other current reader.
+    channels: Vec<BTreeSet<AccountId>>,
+    /// The owner and every effective Admin, who read every channel.
+    universal: BTreeSet<AccountId>,
+}
+
+impl PrivateChannelCover {
+    pub(super) fn new(channels: Vec<BTreeSet<AccountId>>, universal: BTreeSet<AccountId>) -> Self {
+        Self {
+            channels,
+            universal,
+        }
+    }
+
+    /// `room_id`'s cover by this device's state: every channel of the room's
+    /// registry of known scopes that is private and that `local_account_id`
+    /// reads, folded with `space`, the room's Space state. The owner and
+    /// Admins are read only when there is such a channel.
+    fn load(
+        app: &HubApp,
+        room_id: RoomId,
+        local_account_id: AccountId,
+        space: &ScopedSpaceState,
+    ) -> Result<Self, ScopedRoomError> {
+        let space_scope = authoring::space_scope(room_id);
+        let mut channels = Vec::new();
+        for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
+            let channel_scope = authoring::channel_scope(room_id, channel_id);
+            let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
+            if !state.is_private(channel_id)
+                || state.channel_access(local_account_id, channel_id).is_none()
+            {
+                continue;
+            }
+            let mut readers = state.channel_readers(channel_id);
+            readers.remove(&local_account_id);
+            channels.push(readers);
+        }
+        if channels.is_empty() {
+            return Ok(Self::default());
+        }
+        let universal = space
+            .members()
+            .map(|(account_id, _)| account_id)
+            .filter(|account_id| {
+                space.owner_account_id() == Some(*account_id) || space.is_admin(*account_id)
+            })
+            .collect();
+        Ok(Self::new(channels, universal))
+    }
+
+    /// How many sessions with fellow readers a channel whose other readers
+    /// are `readers` keeps.
+    fn target(readers: &BTreeSet<AccountId>) -> usize {
+        PRIVATE_CHANNEL_COVER.min(readers.len())
+    }
+
+    /// The peers to dial so every private channel reaches its target, in
+    /// dial order, of `candidates`, the members this pass may dial;
+    /// `connected` holds every peer this device has a live session with, or
+    /// a dial in flight to, in the room. A randomized greedy cover: each
+    /// step takes the candidate that is no owner or Admin before one that
+    /// is, since those read every channel and every member's cover would
+    /// otherwise pick them; then the one covering the most channels still
+    /// short; then the one sessioned most recently (`recent`), like the
+    /// random fill's own order; then at random.
+    pub(super) fn dials(
+        &self,
+        connected: &BTreeSet<AccountId>,
+        candidates: &[AccountId],
+        recent: impl Fn(AccountId) -> Option<Instant>,
+    ) -> Vec<AccountId> {
+        let mut short: Vec<(&BTreeSet<AccountId>, usize)> = self
+            .channels
+            .iter()
+            .map(|readers| {
+                let held = readers.intersection(connected).count();
+                (readers, Self::target(readers).saturating_sub(held))
+            })
+            .filter(|(_, missing)| *missing > 0)
+            .collect();
+        let mut pool: Vec<AccountId> = candidates
+            .iter()
+            .copied()
+            .filter(|peer| short.iter().any(|(readers, _)| readers.contains(peer)))
+            .collect();
+        shuffle_randomly(&mut pool);
+        let mut dials = Vec::new();
+        loop {
+            let best = pool
+                .iter()
+                .enumerate()
+                .map(|(index, peer)| {
+                    let covers = short
+                        .iter()
+                        .filter(|(readers, missing)| *missing > 0 && readers.contains(peer))
+                        .count();
+                    (index, *peer, covers)
+                })
+                .filter(|(_, _, covers)| *covers > 0)
+                .min_by_key(|(index, peer, covers)| {
+                    let universal = self.universal.contains(peer);
+                    (universal, Reverse(*covers), Reverse(recent(*peer)), *index)
+                });
+            let Some((index, peer, _)) = best else {
+                return dials;
+            };
+            pool.remove(index);
+            for (readers, missing) in &mut short {
+                if readers.contains(&peer) {
+                    *missing = missing.saturating_sub(1);
+                }
+            }
+            dials.push(peer);
+        }
+    }
+
+    /// Whether closing the session with `peer` would take a private channel
+    /// below its target, `connected` holding every peer with a live session.
+    pub(super) fn needs(&self, connected: &BTreeSet<AccountId>, peer: AccountId) -> bool {
+        self.channels.iter().any(|readers| {
+            readers.contains(&peer)
+                && readers.intersection(connected).count() <= Self::target(readers)
+        })
+    }
+}
+
+/// One live session of a room, as [`rotation_victim`] weighs it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RoomSession {
+    pub(super) peer: AccountId,
+    pub(super) outbound: bool,
+    /// When this device installed it.
+    pub(super) established: Instant,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -822,11 +1004,13 @@ struct RetryState {
 }
 
 /// A tracked, currently-installed session, tagged with the direction it was
-/// established in -- needed only to resolve the same-pair double-dial
-/// conflict; see [`install_session`].
+/// established in -- to resolve the same-pair double-dial conflict (see
+/// [`install_session`]) and, with when it was installed, to choose which
+/// session a rotation closes (see [`rotate_sessions`]).
 struct SessionEntry {
     handle: ScopedSyncHandle,
     outbound: bool,
+    established: Instant,
 }
 
 struct InboundEstablished {
@@ -1077,6 +1261,10 @@ async fn run(
     let mut tick = tokio::time::interval_at(Instant::now() + RECONCILE_TICK, RECONCILE_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut reconcile_needed = true;
+    // ADR 0055 plan slice M11h: when the next session rotation is due, and
+    // whether the reconcile pass below runs one.
+    let mut rotate_at = Instant::now() + rotation_delay();
+    let mut rotation_due = false;
 
     loop {
         if reconcile_needed {
@@ -1084,15 +1272,34 @@ async fn run(
             reap_finished_sessions(local_account_id, &mut sessions, &mut retries, &mut recent)
                 .await;
             stop_removed_member_sessions(&app, local_account_id, &mut sessions).await;
+            let mut in_flight_pairs: BTreeSet<(RoomId, AccountId)> =
+                in_flight.values().copied().collect();
+            // ADR 0055 plan slice M11h: a rotation's dial goes first, and
+            // the rest of this pass counts it as in flight.
+            let mut targets = if rotation_due {
+                rotation_due = false;
+                rotate_sessions(
+                    &app,
+                    local_account_id,
+                    &mut sessions,
+                    &mut recent,
+                    &in_flight_pairs,
+                    &retries,
+                    fanout.outbound_target_per_room,
+                    Instant::now(),
+                )
+                .await
+            } else {
+                Vec::new()
+            };
+            in_flight_pairs.extend(targets.iter().copied());
             let session_keys: BTreeSet<(RoomId, AccountId)> = sessions.keys().copied().collect();
             let outbound_session_keys: BTreeSet<(RoomId, AccountId)> = sessions
                 .iter()
                 .filter(|(_, entry)| entry.outbound)
                 .map(|(key, _)| *key)
                 .collect();
-            let in_flight_pairs: BTreeSet<(RoomId, AccountId)> =
-                in_flight.values().copied().collect();
-            let targets = reconcile_targets(
+            targets.extend(reconcile_targets(
                 &app,
                 local_account_id,
                 &session_keys,
@@ -1102,7 +1309,7 @@ async fn run(
                 &recent,
                 fanout.outbound_target_per_room,
                 Instant::now(),
-            );
+            ));
             // ADR 0055 plan slice M11d: a dial takes a slot under the
             // room's session cap before it starts, counted from the reap
             // just done, exactly as an inbound member's admission does.
@@ -1449,6 +1656,11 @@ async fn run(
             // `SessionEnded` to that caller exactly like every other
             // never-answered reply in this file.
             _ = permit_request_tasks.join_next(), if !permit_request_tasks.is_empty() => {}
+            () = tokio::time::sleep_until(rotate_at) => {
+                rotation_due = true;
+                reconcile_needed = true;
+                rotate_at = Instant::now() + rotation_delay();
+            }
             _ = tick.tick() => {
                 reconcile_needed = true;
             }
@@ -1520,7 +1732,12 @@ async fn install_session(
             return;
         }
     }
-    if let Some(previous) = sessions.insert(key, SessionEntry { handle, outbound }) {
+    let entry = SessionEntry {
+        handle,
+        outbound,
+        established: Instant::now(),
+    };
+    if let Some(previous) = sessions.insert(key, entry) {
         let _ = previous.handle.stop().await;
     }
     // ADR 0055 plan slice S27: record this pair as the most recently
@@ -1707,6 +1924,14 @@ fn removed_member_sessions(
 /// and never the same losing candidates starved pass after pass. Only the
 /// first `remaining` of that ordered list are returned; the rest are simply
 /// not dialed this pass; nothing already established is ever touched here.
+///
+/// Before that fill, [`PrivateChannelCover::dials`] picks the candidates
+/// that bring every private channel this device reads back to its cover
+/// (ADR 0055 plan slice M11f), counting the room's live sessions and dials
+/// in flight: they come first in the room's targets and count toward its
+/// outbound target, which they alone may exceed. `run`'s cap on the room's
+/// sessions still applies to them, and a candidate is one as above, so a
+/// peer that refused `BUSY` or is waiting out a retry is not dialed early.
 #[allow(clippy::too_many_arguments)]
 fn reconcile_targets(
     app: &Arc<HubApp>,
@@ -1771,11 +1996,38 @@ fn reconcile_targets(
         if candidates.is_empty() {
             continue;
         }
+        // ADR 0055 plan slice M11f: the private-channel cover dials first,
+        // past the outbound target if it must.
+        let cover = match PrivateChannelCover::load(app, room_id, local_account_id, &state) {
+            Ok(cover) => cover,
+            Err(error) => {
+                tracing::warn!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?error,
+                    "scoped session runtime: reading the room's private channels failed; \
+                     covering none this pass"
+                );
+                PrivateChannelCover::default()
+            }
+        };
+        let connected: BTreeSet<AccountId> = sessions
+            .iter()
+            .chain(in_flight)
+            .filter(|key| key.0 == room_id)
+            .map(|key| key.1)
+            .collect();
+        let peers: Vec<AccountId> = candidates.iter().map(|key| key.1).collect();
+        let recent_at = |peer: AccountId| recent.get(&(room_id, peer)).copied();
+        let cover_dials = cover.dials(&connected, &peers, recent_at);
+        candidates.retain(|key| !cover_dials.contains(&key.1));
+        targets.extend(cover_dials.iter().map(|peer| (room_id, *peer)));
         let held_for_room = outbound_sessions
             .iter()
             .filter(|key| key.0 == room_id)
             .count()
-            + in_flight.iter().filter(|key| key.0 == room_id).count();
+            + in_flight.iter().filter(|key| key.0 == room_id).count()
+            + cover_dials.len();
         let remaining = outbound_target_per_room.saturating_sub(held_for_room);
         if remaining == 0 {
             continue;
@@ -1783,12 +2035,174 @@ fn reconcile_targets(
         let (mut recent_first, mut rest): (Vec<_>, Vec<_>) = candidates
             .into_iter()
             .partition(|key| recent.contains_key(key));
-        recent_first.sort_by_key(|key| std::cmp::Reverse(recent.get(key).copied()));
+        recent_first.sort_by_key(|key| Reverse(recent.get(key).copied()));
         shuffle_randomly(&mut rest);
         recent_first.extend(rest);
         targets.extend(recent_first.into_iter().take(remaining));
     }
     targets
+}
+
+/// ADR 0055 plan slice M11h: one session rotation in every room that allows
+/// one. A device keeps each session until it ends, and each pass dials only
+/// into free outbound slots, so once a network split heals, a Space whose
+/// devices each filled their outbound slots with members of their own side
+/// stays split: gossip and anti-entropy run only over sessions that exist.
+/// Rotation is the shuffle HyParView performs, without its membership
+/// protocol: in a room where [`rotation_victim`] finds a session to close,
+/// this closes it -- a clean `DONE` close, with no retry, and the pair
+/// leaves `recent` so the random fill does not dial it straight back -- and
+/// returns a dial to a member drawn at random among those this device holds
+/// no session with, dials nobody in, and is not waiting out a retry for.
+/// With no such member it closes nothing. The session graph so stays a
+/// random graph, and a split heals within a few rotations. `run` calls this
+/// once every [`rotation_delay`], before the pass's other dials, which count
+/// the returned ones as in flight.
+#[allow(clippy::too_many_arguments)]
+async fn rotate_sessions(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    sessions: &mut BTreeMap<(RoomId, AccountId), SessionEntry>,
+    recent: &mut BTreeMap<(RoomId, AccountId), Instant>,
+    in_flight: &BTreeSet<(RoomId, AccountId)>,
+    retries: &BTreeMap<(RoomId, AccountId), RetryState>,
+    outbound_target: usize,
+    now: Instant,
+) -> Vec<(RoomId, AccountId)> {
+    let rooms: BTreeSet<RoomId> = sessions.keys().map(|(room_id, _)| *room_id).collect();
+    let mut dials = Vec::new();
+    for room_id in rooms {
+        let room_sessions: Vec<RoomSession> = sessions
+            .iter()
+            .filter(|((session_room_id, _), entry)| {
+                *session_room_id == room_id && !entry.handle.is_finished()
+            })
+            .map(|((_, peer), entry)| RoomSession {
+                peer: *peer,
+                outbound: entry.outbound,
+                established: entry.established,
+            })
+            .collect();
+        let outbound_held = room_sessions
+            .iter()
+            .filter(|session| session.outbound)
+            .count()
+            + in_flight.iter().filter(|key| key.0 == room_id).count();
+        if !rotation_allowed(room_sessions.len(), outbound_held, outbound_target) {
+            continue;
+        }
+        let space_scope = authoring::space_scope(room_id);
+        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?error,
+                    "scoped session runtime: reading space state failed; rotating nothing here"
+                );
+                continue;
+            }
+        };
+        if !state.is_member(local_account_id) {
+            continue;
+        }
+        let mut newcomers: Vec<AccountId> = state
+            .members()
+            .map(|(peer_account_id, _)| peer_account_id)
+            .filter(|peer_account_id| {
+                let key = (room_id, *peer_account_id);
+                *peer_account_id != local_account_id
+                    && !sessions.contains_key(&key)
+                    && !in_flight.contains(&key)
+                    && !retries
+                        .get(&key)
+                        .is_some_and(|retry| retry.next_attempt_at > now)
+            })
+            .collect();
+        shuffle_randomly(&mut newcomers);
+        let Some(&newcomer) = newcomers.first() else {
+            continue;
+        };
+        let cover = match PrivateChannelCover::load(app, room_id, local_account_id, &state) {
+            Ok(cover) => cover,
+            Err(error) => {
+                tracing::warn!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    ?error,
+                    "scoped session runtime: reading the room's private channels failed; \
+                     rotating nothing here"
+                );
+                continue;
+            }
+        };
+        let victim = rotation_victim(&cover, &room_sessions, outbound_held, outbound_target);
+        let Some(victim) = victim else {
+            continue;
+        };
+        let key = (room_id, victim);
+        if let Some(entry) = sessions.remove(&key) {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?room_id,
+                peer = ?victim,
+                ?newcomer,
+                "scoped session runtime: rotating the oldest outbound session to a random member"
+            );
+            let _ = entry.handle.stop().await;
+        }
+        recent.remove(&key);
+        dials.push((room_id, newcomer));
+    }
+    dials
+}
+
+/// ADR 0055 plan slice M11h: whether a room holding `sessions` live
+/// sessions, `outbound_held` of them dialed by this device or being dialed,
+/// may rotate one: it holds at least [`SESSION_ROTATION_MIN_SESSIONS`], and
+/// this device's outbound dials there, a nonzero `outbound_target`, are all
+/// in use. A device configured to dial nobody never rotates.
+fn rotation_allowed(sessions: usize, outbound_held: usize, outbound_target: usize) -> bool {
+    sessions >= SESSION_ROTATION_MIN_SESSIONS
+        && outbound_target > 0
+        && outbound_held >= outbound_target
+}
+
+/// ADR 0055 plan slice M11h: the peer of the session [`rotate_sessions`]
+/// closes in a room whose live sessions are `sessions`, if any: none unless
+/// [`rotation_allowed`], and otherwise the oldest outbound session no
+/// private channel's cover needs ([`PrivateChannelCover::needs`]), so a
+/// rotation never takes a private channel below its cover.
+pub(super) fn rotation_victim(
+    cover: &PrivateChannelCover,
+    sessions: &[RoomSession],
+    outbound_held: usize,
+    outbound_target: usize,
+) -> Option<AccountId> {
+    if !rotation_allowed(sessions.len(), outbound_held, outbound_target) {
+        return None;
+    }
+    let connected: BTreeSet<AccountId> = sessions.iter().map(|session| session.peer).collect();
+    sessions
+        .iter()
+        .filter(|session| session.outbound && !cover.needs(&connected, session.peer))
+        .min_by_key(|session| (session.established, session.peer))
+        .map(|session| session.peer)
+}
+
+/// ADR 0055 plan slice M11h: the wait until this device's next session
+/// rotation: [`SESSION_ROTATION_PERIOD`] plus a uniformly random share of
+/// [`SESSION_ROTATION_JITTER`], drawn from OS entropy; none of it should
+/// that fail, as [`schedule_retry`]'s own jitter falls back.
+fn rotation_delay() -> Duration {
+    let mut entropy = OsEntropy;
+    let mut bytes = [0_u8; 8];
+    if entropy.fill(&mut bytes).is_err() {
+        return SESSION_ROTATION_PERIOD;
+    }
+    let share = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;
+    SESSION_ROTATION_PERIOD + SESSION_ROTATION_JITTER.mul_f64(share)
 }
 
 /// Shuffles `items` into a fresh, uniformly random order using OS entropy

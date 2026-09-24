@@ -1680,3 +1680,105 @@ async fn settle_session_graph_within_default_fanout(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// The account id `seed` fills, for the cover and rotation tests below,
+/// which weigh sessions without opening any.
+fn account(seed: u8) -> AccountId {
+    AccountId::from_bytes([seed; 32])
+}
+
+/// ADR 0055 plan slice M11f: the private-channel cover dials only fellow
+/// readers of a channel still short of its two sessions, a member before
+/// the owner, who reads every channel, and the one covering the most short
+/// channels first; nobody once every channel holds its two.
+#[tokio::test(start_paused = true)]
+async fn private_channel_cover_dials_fellow_readers_before_the_owner() {
+    let owner = account(1);
+    let (x, y, z) = (account(2), account(3), account(4));
+    let cover = session_runtime::PrivateChannelCover::new(
+        vec![BTreeSet::from([owner, x]), BTreeSet::from([owner, y])],
+        BTreeSet::from([owner]),
+    );
+    let dials = cover.dials(&BTreeSet::new(), &[owner, x, y, z], |_| None);
+    assert_eq!(dials.len(), 3, "one dial per missing reader: {dials:?}");
+    assert_eq!(
+        BTreeSet::from([dials[0], dials[1]]),
+        BTreeSet::from([x, y]),
+        "the members come first: {dials:?}"
+    );
+    assert_eq!(dials[2], owner, "the owner covers what is left: {dials:?}");
+    assert!(
+        cover
+            .dials(&BTreeSet::from([owner, x, y]), &[z], |_| None)
+            .is_empty(),
+        "a covered channel dials nobody"
+    );
+
+    let wide = session_runtime::PrivateChannelCover::new(
+        vec![BTreeSet::from([x, y]), BTreeSet::from([x, z])],
+        BTreeSet::new(),
+    );
+    assert_eq!(
+        wide.dials(&BTreeSet::from([y]), &[z, x], |_| None),
+        vec![x, z],
+        "the reader of both short channels goes first"
+    );
+}
+
+/// ADR 0055 plan slice M11h: rotation closes the oldest outbound session no
+/// private channel's cover needs, never one that would take a channel below
+/// its two sessions -- none at all when every outbound session is needed --
+/// and nothing in a room holding fewer than three sessions or whose outbound
+/// dials are not all in use.
+#[tokio::test(start_paused = true)]
+async fn rotation_keeps_private_channel_cover_and_spares_small_rooms() {
+    let (a, b, c, d, e) = (account(1), account(2), account(3), account(4), account(5));
+    let start = tokio::time::Instant::now();
+    let session = |peer, outbound, order: u64| session_runtime::RoomSession {
+        peer,
+        outbound,
+        established: start + Duration::from_secs(order),
+    };
+    // `d` is the oldest session, but inbound; `a` is the oldest outbound.
+    let sessions = [
+        session(d, false, 0),
+        session(a, true, 1),
+        session(b, true, 2),
+        session(c, true, 3),
+    ];
+    let uncovered = session_runtime::PrivateChannelCover::default();
+    assert_eq!(
+        session_runtime::rotation_victim(&uncovered, &sessions, 3, 3),
+        Some(a),
+        "the oldest outbound session rotates"
+    );
+
+    let covered =
+        session_runtime::PrivateChannelCover::new(vec![BTreeSet::from([a, b])], BTreeSet::new());
+    assert_eq!(
+        session_runtime::rotation_victim(&covered, &sessions, 3, 3),
+        Some(c),
+        "a session the private channel's cover needs never rotates"
+    );
+
+    let fully_covered = session_runtime::PrivateChannelCover::new(
+        vec![BTreeSet::from([a, b]), BTreeSet::from([c, e])],
+        BTreeSet::new(),
+    );
+    assert_eq!(
+        session_runtime::rotation_victim(&fully_covered, &sessions, 3, 3),
+        None,
+        "every outbound session is needed"
+    );
+
+    assert_eq!(
+        session_runtime::rotation_victim(&uncovered, &sessions[1..3], 2, 2),
+        None,
+        "a room holding two sessions rotates none"
+    );
+    assert_eq!(
+        session_runtime::rotation_victim(&uncovered, &sessions, 3, 5),
+        None,
+        "a room with outbound dials to spare rotates none"
+    );
+}

@@ -403,7 +403,7 @@ use hub_core::{
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
@@ -2310,20 +2310,31 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// channel's history, which a member that has not caught up on it yet must
 /// still be able to fetch. `pub(super)` so `sync_tests` can assert the
 /// filter directly.
+///
+/// Every path that sends a peer anything of a channel -- heads rounds,
+/// `WantOps` answers, attachment permits, and the gossip driver's topics,
+/// pushes, announcements, graft answers and pull nudges -- decides by this
+/// filter, read at the moment it sends (ADR 0055 plan slice S34e). The room's
+/// registry of known scopes is read once per call, whatever the number of
+/// channels.
 pub(super) fn visible_scopes_for_peer(
     app: &HubApp,
     room_id: RoomId,
     peer_account_id: AccountId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    let store = app.store();
     let space_scope = authoring::space_scope(room_id);
     let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
     if !space_state.is_member(peer_account_id) {
         return Ok(Vec::new());
     }
 
+    let known = app.store().room_scoped_known_scopes(room_id)?;
+    let channel_ids = known
+        .iter()
+        .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
+        .filter_map(|scope| scope.channel_id);
     let mut scopes = vec![space_scope];
-    for channel_id in super::projection::known_channel_ids(store, room_id)? {
+    for channel_id in channel_ids {
         let channel_scope = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
         if state
@@ -2333,7 +2344,7 @@ pub(super) fn visible_scopes_for_peer(
             continue;
         }
         scopes.push(channel_scope);
-        scopes.extend(authoring::channel_writer_scopes(app, room_id, channel_id)?);
+        scopes.extend(authoring::channel_writer_scopes_in(&known, channel_id));
     }
     Ok(scopes)
 }
@@ -2550,8 +2561,15 @@ async fn handle_ops_push(
     authority_relay: &mut AuthorityRelayState,
     gossip: &gossip::SessionGossip,
 ) -> Result<(), ScopedSyncError> {
-    let outcome =
-        process_inbound_ops_push(app, room_id, peer_account_id, ops, objects, chase_budget)?;
+    let outcome = process_inbound_ops_push(
+        app,
+        room_id,
+        peer_account_id,
+        ops,
+        objects,
+        chase_budget,
+        |scope| gossip.peer_may_read_scope(scope),
+    )?;
     // ADR 0055 plan slice M11c: the room's duplicate table records these
     // verdicts too, so a later push or announcement of an operation left
     // pending or rejected here goes no further.
@@ -2608,7 +2626,10 @@ async fn handle_gossip_push(
             from: peer_account_id,
             rounds,
         };
-        let result = process_inbound_push(app, room_id, ops, objects, arrival, chase_budget);
+        let result =
+            process_inbound_push(app, room_id, ops, objects, arrival, chase_budget, |scope| {
+                gossip.peer_may_read_scope(scope)
+            });
         let report = result.as_ref().ok().map(|outcome| &outcome.report);
         gossip.settle(&in_flight, report);
         let outcome = result?;
@@ -2745,8 +2766,9 @@ pub(super) struct InboundOpsPushOutcome {
 
 /// Admits one inbound `OpsPush` batch and reports the outcome
 /// [`handle_ops_push`] acts on: [`process_inbound_push`] for a batch pulled
-/// from this session's peer. `pub(super)` so `sync_tests` can drive the
-/// round bounds directly without a full network round trip per round.
+/// from this session's peer, `peer_reads` saying which scopes that peer may
+/// read. `pub(super)` so `sync_tests` can drive the round bounds directly
+/// without a full network round trip per round.
 pub(super) fn process_inbound_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2754,11 +2776,20 @@ pub(super) fn process_inbound_ops_push(
     ops: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedObjectPush>,
     chase_budget: &mut ChaseBudget,
+    peer_reads: impl Fn(&RoomScopeIdBody) -> bool,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     let arrival = admission::ScopedArrival::Pulled {
         origin: Some(peer_account_id),
     };
-    process_inbound_push(app, room_id, ops, objects, arrival, chase_budget)
+    process_inbound_push(
+        app,
+        room_id,
+        ops,
+        objects,
+        arrival,
+        chase_budget,
+        peer_reads,
+    )
 }
 
 /// Admits one batch this session's peer sent -- an `OpsPush`, or the
@@ -2776,7 +2807,11 @@ pub(super) fn process_inbound_ops_push(
 /// too, after this peer's own, but never charged: this peer may not hold
 /// them, or may not be allowed to show them to this side, and charging it
 /// for them let one unobtainable reference end every session that pushed
-/// anything here.
+/// anything here. They are asked for only in a scope this peer may read by
+/// this device's state (`peer_reads`, ADR 0055 plan slice S34e): the buffer
+/// may hold a private channel's operations another reader pushed, and a
+/// `WantOps` naming their references would show a peer outside the channel
+/// operation ids of it.
 fn process_inbound_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2784,6 +2819,7 @@ fn process_inbound_push(
     objects: Vec<RoomScopedObjectPush>,
     arrival: admission::ScopedArrival,
     chase_budget: &mut ChaseBudget,
+    peer_reads: impl Fn(&RoomScopeIdBody) -> bool,
 ) -> Result<InboundOpsPushOutcome, ScopedSyncError> {
     chase_budget
         .pushed_pending
@@ -2821,7 +2857,8 @@ fn process_inbound_push(
     for pending in &report.pending {
         match &pending.reason {
             admission::ScopedAdmissionPendingReason::MissingReference { missing } => {
-                let target = if chase_budget.pushed_pending.contains(&pending.operation_id) {
+                let pushed_here = chase_budget.pushed_pending.contains(&pending.operation_id);
+                let target = if pushed_here {
                     &mut missing_ids
                 } else {
                     &mut earlier_missing_ids
@@ -2830,9 +2867,11 @@ fn process_inbound_push(
                 // missing, only waiting on its own references: asking for
                 // it again would spend the peer's bounded reply on
                 // operations this side has, pass after pass, and never
-                // reach the ones it lacks.
-                for (_scope, operation_id) in missing {
-                    if !still_pending.contains(operation_id) {
+                // reach the ones it lacks. One of an operation another peer
+                // pushed stays unasked in a scope this peer may not read.
+                for (scope, operation_id) in missing {
+                    let askable = pushed_here || peer_reads(scope);
+                    if askable && !still_pending.contains(operation_id) {
                         target.insert(*operation_id);
                     }
                 }

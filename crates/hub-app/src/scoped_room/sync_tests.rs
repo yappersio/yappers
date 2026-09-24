@@ -1061,6 +1061,7 @@ async fn unknown_reference_rounds_are_bounded() {
         vec![second_op],
         Vec::new(),
         &mut chase_budget,
+        |_| true,
     )
     .expect("round 1 stays pending, not an error");
     assert!(!outcome.missing.is_empty());
@@ -1078,6 +1079,7 @@ async fn unknown_reference_rounds_are_bounded() {
             Vec::new(),
             Vec::new(),
             &mut chase_budget,
+            |_| true,
         )
         .unwrap_or_else(|error| {
             panic!("round {expected_round} must still be pending, got {error:?}")
@@ -1094,6 +1096,7 @@ async fn unknown_reference_rounds_are_bounded() {
         Vec::new(),
         Vec::new(),
         &mut chase_budget,
+        |_| true,
     );
     assert!(matches!(
         result,
@@ -1158,6 +1161,7 @@ async fn duplicate_push_is_idempotent() {
         ops.clone(),
         objects.clone(),
         &mut chase_rounds,
+        |_| true,
     )
     .expect("first push admits");
     assert!(first.missing.is_empty());
@@ -1169,6 +1173,7 @@ async fn duplicate_push_is_idempotent() {
         ops,
         objects,
         &mut chase_rounds,
+        |_| true,
     )
     .expect("duplicate push is idempotent, not an error");
     assert!(second.missing.is_empty());

@@ -39,6 +39,7 @@ use hub_core::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
         RoomScopedGossipPushEntry, RoomScopedObjectBatch, RoomScopedObjectPush, RoomScopedOpsList,
+        RoomScopedWantOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -53,7 +54,8 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, ScopedRoomSessionRuntime, authoring,
+    EstablishedScopedSession, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedRoomSessionRuntime, authoring,
     gossip::{SeenState, SessionGossip},
     scoped_session_accept, scoped_session_initiate, sync,
 };
@@ -1364,17 +1366,19 @@ async fn twenty_member_space_converges_through_five_restarts() {
     }
 }
 
-/// ADR 0055 plan slice M11d: a Space split in two converges once the split
-/// heals. Six accounts on their own runtimes, the owner with two members on
-/// one side and three members on the other: with only two peers on its own
-/// side, every device keeps dialing across once it can, so healing needs
-/// nothing but the runtimes' own retries. What the owner sends while split
-/// reaches its own side only, even past an anti-entropy round, and reaches
-/// everyone once healed, as does what it sends after.
+/// ADR 0055 plan slices M11d and M11h: a Space split in two converges once
+/// the split heals. Twenty accounts on their own runtimes, the owner with
+/// nine members on one side and ten members on the other: while split,
+/// every device fills its five outbound dials with members of its own side,
+/// so once healed nobody dials across until a session rotation swaps an
+/// outbound session for a random member, most likely one across. What the
+/// owner sends while split reaches its own side only, even past an
+/// anti-entropy round, and reaches everyone once healed, as does what it
+/// sends after.
 #[tokio::test(start_paused = true)]
 async fn partitioned_space_converges_once_healed() {
-    const MEMBERS: usize = 5;
-    const NEAR: usize = 2;
+    const MEMBERS: usize = 19;
+    const NEAR: usize = 9;
     let (owner, members, room_id, channel_id) = space_of("m11d-partition", MEMBERS).await;
 
     let network = MemoryNetwork::new();
@@ -1413,6 +1417,340 @@ async fn partitioned_space_converges_once_healed() {
     all_hold(far, owner_lane, during).await;
     let after = send(&owner, room_id, channel_id, "after the split");
     all_hold(&members, owner_lane, after).await;
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// Whether `kind` shows anything of `channel_id`, whose topic is `topic`: a
+/// heads round of its scope or of one of its writer lanes, one of its
+/// operations, or its topic.
+fn touches_channel(
+    kind: &RoomScopedFrameKind,
+    channel_id: RoomChannelId,
+    topic: RoomScopeId,
+) -> bool {
+    let in_channel = |operation: &SignedRoomScopedOperation| {
+        operation.unsigned.id_body.scope.channel_id == Some(channel_id)
+    };
+    match kind {
+        RoomScopedFrameKind::Heads { scope, .. } => scope.channel_id == Some(channel_id),
+        RoomScopedFrameKind::OpsPush { ops, .. } => ops.as_slice().iter().any(in_channel),
+        RoomScopedFrameKind::GossipPush {
+            topic: pushed,
+            entries,
+            ..
+        } => {
+            *pushed == topic
+                || entries
+                    .as_slice()
+                    .iter()
+                    .any(|entry| in_channel(&entry.operation))
+        }
+        RoomScopedFrameKind::GossipIHave {
+            topic: announced, ..
+        } => *announced == topic,
+        RoomScopedFrameKind::GossipGraft { topic: grafted, .. } => *grafted == topic,
+        RoomScopedFrameKind::GossipPrune { topic: pruned } => *pruned == topic,
+        _ => false,
+    }
+}
+
+/// ADR 0055 plan slice S34e: a private channel reaches only its readers, and
+/// a reader whose grant is revoked hears nothing more of it from the revoke
+/// on. The owner holds a session with a reader of the channel and one with a
+/// member outside it, each driven by hand. The member hears nothing of the
+/// channel past an anti-entropy round -- no heads round, push or
+/// announcement, and no answer to a `WantOps` or a graft naming its message
+/// -- while the reader is pushed what the owner sends there. Once the owner
+/// revokes the reader's grant, nothing of the channel reaches the reader
+/// either, past another anti-entropy round: not the revoke, not the key
+/// rotation, not the next message, not a heads round.
+#[tokio::test(start_paused = true)]
+async fn private_channel_reaches_only_its_readers_and_stops_at_a_revoke() {
+    let owner = TestAccount::create("s34e-private-owner").await;
+    let reader = TestAccount::create("s34e-private-reader").await;
+    let outsider = TestAccount::create("s34e-private-outsider").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&reader, &outsider], 1_000);
+    let reader_id = reader.account_id();
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: reader_id,
+        membership_operation_id: channel_lane(&owner, room_id, general, reader_id),
+    };
+    let rooms = owner.app.scoped_rooms();
+    let secret = rooms
+        .create_channel_with_access(
+            &owner.device,
+            room_id,
+            "secret",
+            &[(grantee, RoomChannelAccessMode::READ_WRITE)],
+            1_500,
+        )
+        .expect("create the private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane in the private channel");
+    let before = rooms
+        .send_text(&owner.device, room_id, secret, "before", 1_520)
+        .expect("the owner sends before any session")
+        .operation_id;
+    let topic = channel_topic(room_id, secret);
+    let space_topic =
+        derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic");
+
+    let network = MemoryNetwork::new();
+    let mut outside = ManualPeer::connect(&network, &outsider, &owner, room_id, (80, 81)).await;
+    outside.write(graft(space_topic, None)).await;
+    outside.write(graft(topic, Some(before))).await;
+    let want = RoomScopedWantOpsList::new(vec![before]).expect("one wanted operation");
+    outside
+        .write(RoomScopedFrameKind::WantOps {
+            operation_ids: want,
+        })
+        .await;
+    let mut inside = ManualPeer::connect(&network, &reader, &owner, room_id, (82, 83)).await;
+    inside.write(graft(topic, None)).await;
+    let started = inside
+        .next_frame(LIVE_BOUND, |kind| {
+            matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+        })
+        .await;
+    assert!(
+        started.is_some(),
+        "the owner's session with the reader never started"
+    );
+    settle().await;
+
+    let live = rooms
+        .send_text(&owner.device, room_id, secret, "live", 2_100)
+        .expect("the owner sends to its readers")
+        .operation_id;
+    let pushed = inside
+        .next_frame(LIVE_BOUND, |kind| carries(kind, live).then_some(()))
+        .await;
+    assert!(pushed.is_some(), "the reader hears of the message");
+    let quiet = sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + Duration::from_secs(5);
+    let leaked = outside
+        .next_frame(quiet, |kind| {
+            touches_channel(kind, secret, topic).then_some(())
+        })
+        .await;
+    assert_eq!(leaked, None, "the member outside the channel hears of it");
+
+    // Everything the owner sent the reader so far is read past.
+    while inside
+        .next_frame(Duration::from_millis(500), |_| Some(()))
+        .await
+        .is_some()
+    {}
+    let state = authoring::fetch_state(
+        &owner.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, secret),
+        ],
+    )
+    .expect("fold the private channel");
+    let grant = state
+        .live_access_grants(secret)
+        .into_iter()
+        .find(|(_, (grantee, _))| {
+            matches!(
+                grantee,
+                RoomChannelAccessGrantee::Member { account_id, .. } if *account_id == reader_id
+            )
+        })
+        .map(|(grant, _)| grant)
+        .expect("the reader's grant stands");
+    rooms
+        .revoke_channel_access(&owner.device, room_id, secret, grant, 2_200)
+        .expect("the owner revokes the reader's grant");
+    let after = rooms
+        .send_text(&owner.device, room_id, secret, "after", 2_300)
+        .expect("the owner sends after the revoke")
+        .operation_id;
+    let heard = inside
+        .next_frame(quiet, |kind| {
+            (touches_channel(kind, secret, topic) || carries(kind, after)).then_some(())
+        })
+        .await;
+    assert_eq!(heard, None, "the revoked reader hears of the channel");
+
+    inside.stop().await;
+    outside.stop().await;
+}
+
+/// A wall-clock `now_ms` no earlier than anything `account` holds in
+/// `room_id`'s Space scope, so an operation naming a membership there is
+/// never authored before it.
+fn after_space_history(account: &TestAccount, room_id: RoomId) -> u64 {
+    let latest =
+        authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
+            .expect("read the Space's history")
+            .iter()
+            .map(|operation| operation.unsigned.id_body.created_at_ms)
+            .max()
+            .unwrap_or(0);
+    test_now_ms().max(latest + 1)
+}
+
+/// Whether `account` reads `text` in `channel_id`.
+fn reads_text(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+) -> bool {
+    let request = ScopedMessagePageRequest {
+        before: None,
+        limit: 50,
+    };
+    let rooms = account.app.scoped_rooms();
+    let Ok(page) = rooms.messages(&account.device, room_id, channel_id, request) else {
+        return false;
+    };
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
+}
+
+/// ADR 0055 plan slices S34e and M11f: in a Space of twenty members, each on
+/// its own session runtime under owner decision 24's default fan-out, a
+/// private channel of three readers -- the owner and two members it grants
+/// -- keeps them connected: each holds live sessions with both others,
+/// dialing past its five random dials if it must, and a message the owner
+/// sends there reaches both members, while no other member ever holds
+/// anything of the channel, not even its scope. No device dials more than
+/// its five random dials and its cover's two, nor holds more than fifteen
+/// sessions.
+#[tokio::test(start_paused = true)]
+async fn twenty_member_space_keeps_a_private_channels_readers_connected() {
+    const MEMBERS: usize = 19;
+    const READERS: [usize; 2] = [9, 15];
+    let (owner, members, room_id, general) = space_of("s34e-cover", MEMBERS).await;
+    let created_ms = after_space_history(&owner, room_id);
+    let access: Vec<(RoomChannelAccessGrantee, RoomChannelAccessMode)> = READERS
+        .iter()
+        .map(|index| {
+            let reader = members[*index].account_id();
+            let grantee = RoomChannelAccessGrantee::Member {
+                account_id: reader,
+                membership_operation_id: channel_lane(&owner, room_id, general, reader),
+            };
+            (grantee, RoomChannelAccessMode::READ_WRITE)
+        })
+        .collect();
+    let secret = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(&owner.device, room_id, "secret", &access, created_ms)
+        .expect("create the private channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, secret, created_ms + 1)
+        .expect("open the owner's lane in the private channel");
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(&members)
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(&members)
+        .map(TestAccount::account_id)
+        .collect();
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+
+    let text = "for the readers only";
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            secret,
+            text,
+            test_now_ms().max(created_ms + 2),
+        )
+        .expect("the owner sends to the channel's readers")
+        .operation_id;
+    let owner_lane = lane_id(&owner, room_id, secret, owner.account_id());
+    // The indices into `runtimes` and `accounts` of the channel's readers,
+    // the owner's (0) included.
+    let readers: BTreeSet<usize> = std::iter::once(0)
+        .chain(READERS.iter().map(|index| index + 1))
+        .collect();
+    // Arrival is a point lookup; decryption is checked once it holds.
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        let mut covered = true;
+        for &index in &readers {
+            let peers: BTreeSet<AccountId> = runtimes[index]
+                .connected_peers(room_id)
+                .await
+                .into_iter()
+                .collect();
+            covered &= readers
+                .iter()
+                .all(|other| *other == index || peers.contains(&accounts[*other]));
+        }
+        let arrived = READERS
+            .iter()
+            .all(|index| holds(&members[*index], owner_lane, sent));
+        if covered && arrived {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "within {WAIT_FOR_HARD_BOUND:?}, the private channel's readers were not all \
+             connected ({covered}) or had not all received its message ({arrived})"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for index in READERS {
+        let deadline = tokio::time::Instant::now() + LIVE_BOUND;
+        while !reads_text(&members[index], room_id, secret, text) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "reader {index} holds the message but never reads it"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    for (index, runtime) in runtimes.iter().enumerate() {
+        let outbound = runtime.outbound_session_count(room_id).await;
+        let bound = if readers.contains(&index) { 7 } else { 5 };
+        assert!(
+            outbound <= bound,
+            "account {index} dialed {outbound} of its live sessions, more than {bound}"
+        );
+        let peers = runtime.connected_peers(room_id).await.len();
+        assert!(
+            peers <= 15,
+            "account {index} holds {peers} live sessions, more than 15"
+        );
+    }
+    for (index, member) in members.iter().enumerate() {
+        if READERS.contains(&index) {
+            continue;
+        }
+        let scopes = member
+            .app
+            .store()
+            .room_scoped_known_scopes(room_id)
+            .expect("read the member's known scopes");
+        assert!(
+            scopes.iter().all(|scope| scope.channel_id != Some(secret)),
+            "member {index}, outside the private channel, holds a scope of it"
+        );
+    }
 
     for runtime in runtimes {
         let _ = runtime.shutdown().await;

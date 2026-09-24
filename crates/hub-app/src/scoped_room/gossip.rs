@@ -326,13 +326,13 @@ impl GossipShared {
 
 /// A session of the room starting or ending, as its driver learns of it.
 enum SessionChange {
-    /// A session with `peer` started: its writer queue, held weakly, and
-    /// every scope the peer may read.
+    /// A session with `peer` started, with its writer queue, held weakly.
+    /// The driver reads what the peer may read itself as it applies this
+    /// (see [`GossipDriver::apply_session_changes`]).
     Join {
         peer: AccountId,
         session: u64,
         queue: WeakWriterQueue,
-        visible: Vec<RoomScopeIdBody>,
     },
     /// That session ended.
     Leave { peer: AccountId, session: u64 },
@@ -461,8 +461,9 @@ pub(super) struct PushTriage {
 impl SessionGossip {
     /// Registers a session with `peer` with its room's driver, starting the
     /// driver when the room runs none, and records the topics the peer may
-    /// read, all before the session reads its first frame. The driver gets
-    /// a weak handle to `queue`.
+    /// read, all before the session reads its first frame, so its peer's
+    /// first pushes are served. The driver gets a weak handle to `queue`,
+    /// and reads the peer's topics again as it registers the session.
     pub(super) fn join(
         app: &Arc<HubApp>,
         room_id: RoomId,
@@ -478,7 +479,6 @@ impl SessionGossip {
             peer,
             session,
             queue: queue.downgrade(),
-            visible,
         };
         room.shared.session_changed(joined);
         Ok(Self {
@@ -495,6 +495,16 @@ impl SessionGossip {
             .peer_topics()
             .get(&self.peer)
             .is_some_and(|topics| topics.contains(topic))
+    }
+
+    /// Whether this session's peer may read `scope`, by this device's state:
+    /// whether it reads the topic `scope` travels on. A scope on no topic is
+    /// never served, so no peer reads it here.
+    pub(super) fn peer_may_read_scope(&self, scope: &RoomScopeIdBody) -> bool {
+        match derive_room_scoped_gossip_topic(scope) {
+            Ok(Some(topic)) => self.peer_may_read(&topic),
+            Ok(None) | Err(_) => false,
+        }
     }
 
     /// Sorts one push's operations by what this device already knows of
@@ -818,7 +828,12 @@ impl GossipDriver {
     }
 
     /// Registers the sessions that started and forgets those that ended
-    /// since the driver last looked, in order.
+    /// since the driver last looked, in order. A started session's peer gets
+    /// the topics it may read now (ADR 0055 plan slice S34e), not those it
+    /// could read when the session registered: a revoke, kick or ban the
+    /// driver handled in between refreshed only the peers already
+    /// registered, and the peer would otherwise stay a neighbour of a topic
+    /// it lost until the next such admission.
     async fn apply_session_changes(&mut self) {
         let changes = std::mem::take(&mut *self.shared.sessions());
         if changes.is_empty() {
@@ -832,10 +847,10 @@ impl GossipDriver {
                     peer,
                     session,
                     queue,
-                    visible,
                 } => {
                     let state = self.peers.entry(peer).or_default();
                     state.sessions.push((session, queue));
+                    let visible = self.visible_scopes(peer);
                     // The session sent its own heads round as it started.
                     self.update_peer(peer, &visible, false, &mut actions).await;
                 }
@@ -1062,6 +1077,25 @@ impl GossipDriver {
         if heads_on_growth && grew {
             self.send_heads(peer, visible).await;
         }
+    }
+
+    /// Every scope `peer` may read now, by this device's state; none when
+    /// that cannot be read, so a newly registered peer neighbours no topic
+    /// until the next refresh rather than one it may have lost.
+    fn visible_scopes(&self, peer: AccountId) -> Vec<RoomScopeIdBody> {
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        sync::visible_scopes_for_peer(&app, self.room_id, peer).unwrap_or_else(|error| {
+            tracing::debug!(
+                room = ?self.room_id,
+                ?peer,
+                ?error,
+                "scoped gossip: reading what a new session's peer may see failed; it reads nothing \
+                 until the next refresh"
+            );
+            Vec::new()
+        })
     }
 
     /// Recomputes every registered peer's topics from this device's state.
