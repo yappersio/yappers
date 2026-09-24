@@ -90,6 +90,12 @@ mod join_request;
 mod join_request_tests;
 #[cfg(test)]
 mod join_tests;
+// Plan slice M07d, owner decision 41: the local account's Space mailbox
+// routes, kept beside its session runtime while it receives at a hosted
+// mailbox.
+mod mailbox_route;
+#[cfg(test)]
+mod mailbox_route_tests;
 // ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
 #[cfg(test)]
 mod metrics;
@@ -173,6 +179,10 @@ pub use join_link::ScopedJoinLinkCreateError;
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
+// `pub(crate)`: `crate::account_network_runtime` builds the keeper for the
+// account's hosted mailbox and hands it to its session runtime (plan slice
+// M07d).
+pub(crate) use mailbox_route::SpaceMailboxRouteKeeper;
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,

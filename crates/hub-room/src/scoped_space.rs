@@ -54,7 +54,8 @@
 //! (plan slice S34b, owner decision 31): see "Writer lanes" below. A
 //! channel's access list and private channels (plan slice S34c, owner
 //! decision 32): see "Channel access" below. So are voice channels (plan
-//! milestone M12): see "Voice channels" below.
+//! milestone M12): see "Voice channels" below. So are Space mailbox routes
+//! (plan milestone M07): see "Space mailbox routes" below.
 //!
 //! # Two phases
 //!
@@ -297,6 +298,22 @@
 //! this reducer, and a voice channel admits no content yet: a message, an
 //! edit, an attachment or a tombstone in one is rejected
 //! (`VoiceChannelContent`).
+//!
+//! # Space mailbox routes
+//!
+//! A member advertises the hosted mailbox that takes Space mailbox entries
+//! for it in a `SPACE_MAILBOX_ROUTE` (plan milestone M07, slice M07d, owner
+//! decision 41), which lives in the Space scope and names no subject: its
+//! author is the member it routes to, so a member only ever authors its own
+//! route, and an author that is no member at the route's position has none
+//! (`SpaceMailboxRouteNotMember`). A route belongs to the membership
+//! incarnation it was authored under -- the owner's genesis, or the latest of
+//! its author's joins in its causal past -- and ends with it: a kicked,
+//! banned or departed member has no route, and a member who joins again
+//! advertises a new one. Of one incarnation's routes the one the fold applies
+//! last is live ([`ScopedSpaceState::mailbox_route`]): a route is applied
+//! after every operation it follows, and of concurrent ones canonical order
+//! decides, as it does for the Space avatar.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -334,7 +351,7 @@ use hub_core::{
         RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
         RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_admin_removal_context,
+        SpaceMailboxRouteAction, decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_channel_key_epoch_sealed_context, validate_revocation_cutoff_context,
@@ -509,6 +526,18 @@ pub struct ScopedSpaceAvatarState {
 pub struct ScopedSpaceJoinPolicyState {
     pub operation_id: RoomOperationId,
     pub policy: RoomScopedJoinPolicy,
+}
+
+/// One member's Space mailbox route (plan milestone M07, slice M07d; see
+/// "Space mailbox routes" in the module documentation): the
+/// `SPACE_MAILBOX_ROUTE` operation that set it, the membership incarnation
+/// it belongs to and ends with, and the hosted mailbox, inbox and Space
+/// intake secret it advertises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceMailboxRoute {
+    pub operation_id: RoomOperationId,
+    pub membership_operation_id: RoomOperationId,
+    pub route: SpaceMailboxRouteAction,
 }
 
 /// A denial's or a revocation cutoff record's chain cutoffs, keyed by chain
@@ -817,6 +846,11 @@ pub struct ScopedSpaceState {
     /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
     /// still holds -- see [`ScopedSpaceState::join_policy`].
     join_policy: Option<ScopedSpaceJoinPolicyState>,
+    /// (account, membership incarnation) to the route the fold applied last
+    /// among that incarnation's admitted `SPACE_MAILBOX_ROUTE`s with effect
+    /// (plan slice M07d), ended or not: only the current incarnation's is
+    /// live (see [`ScopedSpaceState::mailbox_route`]).
+    mailbox_routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
     /// Every admitted `CHANNEL_KEY_EPOCH_SEALED` grant (ADR 0055 plan slice
     /// S27b1, owner decision 26), keyed by (epoch id, target device id) so a
     /// later resolver can ask "does this device already have a sealed key
@@ -923,6 +957,7 @@ impl ScopedSpaceState {
             channel_placements: BTreeMap::new(),
             space_avatar: None,
             join_policy: None,
+            mailbox_routes: BTreeMap::new(),
             channel_epoch_key_grants: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
@@ -1818,6 +1853,28 @@ impl ScopedSpaceState {
         self.join_policy.as_ref().map(|state| state.operation_id)
     }
 
+    /// The account's live Space mailbox route (plan slice M07d): the route of
+    /// its current membership incarnation the fold applied last. `None` for
+    /// a non-member, a kicked, banned or departed account, and a member whose
+    /// current incarnation advertised none.
+    #[must_use]
+    pub fn mailbox_route(&self, account_id: AccountId) -> Option<&ScopedSpaceMailboxRoute> {
+        let membership = self.membership(account_id)?;
+        self.mailbox_routes.get(&(account_id, membership))
+    }
+
+    /// Every current member's live Space mailbox route, in ascending account
+    /// order (see [`ScopedSpaceState::mailbox_route`]): whom a Space mailbox
+    /// entry can reach while it is offline.
+    pub fn mailbox_routes(
+        &self,
+    ) -> impl Iterator<Item = (AccountId, &ScopedSpaceMailboxRoute)> + '_ {
+        self.members().filter_map(|(account_id, membership)| {
+            let route = self.mailbox_routes.get(&(account_id, membership))?;
+            Some((account_id, route))
+        })
+    }
+
     /// The sealed grant a `CHANNEL_KEY_EPOCH_SEALED` operation admitted for
     /// `device_id` in `epoch_id`, if any (ADR 0055 plan slice S27b1, owner
     /// decision 26). `None` covers both "never sealed to this device" and
@@ -2109,6 +2166,8 @@ pub enum ScopedRejectReason {
     ChannelAccessRevokePermissionDenied,
     #[error("a voice channel carries no messages, attachments or tombstones")]
     VoiceChannelContent,
+    #[error("a Space mailbox route's author holds no membership it could route to")]
+    SpaceMailboxRouteNotMember,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -2630,9 +2689,8 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::ChannelAccessRevoked(action) => {
             authorize_channel_access_revoked(state, operation, &action)
         }
-        // Plan milestone M07: the Space mailbox route reduces from slice M07d.
         DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {
-            ScopedAuthorization::Reject(ScopedRejectReason::Unsupported)
+            authorize_space_mailbox_route(state, operation)
         }
     }
 }
@@ -3523,6 +3581,70 @@ fn authorize_space_join_policy_set(
         RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceJoinPolicyPermissionDenied,
     )
+}
+
+/// Admits a member's own Space mailbox route (plan slice M07d; see "Space
+/// mailbox routes" in the module documentation). The route names no subject
+/// and needs no permission bit, only membership at its own position: one
+/// whose author a denial had taken it from has no effect, and one whose
+/// author never was a member, or that follows none of its author's joins,
+/// is refused. `decode_room_scoped_control_action` already refused it
+/// outside the Space scope.
+fn authorize_space_mailbox_route(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::NONE,
+        ScopedRejectReason::SpaceMailboxRouteNotMember,
+    );
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    match route_incarnation(state, operation) {
+        Some(_) => ScopedAuthorization::Admit,
+        None => ScopedAuthorization::Reject(ScopedRejectReason::SpaceMailboxRouteNotMember),
+    }
+}
+
+/// The membership incarnation a `SPACE_MAILBOX_ROUTE` belongs to (plan slice
+/// M07d): the Space genesis for the owner; for any other author the latest of
+/// its effective incarnations in the route's causal past -- the one none of
+/// the others follows, the greatest id should several qualify. `None` when
+/// the route follows none of them. A member that joined once, as nearly every
+/// one has, costs a walk down the route's past only as far as its join.
+fn route_incarnation(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<RoomOperationId> {
+    let author = operation.unsigned.id_body.author_account_id;
+    if state.owner_account_id() == Some(author) {
+        return state.genesis_operation_id();
+    }
+    let founded: BTreeSet<RoomOperationId> = state
+        .incarnations
+        .iter()
+        .filter(|(_, account)| **account == author)
+        .map(|(founding, _)| *founding)
+        .collect();
+    let followed: Vec<RoomOperationId> = reached_in_causal_past(state, operation, &founded)
+        .into_iter()
+        .collect();
+    if followed.len() <= 1 {
+        return followed.first().copied();
+    }
+    let pasts: Vec<BTreeSet<RoomOperationId>> = followed
+        .iter()
+        .filter_map(|founding| state.admitted.get(founding))
+        .map(|founding| causal_past(state, founding))
+        .collect();
+    followed
+        .iter()
+        .copied()
+        .filter(|founding| !pasts.iter().any(|other| other.contains(founding)))
+        .max()
 }
 
 /// Admits `operation` if its author held `permission` at the operation's own
@@ -4907,6 +5029,34 @@ fn causal_past(
         }
     }
     past
+}
+
+/// Of `targets`, the admitted operations in `operation`'s causal past: the
+/// walk [`causal_past`] takes, down each device's own chain first, stopping
+/// once it has met every target.
+fn reached_in_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    targets: &BTreeSet<RoomOperationId>,
+) -> BTreeSet<RoomOperationId> {
+    let mut reached = BTreeSet::new();
+    let mut walked = BTreeSet::new();
+    let mut frontier = direct_dependencies(operation);
+    while reached.len() < targets.len() {
+        let Some(operation_id) = frontier.pop() else {
+            break;
+        };
+        if !walked.insert(operation_id) {
+            continue;
+        }
+        if targets.contains(&operation_id) {
+            reached.insert(operation_id);
+        }
+        if let Some(ancestor) = state.admitted.get(&operation_id) {
+            frontier.extend(direct_dependencies(ancestor));
+        }
+    }
+    reached
 }
 
 fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
@@ -6588,8 +6738,21 @@ fn apply_admitted_governance(
         DecodedRoomScopedControlAction::AdminRemoved(action) => {
             record_role_removal(state, operation, action.appointment_operation_id);
         }
-        // Never admitted: its authorization rejects it until slice M07d.
-        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {}
+        // Plain overwrite per incarnation, like `SpaceAvatarSet`: a route is
+        // applied after everything it follows, and canonical order decides
+        // between concurrent ones.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(route) => {
+            if let Some(membership_operation_id) = route_incarnation(state, operation) {
+                state.mailbox_routes.insert(
+                    (body.author_account_id, membership_operation_id),
+                    ScopedSpaceMailboxRoute {
+                        operation_id,
+                        membership_operation_id,
+                        route,
+                    },
+                );
+            }
+        }
     }
 }
 

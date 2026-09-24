@@ -123,7 +123,7 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceRole, ScopedSpaceState};
+use hub_room::{ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState};
 use hub_store::Store;
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
@@ -969,6 +969,35 @@ impl ScopedRoomUseCases {
             .collect();
         listed.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(listed.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    /// `room_id`'s live Space mailbox routes (plan slice M07d, owner decision
+    /// 41): every current member's latest route of its current membership
+    /// incarnation, keyed by account, as
+    /// [`hub_room::ScopedSpaceState::mailbox_routes`] states them -- the
+    /// hosted mailboxes a Space mailbox entry reaches a member at while it is
+    /// offline. A member that advertises none, as one whose only mailbox is
+    /// embedded never does, is left out. Requires the local account to
+    /// currently be a Space member, the same refusal [`Self::space_members`]
+    /// gives ([`ScopedRoomError::NotSpaceMember`]).
+    pub fn space_mailbox_routes(
+        &self,
+        room_id: RoomId,
+    ) -> Result<BTreeMap<AccountId, ScopedSpaceMailboxRoute>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let space_scope = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        Ok(state
+            .mailbox_routes()
+            .map(|(account_id, route)| (account_id, *route))
+            .collect())
     }
 
     /// `channel_id`'s access list (ADR 0055 plan slice S36c, owner decision

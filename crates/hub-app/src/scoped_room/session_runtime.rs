@@ -833,6 +833,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
     commands: mpsc::Sender<RuntimeCommand>,
+    /// Plan slice M07d: the task keeping the account's Space mailbox routes,
+    /// once [`Self::keep_space_mailbox_routes`] started one.
+    mailbox_routes: Option<JoinHandle<()>>,
 }
 
 impl ScopedRoomSessionRuntime {
@@ -893,15 +896,29 @@ impl ScopedRoomSessionRuntime {
             cancel,
             join,
             commands: commands_tx,
+            mailbox_routes: None,
         }
     }
 
+    /// Plan slice M07d: runs `keeper` beside this runtime until it stops,
+    /// keeping the account's Space mailbox routes naming its hosted mailbox
+    /// (see [`super::mailbox_route`]). Its repair pass starts at once.
+    pub(crate) fn keep_space_mailbox_routes(&mut self, keeper: super::SpaceMailboxRouteKeeper) {
+        self.mailbox_routes = Some(tokio::spawn(keeper.run(self.cancel.clone())));
+    }
+
     /// Signals the loop to stop, tears down every tracked session and
-    /// in-flight attempt, and awaits the task's own clean exit.
+    /// in-flight attempt, and awaits the task's own clean exit, and the
+    /// Space mailbox route keeper's if one runs.
     pub(crate) async fn shutdown(self) -> Result<(), ScopedRoomSessionRuntimeError> {
         self.cancel.cancel();
-        self.join
-            .await
+        let sessions = self.join.await;
+        let routes = match self.mailbox_routes {
+            Some(mailbox_routes) => mailbox_routes.await,
+            None => Ok(()),
+        };
+        sessions
+            .and(routes)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
 

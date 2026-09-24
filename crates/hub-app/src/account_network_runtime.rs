@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use std::sync::{Mutex as TestMutex, MutexGuard as TestMutexGuard};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, ManifestId},
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     wire::ContactState,
 };
 use hub_net::{
@@ -23,7 +23,7 @@ use crate::scoped_attachment_fetch::{
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, fetch_scoped_attachment_ciphertext,
     fetch_scoped_space_avatar_ciphertext,
 };
-use crate::scoped_room::ScopedRoomSessionRuntime;
+use crate::scoped_room::{ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper};
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -97,6 +97,11 @@ pub struct AccountNetworkRuntimeConfig {
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
     pub inbox_processing: InboxProcessingRuntimeConfig,
     pub route_publication: RoutePublicationRuntimeConfig,
+    /// The hosted mailbox service this host deploys (plan slice M07d): while
+    /// the account's mailbox route is this service, the account advertises it
+    /// in every Space it is a member of. `None`, the default, advertises
+    /// nothing, as for an embedded mailbox, which is never advertised.
+    pub hosted_mailbox: Option<IrohEndpointId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -511,6 +516,7 @@ impl AccountNetworkRuntime {
         let identity = server.identity();
         let device = server.signing_device();
         let authority = app.current_manifest_authority(identity.account_id())?;
+        let mailbox_inbox_id = authority.manifest().id_body.mailbox_inbox_id;
         let routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
         let authority_manifest_id = server.authority_manifest_id();
         if routes.authority_manifest_id != authority_manifest_id {
@@ -636,6 +642,23 @@ impl AccountNetworkRuntime {
             return Err(backgrounds.fail(error.into()).await);
         }
         backgrounds.route_publication = Some(route_publication);
+        // Plan slice M07d: with the hub card published to the account's
+        // mailbox, a hosted one is advertised in every Space it is a member
+        // of, beside its scoped sessions.
+        let keeper = SpaceMailboxRouteKeeper::for_hosted_mailbox(
+            Arc::clone(&app),
+            identity,
+            Arc::clone(&device),
+            server.endpoint().clone(),
+            mailbox,
+            config.hosted_mailbox,
+            mailbox_inbox_id,
+        );
+        if let (Some(keeper), Some(scoped_room_sessions)) =
+            (keeper, backgrounds.scoped_room_sessions.as_mut())
+        {
+            scoped_room_sessions.keep_space_mailbox_routes(keeper);
+        }
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
             delivery_peers,
