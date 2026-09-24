@@ -9,11 +9,18 @@ pub use channel_epoch_key_grant::verify_channel_epoch_key_grant_signature;
 pub(crate) use channel_object_grant::sign_channel_object_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_target_join;
+mod space_mailbox_request;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
 pub(crate) use media_key_grant::sign_media_key_grant;
 pub use media_key_grant::verify_media_key_grant_signature;
 pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
+pub(crate) use space_mailbox_request::{
+    sign_space_mailbox_cancel_request, sign_space_mailbox_submit_request,
+};
+pub use space_mailbox_request::{
+    verify_space_mailbox_cancel_request_signature, verify_space_mailbox_submit_request_signature,
+};
 
 use hub_core::{
     account_governance::{

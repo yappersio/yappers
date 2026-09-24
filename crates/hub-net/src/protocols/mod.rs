@@ -25,10 +25,10 @@ pub use mailbox::{
     MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError, MailboxFetchFrame,
     MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames, MailboxItemFrame,
     MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
-    MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    MailboxProtocolService, MailboxProtocolServiceError, MailboxSpaceFetchItems,
+    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
+    reserve_fetch_response_components, reserve_space_fetch_response_bytes,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
