@@ -47,6 +47,7 @@ pub mod signing;
 pub mod space_attachment_grant;
 pub mod space_avatar;
 pub mod space_blob_preflight;
+pub mod space_mailbox;
 pub mod stream_resume;
 pub mod stream_session;
 pub mod vault;
@@ -207,6 +208,12 @@ pub use space_blob_preflight::{
     SPACE_BLOB_PREFLIGHT_EXPORTER_LABEL, SpaceBlobPreflightExporterSecret,
     create_space_blob_preflight_proof, space_blob_preflight_exporter_context,
     verify_space_blob_preflight_proof_signature_only,
+};
+pub use space_mailbox::{
+    SealedSpaceMailboxObject, SpaceMailboxBundleKey, SpaceMailboxCryptoError,
+    SpaceMailboxHandleKey, derive_space_mailbox_channel_handle, derive_space_mailbox_space_handle,
+    open_space_mailbox_body, open_space_mailbox_header, open_space_mailbox_key_slot,
+    seal_space_mailbox_key_slot, seal_space_mailbox_object,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

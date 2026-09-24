@@ -275,6 +275,9 @@ pub enum AadDomain {
     SpaceAttachmentKeyGrant,
     MediaKeyGrant,
     MediaFrame,
+    SpaceMailboxHeader,
+    SpaceMailboxBody,
+    SpaceMailboxKeySlot,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -347,6 +350,9 @@ pub enum IdentifierDomain {
     RoomScopedRoomId,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
+    SpaceMailboxObject,
+    SpaceMailboxSpaceHandle,
+    SpaceMailboxChannelHandle,
 }
 
 impl IdentifierDomain {
@@ -429,6 +435,9 @@ impl IdentifierDomain {
             Self::RoomScopedRoomId => "hub.room-scoped-room-id.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
+            Self::SpaceMailboxObject => "hub.space-mailbox-object-id.v1",
+            Self::SpaceMailboxSpaceHandle => "hub.space-mailbox-space-handle.v1",
+            Self::SpaceMailboxChannelHandle => "hub.space-mailbox-channel-handle.v1",
         }
     }
 }
@@ -449,6 +458,9 @@ impl AadDomain {
             Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
+            Self::SpaceMailboxHeader => b"hub.space-mailbox-header-aad.v1",
+            Self::SpaceMailboxBody => b"hub.space-mailbox-body-aad.v1",
+            Self::SpaceMailboxKeySlot => b"hub.space-mailbox-key-slot-aad.v1",
         }
     }
 
@@ -465,6 +477,9 @@ impl AadDomain {
             | Self::ChannelObjectKeyGrant
             | Self::ChannelEpochKeyGrant => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
+            Self::SpaceMailboxHeader | Self::SpaceMailboxBody | Self::SpaceMailboxKeySlot => {
+                MessageType::MailboxCommand
+            }
         }
     }
 }
