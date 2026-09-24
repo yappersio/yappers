@@ -6,6 +6,9 @@
 //! authority loss or link loss without disturbing the others; the session
 //! ends when its media handle stops, or with its last link once nobody can
 //! add links any more, which is how a two-party DIRECT call runs.
+//!
+//! A link is a DIRECT call's live-audio session ([`DirectLink`]) or a Space
+//! voice link ([`SpaceLink`], plan slice V5b); the session drives both alike.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,8 +16,14 @@ use std::{
     time::Duration,
 };
 
-use hub_audio::{VoiceBitrate, VoiceLinkId, VoiceProcessingConfig};
-use hub_core::ids::DeviceId;
+use hub_audio::{
+    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceProcessingConfig,
+};
+use hub_core::{
+    audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
+    audio_session::AudioReceiverReport,
+    ids::DeviceId,
+};
 use hub_net::live_audio::LiveAudioSession;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -24,8 +33,9 @@ use tokio::{
 use super::{
     AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
     LiveAudioSessionReport, LiveAudioTransportError, runtime_time_ms,
+    space_link::{SpaceLink, SpaceLinkEnd, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
-    voice_engine::{VoiceEngine, VoiceLinkKind},
+    voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind},
 };
 use crate::HubApp;
 
@@ -76,6 +86,10 @@ pub(super) enum LinkCommand {
         session: Box<LiveAudioSession<HubAudioAuthority>>,
         reply: oneshot::Sender<Result<VoiceLinkId, LiveAudioTransportError>>,
     },
+    AddSpace {
+        setup: Box<SpaceLinkSetup>,
+        reply: oneshot::Sender<Result<VoiceLinkId, LiveAudioTransportError>>,
+    },
     Remove {
         link: VoiceLinkId,
         reply: oneshot::Sender<Result<(), LiveAudioTransportError>>,
@@ -99,6 +113,25 @@ impl VoiceSessionLinks {
         self.commands
             .send(LinkCommand::AddDirect {
                 session: Box::new(session),
+                reply,
+            })
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?;
+        response
+            .await
+            .map_err(|_| LiveAudioTransportError::VoiceSessionEnded)?
+    }
+
+    /// Joins an open Space voice link as a link (plan slice V5b). How it
+    /// later leaves the session is reported on the setup's `ended` channel.
+    pub(crate) async fn add_space_link(
+        &self,
+        setup: SpaceLinkSetup,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(LinkCommand::AddSpace {
+                setup: Box::new(setup),
                 reply,
             })
             .await
@@ -163,10 +196,120 @@ struct SessionCore {
     engine: VoiceEngine,
     bitrate: VoiceBitrate,
     local_device: DeviceId,
-    links: BTreeMap<VoiceLinkId, DirectLink>,
+    links: BTreeMap<VoiceLinkId, SessionLink>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
     next_link: u64,
+}
+
+/// One link of a voice session: a DIRECT call or a Space voice link.
+enum SessionLink {
+    Direct(DirectLink),
+    Space(SpaceLink),
+}
+
+impl SessionLink {
+    const fn binding(&self) -> MediaBinding {
+        match self {
+            Self::Direct(direct) => direct.binding(),
+            Self::Space(space) => space.binding(),
+        }
+    }
+
+    fn send_media(
+        &mut self,
+        frame: &MediaDatagram,
+        now_ms: u64,
+    ) -> Result<(), LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.send_media(frame, now_ms),
+            Self::Space(space) => space.send_media(frame, now_ms),
+        }
+    }
+
+    fn open_media(
+        &mut self,
+        envelope: &EncryptedMediaDatagram,
+        now_ms: u64,
+    ) -> Result<Option<MediaDatagram>, LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.open_media(envelope, now_ms),
+            Self::Space(space) => space.open_media(envelope, now_ms),
+        }
+    }
+
+    fn send_report(&mut self, report: ReceiverReport) -> Result<(), LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.send_report(report),
+            Self::Space(space) => space.send_report(report),
+        }
+    }
+
+    /// A DIRECT call peer's report as sender feedback; `None` on a Space
+    /// voice link, whose reader hands feedback over itself.
+    fn accept_peer_report(
+        &mut self,
+        report: AudioReceiverReport,
+    ) -> Result<Option<ReceiverReport>, LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.accept_peer_report(report).map(Some),
+            Self::Space(_) => Ok(None),
+        }
+    }
+
+    fn accept_key_grant(
+        &mut self,
+        grant: &SignedMediaKeyGrant,
+        now_ms: u64,
+    ) -> Result<(), LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.accept_key_grant(grant, now_ms),
+            Self::Space(space) => space.accept_key_grant(grant, now_ms),
+        }
+    }
+
+    fn rotate_key(&mut self, now_ms: u64) -> Result<(), LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.rotate_key(now_ms),
+            Self::Space(space) => space.rotate_key(now_ms),
+        }
+    }
+
+    /// `Some` when the link ends. A Space voice link's authority is kept by
+    /// whoever added it, who removes it once it lapses.
+    fn recheck(&self, now_ms: u64) -> Result<Option<LiveAudioSessionEnd>, LiveAudioTransportError> {
+        match self {
+            Self::Direct(direct) => direct.recheck(now_ms),
+            Self::Space(_) => Ok(None),
+        }
+    }
+
+    fn finish(
+        self,
+        end: LiveAudioSessionEnd,
+        receive: LinkReceiveMetrics,
+    ) -> LiveAudioSessionReport {
+        match self {
+            Self::Direct(direct) => direct.finish(end, receive),
+            Self::Space(space) => space.finish(end, receive),
+        }
+    }
+
+    /// Closes the link after `error` ended it.
+    fn fail(self, error: &LiveAudioTransportError) {
+        match self {
+            Self::Direct(direct) => direct.close(),
+            Self::Space(space) => space.fail(error),
+        }
+    }
+
+    /// Closes a link the engine could not take or give back.
+    fn close(self) {
+        match self {
+            Self::Direct(direct) => direct.close(),
+            Self::Space(space) => space.close(SpaceLinkEnd::Failed),
+        }
+    }
 }
 
 impl VoiceSession {
@@ -354,14 +497,34 @@ impl SessionCore {
             link,
             self.event_sender.clone(),
         )?;
+        self.insert_link(link, SessionLink::Direct(direct))
+    }
+
+    fn add_space_link(
+        &mut self,
+        setup: SpaceLinkSetup,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
+        // Never reused, as for a DIRECT link.
+        let link = VoiceLinkId::new(self.next_link);
+        self.next_link = self.next_link.saturating_add(1);
+        let space = SpaceLink::start(setup, self.local_device, link, self.event_sender.clone())?;
+        self.insert_link(link, SessionLink::Space(space))
+    }
+
+    /// Gives a started link its receiver and sending state in the engine.
+    fn insert_link(
+        &mut self,
+        link: VoiceLinkId,
+        entry: SessionLink,
+    ) -> Result<VoiceLinkId, LiveAudioTransportError> {
         if let Err(error) = self
             .engine
-            .add_link(link, VoiceLinkKind::Peer, direct.binding())
+            .add_link(link, VoiceLinkKind::Peer, entry.binding())
         {
-            direct.close();
+            entry.close();
             return Err(error);
         }
-        self.links.insert(link, direct);
+        self.links.insert(link, entry);
         Ok(link)
     }
 
@@ -369,6 +532,9 @@ impl SessionCore {
         match command {
             LinkCommand::AddDirect { session, reply } => {
                 let _ = reply.send(self.add_direct_link(*session));
+            }
+            LinkCommand::AddSpace { setup, reply } => {
+                let _ = reply.send(self.add_space_link(*setup));
             }
             LinkCommand::Remove { link, reply } => {
                 let outcome = if self.links.contains_key(&link) {
@@ -392,8 +558,8 @@ impl SessionCore {
         let now_ms = runtime_time_ms()?;
         let mut failed = Vec::new();
         for (link, frame) in outgoing {
-            if let Some(direct) = self.links.get_mut(&link)
-                && let Err(error) = direct.send_media(&frame, now_ms)
+            if let Some(entry) = self.links.get_mut(&link)
+                && let Err(error) = entry.send_media(&frame, now_ms)
             {
                 failed.push((link, error));
             }
@@ -407,12 +573,12 @@ impl SessionCore {
         kind: LinkEventKind,
         arrival_us: u64,
     ) -> Result<(), LiveAudioTransportError> {
-        let Some(direct) = self.links.get_mut(&link) else {
+        let Some(entry) = self.links.get_mut(&link) else {
             return Ok(());
         };
         let now_ms = runtime_time_ms()?;
         let outcome = match kind {
-            LinkEventKind::Media(envelope) => match direct.open_media(&envelope, now_ms) {
+            LinkEventKind::Media(envelope) => match entry.open_media(&envelope, now_ms) {
                 Ok(Some(frame)) => self
                     .engine
                     .ingest(link, frame, arrival_us)
@@ -420,14 +586,19 @@ impl SessionCore {
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             },
-            LinkEventKind::Report(report) => match direct.accept_peer_report(report) {
-                Ok(feedback) => self
+            LinkEventKind::Report(report) => match entry.accept_peer_report(report) {
+                Ok(Some(feedback)) => self
                     .engine
                     .apply_receiver_report(link, feedback)
                     .map_err(Into::into),
+                Ok(None) => Ok(()),
                 Err(error) => Err(error),
             },
-            LinkEventKind::MediaKeyGrant(grant) => direct.accept_key_grant(&grant, now_ms),
+            LinkEventKind::Feedback(feedback) => self
+                .engine
+                .apply_receiver_report(link, feedback)
+                .map_err(Into::into),
+            LinkEventKind::MediaKeyGrant(grant) => entry.accept_key_grant(&grant, now_ms),
             LinkEventKind::Failed(error) => Err(error),
         };
         match outcome {
@@ -439,8 +610,8 @@ impl SessionCore {
     fn send_reports(&mut self) -> Result<(), LiveAudioTransportError> {
         let mut failed = Vec::new();
         for (link, report) in self.engine.take_receiver_reports() {
-            if let Some(direct) = self.links.get_mut(&link)
-                && let Err(error) = direct.send_report(report)
+            if let Some(entry) = self.links.get_mut(&link)
+                && let Err(error) = entry.send_report(report)
             {
                 failed.push((link, error));
             }
@@ -451,8 +622,8 @@ impl SessionCore {
     fn rotate_keys(&mut self) -> Result<(), LiveAudioTransportError> {
         let now_ms = runtime_time_ms()?;
         let mut failed = Vec::new();
-        for (link, direct) in &mut self.links {
-            if let Err(error) = direct.rotate_key(now_ms) {
+        for (link, entry) in &mut self.links {
+            if let Err(error) = entry.rotate_key(now_ms) {
                 failed.push((*link, error));
             }
         }
@@ -464,8 +635,8 @@ impl SessionCore {
     fn recheck_links(&mut self) -> Result<(), LiveAudioTransportError> {
         let now_ms = runtime_time_ms()?;
         let mut ended = Vec::new();
-        for (link, direct) in &self.links {
-            match direct.recheck(now_ms) {
+        for (link, entry) in &self.links {
+            match entry.recheck(now_ms) {
                 Ok(None) => {}
                 Ok(Some(end)) => ended.push((*link, Ok(end))),
                 Err(error) => ended.push((*link, Err(error))),
@@ -495,20 +666,20 @@ impl SessionCore {
         link: VoiceLinkId,
         end: Result<LiveAudioSessionEnd, LiveAudioTransportError>,
     ) -> Result<(), LiveAudioTransportError> {
-        let Some(direct) = self.links.remove(&link) else {
+        let Some(entry) = self.links.remove(&link) else {
             return Ok(());
         };
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
             Err(error) => {
-                direct.close();
+                entry.close();
                 return Err(error.into());
             }
         };
         let outcome = match end {
-            Ok(end) => Ok(direct.finish(end, receive)),
+            Ok(end) => Ok(entry.finish(end, receive)),
             Err(error) => {
-                direct.close();
+                entry.fail(&error);
                 Err(error)
             }
         };

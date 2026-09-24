@@ -105,6 +105,8 @@
 //! account's voice standing in it, and [`ScopedRoomUseCases::voice_participants`]
 //! lists who is in a voice channel now, read from the in-memory presence
 //! book (`super::voice_presence`), never from the store.
+//! [`ScopedVoiceLinkStatus`] is how each of this device's voice links stands
+//! (`ScopedRoomUseCases::voice_links`, `super::voice_links`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -130,6 +132,7 @@ use hub_core::{
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
+use hub_net::HubTransportPath;
 use hub_room::{
     ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState,
     ScopedVoiceStanding,
@@ -338,6 +341,45 @@ pub struct ScopedVoiceParticipant {
     pub muted: bool,
     pub deafened: bool,
     pub since_ms: u64,
+}
+
+/// One voice link of this device (plan slice V5b, ADR 0055 owner decision
+/// 50): the device another participant of its voice channel takes part
+/// from, and how this device's link to it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedVoiceLinkStatus {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub state: ScopedVoiceLinkState,
+}
+
+/// How one voice link stands (see `super::voice_links`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedVoiceLinkState {
+    /// This device, the lower of the pair, dials the peer device now or
+    /// once its first dial's jitter has passed.
+    Dialing,
+    /// The peer device, the lower of the pair, dials this one.
+    AwaitingPeer,
+    /// The link is open on `path`; `initiator` when this device dialed it.
+    Connected {
+        path: HubTransportPath,
+        initiator: bool,
+    },
+    /// This device dials again once the backoff after `reason` has passed.
+    Retrying { reason: ScopedVoiceLinkRetry },
+}
+
+/// Why a voice link waits to be dialed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedVoiceLinkRetry {
+    /// A dial or an open link failed.
+    Failed,
+    /// The peer device held its most links and named when to try again.
+    Busy,
+    /// The link went too long without a direct path, and media never
+    /// crosses a relay.
+    NoDirectPath,
 }
 
 /// The total order [`ScopedRoomUseCases::channels`] sorts its returned list

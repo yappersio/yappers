@@ -1,11 +1,12 @@
 //! Application admission for authenticated live-audio sessions and the
-//! voice sessions that carry them.
+//! voice sessions that carry them, over DIRECT calls and Space voice links.
 
 mod admission;
 mod media_crypto;
 pub use media_crypto::AudioMediaCipherError;
 mod media_io;
 mod responder;
+mod space_link;
 mod transport;
 mod voice_engine;
 mod voice_session;
@@ -13,6 +14,7 @@ mod voice_session;
 use admission::*;
 pub use hub_audio::VoiceLinkId;
 use media_crypto::*;
+pub(crate) use media_io::LiveAudioMediaControls;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
     LiveAudioMediaIo, MediaQueuePush, live_audio_media_channel,
@@ -20,6 +22,7 @@ pub use media_io::{
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
+pub(crate) use space_link::{SpaceLinkEnd, SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
 };

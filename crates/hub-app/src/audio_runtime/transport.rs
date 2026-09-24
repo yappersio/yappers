@@ -16,7 +16,7 @@ use hub_core::{
 use hub_crypto::OsEntropy;
 use hub_net::{
     FrameIoError, HubBiStream, HubRecvStream, HubSendStream, HubTransportPath,
-    live_audio::LiveAudioSession, read_wire_body, write_wire_body,
+    live_audio::LiveAudioSession, read_wire_body, voice_link::VoiceLinkError, write_wire_body,
 };
 use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
@@ -377,6 +377,9 @@ pub(super) struct LinkEvent {
 pub(super) enum LinkEventKind {
     Media(EncryptedMediaDatagram),
     Report(AudioReceiverReport),
+    /// A Space voice link peer's report on our frames, already sender
+    /// feedback: its link checked the report's order and bounds.
+    Feedback(ReceiverReport),
     MediaKeyGrant(SignedMediaKeyGrant),
     Failed(LiveAudioTransportError),
 }
@@ -526,10 +529,11 @@ async fn run_datagram_reader(
     }
 }
 
-struct LinkTasks(Vec<JoinHandle<()>>);
+/// One link's reader and writer tasks, aborted when the link ends.
+pub(super) struct LinkTasks(pub(super) Vec<JoinHandle<()>>);
 
 impl LinkTasks {
-    fn abort(mut self) {
+    pub(super) fn abort(mut self) {
         for task in self.0.drain(..) {
             task.abort();
         }
@@ -594,6 +598,9 @@ pub enum LiveAudioTransportError {
     MediaCipher(#[from] AudioMediaCipherError),
     #[error(transparent)]
     EncryptedEnvelope(#[from] EncryptedMediaDatagramError),
+    /// A Space voice link failed or its peer closed it.
+    #[error(transparent)]
+    VoiceLink(#[from] VoiceLinkError),
 }
 
 #[cfg(test)]

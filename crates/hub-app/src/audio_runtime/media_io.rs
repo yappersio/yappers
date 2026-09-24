@@ -110,8 +110,26 @@ pub struct LiveAudioMediaIo {
     playout: Arc<BoundedQueue<AudioPlayoutFrame>>,
     muted: Arc<AtomicBool>,
     deafened: Arc<AtomicBool>,
+    /// Set while the local participant may only listen (a Space voice
+    /// channel's server mute, ADR 0055 owner decision 43): nothing is sent,
+    /// whatever the handle's own mute says.
+    server_muted: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
     stop: CancellationToken,
+}
+
+/// Mute, deafen and server mute of one voice session's media, set from
+/// beside its capture and playout handle (plan slice V5b): a Space voice
+/// channel keeps them one state with the device's presence flags and its
+/// voice standing.
+#[derive(Clone)]
+pub(crate) struct LiveAudioMediaControls {
+    capture: Arc<BoundedQueue<AudioCaptureFrame>>,
+    playout: Arc<BoundedQueue<AudioPlayoutFrame>>,
+    muted: Arc<AtomicBool>,
+    deafened: Arc<AtomicBool>,
+    server_muted: Arc<AtomicBool>,
+    transmit_gate: Arc<Mutex<()>>,
 }
 
 /// Builds the paired capture/playout handle and consumer for one voice
@@ -138,10 +156,33 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             playout,
             muted,
             deafened,
+            server_muted: Arc::new(AtomicBool::new(false)),
             transmit_gate,
             stop,
         },
     )
+}
+
+/// Mutes or unmutes under the transmit gate; muting drops queued capture.
+fn apply_mute(
+    gate: &Mutex<()>,
+    flag: &AtomicBool,
+    capture: &BoundedQueue<AudioCaptureFrame>,
+    muted: bool,
+) {
+    let _gate = gate.lock().expect("live-audio transmit gate poisoned");
+    flag.store(muted, Ordering::Release);
+    if muted {
+        capture.clear();
+    }
+}
+
+/// Deafens or undeafens; deafening drops queued playout.
+fn apply_deafen(flag: &AtomicBool, playout: &BoundedQueue<AudioPlayoutFrame>, deafened: bool) {
+    flag.store(deafened, Ordering::Release);
+    if deafened {
+        playout.clear();
+    }
 }
 
 impl LiveAudioMediaHandle {
@@ -157,14 +198,7 @@ impl LiveAudioMediaHandle {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        let _gate = self
-            .transmit_gate
-            .lock()
-            .expect("live-audio transmit gate poisoned");
-        self.muted.store(muted, Ordering::Release);
-        if muted {
-            self.capture.clear();
-        }
+        apply_mute(&self.transmit_gate, &self.muted, &self.capture, muted);
     }
 
     #[must_use]
@@ -174,10 +208,7 @@ impl LiveAudioMediaHandle {
 
     /// Deafened, nothing received is played; sending still follows mute.
     pub fn set_deafened(&self, deafened: bool) {
-        self.deafened.store(deafened, Ordering::Release);
-        if deafened {
-            self.playout.clear();
-        }
+        apply_deafen(&self.deafened, &self.playout, deafened);
     }
 
     #[must_use]
@@ -230,8 +261,22 @@ impl LiveAudioMediaIo {
         self.capture.clear();
     }
 
+    /// Muted by the handle or by a server mute: nothing is sent.
     pub(crate) fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::Acquire)
+        self.muted.load(Ordering::Acquire) || self.server_muted.load(Ordering::Acquire)
+    }
+
+    /// The controls of this media's mute, deafen and server mute, kept
+    /// after the media moves into its voice session.
+    pub(crate) fn controls(&self) -> LiveAudioMediaControls {
+        LiveAudioMediaControls {
+            capture: Arc::clone(&self.capture),
+            playout: Arc::clone(&self.playout),
+            muted: Arc::clone(&self.muted),
+            deafened: Arc::clone(&self.deafened),
+            server_muted: Arc::clone(&self.server_muted),
+            transmit_gate: Arc::clone(&self.transmit_gate),
+        }
     }
 
     pub(crate) fn is_deafened(&self) -> bool {
@@ -247,11 +292,39 @@ impl LiveAudioMediaIo {
             .transmit_gate
             .lock()
             .expect("live-audio transmit gate poisoned");
-        if self.muted.load(Ordering::Acquire) || self.stop.is_cancelled() {
+        if self.is_muted() || self.stop.is_cancelled() {
             None
         } else {
             Some(guard)
         }
+    }
+}
+
+impl LiveAudioMediaControls {
+    /// The same mute as [`LiveAudioMediaHandle::set_muted`].
+    pub(crate) fn set_muted(&self, muted: bool) {
+        apply_mute(&self.transmit_gate, &self.muted, &self.capture, muted);
+    }
+
+    /// The same deafen as [`LiveAudioMediaHandle::set_deafened`].
+    pub(crate) fn set_deafened(&self, deafened: bool) {
+        apply_deafen(&self.deafened, &self.playout, deafened);
+    }
+
+    /// Server-muted, nothing is sent while the handle's own mute stays as
+    /// it is.
+    pub(crate) fn set_server_muted(&self, server_muted: bool) {
+        apply_mute(
+            &self.transmit_gate,
+            &self.server_muted,
+            &self.capture,
+            server_muted,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_server_muted(&self) -> bool {
+        self.server_muted.load(Ordering::Acquire)
     }
 }
 

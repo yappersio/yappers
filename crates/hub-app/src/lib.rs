@@ -393,6 +393,7 @@ pub use scoped_room::{
     ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
     ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration,
     ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
+    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
     establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
     spawn_scoped_sync,
 };
@@ -502,6 +503,9 @@ pub struct HubApp {
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
     voice_devices: audio_runtime::VoiceDeviceClaims,
+    /// Plan slice V5b: this device's voice links and the media attached to
+    /// its voice channel.
+    scoped_voice_links: scoped_room::ScopedVoiceLinks,
     /// Plan slice M07g2: notified whenever an authored operation is queued
     /// for Space mailbox upload, waking the account's fan-out runtime.
     space_mailbox_fanout_wake: tokio::sync::Notify,
@@ -629,6 +633,7 @@ impl HubApp {
             account_changes,
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
+            scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
         }
     }

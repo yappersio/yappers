@@ -172,6 +172,12 @@ mod sync_tests;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+// Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 48 and 50):
+// this device's voice links to the other participants of its voice channel,
+// and the voice session its attached media runs over them.
+mod voice_links;
+#[cfg(test)]
+mod voice_links_tests;
 // Plan milestone M12, slice V4 (ADR 0055 owner decisions 43 and 45): who is
 // in which voice channel -- device-signed voice states held in memory and
 // forwarded over the room's sessions to the channel's readers -- and this
@@ -203,7 +209,8 @@ pub use projection::{
     ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
     ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
     ScopedMessageView, ScopedProjectionError, ScopedRoleSummary, ScopedSpaceAvatarSummary,
-    ScopedSpaceMember, ScopedSpaceSummary,
+    ScopedSpaceMember, ScopedSpaceSummary, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use search::{
@@ -243,6 +250,11 @@ pub use sync::{
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentPermitGrant,
     ScopedAttachmentPermitRequestError, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
+pub use voice_links::ScopedVoiceMediaError;
+// `pub(crate)`: `HubApp` (crate root) holds this device's voice links, and
+// `crate::account_protocol_server` hands them the voice link transport of
+// the shared router (plan slice V5b).
+pub(crate) use voice_links::{ScopedVoiceLinks, attach_voice_link_transport};
 
 use std::{
     collections::BTreeMap,

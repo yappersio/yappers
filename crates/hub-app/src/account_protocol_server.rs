@@ -17,6 +17,7 @@ use hub_net::{
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, ScopedLink,
     live_audio::LiveAudioProtocolHandler,
+    voice_link::{IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer},
 };
 use hub_store::{LocalIdentity, VaultKey};
 use tokio::sync::mpsc;
@@ -169,6 +170,9 @@ impl AccountProtocolServer {
         // stored on `Self`, exactly why `incoming_audio` above is also
         // split from its own handler at this same point.
         let (scoped_room_handler, scoped_room_receiver) = IrohScopedAcceptHandler::channel();
+        // Plan slice V5b: voice links get their own ALPN on the same router;
+        // the app's voice links drain the receiver once the router runs.
+        let (voice_link_handler, voice_link_receiver) = IrohVoiceLinkAcceptHandler::channel();
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -181,6 +185,7 @@ impl AccountProtocolServer {
         });
         let (_, _, endpoint) = node.into_runtime_parts();
         let shutdown_endpoint = endpoint.clone();
+        let voice_link_dialer = IrohVoiceLinkDialer::new(endpoint.clone());
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
             HubRouterBuilder::new(endpoint)
                 .accept_handler(
@@ -222,7 +227,8 @@ impl AccountProtocolServer {
                 // handshake, S27's inbound fan-out cap) and needs the
                 // bare Iroh connection `accept_raw` hands its handler,
                 // never a resource-bounded `HubConnection`.
-                .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)
+                .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)?
+                .accept_voice_link(voice_link_handler)
         })();
         let mut builder = match builder {
             Ok(builder) => builder,
@@ -293,6 +299,13 @@ impl AccountProtocolServer {
                 return Err(error.into());
             }
         };
+        // Drained for as long as the router lives: its end closes the
+        // receiver, which forgets this dialer.
+        crate::scoped_room::attach_voice_link_transport(
+            &app,
+            Arc::new(voice_link_dialer),
+            voice_link_receiver,
+        );
         Ok((
             Self {
                 identity,

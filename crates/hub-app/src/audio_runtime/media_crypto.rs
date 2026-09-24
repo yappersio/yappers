@@ -22,6 +22,10 @@
 //! `context.session_id` (and the real `room_id` when the call is
 //! room-scoped), so the AAD still binds correctly without hub-core needing
 //! a new channel concept for this slice; see the V2 report for follow-up.
+//!
+//! A Space voice link (plan slice V5b) needs no stand-in: its cipher is
+//! bound to the link's media session id and the room and voice channel its
+//! hellos name ([`AudioMediaCipher::bootstrap_in`]).
 
 use std::sync::Arc;
 
@@ -58,6 +62,16 @@ pub(super) struct MediaPeer {
     pub(super) device_generation: u32,
     pub(super) signing_public_key: Ed25519PublicKey,
     pub(super) encryption_public_key: X25519PublicKey,
+}
+
+/// What one cipher's grants and frames are bound to: its session, the room
+/// and channel of their AAD and the codec its frames carry.
+#[derive(Clone, Copy)]
+pub(super) struct MediaScope {
+    pub(super) session_id: AudioSessionId,
+    pub(super) room_id: RoomId,
+    pub(super) channel_id: RoomChannelId,
+    pub(super) codec: AudioCodecProfile,
 }
 
 struct PendingRotation {
@@ -105,6 +119,31 @@ impl AudioMediaCipher {
         now_ms: u64,
     ) -> Result<(Self, SignedMediaKeyGrant), AudioMediaCipherError> {
         let (room_id, channel_id) = derive_media_scope(context);
+        let scope = MediaScope {
+            session_id: context.session_id,
+            room_id,
+            channel_id,
+            codec: context.codec_profile,
+        };
+        Self::bootstrap_in(local_device, local_account_id, peer, scope, entropy, now_ms)
+    }
+
+    /// [`Self::bootstrap`] for a cipher bound to `scope` as given: a Space
+    /// voice link's media session id, room and voice channel.
+    pub(super) fn bootstrap_in(
+        local_device: Arc<DeviceKeyBundle>,
+        local_account_id: AccountId,
+        peer: MediaPeer,
+        scope: MediaScope,
+        entropy: &mut impl EntropySource,
+        now_ms: u64,
+    ) -> Result<(Self, SignedMediaKeyGrant), AudioMediaCipherError> {
+        let MediaScope {
+            session_id,
+            room_id,
+            channel_id,
+            codec,
+        } = scope;
         let peer_encryption_key_id = derive_encryption_key_id(&peer.encryption_public_key);
         let key = MediaFrameKey::generate(entropy)?;
         // Built directly rather than through `Self::grant_aad`: no `Self`
@@ -117,7 +156,7 @@ impl AudioMediaCipher {
             version: WireVersion::new(),
             room_id,
             channel_id,
-            session_id: context.session_id,
+            session_id,
             sender_account_id: local_account_id,
             sender_device_id: local_device.device_id(),
             sender_device_generation: local_device.generation(),
@@ -143,10 +182,10 @@ impl AudioMediaCipher {
             local_account_id,
             peer,
             peer_encryption_key_id,
-            session_id: context.session_id,
+            session_id,
             room_id,
             channel_id,
-            codec: context.codec_profile,
+            codec,
             next_grant_sequence: 2,
             next_send_sequence: 0,
             sealer,

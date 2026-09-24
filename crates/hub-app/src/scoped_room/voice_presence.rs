@@ -60,7 +60,15 @@
 //! frame; the next heartbeat repeats what it carried.
 //!
 //! A change of who is in a channel, or of their flags, publishes a state
-//! invalidation for the channel (`StateInvalidationScope::SpaceChannel`).
+//! invalidation for the channel (`StateInvalidationScope::SpaceChannel`) and
+//! wakes whoever follows the book's changes ([`ScopedVoicePresence::subscribe_changes`]:
+//! this device's voice links, plan slice V5b).
+//!
+//! ## Media
+//!
+//! With media attached (`super::voice_links`), leaving stops this device's
+//! voice session, and a mute or deafen asked for here is the session's mute
+//! or deafen at once, even while the state that shows it is held back.
 //!
 //! ## Clock
 //!
@@ -90,7 +98,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::ScopedSpaceState;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
@@ -99,6 +107,7 @@ use super::{
     projection::{self, ScopedVoiceParticipant},
     registry::ScopedLiveAdmission,
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
+    voice_links,
 };
 
 /// How often a device in a voice channel repeats its state, as a new one.
@@ -135,9 +144,59 @@ pub(super) fn presence_now_ms() -> Option<u64> {
 
 /// This app's voice presence (see the module doc): each Space's book and
 /// sessions, and this device's own participation.
-#[derive(Default)]
 pub(super) struct ScopedVoicePresence {
     state: Mutex<PresenceState>,
+    /// Counts the changes of who is in which voice channel, and of their
+    /// flags, for [`Self::subscribe_changes`].
+    changes: watch::Sender<u64>,
+}
+
+impl Default for ScopedVoicePresence {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            changes: watch::Sender::new(0),
+        }
+    }
+}
+
+/// This device's own participation, for its voice links (plan slice V5b):
+/// the device key it signs with, where it takes part, under which join, and
+/// the flags it asks for now.
+#[derive(Clone)]
+pub(super) struct LocalVoiceParticipation {
+    pub(super) device: Arc<DeviceKeyBundle>,
+    pub(super) account_id: AccountId,
+    pub(super) room_id: RoomId,
+    pub(super) channel_id: RoomChannelId,
+    pub(super) join_id: VoiceJoinId,
+    pub(super) muted: bool,
+    pub(super) deafened: bool,
+}
+
+/// One live participation the book holds, for voice links (plan slice
+/// V5b): its account, the device and generation it takes part from, its
+/// channel and its join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct VoiceParticipation {
+    pub(super) account_id: AccountId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) channel_id: RoomChannelId,
+    pub(super) join_id: VoiceJoinId,
+}
+
+impl VoiceParticipation {
+    fn of(state: &SignedVoiceState) -> Self {
+        let unsigned = &state.unsigned;
+        Self {
+            account_id: unsigned.account_id,
+            device_id: unsigned.device_id,
+            device_generation: unsigned.device_generation,
+            channel_id: unsigned.channel_id,
+            join_id: unsigned.join_id,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -272,11 +331,18 @@ struct Effects {
 }
 
 impl Effects {
-    /// Sends what the change sends, then publishes a state invalidation for
-    /// every channel whose participant list it changed.
+    /// Sends what the change sends, then tells the book's followers and
+    /// publishes a state invalidation for every channel whose participant
+    /// list it changed.
     fn apply(self, app: &HubApp) {
         for outgoing in self.outgoing {
             outgoing.send();
+        }
+        if self.changed.values().any(|channels| !channels.is_empty()) {
+            app.scoped_room_runtime
+                .voice_presence()
+                .changes
+                .send_modify(|changes| *changes = changes.wrapping_add(1));
         }
         let scopes: Vec<StateInvalidationScope> = self
             .changed
@@ -361,6 +427,67 @@ impl RoomPresence {
 impl ScopedVoicePresence {
     fn state(&self) -> MutexGuard<'_, PresenceState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Follows the changes of who is in which voice channel, this device
+    /// included, and of their flags: the value moves at each change.
+    pub(super) fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// This device's own participation, if it takes part anywhere.
+    pub(super) fn local_participation(&self) -> Option<LocalVoiceParticipation> {
+        let presence = self.state();
+        let join = presence.local.as_ref()?;
+        let unsigned = &join.state.unsigned;
+        let flags = join.flags();
+        Some(LocalVoiceParticipation {
+            device: Arc::clone(&join.device),
+            account_id: unsigned.account_id,
+            room_id: join.room_id,
+            channel_id: unsigned.channel_id,
+            join_id: unsigned.join_id,
+            muted: flags.contains(VoiceStateFlags::SELF_MUTED),
+            deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
+        })
+    }
+
+    /// Every live participation in `channel_id` of `room_id` now, this
+    /// device's own included, in account order.
+    pub(super) fn live_participations(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Vec<VoiceParticipation> {
+        let Some(now_ms) = presence_now_ms() else {
+            return Vec::new();
+        };
+        let presence = self.state();
+        let Some(room) = presence.rooms.get(&room_id) else {
+            return Vec::new();
+        };
+        let own_join = own_join(&presence, room_id);
+        room.held
+            .values()
+            .filter(|held| {
+                held.state.unsigned.channel_id == channel_id && held.is_live(own_join, now_ms)
+            })
+            .map(|held| VoiceParticipation::of(&held.state))
+            .collect()
+    }
+
+    /// `account_id`'s live participation in `room_id` now, if it takes part
+    /// there.
+    pub(super) fn live_participation(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Option<VoiceParticipation> {
+        let now_ms = presence_now_ms()?;
+        let presence = self.state();
+        let held = presence.rooms.get(&room_id)?.held.get(&account_id)?;
+        held.is_live(own_join(&presence, room_id), now_ms)
+            .then(|| VoiceParticipation::of(&held.state))
     }
 
     /// This device joins `channel_id` of `room_id` as `account_id`, under
@@ -1014,23 +1141,23 @@ impl ScopedRoomUseCases {
     }
 
     /// Leaves the voice channel this device is in (plan slice V4) with a
-    /// leaving state sent to every session whose peer reads it; nothing when
-    /// it is in none.
+    /// leaving state sent to every session whose peer reads it, and stops
+    /// its voice session with every voice link (plan slice V5b); nothing
+    /// when it is in none.
     pub fn leave_voice(&self) -> Result<(), ScopedRoomError> {
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
-        self.app
-            .scoped_room_runtime
-            .voice_presence()
-            .leave(now_ms)?
-            .apply(&self.app);
+        let left = self.app.scoped_room_runtime.voice_presence().leave(now_ms);
+        voice_links::detach_media(&self.app);
+        left?.apply(&self.app);
         Ok(())
     }
 
     /// Sets this device's own mute and deafen flags in the voice channel it
     /// is in (plan slice V4): a new state of its participation, authored at
     /// once, or -- within a second of its last one -- once that second has
-    /// passed, the latest flags asked for winning. Refused with
-    /// [`ScopedRoomError::NotInVoiceChannel`] when it is in none.
+    /// passed, the latest flags asked for winning. With media attached the
+    /// voice session mutes and deafens at once (plan slice V5b). Refused
+    /// with [`ScopedRoomError::NotInVoiceChannel`] when it is in none.
     pub fn set_voice_flags(&self, muted: bool, deafened: bool) -> Result<(), ScopedRoomError> {
         let mut flags = VoiceStateFlags::NONE;
         if muted {
@@ -1045,6 +1172,7 @@ impl ScopedRoomUseCases {
             .voice_presence()
             .set_flags(flags, now_ms)?
             .apply(&self.app);
+        voice_links::set_media_flags(&self.app, muted, deafened);
         Ok(())
     }
 }
@@ -1157,7 +1285,7 @@ fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
 /// Whether admitting `operation` may change anyone's voice standing: a
 /// Space-scope operation (a membership, denial or role) or a
 /// channel-authority one (an access grant or revoke).
-fn changes_standing(operation: &SignedRoomScopedOperation) -> bool {
+pub(super) fn changes_standing(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         operation.unsigned.id_body.scope.kind,
         RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
@@ -1222,6 +1350,15 @@ fn voice_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
         version: WireVersion::new(),
         kind,
     }
+}
+
+/// This device's own join in `room_id`, if it takes part there.
+fn own_join(presence: &PresenceState, room_id: RoomId) -> Option<VoiceJoinId> {
+    presence
+        .local
+        .as_ref()
+        .filter(|join| join.room_id == room_id)
+        .map(|join| join.state.unsigned.join_id)
 }
 
 /// Resolves at `deadline`, or never without one.
