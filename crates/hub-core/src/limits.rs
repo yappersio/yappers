@@ -80,7 +80,6 @@ pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
-pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 64 * 1024;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
 pub const PEAK_FRAME_HEAP_BYTES: usize = 3_145_728;
@@ -107,20 +106,9 @@ pub const MANIFEST_REFRESH_BODY_BYTES: usize = 262_144;
 pub const ROOM_CONTROL_BODY_BYTES: usize = 262_144;
 pub const ROOM_GENESIS_BODY_BYTES: usize = 2_048;
 pub const ROOM_NAME_BYTES: usize = 128;
-pub const ROOM_FREEZE_OPENING_BYTES: usize = 21_504;
-pub const ROOM_LANE_MAP_HEADS: usize = 10_000;
 pub const ROOM_OPERATION_BODY_BYTES: usize = 65_536;
 pub const SIGNED_ROOM_OPERATION_BYTES: usize = 67_584;
 pub const ROOM_OPERATION_CAUSAL_PARENTS: usize = 32;
-pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
-pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
-pub const ROOM_GOVERNANCE_ACTION_BYTES: usize = 512;
-pub const ROOM_GOVERNANCE_ACTION_BODY_BYTES: usize = 480;
-pub const ROOM_GOVERNANCE_EVIDENCE_RECORDS: usize = 16_384;
-pub const ROOM_GOVERNANCE_EVIDENCE_CATALOG_BYTES: usize = 2 * 1024 * 1024;
-pub const ROOM_CORE_GENERATION_DESCRIPTOR_BYTES: usize = 4 * 1024;
-pub const ROOM_CORE_CONTROL_ACTION_BYTES: usize = ROOM_CORE_GENERATION_DESCRIPTOR_BYTES + 256;
-pub const ROOM_CORE_GENERATION_HEADS: usize = 128;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
 pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
@@ -312,139 +300,15 @@ pub const ROOM_SCOPE_FRONTIER_HEADS: usize = 16_384;
 pub const ROOM_SCOPE_FRONTIER_PAGE_BYTES: usize = 4_160;
 pub const ROOM_SCOPE_FRONTIER_MANIFEST_BYTES: usize = 4_160;
 pub const MAX_UNRESOLVED_SCOPE_GENERATION_BRANCHES: usize = 8;
-pub const ROOM_CORE_GENERATION_OPERATIONS: usize = 16_384;
-pub const ROOM_CORE_GENERATION_LANES: usize = 1_024;
-pub const ROOM_CORE_CHECKPOINT_CATALOG_PAGES: usize = 162;
-pub const ROOM_CORE_CHECKPOINT_CATALOG_RECORDS: usize = 20_736;
-pub const ROOM_CORE_CHECKPOINT_CATALOG_BYTES: usize = 64 * 1024 * 1024;
-pub const ROOM_CORE_CHECKPOINT_PAGE_RECORDS: usize = 128;
-pub const ROOM_CORE_CHECKPOINT_PAGE_BYTES: usize = 262_000;
-pub const ROOM_CORE_CHECKPOINT_RECORD_BODY_BYTES: usize = 4 * 1024;
-pub const ROOM_CORE_AUTHORITY_BINDING_HEADS: usize = 32;
-pub const ROOM_CORE_CHANGE_ACTOR_BODY_BYTES: usize = 256;
-pub const ROOM_CORE_ORDINARY_CHANGE_DEPENDENCIES: usize = 34;
-pub const ROOM_CORE_CHECKPOINT_CHANGE_DEPENDENCIES: usize = 128;
-pub const ROOM_CORE_INCOMING_CHANGE_BYTES: usize = 16 * 1024 * 1024;
-pub const ROOM_APPROVAL_JOIN_LINK_LIFETIME_MS: u64 = 30 * 24 * 60 * 60_000;
 pub const ROOM_JOIN_CONTROL_BYTES: usize = 2_048;
-pub const ROOM_APPROVAL_JOIN_DESCRIPTOR_BYTES: usize = 8 * 1_024;
-pub const ROOM_APPROVAL_JOIN_ENDPOINT_HINTS: usize = 8;
-pub const ROOM_APPROVAL_JOIN_REQUEST_LIFETIME_MS: u64 = 7 * 24 * 60 * 60_000;
-pub const ROOM_APPROVAL_JOIN_RECORDS_PER_SESSION: usize = 64;
-pub const ROOM_APPROVAL_JOIN_BYTES_PER_SESSION: usize = 4 * 1_024 * 1_024;
-pub const ROOM_APPROVAL_JOIN_INBOUND_SESSIONS_PER_ENDPOINT: usize = 2;
-pub const ROOM_APPROVAL_JOIN_INBOUND_SESSIONS_PER_ACCOUNT: usize = 4;
-pub const ROOM_APPROVAL_JOIN_INBOUND_SESSIONS_GLOBAL: usize = 64;
-pub const ROOM_APPROVAL_JOIN_ACTIVE_REQUESTS_PER_ROOM: usize = 1_024;
-pub const ROOM_APPROVAL_JOIN_ACTIVE_REQUESTS_PER_LINK: usize = 512;
-pub const ROOM_APPROVAL_JOIN_ACTIVE_REQUESTS_PER_REQUESTER_TUPLE: usize = 1;
-pub const ROOM_APPROVAL_JOIN_AGGREGATE_RECORDS: usize = 10_000;
-pub const ROOM_APPROVAL_JOIN_AGGREGATE_BYTES: usize = 32 * 1_024 * 1_024;
-/// Requester-local stable approval attempts retained until explicit dismissal or bootstrap.
-pub const ROOM_APPROVAL_JOIN_ATTEMPT_RECORDS: usize = 1_024;
-pub const ROOM_APPROVAL_JOIN_ATTEMPT_BYTES: usize = 8 * 1_024 * 1_024;
-pub const ROOM_APPROVAL_JOIN_PAGE_RECORDS: usize = 100;
-pub const ROOM_APPROVAL_JOIN_ANTI_ENTROPY_RECORDS_PER_SESSION: usize = 1_000;
-pub const ROOM_APPROVAL_JOIN_ANTI_ENTROPY_BYTES_PER_SESSION: usize = 4 * 1_024 * 1_024;
-pub const ROOM_APPROVAL_JOIN_RATE_WINDOW_MS: u64 = 60_000;
-pub const ROOM_APPROVAL_JOIN_NEW_REQUESTS_PER_ENDPOINT_WINDOW: usize = 8;
-pub const ROOM_APPROVAL_JOIN_NEW_REQUESTS_PER_ACCOUNT_WINDOW: usize = 4;
-pub const ROOM_APPROVAL_JOIN_NEW_REQUESTS_PER_ROOM_WINDOW: usize = 64;
-pub const ROOM_APPROVAL_JOIN_RECORD_BODY_BYTES: usize = 8 * 1_024;
-pub const ROOM_JOIN_SESSION_HELLO_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
-pub const ROOM_JOIN_SESSION_TRANSCRIPT_BYTES: usize = ROOM_JOIN_CONTROL_BYTES
-    .checked_mul(2)
-    .expect("room join transcript byte budget overflowed")
-    .checked_add(64)
-    .expect("room join transcript byte budget overflowed");
-pub const ROOM_OPEN_JOIN_CORE_HEADS_BODY_BYTES: usize = DOCUMENT_SYNC_HEADS * 40 + 256;
-pub const ROOM_OPEN_JOIN_CHALLENGE_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
-pub const ROOM_OPEN_JOIN_REQUEST_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
-pub const ROOM_BAN_LANE_CUTOFFS: usize = 128;
 pub const ROOM_DOCUMENT_ID_BODY_BYTES: usize = 256;
 pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
-pub const ROOM_CHANNEL_TOPIC_BYTES: usize = 1_024;
-pub const ROOM_CHANNEL_ACTION_BYTES: usize = 4_096;
 pub const ROOM_METADATA_ACTION_BYTES: usize = 2_048;
-/// Maximum metadata operations represented by one room-core acceptance baseline.
-pub const ROOM_METADATA_ACCEPTANCE_OPERATION_IDS: usize = 16_384;
-/// Maximum canonical bytes for the exact metadata operation-id digest input.
-pub const ROOM_METADATA_OPERATION_SET_BODY_BYTES: usize =
-    ROOM_METADATA_ACCEPTANCE_OPERATION_IDS * 32 + 1_024;
-/// Maximum canonical bytes for one signed room metadata acceptance receipt.
-///
-/// The receipt carries the exact bounded room-core frontier, so this must cover
-/// all `DOCUMENT_SYNC_HEADS` fixed 32-byte values plus fixed receipt fields.
-pub const ROOM_METADATA_ACCEPTANCE_RECEIPT_BYTES: usize = DOCUMENT_SYNC_HEADS * 40 + 2_048;
-/// Maximum accepted room-governance frontier ids in one terminal acceptance receipt.
-pub const ROOM_TERMINAL_GOVERNANCE_HEADS: usize = DOCUMENT_SYNC_HEADS;
-/// Maximum exact causal operation ids committed by one terminal acceptance receipt.
-pub const ROOM_TERMINAL_GOVERNANCE_CLOSURE_OPERATION_IDS: usize =
-    ROOM_METADATA_ACCEPTANCE_OPERATION_IDS;
-/// Maximum canonical bytes for one signed terminal room-governance acceptance receipt.
-pub const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES: usize =
-    DOCUMENT_SYNC_HEADS * 80 + 2_048;
-/// Maximum canonical bytes for an exact terminal-governance acceptance acknowledgement.
-pub const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_ACK_BYTES: usize = 1_024;
 pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
 pub const ROOM_AVATAR_MAX_PIXELS: u32 = 1_048_576;
-pub const ROOM_SEGMENT_INDEX_ACTION_BYTES: usize = 49_152;
-pub const ROOM_RETENTION_SEGMENTS: usize = 16;
-pub const ROOM_RETENTION_LANE_HEADS: usize = 1_024;
-pub const ROOM_RETENTION_LANE_CATALOG_BYTES: usize = 262_144;
-pub const ROOM_RETENTION_CHECKPOINT_BYTES: usize = ROOM_SEGMENT_INDEX_ACTION_BYTES;
-pub const ROOM_RETENTION_WITNESS_OPERATIONS: usize = ROOM_RETENTION_LANE_HEADS;
-pub const ROOM_RETENTION_WITNESS_BYTES: usize =
-    ROOM_RETENTION_WITNESS_OPERATIONS * SIGNED_ROOM_OPERATION_BYTES;
-pub const ROOM_ACTIVE_SEGMENT_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60_000;
-pub const ROOM_MESSAGE_ID_BODY_BYTES: usize = 128;
-pub const ROOM_MESSAGE_TEXT_BYTES: usize = 16_384;
-pub const ROOM_MESSAGE_MENTION_ACCOUNT_IDS: usize = 32;
-pub const ROOM_ATTACHMENT_REF_BYTES: usize = 1_024;
-pub const ROOM_ATTACHMENT_REFERENCE_BODY_BYTES: usize = 512;
 pub const ROOM_ATTACHMENT_REFS: usize = 8;
-pub const ROOM_REACTION_BYTES: usize = 128;
-pub const ROOM_MESSAGE_ACTION_BYTES: usize = 32_768;
-const ROOM_SESSION_HEADS_BYTES: usize = DOCUMENT_SYNC_HEADS
-    .checked_mul(32)
-    .expect("room session heads byte budget overflowed");
-const ROOM_SESSION_DIRECT_ADDRESS_BYTES: usize = ENDPOINT_DIRECT_ADDRESSES
-    .checked_mul(DIRECT_ADDRESS_STRING_BYTES)
-    .expect("room session direct-address byte budget overflowed");
-const ROOM_SESSION_RELAY_URL_BYTES: usize = RELAY_URLS
-    .checked_mul(RELAY_URL_BYTES)
-    .expect("room session relay-url byte budget overflowed");
-pub const ROOM_SYNC_INVENTORY_SCOPE_BYTES: usize = 256;
-/// Exact maximum canonical bytes for one typed terminal-session scope.
-///
-/// Four fixed 32-byte ids plus the maximum five-byte Postcard `u32` encoding.
-pub const ROOM_TERMINAL_SESSION_SCOPE_BYTES: usize = 4 * 32 + 5;
-pub const ROOM_SESSION_AUTHORITY_SUBJECT_BYTES: usize = ROOM_SESSION_HEADS_BYTES
-    .checked_add(ROOM_JOIN_CONTROL_BYTES)
-    .expect("room session subject/scope byte budget overflowed")
-    .checked_add(ROOM_SESSION_DIRECT_ADDRESS_BYTES)
-    .expect("room session subject/scope byte budget overflowed")
-    .checked_add(ROOM_SESSION_RELAY_URL_BYTES)
-    .expect("room session subject/scope byte budget overflowed")
-    .checked_add(ROOM_SYNC_INVENTORY_SCOPE_BYTES)
-    .expect("room session inventory-scope byte budget overflowed")
-    .checked_add(ROOM_TERMINAL_SESSION_SCOPE_BYTES + 1)
-    .expect("room terminal-session scope byte budget overflowed")
-    .checked_add(512)
-    .expect("room session subject/scope byte budget overflowed");
-pub const ROOM_SESSION_HELLO_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
-    .checked_add(ROOM_SESSION_AUTHORITY_SUBJECT_BYTES)
-    .expect("room session hello byte budget overflowed");
-pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SESSION_HELLO_BYTES
-    .checked_mul(2)
-    .expect("room session transcript byte budget overflowed")
-    .checked_add(64)
-    .expect("room session transcript byte budget overflowed");
-pub const ROOM_SESSION_PROOF_BYTES: usize = 192;
-pub const ROOM_SESSION_CONTROL_TTL_MS: u64 = 30_000;
-pub const ROOM_SESSION_CLOCK_SKEW_MS: u64 = 5_000;
 
 /// Bound on the scopes one `RoomScopedHello` may request in a single Space
 /// (space governance plus a handful of channel/writer scopes), not a
@@ -653,113 +517,10 @@ const _: () = assert!(
     "every fixed-shape gossip frame must fit the scoped session frame budget"
 );
 
-pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
-    ROOM_SESSION_AUTHORITY_SUBJECT_BYTES
-        .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
-        .expect("Space Blob preflight subject byte budget overflowed")
-        .checked_add(256)
-        .expect("Space Blob preflight subject byte budget overflowed");
-pub const SPACE_BLOB_PREFLIGHT_HELLO_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
-    .checked_add(SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES)
-    .expect("Space Blob preflight hello byte budget overflowed");
-pub const SPACE_BLOB_PREFLIGHT_TRANSCRIPT_BYTES: usize = SPACE_BLOB_PREFLIGHT_HELLO_BYTES
-    .checked_mul(2)
-    .expect("Space Blob preflight transcript byte budget overflowed")
-    .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
-    .expect("Space Blob preflight transcript byte budget overflowed")
-    .checked_add(64)
-    .expect("Space Blob preflight transcript byte budget overflowed");
-pub const SPACE_BLOB_PREFLIGHT_PROOF_BYTES: usize = 192;
-pub const SPACE_BLOB_PREFLIGHT_CONTROL_TTL_MS: u64 = 15_000;
-pub const SPACE_BLOB_PREFLIGHT_CLOCK_SKEW_MS: u64 = 5_000;
-pub const ROOM_LIVE_PAYLOAD_BYTES: usize = 24 * 1_024;
-pub const ROOM_LIVE_BODY_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES + 64;
-pub const ROOM_LIVE_HEADS: usize = 64;
-pub const ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT: usize = 4;
-pub const ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT: usize = 16;
-pub const ROOM_LIVE_INBOUND_RATE_WINDOW_MS: u64 = 1_000;
-pub const ROOM_LIVE_INBOUND_RECORDS_PER_WINDOW: usize = 256;
-pub const ROOM_LIVE_INBOUND_BYTES_PER_WINDOW: usize = 2 * 1_024 * 1_024;
-pub const ROOM_LIVE_INBOUND_SESSION_RECORDS: usize = 65_536;
-pub const ROOM_LIVE_INBOUND_SESSION_BYTES: usize = 512 * 1_024 * 1_024;
-pub const ROOM_LIVE_EPHEMERAL_TTL_MS: u64 = 15_000;
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
-pub const ROOM_BRANDING_PROVIDER_CLAIM_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES;
-pub const ROOM_BRANDING_PROVIDER_CLAIM_TTL_MS: u64 = 24 * 60 * 60_000;
-pub const ROOM_BRANDING_PROVIDER_CLAIM_REFRESH_MS: u64 = 6 * 60 * 60_000;
-pub const ROOM_BRANDING_PROVIDER_CANDIDATES: usize = 8;
-pub const ROOM_DURABILITY_CHECKPOINT_BODY_BYTES: usize = ROOM_SEGMENT_INDEX_ACTION_BYTES;
-pub const ROOM_DURABILITY_CLAIM_BYTES: usize = 2_048;
-pub const ROOM_DURABILITY_CLAIM_TTL_MS: u64 = 30 * 24 * 60 * 60_000;
-/// Allows one maximum canonical room-core catalog page plus its room/checkpoint binding.
-pub const ROOM_SYNC_PAYLOAD_BYTES: usize = ROOM_CORE_CHECKPOINT_PAGE_BYTES + 70;
-const _: () = assert!(
-    ROOM_SYNC_PAYLOAD_BYTES >= ROOM_CORE_CHECKPOINT_PAGE_BYTES + 70,
-    "room-sync payload must fit one catalog page plus version/room/generation/checkpoint fields"
-);
+/// Transcript bound of `MessageType::RoomSync`, which the channel key-grant
+/// signature and AAD domains bind.
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
-const _: () = assert!(
-    ROOM_SYNC_BODY_BYTES >= ROOM_SYNC_PAYLOAD_BYTES + 17,
-    "room-sync body must fit max payload plus record version/sequence/kind/length fields"
-);
-pub const ROOM_BOOTSTRAP_PAYLOAD_BYTES: usize = ROOM_SYNC_PAYLOAD_BYTES;
-pub const ROOM_BOOTSTRAP_BODY_BYTES: usize = ROOM_SYNC_BODY_BYTES;
-pub const ROOM_BOOTSTRAP_METADATA_LANE_HEADS: usize = 128;
-pub const ROOM_BOOTSTRAP_METADATA_OPERATION_IDS: usize = 1_024;
-pub const ROOM_RETENTION_CATALOG_CHUNK_LANES: usize = 128;
-pub const ROOM_RETENTION_CATALOG_CHUNKS: usize = 8;
-pub const ROOM_RETENTION_WITNESS_RECORD_OPERATIONS: usize = 3;
-pub const ROOM_RETENTION_WITNESS_RECORDS: usize = 342;
-pub const ROOM_RETENTION_AUTHORITY_RECORDS: usize = 2_048;
-pub const ROOM_RETENTION_AUTHORITY_BYTES: usize = 256 * 1024 * 1024;
-pub const ROOM_SYNC_AUTHORITY_EVIDENCE_OPENINGS: usize = 3;
-pub const ROOM_SYNC_AUTHORITY_EVIDENCE_GENESIS_OPENINGS: usize = 3;
-pub const ROOM_SYNC_AUTHORITY_EVIDENCE_MANIFESTS: usize = 3;
-pub const ROOM_SYNC_AUTHORITY_EVIDENCE_BYTES: usize = ROOM_SYNC_BODY_BYTES;
-pub const ROOM_SYNC_AUTHORITY_RECOVERY_RECORDS: usize = ACTIVE_DEVICES;
-pub const ROOM_SYNC_AUTHORITY_RECOVERY_BYTES: usize =
-    ROOM_SYNC_AUTHORITY_EVIDENCE_BYTES * ROOM_SYNC_AUTHORITY_RECOVERY_RECORDS;
-pub const ROOM_SYNC_FORWARD_OPERATIONS: usize =
-    ROOM_SYNC_AUTHORITY_RECOVERY_RECORDS * ROOM_SYNC_AUTHORITY_EVIDENCE_OPENINGS;
-pub const ROOM_SYNC_RECOVERY_TARGET_BYTES: usize = 512;
-// One target-sized allowance covers plan fields and sequence framing.
-const ROOM_SYNC_RECOVERY_PLAN_TARGET_BUDGET_BYTES: usize = ROOM_SYNC_RECOVERY_TARGET_BYTES
-    .checked_mul(ROOM_SYNC_FORWARD_OPERATIONS + 1)
-    .expect("room-sync recovery-plan target byte budget overflowed");
-pub const ROOM_SYNC_RECOVERY_PLAN_BYTES: usize =
-    if ROOM_SYNC_RECOVERY_PLAN_TARGET_BUDGET_BYTES < ROOM_SYNC_PAYLOAD_BYTES {
-        ROOM_SYNC_RECOVERY_PLAN_TARGET_BUDGET_BYTES
-    } else {
-        ROOM_SYNC_PAYLOAD_BYTES
-    };
-pub const ROOM_AUTHORITY_TRANSFER_AUTHORS: usize = 1_024;
-pub const ROOM_AUTHORITY_TRANSFER_OPERATIONS: usize = 100_000;
-pub const ROOM_AUTHORITY_TRANSFER_CANONICAL_GOVERNANCE_BYTES: usize = 64 * 1024 * 1024;
-pub const ROOM_AUTHORITY_TRANSFER_FRAMED_BYTES: usize = 128 * 1024 * 1024;
-pub const ROOM_AUTHORITY_TRANSFER_PAGE_OPERATIONS: usize = 512;
-pub const ROOM_AUTHORITY_TRANSFER_PAGE_BODY_BYTES: usize = 262_000;
-pub const ROOM_AUTHORITY_TRANSFER_START_BYTES: usize = 128;
-pub const ROOM_AUTHORITY_TRANSFER_AUTHOR_BYTES: usize = 4 * 1024;
-pub const ROOM_AUTHORITY_TRANSFER_DONE_BYTES: usize = 128;
-pub const ROOM_AUTHORITY_TRANSFER_MINIMUM_BYTES_PER_SECOND: u64 = 1_024 * 1_024;
-pub const ROOM_AUTHORITY_TRANSFER_TIMEOUT_MS: u64 = ROOM_SYNC_HANDSHAKE_TIMEOUT_MS
-    + (ROOM_AUTHORITY_TRANSFER_FRAMED_BYTES as u64
-        / ROOM_AUTHORITY_TRANSFER_MINIMUM_BYTES_PER_SECOND)
-        * 1_000;
-pub const ROOM_SYNC_INVENTORY_PAGE_DOCUMENTS: usize = 32;
-pub const ROOM_SYNC_SESSION_DOCUMENTS: usize = 256;
-pub const ROOM_SYNC_DOCUMENT_HEADS: usize = DOCUMENT_SYNC_HEADS;
-pub const ROOM_SIBLING_BOOTSTRAP_COMPLETION_BYTES: usize = 4 * 1024;
-pub const ROOM_SYNC_MEMBER_PROFILE_REQUESTS: usize = 1_024;
-pub const ROOM_SYNC_MEMBER_PROFILE_REQUEST_BYTES: usize = 256;
-pub const ROOM_SYNC_MEMBER_PROFILE_RESPONSE_BYTES: usize = ROOM_MEMBER_PROFILE_CARD_BYTES + 256;
-pub const ROOM_SYNC_ATTACHMENT_REQUEST_BYTES: usize = 1_024;
-pub const ROOM_SYNC_ATTACHMENT_PAGE_BYTES: usize = 64 * 1_024;
-pub const ROOM_SYNC_SESSION_RECORDS: usize = 20_000;
-pub const ROOM_SYNC_HANDSHAKE_TIMEOUT_MS: u64 = 30_000;
-pub const ROOM_BOOTSTRAP_HANDSHAKE_TIMEOUT_MS: u64 = 30_000;
-pub const ROOM_SYNC_NEGOTIATION_TIMEOUT_MS: u64 = 30_000;
-pub const ROOM_SYNC_PEER_STATE_BYTES: usize = 256 * 1024;
 pub const INLINE_HUB_CARD_BYTES: usize = 65_536;
 pub const FRIEND_SMALL_AVATAR_BYTES: usize = 32_768;
 pub const CONTENT_AAD_BODY_BYTES: usize = 256;
@@ -910,6 +671,9 @@ pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
 pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
 
 /// Maximum canonical body size accepted for a registered message type.
+///
+/// The retired legacy room message types keep their reserved codes but bound
+/// their bodies to zero bytes, so nothing non-empty is signed under them.
 #[must_use]
 pub const fn max_body_bytes(message_type: MessageType) -> usize {
     match message_type {
@@ -931,10 +695,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         }
         MessageType::ArtifactAuthority => ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
-        MessageType::RoomSession => ROOM_SESSION_HELLO_BYTES,
-        MessageType::RoomLive => ROOM_LIVE_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
-        MessageType::RoomBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::Content => CONTENT_CONTROL_BODY_BYTES,
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
@@ -943,11 +704,14 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::DeviceRoute => DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
         MessageType::DeviceSync | MessageType::Pairing => DEVICE_SYNC_CONTROL_BODY_BYTES,
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
-        MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
-        MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::RoomJoin => ROOM_JOIN_CONTROL_BYTES,
-        MessageType::RoomTerminalGovernance => ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES,
-        MessageType::SpaceBlobPreflight => SPACE_BLOB_PREFLIGHT_HELLO_BYTES,
         MessageType::RoomScoped => ROOM_SCOPED_SESSION_FRAME_BYTES,
+        MessageType::RoomSession
+        | MessageType::RoomLive
+        | MessageType::RoomBootstrap
+        | MessageType::RoomSiblingSession
+        | MessageType::RoomSiblingBootstrap
+        | MessageType::RoomTerminalGovernance
+        | MessageType::SpaceBlobPreflight => 0,
     }
 }

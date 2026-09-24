@@ -22,8 +22,6 @@ use crate::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
         ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
         PairingSessionId, PeerGovernanceRequestId, ReceiptAuthoritySubjectId,
-        RoomJoinSessionAuthoritySubjectId, RoomSessionAuthoritySubjectId,
-        RoomSiblingAuthoritySubjectId, SpaceBlobPreflightAuthoritySubjectId,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
     message::MessageType,
@@ -42,6 +40,10 @@ pub const MAX_MANIFEST_AUTHORITY_PAGES: usize = 2
     * MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
         .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES);
 
+/// The Postcard variant index is the wire tag. Indices 5 to 8 belonged to the
+/// retired legacy room session, room join session, sibling Space session and
+/// Space blob preflight subjects; they stay reserved, so a new subject must
+/// not take them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ManifestAuthoritySubject {
     Packet(PacketId),
@@ -49,10 +51,6 @@ pub enum ManifestAuthoritySubject {
     Pairing(PairingSessionId),
     Catalog(CatalogRequestId),
     PeerGovernance(PeerGovernanceRequestId),
-    RoomSession(RoomSessionAuthoritySubjectId),
-    RoomJoinSession(RoomJoinSessionAuthoritySubjectId),
-    RoomSiblingSession(RoomSiblingAuthoritySubjectId),
-    SpaceBlobPreflight(SpaceBlobPreflightAuthoritySubjectId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,26 +240,6 @@ impl ManifestAuthorityBindingUnsigned {
             }
             ManifestAuthoritySubject::PeerGovernance(request_id) => {
                 if all_zero(request_id.as_bytes()) {
-                    return Err(ManifestAuthorityShapeError::InvalidSubject);
-                }
-            }
-            ManifestAuthoritySubject::RoomSession(subject_id) => {
-                if all_zero(subject_id.as_bytes()) {
-                    return Err(ManifestAuthorityShapeError::InvalidSubject);
-                }
-            }
-            ManifestAuthoritySubject::RoomJoinSession(subject_id) => {
-                if all_zero(subject_id.as_bytes()) {
-                    return Err(ManifestAuthorityShapeError::InvalidSubject);
-                }
-            }
-            ManifestAuthoritySubject::RoomSiblingSession(subject_id) => {
-                if all_zero(subject_id.as_bytes()) {
-                    return Err(ManifestAuthorityShapeError::InvalidSubject);
-                }
-            }
-            ManifestAuthoritySubject::SpaceBlobPreflight(subject_id) => {
-                if all_zero(subject_id.as_bytes()) {
                     return Err(ManifestAuthorityShapeError::InvalidSubject);
                 }
             }

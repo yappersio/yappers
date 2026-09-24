@@ -51,7 +51,7 @@ use crate::{
 pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize = 494;
 
 /// Per-message attachment-reference count ceiling. Matches the pre-ADR-0055
-/// `room_attachment::ROOM_ATTACHMENT_REFS` product choice -- a chat message
+/// `limits::ROOM_ATTACHMENT_REFS` product choice -- a chat message
 /// rarely wants more attachments than a typical single album/gallery share
 /// -- re-derived independently here rather than importing that constant:
 /// this type belongs to the ADR 0055 scoped protocol this slice is building,

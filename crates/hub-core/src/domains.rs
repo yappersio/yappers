@@ -5,6 +5,29 @@ use crate::{limits::max_body_bytes, message::MessageType};
 const TRANSCRIPT_MAGIC: &[u8; 8] = b"HUBSIG\0\0";
 const WIRE_VERSION: u16 = 1;
 
+// The retired legacy room protocols keep their registry variants below. Their
+// module-local domains and discriminators stay reserved as well and are never
+// reused: the `hub.room-core.<name>.v1` contexts (actor, anchor-actor,
+// pre-checkpoint-snapshot, pre-checkpoint-heads, accepted-effect,
+// authority-binding, ban-catalog, catalog-manifest, catalog-page,
+// channel-metadata, concurrent-no-effect, evidence-frontier, governance-state,
+// lane-catalog, permission-no-effect and replay-floor);
+// `hub.room-approval-join-secret-commitment.v1`; `hub.room-lane-smt-node.v1`;
+// `hub.room-join.authority-subject.v1` and `hub.room-join.transcript.v1`;
+// `hub.room-metadata-operation-set-hash.v1`; `hub.room-open-join.challenge.v1`,
+// `hub.room-open-join.core-heads.v1` and `hub.room-open-join.request.v1`;
+// `hub.room-retention-lane-catalog.v1`; `hub.room-session-authority-subject.v1`
+// and `hub.room-session-transcript-digest.v1`;
+// `hub.room-sibling-bootstrap-closure.v1`; the
+// `hub.room-sibling-bootstrap.<name>.v1` and `hub.space-blob-preflight.<name>.v1`
+// contexts (authority-subject, exporter-context and transcript);
+// `hub.room-authority-transfer-author.v1`,
+// `hub.room-authority-transfer-commitments.v1` and
+// `hub.room-sync-checkpoint-heads.v1`;
+// `hub.room-terminal-governance-acceptance-receipt-digest.v1` and
+// `hub.room-terminal-governance-closure-set.v1`; and the `HUBSIB1\0` and
+// `HUBSBP1\0` protocol discriminators.
+
 /// Error returned when a body cannot be represented by a Hub transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TranscriptError {
@@ -162,13 +185,9 @@ impl SignatureDomain {
                 b"hub.room-sibling-bootstrap.responder-proof.v1"
             }
             Self::SpaceBlobPreflightRequesterProof => {
-                crate::space_blob_preflight::SPACE_BLOB_PREFLIGHT_REQUESTER_PROOF_SIGNATURE_DOMAIN
-                    .as_bytes()
+                b"hub.space-blob-preflight.requester-proof.v1"
             }
-            Self::SpaceBlobPreflightProviderProof => {
-                crate::space_blob_preflight::SPACE_BLOB_PREFLIGHT_PROVIDER_PROOF_SIGNATURE_DOMAIN
-                    .as_bytes()
-            }
+            Self::SpaceBlobPreflightProviderProof => b"hub.space-blob-preflight.provider-proof.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",

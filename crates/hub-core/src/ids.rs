@@ -240,21 +240,6 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Domain-separated subject binding for one room-session hello.
-    RoomSessionAuthoritySubjectId,
-    32
-);
-fixed_id!(
-    /// Domain-separated subject binding for one sibling Space recovery hello.
-    RoomSiblingAuthoritySubjectId,
-    32
-);
-fixed_id!(
-    /// Domain-separated subject binding for one Space Blob preflight hello.
-    SpaceBlobPreflightAuthoritySubjectId,
-    32
-);
-fixed_id!(
     /// Domain-separated identity of one complete peer-governance closure.
     PeerGovernanceClosureId,
     32
@@ -290,63 +275,8 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Domain-separated public selector derived from one winning room join-link create operation.
-    RoomJoinLinkId,
-    32
-);
-fixed_id!(
-    /// Domain-separated commitment of one approval-required room join-link secret.
-    RoomJoinLinkSecretCommitment,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of one stable approval-required room join request.
-    RoomApprovalJoinRequestDigest,
-    32
-);
-fixed_id!(
     /// Domain-separated digest of one exact target-invite join request context.
     RoomTargetJoinRequestDigest,
-    32
-);
-fixed_id!(
-    /// Domain-separated identity of one approval-required room join admission wrapper.
-    RoomApprovalJoinAdmissionId,
-    32
-);
-fixed_id!(
-    /// Domain-separated identity of one approval-required room join denial resolution.
-    RoomApprovalJoinDenialResolutionId,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of one complete room-governance frontier.
-    RoomGovernanceFrontierDigest,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of the complete sorted room-core head set in an open-join challenge.
-    RoomOpenJoinCoreHeadsDigest,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of one canonical open-join challenge.
-    RoomOpenJoinChallengeDigest,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of one canonical signed open-join request.
-    RoomOpenJoinRequestDigest,
-    32
-);
-fixed_id!(
-    /// Domain-separated authority subject for one stranger-safe room-join hello.
-    RoomJoinSessionAuthoritySubjectId,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of one room-join transcript.
-    RoomJoinSessionTranscriptDigest,
     32
 );
 fixed_id!(
@@ -365,33 +295,8 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Domain-separated identity of one exact accepted room segment checkpoint.
-    RoomCheckpointId,
-    32
-);
-fixed_id!(
     /// Domain-separated identity of one room Automerge document.
     RoomDocumentId,
-    32
-);
-fixed_id!(
-    /// Domain-separated hash of one historical room-sync checkpoint frontier.
-    RoomSyncCheckpointHeadsHash,
-    32
-);
-fixed_id!(
-    /// Random identity of one room-scoped authority transfer.
-    RoomAuthorityTransferId,
-    16
-);
-fixed_id!(
-    /// Domain-separated hash of one room authority transfer's author commitments.
-    RoomAuthorityTransferCommitmentsHash,
-    32
-);
-fixed_id!(
-    /// Domain-separated hash of one room authority transfer author carrier.
-    RoomAuthorityTransferAuthorDigest,
     32
 );
 fixed_id!(
@@ -402,16 +307,6 @@ fixed_id!(
 fixed_id!(
     /// Domain-separated identity of one immutable Space message attachment.
     RoomAttachmentId,
-    32
-);
-fixed_id!(
-    /// Domain-separated commitment to one canonical Space attachment descriptor.
-    RoomAttachmentDescriptorCommitment,
-    32
-);
-fixed_id!(
-    /// Domain-separated context binding one Space attachment's device key grants.
-    RoomAttachmentKeyGrantContextId,
     32
 );
 fixed_id!(

@@ -4,7 +4,6 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomSegmentId},
-    room_document::{RoomSegmentIdBody, derive_room_segment_id},
     room_operation::RoomOperationKind,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
@@ -223,22 +222,6 @@ fn scoped_segment_rejects_invalid_sequence_parent_and_nonce_shapes() {
             9
         ])
         .is_err()
-    );
-}
-
-#[test]
-fn scoped_segment_identity_uses_a_distinct_domain_from_legacy_segments() {
-    let scoped = segment(1, Vec::new());
-    let legacy = RoomSegmentIdBody {
-        version: WireVersion::new(),
-        room_id: scoped.writer_lane.scope.room_id,
-        channel_id: scoped.writer_lane.scope.channel_id.unwrap(),
-        segment_sequence: 1,
-        previous_segment_id: None,
-    };
-    assert_ne!(
-        derive_room_scoped_segment_id(&scoped).unwrap(),
-        derive_room_segment_id(&legacy).unwrap()
     );
 }
 

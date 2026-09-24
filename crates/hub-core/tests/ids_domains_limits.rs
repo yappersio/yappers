@@ -9,7 +9,6 @@ use hub_core::ids::{
     MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
     ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
     ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
-    RoomSiblingAuthoritySubjectId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -42,7 +41,6 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(ManifestAuthorityEvidenceSetHash::BYTE_LEN, 32);
     assert_eq!(ManifestAuthorityEnvelopeDigest::BYTE_LEN, 32);
     assert_eq!(ReceiptAuthoritySubjectId::BYTE_LEN, 32);
-    assert_eq!(RoomSiblingAuthoritySubjectId::BYTE_LEN, 32);
     assert_eq!(ChannelKeyEpochId::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
@@ -705,15 +703,9 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENING_BYTES, 21_504);
     assert_eq!(limits::FROZEN_RELATIONSHIP_LANE_PROOF_BYTES, 196_608);
     assert_eq!(limits::RELATIONSHIP_LANE_MAP_HEADS, 10_000);
-    assert_eq!(limits::ROOM_FREEZE_OPENING_BYTES, 21_504);
-    assert_eq!(limits::ROOM_LANE_MAP_HEADS, 10_000);
     assert_eq!(limits::ROOM_OPERATION_BODY_BYTES, 65_536);
     assert_eq!(limits::SIGNED_ROOM_OPERATION_BYTES, 67_584);
     assert_eq!(limits::ROOM_OPERATION_CAUSAL_PARENTS, 32);
-    assert_eq!(limits::ROOM_AUTHOR_LANE_OPERATIONS, 10_000);
-    assert_eq!(limits::ROOM_AUTHOR_LANE_BYTES, 67_108_864);
-    assert_eq!(limits::ROOM_GOVERNANCE_ACTION_BYTES, 512);
-    assert_eq!(limits::ROOM_BAN_LANE_CUTOFFS, 128);
     assert_eq!(limits::SPARSE_MERKLE_SIBLINGS, 256);
     assert_eq!(limits::RELATIONSHIP_FREEZE_OPENINGS, 3);
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);

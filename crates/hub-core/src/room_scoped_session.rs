@@ -110,8 +110,7 @@ impl RoomScopedObjectPush {
     }
 }
 
-/// Handshake role, exactly as `room_session::RoomSessionRole` already binds
-/// one signature domain per side.
+/// Handshake role; each side binds its own signature domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomScopedSessionRole(u16);
 
