@@ -1,9 +1,10 @@
-import { HeadphoneOff, Lock, MicOff, TriangleAlert, Volume2 } from "lucide-react";
+import { HeadphoneOff, Lock, MicOff, Settings, TriangleAlert, Volume2 } from "lucide-react";
 
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
 import {
@@ -20,6 +21,15 @@ import {
  * `joining` the one a join is moving to. Presentational: the sidebar passes
  * the channel's cached participants, who speaks in it and how to name an
  * account.
+ *
+ * Plan slice V9b: a settings gear sits after the join button, its own
+ * button rather than nested in it, so a click opens the channel's settings
+ * panel without joining. `onOpenSettings` is `null` for an account that may
+ * not manage channels, in which case no gear renders at all; `settingsOpen`
+ * marks it pressed while that channel names the open settings panel. The
+ * gear stays in the tab order and reachable by keyboard always -- only its
+ * opacity, in `scoped-voice.css`, hides it until the row is hovered or has
+ * focus within it.
  */
 export function ScopedVoiceChannelItem({
   channel,
@@ -30,6 +40,8 @@ export function ScopedVoiceChannelItem({
   speaking,
   participantName,
   onJoin,
+  onOpenSettings,
+  settingsOpen,
 }: {
   channel: ScopedChannelSummary;
   participants: readonly ScopedVoiceParticipant[];
@@ -41,6 +53,10 @@ export function ScopedVoiceChannelItem({
   speaking: ReadonlySet<string>;
   participantName(participant: ScopedVoiceParticipant): string;
   onJoin(): void;
+  /** Opens this channel's settings panel; `null` while the account may not manage channels. */
+  onOpenSettings: (() => void) | null;
+  /** Whether the settings panel this gear opens currently names this channel. */
+  settingsOpen: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -67,6 +83,17 @@ export function ScopedVoiceChannelItem({
         <span className="scoped-channel-name">{channel.name}</span>
         {channel.isPrivate && <Lock aria-hidden="true" size={13} />}
       </button>
+      {onOpenSettings !== null && (
+        <HubIconButton
+          className="scoped-voice-channel-settings"
+          label={text.channelSettingsFor(channel.name)}
+          size="compact"
+          aria-pressed={settingsOpen}
+          onClick={onOpenSettings}
+        >
+          <Settings aria-hidden="true" size={13} />
+        </HubIconButton>
+      )}
       {ordered.length > 0 && (
         <ul
           className="scoped-voice-participants"

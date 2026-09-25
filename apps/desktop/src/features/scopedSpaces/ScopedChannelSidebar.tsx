@@ -41,7 +41,7 @@ export interface ScopedSidebarVoice {
 const NOBODY: readonly ScopedVoiceParticipant[] = [];
 const NOBODY_SPEAKING: ReadonlySet<string> = new Set();
 
-/** Channels grouped under their categories (uncategorised first), unread badges, a lock on a private channel (ADR 0055 plan slice S36c; the backend lists only channels the account reads), a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. `canOpenSettings` (ADR 0055 plan slice S36b) is the route's own call: the owner, or an account holding `manage_roles`. Plan slice V9: a voice channel sits among the text channels with a speaker icon and its participants under it, and one click joins it (`ScopedVoiceChannelItem`); `voice` carries what that needs. */
+/** Channels grouped under their categories (uncategorised first), unread badges, a lock on a private channel (ADR 0055 plan slice S36c; the backend lists only channels the account reads), a create-channel trigger and per-channel reorder controls for the Space owner, and the Members/Space settings side-panel triggers (ADR 0055 plan slices S7b2b brief item 4 and S7b2c brief items 1/3/5). `onOpenMembers`/`onOpenSettings` and `activeSidePanel` are owned by `ScopedSpacesRoute`, the same "route owns the toggle, presentational children call back" split the create-channel dialog already uses. `canOpenSettings` (ADR 0055 plan slice S36b) is the route's own call: the owner, or an account holding `manage_roles`. Plan slice V9: a voice channel sits among the text channels with a speaker icon and its participants under it, and one click joins it (`ScopedVoiceChannelItem`); `voice` carries what that needs. Plan slice V9b: `onOpenChannelSettings`, `null` unless the account may manage channels, opens a voice channel's own settings panel from its row's hover gear -- named by channel id, since it may target a channel other than the route's active one; `channelSettingsChannelId` marks which one, if any, is currently open. */
 export function ScopedChannelSidebar({
   accountId,
   spaceId,
@@ -52,6 +52,8 @@ export function ScopedChannelSidebar({
   activeSidePanel,
   onOpenMembers,
   onOpenSettings,
+  channelSettingsChannelId,
+  onOpenChannelSettings,
   voice,
 }: {
   accountId: string;
@@ -63,6 +65,10 @@ export function ScopedChannelSidebar({
   activeSidePanel: "members" | "settings" | "channel" | null;
   onOpenMembers(): void;
   onOpenSettings(): void;
+  /** The voice channel whose settings panel is currently open, if any. */
+  channelSettingsChannelId: string | null;
+  /** Opens a voice channel's settings panel by id; `null` while the account may not manage channels. */
+  onOpenChannelSettings: ((channelId: string) => void) | null;
   voice: ScopedSidebarVoice;
 }) {
   const { localeTag, messages } = useI18n();
@@ -176,6 +182,12 @@ export function ScopedChannelSidebar({
                           speaking={connected ? voice.speaking : NOBODY_SPEAKING}
                           participantName={voice.participantName}
                           onJoin={() => voice.onJoin(channel.channelId)}
+                          onOpenSettings={
+                            onOpenChannelSettings !== null
+                              ? () => onOpenChannelSettings(channel.channelId)
+                              : null
+                          }
+                          settingsOpen={channelSettingsChannelId === channel.channelId}
                         />
                         {isOwner && (
                           <ScopedChannelMoveControls

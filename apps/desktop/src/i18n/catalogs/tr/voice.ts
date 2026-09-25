@@ -9,6 +9,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   connectedChannel: (name: string) => `${name} ses kanalı, bağlı`,
   joiningChannel: (name: string) => `${name} ses kanalına katılınıyor…`,
   participantsLabel: (name: string) => `${name} kanalındakiler`,
+  channelSettingsFor: (name: string) => `${name} kanal ayarları`,
   you: "Sen",
   speaking: "Konuşuyor",
   muted: "Sesi kapalı",

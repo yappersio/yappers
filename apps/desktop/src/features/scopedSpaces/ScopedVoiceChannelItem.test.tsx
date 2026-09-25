@@ -89,7 +89,16 @@ function voice(overrides: Partial<ScopedSidebarVoice> = {}): ScopedSidebarVoice 
   };
 }
 
-function render(sidebarVoice: ScopedSidebarVoice, locale: "en" | "tr" = "en") {
+/** The channel-settings gear props (plan slice V9b), defaulted so every
+ * existing call below keeps rendering with no gear at all. */
+function render(
+  sidebarVoice: ScopedSidebarVoice,
+  locale: "en" | "tr" = "en",
+  channelSettings: {
+    channelSettingsChannelId?: string | null;
+    onOpenChannelSettings?: ((channelId: string) => void) | null;
+  } = {},
+) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -103,6 +112,8 @@ function render(sidebarVoice: ScopedSidebarVoice, locale: "en" | "tr" = "en") {
           activeSidePanel={null}
           onOpenMembers={() => {}}
           onOpenSettings={() => {}}
+          channelSettingsChannelId={channelSettings.channelSettingsChannelId ?? null}
+          onOpenChannelSettings={channelSettings.onOpenChannelSettings ?? null}
           voice={sidebarVoice}
         />
       </I18nProvider>
@@ -117,6 +128,17 @@ function participantRow(html: string, name: string): string {
     .find((part) => part.includes(`>${name}</span>`));
   if (row === undefined) throw new Error(`no participant is named ${name}`);
   return row.split("</li>")[0] ?? row;
+}
+
+/**
+ * The join button's own markup for the voice channel named `name`, up to
+ * its own closing tag -- so a test can check the settings gear (plan slice
+ * V9b), when it renders, is a sibling rather than nested inside it.
+ */
+function joinButtonMarkup(html: string, name: string): string {
+  const button = html.split("<button").find((part) => part.includes(`>${name}<`));
+  if (button === undefined) throw new Error(`no join button is named ${name}`);
+  return button.split("</button>")[0] ?? button;
 }
 
 function withLink(link: ScopedVoiceLink): ScopedSidebarVoice {
@@ -203,5 +225,53 @@ describe("ScopedChannelSidebar voice channels", () => {
     const html = render(voice({ connectedChannelId: null }), "tr");
     expect(html).toContain('aria-label="lounge ses kanalına katıl"');
     expect(html).toContain('aria-label="Sesi kapalı"');
+  });
+});
+
+// Plan slice V9b: a hover gear on a voice channel's row opens its settings
+// panel. This project's vitest tests render components with
+// `renderToStaticMarkup` (no jsdom or testing-library is configured -- see
+// this file's own imports and every other `.test.tsx` in the repo), which
+// never invokes `onClick` handlers, so a real click cannot be simulated
+// here. What the tests below check instead is everything `renderToStaticMarkup`
+// *can* prove about the click contract: the gear exists only when given a
+// handler, carries the right accessible name and pressed state, and is a
+// separate sibling `<button>` that never nests inside the join button --
+// exactly the structural guarantee that makes clicking one unable to also
+// trigger the other.
+describe("ScopedChannelSidebar voice channel settings gear (plan slice V9b)", () => {
+  it("renders no settings gear while the account may not manage channels", () => {
+    const html = render(voice({ connectedChannelId: null, participants: {} }));
+    expect(html).not.toContain("scoped-voice-channel-settings");
+    expect(html).not.toContain("Channel settings for");
+  });
+
+  it("renders each voice channel's settings gear after its join button, never nested inside it, once given a handler", () => {
+    const html = render(voice({ connectedChannelId: null, participants: {} }), "en", {
+      channelSettingsChannelId: LOUNGE_ID,
+      onOpenChannelSettings: () => {},
+    });
+    expect(html).toMatch(/<button[^>]*aria-label="Channel settings for lounge"[^>]*>/);
+    expect(html).toMatch(/<button[^>]*aria-label="Channel settings for stage"[^>]*>/);
+    // Pressed only for the channel the settings panel currently names.
+    expect(html).toMatch(
+      /<button(?=[^>]*aria-label="Channel settings for lounge")(?=[^>]*aria-pressed="true")[^>]*>/,
+    );
+    expect(html).toMatch(
+      /<button(?=[^>]*aria-label="Channel settings for stage")(?=[^>]*aria-pressed="false")[^>]*>/,
+    );
+    // A separate, sibling button -- the join button's own markup contains
+    // no trace of the gear.
+    expect(joinButtonMarkup(html, "lounge")).not.toContain("Channel settings for lounge");
+    expect(joinButtonMarkup(html, "stage")).not.toContain("Channel settings for stage");
+  });
+
+  it("localizes the settings gear's accessible name", () => {
+    const html = render(voice({ connectedChannelId: null, participants: {} }), "tr", {
+      channelSettingsChannelId: null,
+      onOpenChannelSettings: () => {},
+    });
+    expect(html).toContain('aria-label="lounge kanal ayarları"');
+    expect(html).toContain('aria-label="stage kanal ayarları"');
   });
 });

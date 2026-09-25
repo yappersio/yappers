@@ -216,6 +216,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel={null}
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            channelSettingsChannelId={null}
+            onOpenChannelSettings={null}
             voice={NO_VOICE}
           />
         </I18nProvider>
@@ -260,6 +262,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel={null}
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            channelSettingsChannelId={null}
+            onOpenChannelSettings={null}
             voice={NO_VOICE}
           />
         </I18nProvider>
@@ -288,6 +292,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel="settings"
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            channelSettingsChannelId={null}
+            onOpenChannelSettings={null}
             voice={NO_VOICE}
           />
         </I18nProvider>

@@ -1,11 +1,26 @@
 /* Space voice (plan slice V9): voice channels and their participants in the
    channel sidebar, the voice panel at the bottom left of the Spaces view,
    and the voice settings shared by the panel's popover and the settings
-   page. */
+   page. Plan slice V9b adds the channel row's settings gear. */
 
-/* A voice channel is a button, not a link: it joins rather than opens. */
+/* The row (`ScopedChannelSidebar`'s `<li>`): the join button and, once the
+   account may manage channels, its settings gear sit side by side; the
+   participants list and the owner's reorder controls below still take a
+   row of their own, unchanged from plan slice V9. */
+.scoped-voice-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--hub-space-1);
+  row-gap: 0;
+}
+
+/* A voice channel is a button, not a link: it joins rather than opens. It
+   fills its row beside the gear (a zero basis, never `width: 100%`, which
+   would wrap the gear onto a line of its own). */
 .scoped-voice-channel-link {
-  width: 100%;
+  flex: 1 1 0%;
+  min-width: 0;
   border: none;
   background: transparent;
   font: inherit;
@@ -27,9 +42,31 @@
   color: var(--hub-text-quiet);
 }
 
+/* The settings gear (plan slice V9b): opens the channel's settings panel
+   without joining it. Hidden until its row is hovered or has keyboard focus
+   within it, or while it names the open settings panel (`aria-pressed`) --
+   opacity, never `display`/`visibility`, so it stays focusable and in the
+   tab order throughout. */
+.scoped-voice-channel-settings {
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.scoped-voice-channel:hover .scoped-voice-channel-settings,
+.scoped-voice-channel:focus-within .scoped-voice-channel-settings,
+.scoped-voice-channel-settings[aria-pressed="true"] {
+  opacity: 1;
+}
+
 .scoped-channel-sidebar .scoped-voice-participants {
+  flex-basis: 100%;
   padding-inline-start: var(--hub-space-6);
   gap: 0;
+}
+
+.scoped-voice-channel > .scoped-channel-move-controls {
+  flex-basis: 100%;
 }
 
 .scoped-voice-participant {
@@ -296,12 +333,28 @@
   .scoped-voice-avatar {
     transition: none;
   }
+
+  .scoped-voice-channel-settings {
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {
   .scoped-voice-avatar[data-speaking="true"] {
     outline: 2px solid Highlight;
     outline-offset: 1px;
+  }
+
+  .scoped-voice-channel-settings {
+    opacity: 1;
+  }
+}
+
+/* No hover on touch: the gear stays visible rather than needing a hover that
+   never comes. */
+@media (hover: none) {
+  .scoped-voice-channel-settings {
+    opacity: 1;
   }
 }
 

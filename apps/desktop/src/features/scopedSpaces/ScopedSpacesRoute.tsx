@@ -41,7 +41,11 @@ import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
 
-type ScopedSidePanel = "members" | "settings" | "channel" | null;
+type ScopedSidePanel =
+  | { kind: "members" }
+  | { kind: "settings" }
+  | { kind: "channel"; channelId: string }
+  | null;
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
@@ -82,6 +86,19 @@ const NO_PERMISSIONS: readonly ScopedPermission[] = [];
  * leaving the open text channel; a voice channel reached by its route shows
  * a prompt, never a timeline. While this device is in a voice channel, the
  * voice panel sits at the bottom left, under the rail and the sidebar.
+ *
+ * Plan slice V9b: the channel settings panel is keyed by the channel id it
+ * names rather than always meaning "the active channel", so a voice
+ * channel's hover gear in the sidebar can open its settings while a
+ * different text channel stays open with its timeline unchanged.
+ * `followsActiveChannelRef` marks the flavour opened from
+ * `ScopedChannelView`'s own gear, which keeps following the active channel
+ * and closes once the route leaves it for a voice channel or no channel --
+ * exactly what the single implicit "channel" panel always did before it had
+ * a channel id to retarget; a voice channel's hover gear instead pins the
+ * panel to that channel, ignoring route changes until it is closed,
+ * retargeted by the same or the other gear, or another panel opens. Either
+ * flavour closes once its own channel leaves the channel list.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -132,46 +149,106 @@ export function ScopedSpacesRoute({
   const sidebarVoice = useScopedSidebarVoice(accountId, activeSpaceId, channels, contacts);
   const voiceConnected = useScopedVoiceStore((state) => (state.voice?.channel ?? null) !== null);
 
-  // The Members/Space settings side panel (ADR 0055 plan slice S7b2c, brief
-  // items 1 and 3-5): a route-owned toggle, retargeted or closed -- never
-  // stacked -- the same "at most one inspector" exclusivity
+  // The Members/Space settings/channel settings side panel (ADR 0055 plan
+  // slice S7b2c, brief items 1 and 3-5): a route-owned toggle, retargeted or
+  // closed -- never stacked -- the same "at most one inspector" exclusivity
   // `.archive/frontend/05-utility-layer.md` describes, kept local to this
   // feature rather than the global Utility Layer (see `ScopedNameDialog.tsx`'s
   // own doc for why this feature stays self-contained for now).
   const [sidePanel, setSidePanel] = useState<ScopedSidePanel>(null);
+  // Plan slice V9b: true while the open "channel" panel is the flavour that
+  // follows the active channel (opened from `ScopedChannelView`'s own gear)
+  // rather than pinned to whatever channel a voice channel's hover gear named.
+  const followsActiveChannelRef = useRef(false);
   useEffect(() => {
     setSidePanel(null);
+    followsActiveChannelRef.current = false;
   }, [activeSpaceId]);
 
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(activeSpaceId ?? ""));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(activeSpaceId ?? ""));
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(activeSpaceId ?? ""));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(activeSpaceId ?? ""));
+  const channelSettingsChannelId = sidePanel?.kind === "channel" ? sidePanel.channelId : null;
+  const channelSettingsTarget =
+    channels.find((channel) => channel.channelId === channelSettingsChannelId) ?? null;
   const accessEntry = useScopedSpaceQuery(
     accountId,
-    scopedChannelAccessKey(activeSpaceId ?? "", activeChannelId ?? ""),
+    scopedChannelAccessKey(activeSpaceId ?? "", channelSettingsChannelId ?? ""),
   );
-  const channelSettingsVisible =
-    sidePanel === "channel" && activeChannelId !== null && canManageChannels;
+  const channelSettingsPanelVisible = channelSettingsChannelId !== null && canManageChannels;
+
+  function toggleChannelViewSettings() {
+    if (activeChannelId === null) return;
+    if (sidePanel?.kind === "channel" && sidePanel.channelId === activeChannelId) {
+      followsActiveChannelRef.current = false;
+      setSidePanel(null);
+    } else {
+      followsActiveChannelRef.current = true;
+      setSidePanel({ kind: "channel", channelId: activeChannelId });
+    }
+  }
+
+  function toggleVoiceChannelSettings(channelId: string) {
+    followsActiveChannelRef.current = false;
+    setSidePanel((current) =>
+      current?.kind === "channel" && current.channelId === channelId
+        ? null
+        : { kind: "channel", channelId },
+    );
+  }
 
   useEffect(() => {
     if (activeSpaceId === null) return;
-    if (sidePanel === "members") {
+    if (sidePanel?.kind === "members") {
       void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
       void fetchScopedSpaceModeration(scopedSpaceQueryStore, activeSpaceId);
       void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
-    } else if (sidePanel === "settings") {
+    } else if (sidePanel?.kind === "settings") {
       if (isOwner) void fetchScopedJoinRequests(scopedSpaceQueryStore, activeSpaceId);
       if (canManageRoles) void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
     }
   }, [activeSpaceId, sidePanel, isOwner, canManageRoles]);
 
   useEffect(() => {
-    if (activeSpaceId === null || activeChannelId === null || !channelSettingsVisible) return;
-    void fetchScopedChannelAccess(scopedSpaceQueryStore, activeSpaceId, activeChannelId);
+    if (
+      activeSpaceId === null ||
+      channelSettingsChannelId === null ||
+      !channelSettingsPanelVisible
+    ) {
+      return;
+    }
+    void fetchScopedChannelAccess(scopedSpaceQueryStore, activeSpaceId, channelSettingsChannelId);
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, activeSpaceId);
     void fetchScopedSpaceRoles(scopedSpaceQueryStore, activeSpaceId);
-  }, [activeSpaceId, activeChannelId, channelSettingsVisible]);
+  }, [activeSpaceId, channelSettingsChannelId, channelSettingsPanelVisible]);
+
+  // The channel-view flavour follows the active channel as the route moves,
+  // closing if it moves to a voice channel or to no channel; the flavour
+  // opened from a voice channel's hover gear is pinned and never reaches
+  // this effect (`followsActiveChannelRef.current` stays false for it).
+  useEffect(() => {
+    if (!followsActiveChannelRef.current) return;
+    if (activeChannelId === null || activeChannel?.channelType === "voice") {
+      followsActiveChannelRef.current = false;
+      setSidePanel((current) => (current?.kind === "channel" ? null : current));
+      return;
+    }
+    setSidePanel((current) =>
+      current?.kind === "channel" && current.channelId !== activeChannelId
+        ? { kind: "channel", channelId: activeChannelId }
+        : current,
+    );
+  }, [activeChannelId, activeChannel?.channelType]);
+
+  // Either flavour closes once its own channel leaves the channel list (for
+  // example the owner deleted it), even while a different channel is active.
+  useEffect(() => {
+    if (sidePanel?.kind !== "channel") return;
+    if (channels.some((channel) => channel.channelId === sidePanel.channelId)) return;
+    followsActiveChannelRef.current = false;
+    setSidePanel(null);
+  }, [sidePanel, channels]);
 
   // The open Space as the last settled Space list showed it, and the name of
   // one that has since left the list, for the notice `/spaces` shows until
@@ -223,9 +300,9 @@ export function ScopedSpacesRoute({
       data-sidebar-visible={activeSpaceId !== null ? "true" : "false"}
       data-side-panel-visible={
         activeSpaceId !== null &&
-        (sidePanel === "members" ||
-          (sidePanel === "settings" && settingsSpace !== null) ||
-          channelSettingsVisible)
+        (sidePanel?.kind === "members" ||
+          (sidePanel?.kind === "settings" && settingsSpace !== null) ||
+          channelSettingsPanelVisible)
           ? "true"
           : "false"
       }
@@ -245,9 +322,15 @@ export function ScopedSpacesRoute({
           canOpenSettings={settingsSpace !== null}
           entry={channelsEntry}
           activeChannelId={activeChannelId}
-          activeSidePanel={sidePanel}
-          onOpenMembers={() => setSidePanel((current) => (current === "members" ? null : "members"))}
-          onOpenSettings={() => setSidePanel((current) => (current === "settings" ? null : "settings"))}
+          activeSidePanel={sidePanel?.kind ?? null}
+          onOpenMembers={() =>
+            setSidePanel((current) => (current?.kind === "members" ? null : { kind: "members" }))
+          }
+          onOpenSettings={() =>
+            setSidePanel((current) => (current?.kind === "settings" ? null : { kind: "settings" }))
+          }
+          channelSettingsChannelId={channelSettingsChannelId}
+          onOpenChannelSettings={canManageChannels ? toggleVoiceChannelSettings : null}
           voice={sidebarVoice}
         />
       )}
@@ -262,12 +345,8 @@ export function ScopedSpacesRoute({
             channelName={activeChannel?.name ?? ""}
             mode={activeChannel?.mode ?? "read_write"}
             entry={messagesEntry}
-            channelSettingsOpen={channelSettingsVisible}
-            onOpenChannelSettings={
-              canManageChannels
-                ? () => setSidePanel((current) => (current === "channel" ? null : "channel"))
-                : null
-            }
+            channelSettingsOpen={channelSettingsChannelId === activeChannelId}
+            onOpenChannelSettings={canManageChannels ? toggleChannelViewSettings : null}
           />
         ) : activeSpaceId === null && departedSpaceName !== null ? (
           <p className="scoped-spaces-prompt scoped-spaces-notice" role="status">
@@ -281,7 +360,7 @@ export function ScopedSpacesRoute({
           </p>
         )}
       </section>
-      {activeSpaceId !== null && sidePanel === "members" && (
+      {activeSpaceId !== null && sidePanel?.kind === "members" && (
         <ScopedMemberPanel
           spaceId={activeSpaceId}
           isOwner={isOwner}
@@ -294,7 +373,7 @@ export function ScopedSpacesRoute({
           onClose={() => setSidePanel(null)}
         />
       )}
-      {activeSpaceId !== null && sidePanel === "settings" && settingsSpace !== null && (
+      {activeSpaceId !== null && sidePanel?.kind === "settings" && settingsSpace !== null && (
         <ScopedSpaceSettingsPanel
           spaceId={activeSpaceId}
           spaceName={settingsSpace.name}
@@ -308,16 +387,19 @@ export function ScopedSpacesRoute({
           onClose={() => setSidePanel(null)}
         />
       )}
-      {activeSpaceId !== null && activeChannelId !== null && channelSettingsVisible && (
+      {activeSpaceId !== null && channelSettingsChannelId !== null && channelSettingsPanelVisible && (
         <ScopedChannelSettingsPanel
-          key={`${activeSpaceId}:${activeChannelId}`}
+          key={`${activeSpaceId}:${channelSettingsChannelId}`}
           spaceId={activeSpaceId}
-          channelId={activeChannelId}
-          channelName={activeChannel?.name ?? ""}
+          channelId={channelSettingsChannelId}
+          channelName={channelSettingsTarget?.name ?? ""}
           accessEntry={accessEntry}
           membersEntry={membersEntry}
           rolesEntry={rolesEntry}
-          onClose={() => setSidePanel(null)}
+          onClose={() => {
+            followsActiveChannelRef.current = false;
+            setSidePanel(null);
+          }}
         />
       )}
       <ScopedVoicePanelContainer accountId={accountId} spaces={spaces} />

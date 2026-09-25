@@ -3,7 +3,8 @@
 // push-to-talk controls shared by the panel's popover and the settings
 // page's voice section, and the media-error notices with what to do about
 // each. Command refusals keep `scopedSpaces.errorMessage`, which covers
-// `scoped_audio_unavailable` with the other closed scoped codes.
+// `scoped_audio_unavailable` with the other closed scoped codes. Plan slice
+// V9b adds the sidebar's per-channel settings gear's accessible name.
 
 import type { ScopedVoiceMediaError } from "../../../bridge/scopedVoiceBridge";
 
@@ -13,6 +14,7 @@ export const voiceMessages = {
   connectedChannel: (name: string) => `Voice channel ${name}, connected`,
   joiningChannel: (name: string) => `Joining voice channel ${name}…`,
   participantsLabel: (name: string) => `In ${name}`,
+  channelSettingsFor: (name: string) => `Channel settings for ${name}`,
   you: "You",
   speaking: "Speaking",
   muted: "Muted",
