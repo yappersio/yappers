@@ -37,7 +37,7 @@ import {
   applyPickerInput,
   cardSwitchAt,
   derivePickerView,
-  isDayNight,
+  latchFor,
   nextRadioIndex,
   type PickerInput,
   type PickerVariant,
@@ -67,8 +67,8 @@ export interface ExperiencePickerViewProps {
   accents?: Readonly<Record<ExperienceId, number>>;
   /** `trigger` is the control the input came from: the switch grows from it. */
   onInput(input: PickerInput, trigger: HTMLElement | null): void;
-  /** A card's accent started (or nothing plays): the picker schedules the switch after it. */
-  onAccent?(experience: ExperienceId, report: CardAccentReport | null): void;
+  /** A card's accent play started (or nothing plays): the picker schedules the switch after it. */
+  onAccent?(experience: ExperienceId, report: CardAccentReport | null, playKey: number): void;
 }
 
 /** Arrow, Home and End keys over a radio group; selection follows focus. Modified keys pass. */
@@ -169,7 +169,7 @@ export function ExperiencePickerView({
                 <SwitchAccentHost
                   look={look}
                   playKey={accents[experience]}
-                  onAccent={(report) => onAccent?.(experience, report)}
+                  onAccent={(report, playKey) => onAccent?.(experience, report, playKey)}
                 />
                 {tags.length > 0 ? (
                   <span data-part="tags">
@@ -355,17 +355,13 @@ function sameChoice(a: PickerChoice, b: PickerChoice): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Settings initialises the latch from what is stored: day and night already on stays on. */
-function initialLatch(variant: PickerVariant, choice: PickerChoice): boolean {
-  return variant === "settings" && isDayNight(choice.selection, false);
-}
-
 export interface ExperiencePickerHandle {
   /**
    * Commits the choice the picker shows now (also one still waiting for its
-   * debounce or its switch): stores it with `pick()`, and the switch that is
+   * debounce or its switch): stores it with `pick()`, and the newest switch
    * queued or running for it becomes the committing one, so no preview is
-   * left once it settles. Resolves at Settle.
+   * left once it settles. Announces the look once, at Settle, which is also
+   * when it resolves.
    */
   commit(): Promise<void>;
 }
@@ -376,29 +372,118 @@ export interface ExperiencePickerProps {
   ref?: Ref<ExperiencePickerHandle>;
 }
 
+export interface CardScheduleHost {
+  now(): number;
+  /** Calls `callback` after `ms`; returns its canceller. */
+  setTimer(callback: () => void, ms: number): () => void;
+  /** Hands the choice to the switch. */
+  launch(choice: PickerChoice, trigger: HTMLElement | null): void;
+}
+
+/**
+ * The card schedule of design-system 10.12.3.1 rules 1 and 2, one-shot per
+ * card input: the switch launches once, at the debounce end, or after the
+ * card's accent when one plays, never more than 100 ms later. A report from a
+ * superseded play, a report after the launch, and anything after `cancel()`
+ * (a commit, leaving, a newer input) are ignored.
+ */
+export interface CardSchedule {
+  card(experience: ExperienceId, playKey: number, next: PickerChoice, trigger: HTMLElement | null): void;
+  accent(experience: ExperienceId, playKey: number, report: CardAccentReport | null): void;
+  cancel(): void;
+  /** A card input still waits for its launch. */
+  waiting(): boolean;
+}
+
+interface ScheduledCard {
+  experience: ExperienceId;
+  playKey: number;
+  inputAt: number;
+  next: PickerChoice;
+  trigger: HTMLElement | null;
+  done: boolean;
+  stopTimer: () => void;
+}
+
+export function createCardSchedule(host: CardScheduleHost): CardSchedule {
+  let current: ScheduledCard | null = null;
+  const stop = (entry: ScheduledCard) => {
+    entry.done = true;
+    entry.stopTimer();
+    if (current === entry) current = null;
+  };
+  const startAt = (entry: ScheduledCard, time: number) => {
+    entry.stopTimer();
+    entry.stopTimer = host.setTimer(
+      () => {
+        if (entry.done) return;
+        stop(entry);
+        host.launch(entry.next, entry.trigger);
+      },
+      Math.max(0, time - host.now()),
+    );
+  };
+  return {
+    card(experience, playKey, next, trigger) {
+      if (current !== null) stop(current);
+      const entry: ScheduledCard = {
+        experience,
+        playKey,
+        inputAt: host.now(),
+        next,
+        trigger,
+        done: false,
+        stopTimer: () => undefined,
+      };
+      current = entry;
+      // The latest launch, when the accent is late or never reports.
+      startAt(entry, cardSwitchAt(entry.inputAt, null) + CARD_ACCENT_WAIT_MS);
+    },
+    accent(experience, playKey, report) {
+      const entry = current;
+      if (entry === null || entry.done || entry.experience !== experience || entry.playKey !== playKey) return;
+      startAt(entry, cardSwitchAt(entry.inputAt, report === null ? null : report.startedAt));
+    },
+    cancel() {
+      if (current !== null) stop(current);
+    },
+    waiting: () => current !== null,
+  };
+}
+
 export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerProps) {
   const stored = useStore(appearanceStore, (state) => currentDocument(state));
   const [choice, setChoice] = useState<PickerChoice>(() => choiceOf(appearanceStore.getState()));
-  const [latched, setLatched] = useState(() => initialLatch(variant, choiceOf(appearanceStore.getState())));
+  const [latched, setLatched] = useState(() => latchFor(variant, choiceOf(appearanceStore.getState())));
   const [accents, setAccents] = useState(NO_ACCENTS);
   const prefersDark = usePrefersDark();
   const busyTrigger = useStore(switchStatusStore, (state) => (state.phase === "busy" ? state.trigger : null));
 
   const choiceRef = useRef(choice);
   choiceRef.current = choice;
-  /** A card input waiting for its debounce and accent. */
-  const scheduled = useRef<{ cancel(): void } | null>(null);
   /** The newest request handed to the switch, until it lands or is dropped. */
   const requested = useRef<{ token: number; choice: PickerChoice } | null>(null);
   const tokens = useRef(0);
-  const accentWaiter = useRef<{ experience: ExperienceId; resolve(report: CardAccentReport | null): void } | null>(null);
+  /** The play keys handed to the cards' accents, ahead of the render that shows them. */
+  const playKeys = useRef<Record<ExperienceId, number>>({ ...NO_ACCENTS });
   const alive = useRef(false);
+  const launchRef = useRef<(next: PickerChoice, trigger: HTMLElement | null) => void>(() => undefined);
+  const schedule = useRef<CardSchedule | null>(null);
+  schedule.current ??= createCardSchedule({
+    now: () => performance.now(),
+    setTimer(callback, ms) {
+      const id = window.setTimeout(callback, ms);
+      return () => window.clearTimeout(id);
+    },
+    launch: (next, trigger) => launchRef.current(next, trigger),
+  });
+  const cards = schedule.current;
 
   /** A change made elsewhere (Cancel, Reset, a palette command, a rollback) replaces the local choice. */
   const resync = () => {
     const next = choiceOf(appearanceStore.getState());
     setChoice((current) => (sameChoice(current, next) ? current : next));
-    setLatched(false);
+    setLatched(latchFor(variant, next));
   };
 
   useEffect(() => {
@@ -409,7 +494,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
       if (sameChoice(request.choice, next)) requested.current = null;
       return;
     }
-    if (scheduled.current !== null || sameChoice(choiceRef.current, next)) return;
+    if (cards.waiting() || sameChoice(choiceRef.current, next)) return;
     resync();
   }, [stored.selection, stored.schemePreference]);
 
@@ -420,11 +505,10 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     alive.current = true;
     const next = choiceOf(appearanceStore.getState());
     setChoice((current) => (sameChoice(current, next) ? current : next));
-    setLatched(initialLatch(variant, next));
+    setLatched(latchFor(variant, next));
     return () => {
       alive.current = false;
-      scheduled.current?.cancel();
-      scheduled.current = null;
+      cards.cancel();
       requested.current = null;
       queueMicrotask(() => {
         if (!alive.current) rollbackInstantly();
@@ -432,7 +516,8 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     };
   }, [variant]);
 
-  const launch = (next: PickerChoice, trigger: HTMLElement | null) => {
+  launchRef.current = (next, trigger) => {
+    if (!alive.current) return;
     const token = ++tokens.current;
     requested.current = { token, choice: next };
     void switchLook(
@@ -442,7 +527,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
       if (requested.current?.token !== token) return;
       requested.current = null;
       // Dropped or cancelled rather than applied: show what is stored.
-      if (alive.current && scheduled.current === null && !sameChoice(choiceOf(appearanceStore.getState()), next)) {
+      if (alive.current && !cards.waiting() && !sameChoice(choiceOf(appearanceStore.getState()), next)) {
         resync();
       }
     });
@@ -452,8 +537,7 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     ref,
     () => ({
       commit() {
-        scheduled.current?.cancel();
-        scheduled.current = null;
+        cards.cancel();
         requested.current = null;
         const current = choiceRef.current;
         const committed = commitSwitch({
@@ -475,52 +559,26 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
 
   const onInput = (input: PickerInput, trigger: HTMLElement | null) => {
     const next = applyPickerInput(choice, input, variant, latched);
+    // The latch holds whenever day and night was on during this visit.
     if (input.kind === "dayNight") setLatched(input.on);
-    if ((input.kind === "dayLook" || input.kind === "nightLook") && view.dayNight) setLatched(true);
+    else if (variant === "settings" && view.dayNight) setLatched(true);
     setChoice(next);
-    scheduled.current?.cancel();
-    scheduled.current = null;
-    accentWaiter.current = null;
+    cards.cancel();
     if (input.kind !== "card") {
-      launch(next, trigger);
+      launchRef.current(next, trigger);
       return;
     }
     // Rules 1 and 2: the frame moves now, the accent plays, the app follows
     // after both, never more than 100 ms late when the accent is slow.
-    const inputAt = performance.now();
-    const withoutAccent = cardSwitchAt(inputAt, null);
-    let timer = 0;
-    let cancelled = false;
-    const startAt = (time: number) => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (cancelled) return;
-        scheduled.current = null;
-        launch(next, trigger);
-      }, Math.max(0, time - performance.now()));
-    };
-    startAt(withoutAccent + CARD_ACCENT_WAIT_MS);
-    accentWaiter.current = {
-      experience: input.experience,
-      resolve: (report) => {
-        if (!cancelled) startAt(report === null ? withoutAccent : cardSwitchAt(inputAt, report.startedAt));
-      },
-    };
-    scheduled.current = {
-      cancel() {
-        cancelled = true;
-        window.clearTimeout(timer);
-      },
-    };
+    const playKey = playKeys.current[input.experience] + 1;
+    playKeys.current = { ...playKeys.current, [input.experience]: playKey };
+    cards.card(input.experience, playKey, next, trigger);
     requested.current = { token: ++tokens.current, choice: next };
-    setAccents((current) => ({ ...current, [input.experience]: current[input.experience] + 1 }));
+    setAccents(playKeys.current);
   };
 
-  const onAccent = (experience: ExperienceId, report: CardAccentReport | null) => {
-    const waiter = accentWaiter.current;
-    if (waiter === null || waiter.experience !== experience) return;
-    accentWaiter.current = null;
-    waiter.resolve(report);
+  const onAccent = (experience: ExperienceId, report: CardAccentReport | null, playKey: number) => {
+    if (alive.current) cards.accent(experience, playKey, report);
   };
 
   return (
@@ -535,4 +593,3 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
     />
   );
 }
-

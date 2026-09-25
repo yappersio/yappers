@@ -1,17 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_APPEARANCE, type AppearanceDocument } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
 import { appliedAppearanceStore, applyAppearanceToDocument, DEFAULT_ENV } from "./applyAppearance";
+import { createCardSchedule } from "./ExperiencePicker";
 import {
   cancelSwitches,
   commitSwitch,
   reapplyAppearance,
+  registerSwitchGate,
   rollbackInstantly,
   setAppearanceEnv,
   setSwitchAnnouncer,
+  switchForEnvironment,
   switchLook,
   switchStatusStore,
+  type SwitchGate,
 } from "./experienceSwitch";
 import type { LookId } from "./experiences";
 
@@ -33,6 +37,8 @@ function fontGate(): FontGate {
 }
 
 let fonts = fontGate();
+/** The fallback scrim's animations reject (as a cancelled animation would). */
+let scrimRejects = false;
 
 function fakeElement(): Record<string, unknown> {
   return {
@@ -41,7 +47,7 @@ function fakeElement(): Record<string, unknown> {
     setAttribute: () => undefined,
     remove: () => undefined,
     append: () => undefined,
-    animate: () => ({ finished: Promise.resolve() }),
+    animate: () => ({ finished: scrimRejects ? Promise.reject(new Error("AbortError")) : Promise.resolve() }),
   };
 }
 
@@ -68,7 +74,15 @@ function installDom(): void {
   root.ownerDocument = document;
   Object.assign(globalThis, {
     document,
-    window: { document, setTimeout, clearTimeout, innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1 },
+    window: {
+      document,
+      // Through globalThis, so fake timers apply once installed.
+      setTimeout: (callback: () => void, ms?: number) => globalThis.setTimeout(callback, ms),
+      clearTimeout: (id: ReturnType<typeof setTimeout>) => globalThis.clearTimeout(id),
+      innerWidth: 1440,
+      innerHeight: 900,
+      devicePixelRatio: 1,
+    },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
   });
 }
@@ -93,6 +107,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  scrimRejects = false;
   cancelSwitches();
   fonts.open();
   await tick();
@@ -212,5 +228,252 @@ describe("experience switch requests", () => {
     fonts.open();
     await newest;
     expect(lookOnScreen()).toBe("horizon-dark");
+  });
+});
+
+/** A gate like a modal: notifies its subscribers when it changes. */
+function fakeGate(initial: boolean) {
+  let blocked = initial;
+  const listeners = new Set<() => void>();
+  const gate: SwitchGate = {
+    blocked: () => blocked,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return {
+    gate,
+    set(value: boolean) {
+      blocked = value;
+      [...listeners].forEach((listener) => listener());
+    },
+  };
+}
+
+function track(promise: Promise<void>): { done: boolean } {
+  const state = { done: false };
+  void promise.then(() => {
+    state.done = true;
+  });
+  return state;
+}
+
+describe("experience switch requests, second review", () => {
+  it("S1: a running L and a pending commit H, then committing L: the screen and the store end on L", async () => {
+    fonts.open();
+    void switchLook(fixed("lens-dark"));
+    await tick();
+    void switchLook(fixed("horizon-dark"), { commit: true });
+    const committed = commitSwitch(fixed("lens-dark"));
+    appearanceStore.getState().pick(fixed("lens-dark"));
+    await committed;
+    await tick();
+    await tick();
+    expect(lookOnScreen()).toBe("lens-dark");
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "lens-dark" });
+    expect(appearanceStore.getState().preview).toBeNull();
+  });
+
+  it("S2: unregistering a blocking gate while a commit is held lets the commit run", async () => {
+    fonts.open();
+    const modal = fakeGate(true);
+    const unregister = registerSwitchGate(modal.gate);
+    const committed = track(switchLook(fixed("relay-dark"), { commit: true }));
+    await tick();
+    expect(committed.done).toBe(false);
+    unregister();
+    await tick();
+    await tick();
+    expect(committed.done).toBe(true);
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "relay-dark" });
+  });
+
+  it("S2: a late Prepare, then a modal, then a rollback settles the request at once", async () => {
+    vi.useFakeTimers();
+    const modal = fakeGate(false);
+    const unregister = registerSwitchGate(modal.gate);
+    const request = track(switchLook(fixed("relay-dark")));
+    await vi.advanceTimersByTimeAsync(10);
+    modal.set(true);
+    // Fonts never arrive: Prepare gives up at 1500 ms, then waits for the modal.
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(request.done).toBe(false);
+    rollbackInstantly();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.done).toBe(true);
+    expect(switchStatusStore.getState().phase).toBe("idle");
+    expect(lookOnScreen()).toBe("sky-light");
+    unregister();
+  });
+
+  it("S3: a held preview, a reduced-motion change, then cancelSwitches(): the new environment applies", async () => {
+    fonts.open();
+    const modal = fakeGate(true);
+    const unregister = registerSwitchGate(modal.gate);
+    void switchLook(fixed("relay-dark"));
+    await tick();
+    void switchForEnvironment({ ...DEFAULT_ENV, reducedMotion: true });
+    cancelSwitches();
+    await tick();
+    expect(appliedAppearanceStore.getState().effective.motion).toBe("reduced");
+    expect(lookOnScreen()).toBe("sky-light");
+    unregister();
+  });
+
+  it("S6: a commit is never lost, even when the fallback scrim animation rejects", async () => {
+    fonts.open();
+    scrimRejects = true;
+    await switchLook(fixed("relay-dark"), { commit: true });
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(appearanceStore.getState().committed.selection).toEqual({ kind: "fixed", look: "relay-dark" });
+  });
+
+  it("P-6: previewing the stored choice leaves no preview", async () => {
+    await switchLook({
+      selection: { kind: "fixed", look: "sky-light" },
+      schemePreference: DEFAULT_APPEARANCE.schemePreference,
+    });
+    expect(appearanceStore.getState().preview).toBeNull();
+  });
+});
+
+describe("the picker's card schedule with the real switch (P-1, P-2, P-3)", () => {
+  /** A manual clock for the schedule; the switch keeps its own timers. */
+  function manualClock() {
+    let now = 0;
+    const timers: Array<{ at: number; callback: () => void; live: boolean }> = [];
+    return {
+      now: () => now,
+      setTimer(callback: () => void, ms: number) {
+        const timer = { at: now + ms, callback, live: true };
+        timers.push(timer);
+        return () => {
+          timer.live = false;
+        };
+      },
+      advance(ms: number) {
+        now += ms;
+        for (const timer of [...timers]) {
+          if (timer.live && timer.at <= now) {
+            timer.live = false;
+            timer.callback();
+          }
+        }
+      },
+    };
+  }
+
+  function pickerLike() {
+    const clock = manualClock();
+    const launched: string[] = [];
+    const schedule = createCardSchedule({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      launch(next) {
+        launched.push(JSON.stringify(next.selection));
+        void switchLook({ selection: next.selection, schemePreference: next.schemePreference });
+      },
+    });
+    return { clock, launched, schedule };
+  }
+
+  const relay = fixed("relay-dark");
+  const lateReport = { startedAt: 600, finished: Promise.resolve() };
+
+  it("an accent report after the fallback, then commit(): one launch, no preview after Settle", async () => {
+    const { clock, launched, schedule } = pickerLike();
+    schedule.card("relay", 1, relay, null);
+    clock.advance(249);
+    expect(launched).toHaveLength(0);
+    clock.advance(1); // the 250 ms fallback
+    expect(launched).toHaveLength(1);
+    schedule.accent("relay", 1, lateReport);
+    clock.advance(1_000);
+    // commit(): the picker cancels its schedule, commits and picks.
+    schedule.cancel();
+    const committed = commitSwitch(relay);
+    appearanceStore.getState().pick(relay);
+    schedule.accent("relay", 1, lateReport);
+    clock.advance(1_000);
+    fonts.open();
+    await committed;
+    await tick();
+    expect(launched).toHaveLength(1);
+    expect(appearanceStore.getState().preview).toBeNull();
+    expect(appearanceStore.getState().committed.selection).toEqual(relay.selection);
+  });
+
+  it("an accent report after the fallback, then leaving: one launch, no preview, the old look stays", async () => {
+    const { clock, launched, schedule } = pickerLike();
+    schedule.card("relay", 1, relay, null);
+    clock.advance(250);
+    expect(launched).toHaveLength(1);
+    // Leaving: the picker cancels its schedule and rolls back.
+    schedule.cancel();
+    rollbackInstantly();
+    schedule.accent("relay", 1, null);
+    clock.advance(1_000);
+    fonts.open();
+    await tick();
+    await tick();
+    expect(launched).toHaveLength(1);
+    expect(appearanceStore.getState().preview).toBeNull();
+    expect(lookOnScreen()).toBe("sky-light");
+  });
+
+  it("a report from a superseded play never releases the newer input", () => {
+    const { clock, launched, schedule } = pickerLike();
+    schedule.card("sky", 1, fixed("sky-dark"), null);
+    schedule.card("sky", 2, fixed("sky-dark"), null);
+    schedule.accent("sky", 1, null);
+    clock.advance(150);
+    expect(launched).toHaveLength(0);
+    schedule.accent("sky", 2, { startedAt: 40, finished: Promise.resolve() });
+    clock.advance(69);
+    expect(launched).toHaveLength(0);
+    clock.advance(1);
+    expect(launched).toHaveLength(1);
+    clock.advance(1_000);
+    expect(launched).toHaveLength(1);
+  });
+
+  it("without an accent the switch starts at the debounce end, exactly once", () => {
+    const { clock, launched, schedule } = pickerLike();
+    schedule.card("lens", 1, fixed("lens-dark"), null);
+    schedule.accent("lens", 1, null);
+    clock.advance(149);
+    expect(launched).toHaveLength(0);
+    clock.advance(1);
+    expect(launched).toHaveLength(1);
+    schedule.accent("lens", 1, null);
+    clock.advance(1_000);
+    expect(launched).toHaveLength(1);
+  });
+});
+
+describe("a re-apply owed to the store survives cancels", () => {
+  it("fuzz seed 2847: a store commit made while busy reaches the screen after its re-apply is cancelled", async () => {
+    const modal = fakeGate(false);
+    const unregister = registerSwitchGate(modal.gate);
+    void switchLook(fixed("lens-dark"));
+    await tick();
+    modal.set(true);
+    // A commit lands in the store while the switch is busy (the provider asks for a re-apply).
+    appearanceStore.getState().pick(fixed("relay-dark"));
+    void reapplyAppearance();
+    fonts.open();
+    cancelSwitches();
+    await tick();
+    await tick();
+    cancelSwitches();
+    await tick();
+    modal.set(false);
+    await tick();
+    await tick();
+    expect(lookOnScreen()).toBe("relay-dark");
+    expect(switchStatusStore.getState().phase).toBe("idle");
+    unregister();
   });
 });

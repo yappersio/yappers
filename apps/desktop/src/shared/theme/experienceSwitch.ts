@@ -74,7 +74,12 @@ export interface SwitchParticipant {
   settle?(): void;
 }
 
-/** Holds switches while true (a modal dialog open, a Space portal running). */
+/**
+ * Holds switches while true (a modal dialog open, a Space portal running). A
+ * gate notifies its subscribers whenever `blocked()` may have changed, and
+ * stays registered (or notifies) until it stops blocking; unregistering a
+ * gate also wakes every waiting switch.
+ */
 export interface SwitchGate {
   blocked(): boolean;
   subscribe(listener: () => void): () => void;
@@ -119,6 +124,8 @@ interface SwitchRequest extends SwitchQueueRequest {
   applied: boolean;
   readonly finished: Promise<void>;
   resolve(): void;
+  /** Called by a cancel: the running transition skips itself. */
+  onCancel: (() => void) | null;
 }
 
 /** A pack accent whose dispose runs once and that is never mounted after it. */
@@ -141,6 +148,12 @@ let held: { request: SwitchRequest; unsubscribe: () => void } | null = null;
 let waitingForGates: SwitchRequest | null = null;
 /** The environment or store changed while requests were queued: re-apply after them. */
 let reapplyPending = false;
+/** Everything waiting for the gates: woken by any gate, a gate's (un)registration, and a cancel. */
+const gateWaiters = new Set<() => void>();
+
+function notifyGateWaiters(): void {
+  for (const waiter of [...gateWaiters]) waiter();
+}
 
 export function registerSwitchParticipant(participant: SwitchParticipant): () => void {
   participants.add(participant);
@@ -149,7 +162,12 @@ export function registerSwitchParticipant(participant: SwitchParticipant): () =>
 
 export function registerSwitchGate(gate: SwitchGate): () => void {
   gates.add(gate);
-  return () => gates.delete(gate);
+  const unsubscribe = gate.subscribe(notifyGateWaiters);
+  return () => {
+    unsubscribe();
+    gates.delete(gate);
+    notifyGateWaiters();
+  };
 }
 
 /** The effects worker and texture cache the pack accents draw with (P1D registers them). */
@@ -166,9 +184,9 @@ export function setSwitchAnnouncer(next: ((look: LookId) => void) | null): void 
 }
 
 /**
- * Announces "{look} applied" (design-system 10.12.3.1 rule 7). Every commit
- * through this module announces itself; flows that commit through the store's
- * `pick()` without a switch (Keep changes, Continue) call this.
+ * Announces "{look} applied" (design-system 10.12.3.1 rule 7). The picker
+ * handle's `commit()` and `switchLook({ commit: true })` already announce, once,
+ * at Settle; call this only for a commit that bypasses both.
  */
 export function announceApplied(look: LookId): void {
   announce?.(look);
@@ -187,9 +205,10 @@ export function switchBlocked(): boolean {
   return false;
 }
 
+/** Calls `listener` whenever a gate may have changed, including gates registered later. */
 export function subscribeSwitchGates(listener: () => void): () => void {
-  const unsubscribes = [...gates].map((gate) => gate.subscribe(listener));
-  return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+  gateWaiters.add(listener);
+  return () => gateWaiters.delete(listener);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +253,7 @@ function createRequest(patch: AppearancePatch, mode: Mode, options: SwitchOption
     applied: false,
     finished,
     resolve,
+    onCancel: null,
     get look() {
       return resolveEffective(documentFor(request), environment).look;
     },
@@ -255,10 +275,22 @@ function patchFrom(next: AppearanceDocument): AppearancePatch {
   return patch;
 }
 
+/** The fields of a patch whose values differ from the store's document now. */
+function changedFields(patch: AppearancePatch): AppearancePatch {
+  const current = currentDocument(appearanceStore.getState());
+  const changed: AppearancePatch = {};
+  for (const key of Object.keys(patch) as Array<keyof AppearancePatch>) {
+    if (JSON.stringify(patch[key]) !== JSON.stringify(current[key])) Object.assign(changed, { [key]: patch[key] });
+  }
+  return changed;
+}
+
 function writeStore(request: SwitchRequest): void {
   if (request.mode === "none") return;
   const store = appearanceStore.getState();
-  if (Object.keys(request.patch).length > 0) store.previewPatch(request.patch);
+  // A preview of what is already stored is dropped (rule 3): no preview appears.
+  const changed = changedFields(request.patch);
+  if (Object.keys(changed).length > 0) store.previewPatch(changed);
   if (request.mode === "commit") store.commitPreview();
 }
 
@@ -272,8 +304,12 @@ function applyRequest(request: SwitchRequest): void {
 }
 
 function cancelRequest(request: SwitchRequest): void {
+  // A re-apply that never reached the screen is owed again once the queue empties.
+  if (request.mode === "none" && !request.applied) reapplyPending = true;
   request.cancelled = true;
   request.controller.abort();
+  request.onCancel?.();
+  notifyGateWaiters();
 }
 
 /** Completes a request; a commit that reached the screen is announced. */
@@ -332,13 +368,18 @@ function startWhenClear(request: SwitchRequest): void {
   held = { request, unsubscribe };
 }
 
-function settled(request: SwitchRequest): void {
-  finish(request);
-  applyStep(reduceSwitchQueue(queue, { type: "settled" }, appliedEffective().look));
+/** Re-applies a deferred environment or store change once the queue is empty. */
+function drainReapply(): void {
   if (queue.running === null && queue.pending === null && held === null && reapplyPending) {
     reapplyPending = false;
     enqueue(createRequest({}, "none"));
   }
+}
+
+function settled(request: SwitchRequest): void {
+  finish(request);
+  applyStep(reduceSwitchQueue(queue, { type: "settled" }, appliedEffective().look));
+  drainReapply();
 }
 
 /** True when the request makes exactly the changes of `patch` (it may make others too). */
@@ -378,12 +419,19 @@ export function switchLook(next: AppearanceDocument | AppearancePatch, options: 
  * and without a matching request a committing switch is started.
  */
 export function commitSwitch(patch: AppearancePatch, options: SwitchOptions = {}): Promise<void> {
-  const matching = [held?.request ?? null, queue.running, queue.pending].find(
-    (request): request is SwitchRequest => request !== null && !request.cancelled && carries(request, patch),
-  );
-  if (matching !== undefined) matching.mode = "commit";
+  // Only the newest surviving request may carry the commit: an older one
+  // would let a newer pending commit apply after it (newest wins, rule 3).
+  // A held request is always queue.running.
+  const newest = [queue.running, queue.pending]
+    .filter((request): request is SwitchRequest => request !== null && !request.cancelled)
+    .at(-1);
+  if (newest !== undefined && carries(newest, patch)) {
+    newest.mode = "commit";
+    cancelSwitches();
+    return newest.finished;
+  }
   cancelSwitches();
-  return matching?.finished ?? switchLook(patch, { ...options, commit: true });
+  return switchLook(patch, { ...options, commit: true });
 }
 
 /**
@@ -391,6 +439,11 @@ export function commitSwitch(patch: AppearancePatch, options: SwitchOptions = {}
  * dropped, a running one stops preparing and settles without applying.
  */
 export function cancelSwitches(): void {
+  cancelUncommitted();
+  drainReapply();
+}
+
+function cancelUncommitted(): void {
   if (held !== null && !held.request.commit) {
     const request = held.request;
     held.unsubscribe();
@@ -448,12 +501,13 @@ export function applyInstantly(next: AppearanceDocument, mode: Mode = "none"): v
  * uncommitted request is cancelled first. A commit in flight carries on.
  */
 export function rollbackInstantly(): void {
-  cancelSwitches();
+  cancelUncommitted();
   const { committed, preview } = appearanceStore.getState();
   if (!hasCommitInFlight() && !effectiveEqual(resolveEffective(committed, environment), appliedEffective())) {
     applyAppearanceToDocument(committed, environment);
   }
   if (preview !== null) appearanceStore.getState().rollbackPreview();
+  drainReapply();
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +548,12 @@ function abortable(signal: AbortSignal): Promise<"aborted"> {
 }
 
 async function prepare(request: SwitchRequest, target: EffectiveAppearance): Promise<Prepared> {
-  const signal = request.controller.signal;
+  // Participants see a prepare-only signal: aborted by a real cancel or by
+  // the 1500 ms limit. The request's own signal means only a cancel.
+  const preparation = new AbortController();
+  const cancelPreparation = () => preparation.abort();
+  request.controller.signal.addEventListener("abort", cancelPreparation, { once: true });
+  const signal = preparation.signal;
   const work = (async (): Promise<GuardedAccent | null> => {
     const kits = await loadPackKits(target.experience);
     const fonts = packFonts(target.experience).map((font) => document.fonts.load(font, FONT_SAMPLE));
@@ -526,9 +585,9 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
     switchStatusStore.setState({ phase: "busy" });
   }, PREPARE_BUSY_MS);
   try {
-    const result = await Promise.race([work, timeout, abortable(signal)]);
+    const result = await Promise.race([work, timeout, abortable(request.controller.signal)]);
     if (result === "late" || result === "aborted") {
-      request.controller.abort();
+      preparation.abort();
       void work.then((accent) => accent?.dispose(), () => undefined);
       return { inTime: result !== "late", accent: null };
     }
@@ -539,6 +598,7 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
   } finally {
     window.clearTimeout(limit);
     window.clearTimeout(busy);
+    request.controller.signal.removeEventListener("abort", cancelPreparation);
   }
 }
 
@@ -548,11 +608,9 @@ function gatesClear(request: SwitchRequest): Promise<void> {
     const check = () => {
       if (switchBlocked() && !request.cancelled) return;
       unsubscribe();
-      request.controller.signal.removeEventListener("abort", check);
       resolve();
     };
     const unsubscribe = subscribeSwitchGates(check);
-    request.controller.signal.addEventListener("abort", check);
     check();
   });
 }
@@ -664,8 +722,13 @@ async function transitionTo(
   plain: boolean,
   looks: { from: LookId; to: LookId },
 ): Promise<void> {
+  let transition: ViewTransition | null = null;
   const apply = () => {
-    if (request.cancelled || request.applied) return;
+    if (request.cancelled) {
+      transition?.skipTransition();
+      return;
+    }
+    if (request.applied) return;
     applyRequest(request);
     if (accent !== null) mountAccent(accent);
   };
@@ -675,18 +738,34 @@ async function transitionTo(
   }
   clearSwitchMarks();
   performance.mark(SWITCH_MARKS.start, { detail: looks });
-  const transition = document.startViewTransition(() => flushSync(apply));
-  transition.finished.catch(ignore);
-  transition.updateCallbackDone.catch(ignore);
+  const started = document.startViewTransition(() => flushSync(apply));
+  transition = started;
+  request.onCancel = () => started.skipTransition();
   try {
-    await transition.ready;
-  } catch {
-    // Skipped (a hidden document, a throwing apply): let the queued callback
-    // run first, then make sure the change is on screen exactly once.
-    await transition.updateCallbackDone.catch(ignore);
-    apply();
-    return;
+    started.finished.catch(ignore);
+    started.updateCallbackDone.catch(ignore);
+    try {
+      await started.ready;
+    } catch {
+      // Skipped (a hidden document, a throwing apply, a cancel): let the
+      // queued callback run first, then make sure the change is on screen
+      // exactly once (a cancelled request applies nothing).
+      await started.updateCallbackDone.catch(ignore);
+      apply();
+      return;
+    }
+    await animateAndFinish(started, request, accent, plain);
+  } finally {
+    request.onCancel = null;
   }
+}
+
+async function animateAndFinish(
+  transition: ViewTransition,
+  request: SwitchRequest,
+  accent: GuardedAccent | null,
+  plain: boolean,
+): Promise<void> {
   window.requestAnimationFrame(() => performance.mark(SWITCH_MARKS.ready));
   const animations = animateRoot(request.origin, plain);
   if (accent !== null && !accent.disposed) {
@@ -717,9 +796,9 @@ async function fallbackSwap(apply: () => void): Promise<void> {
   transitionRoot().append(scrim);
   try {
     const half = PLAIN_FADE_MS / 2;
-    await scrim.animate({ opacity: [0, 1] }, { duration: half, fill: "forwards" }).finished;
+    await scrim.animate({ opacity: [0, 1] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
     flushSync(apply);
-    await scrim.animate({ opacity: [1, 0] }, { duration: half, fill: "forwards" }).finished;
+    await scrim.animate({ opacity: [1, 0] }, { duration: half, fill: "forwards" }).finished.catch(ignore);
   } finally {
     scrim.remove();
   }
@@ -779,6 +858,8 @@ async function run(request: SwitchRequest): Promise<void> {
       eachParticipant("settle");
       performance.mark(SWITCH_MARKS.settled);
     }
+    // A commit is never lost: whatever failed above, it reaches the screen and the store.
+    if (request.commit && !request.applied && !request.cancelled) applyRequest(request);
     settled(request);
   }
 }

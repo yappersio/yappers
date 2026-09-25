@@ -29,8 +29,8 @@ export interface SwitchAccentHostProps {
   look: LookId;
   /** Bumped to play the accent once more. */
   playKey: number;
-  /** Called once per play: the accent's start and end, or null when nothing plays. */
-  onAccent?(report: CardAccentReport | null): void;
+  /** Called once per play, with that play's key: the accent's start and end, or null when nothing plays. */
+  onAccent?(report: CardAccentReport | null, playKey: number): void;
 }
 
 /** Stretches the animations' playback so the latest one ends by CARD_ACCENT_MS. */
@@ -57,10 +57,11 @@ export function SwitchAccentHost({ look, playKey, onAccent }: SwitchAccentHostPr
     playedKey.current = playKey;
     const root = rootRef.current;
     const services = getSwitchAccentServices();
-    const { look: playLook, reduced: playReduced, onAccent: report } = latest.current;
+    const { look: playLook, reduced: playReduced, onAccent } = latest.current;
+    const report = (value: CardAccentReport | null) => onAccent?.(value, playKey);
     stopCurrent.current();
     if (root === null || services === null || playReduced) {
-      report?.(null);
+      report(null);
       return;
     }
     let stopped = false;
@@ -91,7 +92,7 @@ export function SwitchAccentHost({ look, playKey, onAccent }: SwitchAccentHostPr
         };
         if (stopped) {
           disposeOnce();
-          report?.(null);
+          report(null);
           return;
         }
         root.append(created.element);
@@ -104,10 +105,10 @@ export function SwitchAccentHost({ look, playKey, onAccent }: SwitchAccentHostPr
             () => disposeOnce(),
             () => disposeOnce(),
           );
-          report?.({ startedAt: Number(start ?? performance.now()), finished });
+          report({ startedAt: Number(start ?? performance.now()), finished });
         });
       })
-      .catch(() => report?.(null));
+      .catch(() => report(null));
   }, [playKey]);
 
   // Reduced motion only stops an accent that is playing; unmounting stops it too.

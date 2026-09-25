@@ -91,6 +91,14 @@ export function isDayNight(selection: LookSelection, dayNightLatched: boolean): 
   return dayNightLatched || (selection.kind === "auto" && !isMatchWindows(selection));
 }
 
+/**
+ * The latch a visit starts with, and the one an external change re-syncs to:
+ * on in Settings when the stored selection is already day and night.
+ */
+export function latchFor(variant: PickerVariant, choice: PickerChoice): boolean {
+  return variant === "settings" && isDayNight(choice.selection, false);
+}
+
 function nightOf(selection: LookSelection): LookId {
   return selection.kind === "auto" ? selection.night : selection.look;
 }
@@ -242,11 +250,12 @@ export const CARD_ACCENT_WAIT_MS = 100;
 
 /**
  * When the whole-app switch for a card starts, given when its accent really
- * started (null: nothing plays, no accent services yet or reduced motion):
- * never more than 100 ms later than the schedule without an accent.
+ * started (null: nothing plays, no accent services yet or reduced motion).
+ * Without an accent it starts at the debounce end; a late accent never holds
+ * it more than 100 ms past that.
  */
 export function cardSwitchAt(lastCardInputAt: number, accentStartedAt: number | null): number {
-  const withoutAccent = cardSwitchStartAt(lastCardInputAt, lastCardInputAt);
+  const withoutAccent = lastCardInputAt + CARD_DEBOUNCE_MS;
   if (accentStartedAt === null) return withoutAccent;
   return Math.min(cardSwitchStartAt(lastCardInputAt, accentStartedAt), withoutAccent + CARD_ACCENT_WAIT_MS);
 }

@@ -79,6 +79,7 @@ describe("the graphics safety check", () => {
     let timer: { callback: () => void; ms: number } | null = null;
     let frame: ((time: number) => void) | null = null;
     let hidden = false;
+    const visibilityListeners = new Set<() => void>();
     const log: string[] = [];
     const host: SafetyCheckHost = {
       requestIdle(callback, timeoutMs) {
@@ -102,6 +103,10 @@ describe("the graphics safety check", () => {
         };
       },
       hidden: () => hidden,
+      onVisibilityChange(listener) {
+        visibilityListeners.add(listener);
+        return () => visibilityListeners.delete(listener);
+      },
       renderer: () => renderer,
     };
     return {
@@ -110,20 +115,27 @@ describe("the graphics safety check", () => {
       fireIdle: () => idle?.(),
       fireTimer: () => timer?.callback(),
       /** Runs frames at the given intervals. */
+      /** Delivers one frame at `start`, then one after each interval; returns the last time. */
       frames(intervals: number[], start = 1_000) {
-        let time = start;
-        frame?.(time);
-        for (const interval of intervals) {
-          time += interval;
+        const deliver = (time: number) => {
           const next = frame;
           frame = null;
           next?.(time);
+        };
+        let time = start;
+        deliver(time);
+        for (const interval of intervals) {
+          time += interval;
+          deliver(time);
         }
         return time;
       },
+      /** Like a browser: a visibility change fires its event; no frames run while hidden. */
       setHidden(value: boolean) {
         hidden = value;
+        visibilityListeners.forEach((listener) => listener());
       },
+      watchers: () => visibilityListeners.size,
       frameRequested: () => frame !== null,
     };
   }
@@ -161,18 +173,24 @@ describe("the graphics safety check", () => {
     expect(results).toEqual([true]);
   });
 
-  it("discards intervals that span a hidden window", () => {
+  it("discards the interval that spans a hidden window: the first visible frame adds none", () => {
     const fake = fakeHost();
     const results: boolean[] = [];
     startGraphicsCheck(fake.host, (value) => results.push(value));
     fake.fireIdle();
     fake.fireTimer();
+    // 31 frames: 30 intervals.
     const time = fake.frames(Array.from({ length: 30 }, () => 16.7));
+    // Hidden for a minute: a browser delivers no frames meanwhile.
     fake.setHidden(true);
-    fake.frames([5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000], time);
     fake.setHidden(false);
-    fake.frames(Array.from({ length: SAFETY_FRAMES }, () => 16.7), time + 60_000);
+    // 90 frames give 89 intervals if the first visible frame adds none: no result yet.
+    const resumed = fake.frames(Array.from({ length: 89 }, () => 16.7), time + 60_000);
+    expect(results).toEqual([]);
+    // The 90th interval completes the 120.
+    fake.frames([], resumed + 16.7);
     expect(results).toEqual([false]);
+    expect(fake.watchers()).toBe(0);
   });
 
   it("cancelling stops a pending check", () => {
@@ -184,5 +202,6 @@ describe("the graphics safety check", () => {
     fake.fireTimer();
     expect(fake.frameRequested()).toBe(false);
     expect(results).toEqual([]);
+    expect(fake.watchers()).toBe(0);
   });
 });

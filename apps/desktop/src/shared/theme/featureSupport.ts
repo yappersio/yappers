@@ -69,7 +69,8 @@ if (import.meta.env.DEV && typeof window !== "undefined") console.info("[hub] pl
 // a software renderer or a p95 frame interval above 20 ms over the first 120
 // idle frames tunes material and ambient down. Idle means after the first
 // render has settled: an idle callback (with a timeout), then a quiet delay.
-// Intervals spanning a hidden window are discarded.
+// Intervals spanning a hidden window are discarded: a hidden document gets no
+// animation frames, so every visibility change starts a new baseline.
 
 /** Frames sampled by the check. */
 export const SAFETY_FRAMES = 120;
@@ -92,6 +93,8 @@ export interface SafetyCheckHost {
   setTimer(callback: () => void, ms: number): () => void;
   requestFrame(callback: (time: number) => void): () => void;
   hidden(): boolean;
+  /** Calls `listener` on every visibility change; returns its remover. */
+  onVisibilityChange(listener: () => void): () => void;
   /** The WebGL renderer string, or null when unknown. */
   renderer(): string | null;
 }
@@ -110,6 +113,9 @@ export function startGraphicsCheck(host: SafetyCheckHost, onResult: (needsTuning
   }
   const intervals: number[] = [];
   let last: number | null = null;
+  const stopWatching = host.onVisibilityChange(() => {
+    last = null;
+  });
   const frame = (time: number) => {
     if (cancelled) return;
     if (host.hidden()) {
@@ -122,6 +128,7 @@ export function startGraphicsCheck(host: SafetyCheckHost, onResult: (needsTuning
       cancelCurrent = host.requestFrame(frame);
       return;
     }
+    stopWatching();
     const sorted = [...intervals].sort((a, b) => a - b);
     onResult(sorted[Math.floor(sorted.length * 0.95)] > SAFETY_P95_MS);
   };
@@ -133,6 +140,7 @@ export function startGraphicsCheck(host: SafetyCheckHost, onResult: (needsTuning
   return () => {
     cancelled = true;
     cancelCurrent();
+    stopWatching();
   };
 }
 
@@ -166,6 +174,10 @@ export function browserSafetyHost(win: Window): SafetyCheckHost {
       return () => win.cancelAnimationFrame(id);
     },
     hidden: () => win.document.visibilityState === "hidden",
+    onVisibilityChange(listener) {
+      win.document.addEventListener("visibilitychange", listener);
+      return () => win.document.removeEventListener("visibilitychange", listener);
+    },
     renderer: webglRenderer,
   };
 }

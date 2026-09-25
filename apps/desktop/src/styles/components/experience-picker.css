@@ -533,15 +533,15 @@
   animation: none;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"] {
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="card"][data-busy] [data-part="busy-dot"] {
   display: block;
   animation: hub-picker-busy-dot calc(var(--hub-motion-route) * 8) steps(1, end) infinite;
 }
 
-:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"]:nth-child(2) {
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="card"][data-busy] [data-part="busy-dot"]:nth-child(2) {
   animation-delay: calc(var(--hub-motion-route) * 8 / 3);
 }
 
-:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"]:nth-child(3) {
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="card"][data-busy] [data-part="busy-dot"]:nth-child(3) {
   animation-delay: calc(var(--hub-motion-route) * 16 / 3);
 }

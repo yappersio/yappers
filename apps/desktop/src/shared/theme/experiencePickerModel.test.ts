@@ -11,6 +11,7 @@ import {
   derivePickerView,
   isDayNight,
   isMatchWindows,
+  latchFor,
   nextRadioIndex,
   OS_FLIP_INPUT_EVENTS,
   reduceSwitchQueue,
@@ -422,6 +423,16 @@ describe("the day-and-night latch", () => {
     expect(view.schemeRow).toEqual({ kind: "pairing", day: "sky-light", night: "sky-dark" });
   });
 
+  it("P-4: a re-sync to a pairing latches again, so the Pixel City card keeps day and night on", () => {
+    const stored = choice(auto("sky-light", "pixel-dark"), "system");
+    const latched = latchFor("settings", stored);
+    expect(latched).toBe(true);
+    expect(latchFor("onboarding", stored)).toBe(false);
+    const next = applyPickerInput(stored, { kind: "card", experience: "pixel" }, "settings", latched);
+    expect(next.selection).toEqual(auto("pixel-light", "pixel-dark"));
+    expect(derivePickerView(next, false, { variant: "settings", dayNightLatched: true }).dayNight).toBe(true);
+  });
+
   it("Cancel after latching: the re-synced fixed selection, unlatched, shows no day and night", () => {
     const view = derivePickerView(choice(fixed("lens-light"), "light"), false, {
       variant: "settings",
@@ -522,11 +533,11 @@ describe("timing and interruptions", () => {
     expect(step.state.pending).toEqual(req("lens-light", 4, true));
   });
 
-  it("rule 2 with a real accent: the switch waits for the accent, at most 100 ms past the schedule", () => {
-    expect(cardSwitchAt(1_000, null)).toBe(1_180);
+  it("rule 2 with a real accent: the switch waits for the accent, at most 100 ms past the debounce end", () => {
+    expect(cardSwitchAt(1_000, null)).toBe(1_150);
     expect(cardSwitchAt(1_000, 1_016)).toBe(1_196);
-    expect(cardSwitchAt(1_000, 1_090)).toBe(1_270);
-    expect(cardSwitchAt(1_000, 1_400)).toBe(1_280);
+    expect(cardSwitchAt(1_000, 1_090)).toBe(1_250);
+    expect(cardSwitchAt(1_000, 1_400)).toBe(1_250);
   });
 
   it("radio keys: arrows wrap, Home and End jump, modified keys belong to the app", () => {
