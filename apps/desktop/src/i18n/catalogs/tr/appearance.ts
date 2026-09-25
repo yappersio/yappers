@@ -63,6 +63,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   dayNightDescription: "Hub, Windows'un açık ve koyu modunu izler.",
   dayLookLabel: "Gündüz",
   nightLookLabel: "Gece",
+  lookPlaceholder: "Bir görünüm seçin",
   preparing: (name: string) => `${name} hazırlanıyor…`,
   applied: (name: string) => `${name} uygulandı`,
 

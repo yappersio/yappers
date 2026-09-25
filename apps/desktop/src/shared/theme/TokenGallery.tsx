@@ -3,11 +3,13 @@
 // roles with the Turkish uppercase specimen (truncated and not), radii,
 // shadows and focus rings; `gallery-picker` shows the picker in both
 // variants, live, plus every model state of design-system 10.12.3.1 and a
-// busy card. The capture harness shoots it once per look, so the page always
-// shows the look on <html>. Development only: its headings are fixed
-// English labels, not catalogue strings, and nothing ships to users.
+// busy card; the wide Settings stage has Keep changes, which commits through
+// the picker's handle (a failed write shows the save-failure toast). The
+// capture harness shoots it once per look, so the page always shows the look
+// on <html>. Development only: its headings are fixed English labels, not
+// catalogue strings, and nothing ships to users.
 
-import { StrictMode, type CSSProperties, type ReactNode } from "react";
+import { StrictMode, useRef, type CSSProperties, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { useStore } from "zustand";
 
@@ -16,9 +18,12 @@ import { I18nProvider, useI18n } from "../../i18n/I18nProvider";
 import type { Locale } from "../../i18n/types";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
 import { HubMotionProvider } from "../ui/motion/HubMotionProvider";
+import { LayerProvider } from "../ui/overlay/LayerProvider";
+import { ToastHost } from "../ui/overlay/ToastHost";
+import { HubButton } from "../ui/primitive/HubButton";
 import { appliedAppearanceStore } from "./applyAppearance";
 import { parseLookTokens } from "./contrastPairs";
-import { ExperiencePicker, ExperiencePickerView } from "./ExperiencePicker";
+import { ExperiencePicker, ExperiencePickerView, type ExperiencePickerHandle } from "./ExperiencePicker";
 import { derivePickerView, type PickerVariant } from "./experiencePickerModel";
 import type { ExperienceId } from "./experiences";
 
@@ -336,9 +341,32 @@ const PICKER_STATES: readonly PickerState[] = [
 
 /** The live Settings picker on a stage wide enough for 3 x 2, and on a narrower one (2 x 3). */
 const STAGES = [
-  { title: "Settings (live, 1024 px stage: 3 x 2)", width: 1024, labelId: "gallery-picker-settings-wide" },
-  { title: "Settings (live, 900 px stage: 2 x 3)", width: 900, labelId: "gallery-picker-settings-narrow" },
+  { title: "Settings (live, 1024 px stage: 3 x 2)", width: 1024, labelId: "gallery-picker-settings-wide", keep: true },
+  { title: "Settings (live, 900 px stage: 2 x 3)", width: 900, labelId: "gallery-picker-settings-narrow", keep: false },
 ] as const;
+
+/** A live Settings picker in a stage; the wide one commits with Keep changes, as P9's action bar does. */
+function StagePicker({ stage }: { stage: (typeof STAGES)[number] }) {
+  const { messages } = useI18n();
+  const picker = useRef<ExperiencePickerHandle>(null);
+  return (
+    <div style={{ container: "hub-stage / inline-size", width: stage.width, maxWidth: "none" }}>
+      <Section title={stage.title}>
+        <span id={stage.labelId} data-type="section-label" style={{ color: "var(--hub-text-tertiary)" }}>
+          {messages.appearance.experienceGroupLabel}
+        </span>
+        <ExperiencePicker ref={picker} variant="settings" labelledBy={stage.labelId} />
+        {stage.keep ? (
+          <div>
+            <HubButton variant="primary" data-gallery-keep="" onClick={() => void picker.current?.commit()}>
+              {messages.appearance.keepChanges}
+            </HubButton>
+          </div>
+        ) : null}
+      </Section>
+    </div>
+  );
+}
 
 function StaticPicker({ state, index }: { state: PickerState; index: number }) {
   const labelId = `gallery-picker-state-${index}`;
@@ -377,14 +405,7 @@ function PickerView() {
         </h1>
       </header>
       {STAGES.map((stage) => (
-        <div key={stage.title} style={{ container: "hub-stage / inline-size", width: stage.width, maxWidth: "none" }}>
-          <Section title={stage.title}>
-            <span id={stage.labelId} data-type="section-label" style={{ color: "var(--hub-text-tertiary)" }}>
-              {messages.appearance.experienceGroupLabel}
-            </span>
-            <ExperiencePicker variant="settings" labelledBy={stage.labelId} />
-          </Section>
-        </div>
+        <StagePicker key={stage.title} stage={stage} />
       ))}
       <div style={{ width: 672 }}>
         <Section title="Onboarding (live, 672 px card)">
@@ -411,14 +432,20 @@ export function TokenGallery({ view }: { view: GalleryView }) {
   );
 }
 
-/** Mounts the gallery with the app's language and appearance providers (the preview harness calls this). */
+/**
+ * Mounts the gallery with the app's language, appearance and layer providers
+ * (the live region, the toast deck); the preview harness calls this.
+ */
 export function mountTokenGallery(container: HTMLElement, view: GalleryView, locale: Locale): void {
   document.documentElement.lang = locale;
   createRoot(container).render(
     <StrictMode>
       <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
         <HubMotionProvider>
-          <TokenGallery view={view} />
+          <LayerProvider>
+            <TokenGallery view={view} />
+            <ToastHost />
+          </LayerProvider>
         </HubMotionProvider>
       </I18nProvider>
     </StrictMode>,

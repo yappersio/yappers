@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE } from "./appearanceSchema";
-import { createAppearanceStore, currentDocument } from "./appearanceStore";
+import { createAppearanceStore, currentDocument, saveFailureIsNews, type AppearanceState } from "./appearanceStore";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -103,6 +103,21 @@ describe("appearanceStore", () => {
     store.getState().reset();
     expect(store.getState().saveFailed).toBe(false);
   });
+
+  it("the save-failure toast is due at the first failure and at every later failing commit", () => {
+    const { store, memory } = setup();
+    const news: boolean[] = [];
+    store.subscribe((state, previous) => news.push(saveFailureIsNews(previous, state)));
+    memory.failWrites(true);
+    store.getState().pick({ selection: { kind: "fixed", look: "pixel-light" }, schemePreference: "light" });
+    store.getState().previewPatch({ density: "compact" });
+    store.getState().rollbackPreview();
+    store.getState().pick({ selection: { kind: "fixed", look: "relay-dark" }, schemePreference: "dark" });
+    memory.failWrites(false);
+    store.getState().reset();
+    // pick fails, preview and rollback write nothing, pick fails again, reset saves.
+    expect(news).toEqual([true, false, false, true, false]);
+  });
 });
 
 describe("appearanceStore without storage", () => {
@@ -112,5 +127,17 @@ describe("appearanceStore without storage", () => {
     store.getState().autoTune({ material: "tinted", ambient: "low" });
     expect(store.getState().saveFailed).toBe(false);
     expect(store.getState().committed.material).toBe("tinted");
+  });
+
+  it("a pick in a private window reports no failed write, so no toast is due", () => {
+    const store = createAppearanceStore({ storage: () => null, now: () => 0 });
+    let previous: AppearanceState = store.getState();
+    store.getState().pick({ selection: { kind: "fixed", look: "lens-dark" }, schemePreference: "dark" });
+    expect(store.getState().saveFailed).toBe(false);
+    expect(saveFailureIsNews(previous, store.getState())).toBe(false);
+    previous = store.getState();
+    store.getState().reset();
+    expect(saveFailureIsNews(previous, store.getState())).toBe(false);
+    expect(store.getState().committed.selection).toEqual(DEFAULT_APPEARANCE.selection);
   });
 });

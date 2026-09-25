@@ -226,8 +226,6 @@ export function derivePickerView(
 export const CARD_DEBOUNCE_MS = 150;
 /** The pack's switch accent plays inside the selected card for this long. */
 export const CARD_ACCENT_MS = 180;
-/** Past this much preparation the triggering card shows its busy state. */
-export const PREPARE_BUSY_MS = 300;
 /** Past this much preparation the switch happens without its flourish. */
 export const PREPARE_LIMIT_MS = 1_500;
 /** Pointer or keyboard input for rule 6; moving the pointer counts. */
@@ -333,41 +331,6 @@ export function reduceSwitchQueue<R extends SwitchQueueRequest>(
       const pending = state.pending !== null && state.pending.commit ? state.pending : null;
       return step({ running: state.running, pending }, { cancel });
     }
-  }
-}
-
-/** Modifier state of a key event; any of these hands the key to the app's shortcuts. */
-export interface KeyModifiers {
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-}
-
-/**
- * The radio group index a key moves to (arrows wrap, Home and End jump), or
- * null when the key is not the group's: any key with Alt, Ctrl or Meta
- * belongs to the app's shortcuts (design-system 8.4).
- */
-export function nextRadioIndex(
-  key: string,
-  modifiers: KeyModifiers,
-  index: number,
-  count: number,
-): number | null {
-  if (modifiers.altKey || modifiers.ctrlKey || modifiers.metaKey) return null;
-  switch (key) {
-    case "ArrowRight":
-    case "ArrowDown":
-      return (index + 1) % count;
-    case "ArrowLeft":
-    case "ArrowUp":
-      return (index - 1 + count) % count;
-    case "Home":
-      return 0;
-    case "End":
-      return count - 1;
-    default:
-      return null;
   }
 }
 

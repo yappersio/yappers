@@ -18,7 +18,11 @@ export type AppearancePatch = Partial<Omit<AppearanceDocument, "version">>;
 export interface AppearanceState {
   committed: AppearanceDocument;
   preview: AppearanceDocument | null;
-  /** True after a write failed; the in-memory document stays in use. */
+  /**
+   * True after a write failed; the in-memory document stays in use. Never set
+   * without storage (a private window or disabled storage): there nothing is
+   * expected to persist, so nothing failed.
+   */
   saveFailed: boolean;
   /** True when this device had no stored document at startup. */
   firstRun: boolean;
@@ -58,8 +62,9 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
   const initial = readAppearanceWithState(options.storage());
   return createStore<AppearanceState>()((set, get) => {
     const commit = (document: AppearanceDocument) => {
-      const saved = writeAppearance(document, options.storage());
-      set({ committed: document, preview: null, saveFailed: !saved });
+      const storage = options.storage();
+      const saved = writeAppearance(document, storage);
+      set({ committed: document, preview: null, saveFailed: storage !== null && !saved });
     };
     return {
       committed: initial.document,
@@ -96,7 +101,7 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
           ambient: values.ambient,
           autoTuned: { material: true, ambient: true },
         };
-        // Without storage (a private window) the check reruns every launch: no failure to report.
+        // Without storage the check reruns every launch.
         const storage = options.storage();
         const saved = writeAppearance({ ...committed, ...tuned }, storage);
         set({
@@ -122,6 +127,16 @@ export const appearanceStore = createAppearanceStore({
 
 export function useAppearanceStore<Selected>(selector: (state: AppearanceState) => Selected): Selected {
   return useStore(appearanceStore, selector);
+}
+
+/**
+ * A write failure the user has not been told about (design-system 2.3): the
+ * first failure, and every later commit that fails again while the last one
+ * still stands. Every commit replaces `committed`, so a failing commit is a
+ * new `committed` with `saveFailed` still set.
+ */
+export function saveFailureIsNews(previous: AppearanceState, next: AppearanceState): boolean {
+  return next.saveFailed && (!previous.saveFailed || next.committed !== previous.committed);
 }
 
 /** The document on screen: the preview while one is pending, else the committed one. */

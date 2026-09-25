@@ -65,6 +65,7 @@ export const appearanceMessages = {
   dayNightDescription: "Hub follows Windows light and dark mode.",
   dayLookLabel: "By day",
   nightLookLabel: "At night",
+  lookPlaceholder: "Choose a look",
   preparing: (name: string) => `Preparing ${name}…`,
   applied: (name: string) => `${name} applied`,
 

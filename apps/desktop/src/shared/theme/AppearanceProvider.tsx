@@ -4,15 +4,18 @@
 // design-system 10.12.3.1, reduced motion, reduced transparency, forced
 // colours, display resolution), shows documents the store changes, runs the
 // graphics safety check once per device after the first render has settled,
-// announces committed switches, and holds its children's first render until
-// the active experience's faces have loaded (at most 300 ms), so no visible
-// text reflows.
+// announces committed switches through the app's live region, raises the
+// save-failure toast, and holds its children's first render until the active
+// experience's faces have loaded (at most 300 ms), so no visible text
+// reflows.
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
+import { appearanceStore, currentDocument, saveFailureIsNews } from "../../state/appearance/appearanceStore";
 import { utilityStore } from "../../state/utility/utilityStore";
+import { toast } from "../ui/overlay/toast";
+import { announceMessage } from "../ui/primitive/liveAnnouncer";
 import {
   MEDIA_QUERIES,
   appliedAppearanceStore,
@@ -43,15 +46,6 @@ import { lookLabel } from "./useAppearance";
 /** The first render waits at most this long for fonts (design-system 2.4 step 4). */
 const FIRST_RENDER_FONT_WAIT_MS = 300;
 
-const VISUALLY_HIDDEN: CSSProperties = {
-  position: "absolute",
-  width: "1px",
-  height: "1px",
-  overflow: "hidden",
-  clipPath: "inset(50%)",
-  whiteSpace: "nowrap",
-};
-
 function waitForFonts(look: LookId): Promise<void> {
   const loads = packFonts(LOOKS[look].experience).map((font) =>
     document.fonts.load(font, FONT_SAMPLE).then(
@@ -71,7 +65,6 @@ function waitForFonts(look: LookId): Promise<void> {
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { messages } = useI18n();
   const [ready, setReady] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
@@ -128,11 +121,41 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       }),
     );
 
+    // Each commit is its own news: two commits of the same look inside the
+    // announcer's one-second window are both read.
+    let announcements = 0;
     setSwitchAnnouncer((look) => {
       const copy = messagesRef.current.appearance;
-      setAnnouncement(copy.applied(lookLabel(copy, look)));
+      announcements += 1;
+      announceMessage(copy.applied(lookLabel(copy, look)), { dedupeKey: `appearance-applied-${announcements}` });
     });
     cleanups.push(() => setSwitchAnnouncer(null));
+
+    // A write that failed (design-system 2.3): the document stays in use in
+    // memory. One user commit may write twice in the same task (the picker's
+    // Keep commits the preview on screen, then `pick()` stamps it), so the
+    // failures of one task raise one toast.
+    let toastQueued = false;
+    let mounted = true;
+    cleanups.push(() => {
+      mounted = false;
+    });
+    cleanups.push(
+      appearanceStore.subscribe((state, previous) => {
+        if (toastQueued || !saveFailureIsNews(previous, state)) return;
+        toastQueued = true;
+        queueMicrotask(() => {
+          toastQueued = false;
+          if (!mounted) return;
+          toast.show({
+            tone: "warning",
+            title: messagesRef.current.appearance.saveFailed,
+            dedupeKey: "appearance-save-failed",
+            owner: "appearance",
+          });
+        });
+      }),
+    );
 
     // Reduced motion, reduced transparency and forced colours apply at once
     // (after any switch in flight, which reads the new environment itself).
@@ -239,12 +262,5 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     return () => cleanups.forEach((cleanup) => cleanup());
   }, []);
 
-  return (
-    <>
-      {ready ? children : null}
-      <div role="status" aria-live="polite" data-scope="appearance" data-part="announcer" style={VISUALLY_HIDDEN}>
-        {announcement}
-      </div>
-    </>
-  );
+  return ready ? children : null;
 }

@@ -42,7 +42,6 @@ import {
   type EffectiveAppearance,
 } from "./applyAppearance";
 import {
-  PREPARE_BUSY_MS,
   PREPARE_LIMIT_MS,
   reduceSwitchQueue,
   type SwitchQueueRequest,
@@ -85,7 +84,7 @@ export interface SwitchGate {
   subscribe(listener: () => void): () => void;
 }
 
-export type SwitchPhase = "idle" | "preparing" | "busy" | "animating";
+export type SwitchPhase = "idle" | "preparing" | "animating";
 
 export interface SwitchStatus {
   phase: SwitchPhase;
@@ -581,9 +580,6 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
   const timeout = new Promise<"late">((resolve) => {
     limit = window.setTimeout(() => resolve("late"), PREPARE_LIMIT_MS);
   });
-  const busy = window.setTimeout(() => {
-    switchStatusStore.setState({ phase: "busy" });
-  }, PREPARE_BUSY_MS);
   try {
     const result = await Promise.race([work, timeout, abortable(request.controller.signal)]);
     if (result === "late" || result === "aborted") {
@@ -597,7 +593,6 @@ async function prepare(request: SwitchRequest, target: EffectiveAppearance): Pro
     return { inTime: true, accent: null };
   } finally {
     window.clearTimeout(limit);
-    window.clearTimeout(busy);
     request.controller.signal.removeEventListener("abort", cancelPreparation);
   }
 }

@@ -5,6 +5,16 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import type { Locale } from "../../i18n/types";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
+import {
+  accessibleNameOf,
+  byRole,
+  countRole,
+  describedBy,
+  isChecked,
+  parseMarkup,
+  textContent,
+  type MarkupNode,
+} from "../../test/markup";
 import { ExperiencePicker, ExperiencePickerView } from "./ExperiencePicker";
 import { derivePickerView, type PickerVariant } from "./experiencePickerModel";
 import type { ExperienceId } from "./experiences";
@@ -12,6 +22,7 @@ import type { ExperienceId } from "./experiences";
 function render(node: ReactNode, locale: Locale = "en"): string {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <span id="picker-title">Pick your experience</span>
       {node}
     </I18nProvider>,
   );
@@ -34,9 +45,25 @@ function view(
   );
 }
 
-/** The opening tag of the card of one experience. */
-function card(html: string, experience: ExperienceId): string {
-  const match = new RegExp(`<div role="radio"[^>]*data-experience="${experience}"[^>]*>`).exec(html);
+/** The accessible names of the card radios, in document order. */
+function cardNames(html: string): string[] {
+  const root = parseMarkup(html);
+  const names: string[] = [];
+  const walk = (node: MarkupNode) => {
+    if (node.tag === "input" && node.attrs["data-scope"] === "choice-cards") {
+      names.push(accessibleNameOf(node, root) ?? "");
+    }
+    node.children.forEach(walk);
+  };
+  walk(root);
+  return names;
+}
+
+/** The markup of the card item whose radio has this value. */
+function cardItem(html: string, experience: ExperienceId): string {
+  const match = new RegExp(
+    `<label data-scope="choice-cards" data-part="item"[^>]*><input[^>]*value="${experience}"[\\s\\S]*?</label>`,
+  ).exec(html);
   expect(match, experience).not.toBeNull();
   return match![0];
 }
@@ -48,35 +75,42 @@ const D5: PickerChoice = {
 const RELAY: PickerChoice = { selection: { kind: "fixed", look: "relay-dark" }, schemePreference: "dark" };
 const LENS_LIGHT: PickerChoice = { selection: { kind: "fixed", look: "lens-light" }, schemePreference: "light" };
 
+const TWO = "Light \u00b7 Dark";
+const DARK = "Always dark";
+
 describe("ExperiencePickerView", () => {
-  it("renders six cards in a labelled radio group, the framed one checked and focusable", () => {
+  it("renders six ChoiceCards in a group named by the caller, the framed one checked", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(html).toContain('role="radiogroup" aria-labelledby="picker-title"');
-    expect(html.match(/data-part="card"/g)).toHaveLength(6);
-    expect(card(html, "lens")).toContain('aria-checked="true"');
-    expect(card(html, "lens")).toContain('tabindex="0"');
-    expect(card(html, "lens")).toContain("data-selected");
-    expect(card(html, "sky")).toContain('aria-checked="false"');
-    expect(card(html, "sky")).toContain('tabindex="-1"');
+    expect(byRole(html, "group", "Pick your experience")).not.toBeNull();
+    expect(html).toContain('<fieldset class="hub-choice-cards" data-scope="choice-cards" data-part="root"');
+    expect(html.match(/data-scope="choice-cards" data-part="item"/g)).toHaveLength(6);
+    expect(isChecked(html, `Aperture ${TWO}`)).toBe(true);
+    expect(isChecked(html, `Open Sky ${TWO}`)).toBe(false);
     for (const name of ["Open Sky", "Night Transit", "Aperture", "Horizon", "Pixel City", "Relay"]) {
       expect(html).toContain(`lang="en">${name}</span>`);
     }
     expect(html).not.toContain("Recommended");
   });
 
-  it("previews each card in the look a click would select, inside a hub-look container", () => {
+  it("previews each card in the look a click would select, inside the card's preview slot", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(html).toContain('class="hub-look-sky-light" data-hub-preview=""');
-    expect(html).toContain('class="hub-look-night-dark" data-hub-preview=""');
-    expect(html).toContain('class="hub-look-pixel-light" data-hub-preview=""');
-    expect(html).toContain('data-scope="preview-art"');
+    expect(cardItem(html, "sky")).toMatch(
+      /data-part="item-preview" aria-hidden="true"><span class="hub-look-sky-light" data-hub-preview=""/,
+    );
+    expect(cardItem(html, "night")).toContain('class="hub-look-night-dark" data-hub-preview=""');
+    expect(cardItem(html, "pixel")).toContain('class="hub-look-pixel-light" data-hub-preview=""');
+    expect(cardItem(html, "pixel")).toContain('data-scope="preview-art"');
+    expect(cardItem(html, "pixel")).toContain('data-scope="experience-picker" data-part="accent"');
   });
 
   it("shows the scheme tags and the scheme choice of a two-scheme look", () => {
     const html = view(LENS_LIGHT, "onboarding");
-    expect(html).toContain("Light \u00b7 Dark");
-    expect(html).toContain("Always dark");
-    expect(html).toMatch(/role="radio" aria-checked="true"[^>]*data-part="scheme-option"[^>]*>Light</);
+    expect(html).toContain(TWO);
+    expect(html).toContain(DARK);
+    const segmented = byRole(html, "radiogroup", "Light or dark");
+    expect(segmented?.attrs["data-scope"]).toBe("segmented");
+    expect(isChecked(html, "Light")).toBe(true);
+    expect(isChecked(html, "Match Windows")).toBe(false);
     expect(html).toContain('data-kind="choice"');
   });
 
@@ -84,80 +118,103 @@ describe("ExperiencePickerView", () => {
     const html = view(RELAY, "onboarding");
     expect(html).toContain('data-kind="alwaysDark"');
     // The control keeps its reserved place, hidden and inert; the note shows.
-    expect(html).toMatch(/data-part="scheme-group" data-hidden="" inert=""/);
+    expect(html).toMatch(/data-part="scheme-group" data-hidden="" inert=""><div class="hub-segmented"/);
     expect(html).toMatch(/data-part="scheme-note"[^>]*>Always dark</);
     expect(html).not.toMatch(/data-part="scheme-note"[^>]*data-hidden/);
   });
 
   it("D9: the scheme row reserves one cell for the control and the note", () => {
     const html = view(LENS_LIGHT, "onboarding");
-    expect(html).toMatch(/data-part="scheme-slot"><div role="radiogroup"[^>]*data-part="scheme-group">/);
+    expect(html).toMatch(/data-part="scheme-slot"><div data-part="scheme-group"><div class="hub-segmented"/);
     expect(html).toMatch(/data-part="scheme-note" data-type="caption" data-truncate="" data-hidden=""/);
   });
 
   it("D7: a card is named by its name, scheme tag and tags, and described by its description", () => {
     const html = view(D5, "onboarding");
-    const sky = card(html, "sky");
-    const labelledBy = /aria-labelledby="([^"]+)"/.exec(sky)![1].split(" ");
-    expect(labelledBy).toHaveLength(3);
-    const text = (id: string) => new RegExp(`id="${id}"[^>]*>([^<]+)<`).exec(html)![1];
-    expect(labelledBy.map(text)).toEqual(["Open Sky", "Light \u00b7 Dark", "Day"]);
-    const describedBy = /aria-describedby="([^"]+)"/.exec(sky)![1];
-    expect(text(describedBy)).toBe("Cities in daylight, seen through round windows above the clouds.");
+    expect(cardNames(html)).toEqual([
+      `Open Sky ${TWO} Day`,
+      `Night Transit ${DARK} Night`,
+      `Aperture ${TWO}`,
+      `Horizon ${DARK}`,
+      `Pixel City ${TWO}`,
+      `Relay ${DARK}`,
+    ]);
+    expect(describedBy(html, "radio", `Open Sky ${TWO} Day`)).toBe(
+      "Cities in daylight, seen through round windows above the clouds.",
+    );
   });
 
-  it("D14: a derived look keeps the experience name in English and its variant in the UI language", () => {
+  it("D7: both tags on one card join in the name and in the one tag slot", () => {
+    const pairing: PickerChoice = {
+      selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
+      schemePreference: "system",
+    };
+    const html = view(pairing, "settings", { latched: true });
+    expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Day \u00b7 Night`);
+    expect(cardItem(html, "sky")).toMatch(
+      /data-part="item-tag"><span aria-hidden="true">Day \u00b7 Night<\/span><\/span>/,
+    );
+    expect(cardItem(html, "night")).toContain('data-part="item-tag"></span>');
+  });
+
+  it("D14: a derived look keeps the experience name and translates its variant", () => {
     const pairing: PickerChoice = {
       selection: { kind: "auto", day: "lens-light", night: "sky-dark" },
       schemePreference: "light",
     };
     const html = view(pairing, "settings", { locale: "tr", latched: true });
-    expect(html).toContain('<span lang="en">Open Sky</span> \u00b7 Alacakaranl\u0131k');
+    const night = byRole(html, "combobox", "Gece");
+    expect(night).not.toBeNull();
+    expect(textContent(night!)).toBe("Open Sky \u00b7 Alacakaranl\u0131k");
   });
 
   it("onboarding's D5 default: Day and Night tags and the pairing line", () => {
     const html = view(D5, "onboarding");
-    expect(card(html, "sky")).toContain('aria-checked="true"');
-    expect(html).toMatch(/data-tag="day"[^>]*>Day</);
-    expect(html).toMatch(/data-tag="night"[^>]*>Night</);
+    expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
+    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span aria-hidden="true">Day</);
+    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span aria-hidden="true">Night</);
     expect(html).toContain("Open Sky by day, Night Transit at night");
-    expect(html).not.toContain('role="switch"');
+    expect(countRole(html, "switch")).toBe(0);
   });
 
   it("Settings: the day-and-night switch, closed and inert while off", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(html).toMatch(/role="switch" aria-checked="false"/);
+    const toggle = byRole(html, "switch", "Use a different look at night");
+    expect(toggle?.attrs["data-scope"]).toBe("switch");
+    expect(isChecked(html, "Use a different look at night")).toBe(false);
+    expect(describedBy(html, "switch", "Use a different look at night")).toBe(
+      "Hub follows Windows light and dark mode.",
+    );
     expect(html).toMatch(/data-part="day-night-body" data-state="closed" inert=""/);
   });
 
-  it("Settings: day and night on opens the two look lists with the pairing checked", () => {
+  it("Settings: day and night on opens the two look selects with the pairing selected", () => {
     const pairing: PickerChoice = {
       selection: { kind: "auto", day: "lens-light", night: "relay-dark" },
       schemePreference: "light",
     };
     const html = view(pairing, "settings");
-    expect(html).toMatch(/role="switch" aria-checked="true"/);
+    expect(isChecked(html, "Use a different look at night")).toBe(true);
     expect(html).toMatch(/data-part="day-night-body" data-state="open"/);
     expect(html).toContain("Changes with Windows light and dark mode");
-    const checked = [...html.matchAll(/aria-checked="true"[^>]*data-part="look-option"[\s\S]*?lang="en">([^<]+)</g)].map(
-      (match) => match[1],
-    );
-    expect(checked).toEqual(["Aperture", "Relay"]);
-    expect(html.match(/data-part="look-option"/g)).toHaveLength(18);
+    expect(textContent(byRole(html, "combobox", "By day")!)).toBe("Aperture");
+    expect(textContent(byRole(html, "combobox", "At night")!)).toBe("Relay");
+    // The committed option's swatch shows in the trigger.
+    expect(html).toContain('class="hub-look-lens-light" data-hub-preview="" data-scope="look-swatch"');
+    expect(html).toContain('class="hub-look-relay-dark" data-hub-preview="" data-scope="look-swatch"');
   });
 
-  it("marks the busy card", () => {
+  it("the busy card waits 300 ms before it shows (nothing in the first render)", () => {
     const html = view(RELAY, "onboarding", { busy: "relay" });
-    expect(card(html, "relay")).toContain('aria-busy="true"');
-    expect(card(html, "relay")).toContain("data-busy");
-    expect(card(html, "sky")).not.toContain("data-busy");
+    expect(cardItem(html, "relay")).not.toContain("data-busy");
+    expect(cardItem(html, "relay")).not.toContain('data-scope="spinner"');
   });
 
   it("renders in Turkish with untranslated experience names", () => {
     const html = view(D5, "onboarding", { locale: "tr" });
     expect(html).toContain('lang="en">Open Sky</span>');
-    expect(html).toMatch(/data-tag="day"[^>]*>G\u00fcnd\u00fcz</);
-    expect(html).toMatch(/data-tag="night"[^>]*>Gece</);
+    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span aria-hidden="true">G\u00fcnd\u00fcz</);
+    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span aria-hidden="true">Gece</);
     expect(html).toContain("G\u00fcnd\u00fcz Open Sky, gece Night Transit");
     expect(html).toContain("A\u00e7\u0131k \u00b7 Koyu");
     expect(html).toContain("Hep koyu");
@@ -173,7 +230,7 @@ describe("ExperiencePickerView", () => {
 describe("ExperiencePicker", () => {
   it("connects to the device document: a first run shows the D5 default", () => {
     const html = render(<ExperiencePicker variant="onboarding" labelledBy="picker-title" />);
-    expect(card(html, "sky")).toContain('aria-checked="true"');
+    expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
     expect(html).toContain("Open Sky by day, Night Transit at night");
   });
 });

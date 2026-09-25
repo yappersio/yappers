@@ -12,7 +12,6 @@ import {
   isDayNight,
   isMatchWindows,
   latchFor,
-  nextRadioIndex,
   OS_FLIP_INPUT_EVENTS,
   reduceSwitchQueue,
   type PickerInput,
@@ -538,20 +537,6 @@ describe("timing and interruptions", () => {
     expect(cardSwitchAt(1_000, 1_016)).toBe(1_196);
     expect(cardSwitchAt(1_000, 1_090)).toBe(1_250);
     expect(cardSwitchAt(1_000, 1_400)).toBe(1_250);
-  });
-
-  it("radio keys: arrows wrap, Home and End jump, modified keys belong to the app", () => {
-    const plain = { altKey: false, ctrlKey: false, metaKey: false };
-    expect(nextRadioIndex("ArrowRight", plain, 5, 6)).toBe(0);
-    expect(nextRadioIndex("ArrowDown", plain, 2, 6)).toBe(3);
-    expect(nextRadioIndex("ArrowLeft", plain, 0, 6)).toBe(5);
-    expect(nextRadioIndex("ArrowUp", plain, 3, 6)).toBe(2);
-    expect(nextRadioIndex("Home", plain, 3, 6)).toBe(0);
-    expect(nextRadioIndex("End", plain, 3, 6)).toBe(5);
-    expect(nextRadioIndex("a", plain, 3, 6)).toBeNull();
-    expect(nextRadioIndex("ArrowDown", { ...plain, altKey: true }, 3, 6)).toBeNull();
-    expect(nextRadioIndex("ArrowDown", { ...plain, ctrlKey: true, altKey: true }, 3, 6)).toBeNull();
-    expect(nextRadioIndex("Home", { ...plain, metaKey: true }, 3, 6)).toBeNull();
   });
 
   const flip = {

@@ -1,11 +1,11 @@
 // The experience picker (design-system 10.12.3, 10.13.1 and 11.9), placed by
 // Settings > Appearance (P9) and onboarding's "Pick your experience" step
-// (P10). Six cards with a live miniature of each look, the scheme row, and in
-// Settings the day-and-night switch with its two look lists. Every input goes
-// through the picker model (`applyPickerInput`); the frame moves at once, the
-// card plays its pack's accent, and the whole app switches after the debounce
-// and the accent (design-system 10.12.3.1). Leaving with an uncommitted
-// preview rolls back instantly, before the route change paints.
+// (P10). Six ChoiceCards with a live miniature of each look, the scheme row,
+// and in Settings the day-and-night switch with its two look selects. Every
+// input goes through the picker model (`applyPickerInput`); the frame moves
+// at once, the card plays its pack's accent, and the whole app switches after
+// the debounce and the accent (design-system 10.12.3.1). Leaving with an
+// uncommitted preview rolls back instantly, before the route change paints.
 //
 // The choice the picker is about to apply is committed through its handle:
 // P10's Continue and Enter on a card, and P9's Keep changes, call
@@ -22,7 +22,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent,
   type Ref,
 } from "react";
 import { useStore } from "zustand";
@@ -30,6 +29,12 @@ import { useStore } from "zustand";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { PickerChoice } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument, type AppearanceState } from "../../state/appearance/appearanceStore";
+import { HubSelect, type SelectOption } from "../ui/overlay/HubSelect";
+import { HubChoiceCards, type HubChoiceCardOption } from "../ui/primitive/HubChoiceCards";
+import { HubSegmented } from "../ui/primitive/HubSegmented";
+import { HubSwitch } from "../ui/primitive/HubSwitch";
+import { HubTooltip } from "../ui/primitive/HubTooltip";
+import { HubVisuallyHidden } from "../ui/primitive/HubVisuallyHidden";
 import { MEDIA_QUERIES } from "./applyAppearance";
 import { useDecor } from "./decorSlots";
 import {
@@ -38,13 +43,12 @@ import {
   cardSwitchAt,
   derivePickerView,
   latchFor,
-  nextRadioIndex,
   type PickerInput,
   type PickerVariant,
   type PickerView,
 } from "./experiencePickerModel";
 import { commitSwitch, rollbackInstantly, switchLook, switchStatusStore } from "./experienceSwitch";
-import { EXPERIENCE_IDS, LOOK_IDS, isTwoScheme, type ExperienceId } from "./experiences";
+import { EXPERIENCE_IDS, LOOK_IDS, isTwoScheme, type ExperienceId, type LookId } from "./experiences";
 import { SwitchAccentHost, type CardAccentReport } from "./SwitchAccentHost";
 import { lookLabel } from "./useAppearance";
 
@@ -57,11 +61,44 @@ const NO_ACCENTS: Readonly<Record<ExperienceId, number>> = {
   relay: 0,
 };
 
+const SCHEMES = ["light", "dark", "system"] as const;
+type Scheme = (typeof SCHEMES)[number];
+
+const CARD_ITEM = '[data-scope="choice-cards"][data-part="item"]';
+
+function experienceOf(value: string): ExperienceId | null {
+  return EXPERIENCE_IDS.find((experience) => experience === value) ?? null;
+}
+
+function lookOf(value: string): LookId | null {
+  return LOOK_IDS.find((look) => look === value) ?? null;
+}
+
+function schemeOf(value: string): Scheme | null {
+  return SCHEMES.find((scheme) => scheme === value) ?? null;
+}
+
+/** The experience of a switch trigger that is one of the picker's cards, else null. */
+function cardOfTrigger(trigger: HTMLElement | null): ExperienceId | null {
+  if (trigger === null || !trigger.matches(CARD_ITEM)) return null;
+  const input = trigger.querySelector<HTMLInputElement>('[data-part="item-input"]');
+  return input === null ? null : experienceOf(input.value);
+}
+
+/** A look's colour swatch, the `leading` slot of its option in the By day and At night selects. */
+function LookSwatch({ look }: { look: LookId }) {
+  return (
+    <span className={`hub-look-${look}`} data-hub-preview="" data-scope="look-swatch" data-part="root">
+      <span data-scope="look-swatch" data-part="accent" />
+    </span>
+  );
+}
+
 export interface ExperiencePickerViewProps {
   variant: PickerVariant;
   labelledBy: string;
   view: PickerView;
-  /** The card showing its busy state (preparation past 300 ms). */
+  /** The card whose switch is preparing; it shows its busy state once that passes 300 ms. */
   busy: ExperienceId | null;
   /** Bumped per card to play its switch accent. */
   accents?: Readonly<Record<ExperienceId, number>>;
@@ -69,27 +106,6 @@ export interface ExperiencePickerViewProps {
   onInput(input: PickerInput, trigger: HTMLElement | null): void;
   /** A card's accent play started (or nothing plays): the picker schedules the switch after it. */
   onAccent?(experience: ExperienceId, report: CardAccentReport | null, playKey: number): void;
-}
-
-/** Arrow, Home and End keys over a radio group; selection follows focus. Modified keys pass. */
-function radioKey(
-  event: KeyboardEvent<HTMLElement>,
-  index: number,
-  count: number,
-  select: (next: number, element: HTMLElement) => void,
-): void {
-  const next = nextRadioIndex(event.key, event, index, count);
-  if (next === null) return;
-  event.preventDefault();
-  const group = event.currentTarget.closest<HTMLElement>('[role="radiogroup"]');
-  const target = group?.querySelectorAll<HTMLElement>('[role="radio"]')[next];
-  if (target === undefined) return;
-  target.focus();
-  select(next, target);
-}
-
-function isPlainKey(event: KeyboardEvent<HTMLElement>): boolean {
-  return !event.altKey && !event.ctrlKey && !event.metaKey;
 }
 
 export function ExperiencePickerView({
@@ -105,16 +121,12 @@ export function ExperiencePickerView({
   const copy = messages.appearance;
   const PreviewArt = useDecor("PreviewArt");
   const id = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
   const schemeLabelId = `${id}-scheme`;
-  const dayListId = `${id}-day`;
-  const nightListId = `${id}-night`;
-  const dayNightBodyId = `${id}-day-night`;
+  const selectIds = { dayLook: `${id}-day`, nightLook: `${id}-night` } as const;
 
-  const schemeOptions = [
-    { value: "light", label: copy.schemeLight },
-    { value: "dark", label: copy.schemeDark },
-    { value: "system", label: copy.schemeSystem },
-  ] as const;
+  const find = (selector: string) => rootRef.current?.querySelector<HTMLElement>(selector) ?? null;
+
   const row = view.schemeRow;
   const note =
     row.kind === "alwaysDark"
@@ -124,84 +136,78 @@ export function ExperiencePickerView({
           ? copy.schemeFollowsWindows
           : copy.pairingLine(lookLabel(copy, row.day), lookLabel(copy, row.night))
         : "";
+  const schemeOptions = [
+    { value: "light", label: copy.schemeLight },
+    { value: "dark", label: copy.schemeDark },
+    { value: "system", label: copy.schemeSystem },
+  ];
+
+  const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {
+    const look = view.previews[experience];
+    const entry = copy.experiences[experience];
+    const tags = view.tags[experience].map((tag) => (tag === "day" ? copy.dayTag : copy.nightTag));
+    const tagText = tags.join(copy.lookSeparator);
+    return {
+      value: experience,
+      // D7: named by the name, the scheme tag and the tags, in that order.
+      label: (
+        <>
+          <span data-part="heading">
+            <span data-part="name" data-type="author" data-truncate="" lang="en">
+              {entry.name}
+            </span>{" "}
+            <span data-part="scheme-tag" data-type="micro">
+              {isTwoScheme(experience) ? copy.schemeTagBoth : copy.schemeTagDarkOnly}
+            </span>
+          </span>
+          {tags.length > 0 ? (
+            <>
+              {" "}
+              <HubVisuallyHidden>{tagText}</HubVisuallyHidden>
+            </>
+          ) : null}
+        </>
+      ),
+      description: (
+        <HubTooltip kind="truncation" content={entry.description}>
+          <span data-part="description" data-truncate="">
+            {entry.description}
+          </span>
+        </HubTooltip>
+      ),
+      preview: (
+        <span className={`hub-look-${look}`} data-hub-preview="" data-part="preview" data-look={look}>
+          <span data-part="backdrop" />
+          <PreviewArt look={look} />
+          <SwitchAccentHost
+            look={look}
+            playKey={accents[experience]}
+            onAccent={(report, playKey) => onAccent?.(experience, report, playKey)}
+          />
+        </span>
+      ),
+      // The name already carries the tags; the slot shows them.
+      tag: tags.length > 0 ? <span aria-hidden="true">{tagText}</span> : undefined,
+      busy: busy === experience,
+    };
+  });
 
   return (
-    <div data-scope="experience-picker" data-part="root" data-variant={variant}>
-      <div role="radiogroup" aria-labelledby={labelledBy} data-part="grid">
-        {EXPERIENCE_IDS.map((experience, index) => {
-          const selected = view.framed === experience;
-          const look = view.previews[experience];
-          const tags = view.tags[experience];
-          const cardId = `${id}-${experience}`;
-          const labelIds = [
-            `${cardId}-name`,
-            `${cardId}-scheme`,
-            ...tags.map((tag) => `${cardId}-${tag}`),
-          ].join(" ");
-          return (
-            <div
-              key={experience}
-              role="radio"
-              aria-checked={selected}
-              aria-labelledby={labelIds}
-              aria-describedby={`${cardId}-description`}
-              aria-busy={busy === experience || undefined}
-              tabIndex={selected ? 0 : -1}
-              data-part="card"
-              data-experience={experience}
-              data-selected={selected ? "" : undefined}
-              data-busy={busy === experience ? "" : undefined}
-              onClick={(event) => onInput({ kind: "card", experience }, event.currentTarget)}
-              onKeyDown={(event) => {
-                if (event.key === " " && isPlainKey(event)) {
-                  event.preventDefault();
-                  onInput({ kind: "card", experience }, event.currentTarget);
-                  return;
-                }
-                radioKey(event, index, EXPERIENCE_IDS.length, (next, element) =>
-                  onInput({ kind: "card", experience: EXPERIENCE_IDS[next] }, element),
-                );
-              }}
-            >
-              <div className={`hub-look-${look}`} data-hub-preview="" data-part="preview" data-look={look}>
-                <div data-part="backdrop" />
-                <PreviewArt look={look} />
-                <SwitchAccentHost
-                  look={look}
-                  playKey={accents[experience]}
-                  onAccent={(report, playKey) => onAccent?.(experience, report, playKey)}
-                />
-                {tags.length > 0 ? (
-                  <span data-part="tags">
-                    {tags.map((tag) => (
-                      <span key={tag} id={`${cardId}-${tag}`} data-part="item-tag" data-tag={tag} data-type="badge">
-                        {tag === "day" ? copy.dayTag : copy.nightTag}
-                      </span>
-                    ))}
-                  </span>
-                ) : null}
-                <span data-part="busy">
-                  <span data-part="busy-dot" />
-                  <span data-part="busy-dot" />
-                  <span data-part="busy-dot" />
-                </span>
-              </div>
-              <div data-part="body">
-                <span data-part="heading">
-                  <span id={`${cardId}-name`} data-part="name" data-type="author" data-truncate="" lang="en">
-                    {copy.experiences[experience].name}
-                  </span>
-                  <span id={`${cardId}-scheme`} data-part="scheme-tag" data-type="micro">
-                    {isTwoScheme(experience) ? copy.schemeTagBoth : copy.schemeTagDarkOnly}
-                  </span>
-                </span>
-                <span id={`${cardId}-description`} data-part="description" data-type="caption" data-truncate="">
-                  {copy.experiences[experience].description}
-                </span>
-              </div>
-            </div>
-          );
-        })}
+    <div ref={rootRef} data-scope="experience-picker" data-part="root" data-variant={variant}>
+      <div role="group" aria-labelledby={labelledBy} data-part="cards">
+        <HubChoiceCards
+          legend={copy.experienceGroupLabel}
+          options={cards}
+          value={view.framed}
+          // The picker's card schedule owns the debounce (design-system 10.12.3.1 rules 1 and 2).
+          debounceMs={0}
+          onValueChange={(value) => {
+            const experience = experienceOf(value);
+            if (experience === null) return;
+            const input = find(`[data-part="item-input"][value="${experience}"]`);
+            onInput({ kind: "card", experience }, input?.closest<HTMLElement>(CARD_ITEM) ?? null);
+          }}
+        />
       </div>
 
       <div data-part="scheme-row" data-kind={row.kind}>
@@ -211,116 +217,70 @@ export function ExperiencePickerView({
         {/* One reserved cell: the control and the note take the same space whichever shows. */}
         <div data-part="scheme-slot">
           <div
-            role="radiogroup"
-            aria-labelledby={schemeLabelId}
             data-part="scheme-group"
             data-hidden={row.kind === "choice" ? undefined : ""}
             inert={row.kind !== "choice"}
           >
-            {schemeOptions.map((option, index) => {
-              const selected = row.kind === "choice" && row.value === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  tabIndex={selected ? 0 : -1}
-                  data-part="scheme-option"
-                  data-selected={selected ? "" : undefined}
-                  data-type="button"
-                  onClick={(event) => onInput({ kind: "scheme", scheme: option.value }, event.currentTarget)}
-                  onKeyDown={(event) =>
-                    radioKey(event, index, schemeOptions.length, (next, element) =>
-                      onInput({ kind: "scheme", scheme: schemeOptions[next].value }, element),
-                    )
-                  }
-                >
-                  {option.label}
-                </button>
-              );
-            })}
+            <HubSegmented
+              aria-labelledby={schemeLabelId}
+              options={schemeOptions}
+              value={row.kind === "choice" ? row.value : ""}
+              onValueChange={(value) => {
+                const scheme = schemeOf(value);
+                if (scheme === null) return;
+                const index = SCHEMES.indexOf(scheme);
+                const item = rootRef.current?.querySelectorAll<HTMLElement>(
+                  '[data-part="scheme-group"] [data-scope="segmented"][data-part="item"]',
+                )[index];
+                onInput({ kind: "scheme", scheme }, item ?? null);
+              }}
+            />
           </div>
-          <span
-            data-part="scheme-note"
-            data-type="caption"
-            data-truncate=""
-            data-hidden={row.kind === "choice" ? "" : undefined}
-          >
-            {note}
-          </span>
+          <HubTooltip kind="truncation" content={note}>
+            <span
+              data-part="scheme-note"
+              data-type="caption"
+              data-truncate=""
+              data-hidden={row.kind === "choice" ? "" : undefined}
+            >
+              {note}
+            </span>
+          </HubTooltip>
         </div>
       </div>
 
       {variant === "settings" ? (
         <div data-part="day-night">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={view.dayNight}
-            aria-controls={dayNightBodyId}
-            aria-describedby={`${dayNightBodyId}-description`}
-            data-part="day-night-switch"
-            data-state={view.dayNight ? "checked" : "unchecked"}
-            onClick={(event) => onInput({ kind: "dayNight", on: !view.dayNight }, event.currentTarget)}
-          >
-            <span data-part="switch-label" data-type="nav-item">
-              {copy.dayNightSwitch}
-            </span>
-            <span data-part="switch-track" aria-hidden="true">
-              <span data-part="switch-thumb" />
-            </span>
-          </button>
-          <span id={`${dayNightBodyId}-description`} data-part="switch-description" data-type="caption">
-            {copy.dayNightDescription}
-          </span>
-          <div
-            id={dayNightBodyId}
-            data-part="day-night-body"
-            data-state={view.dayNight ? "open" : "closed"}
-            inert={!view.dayNight}
-          >
+          <HubSwitch
+            checked={view.dayNight}
+            label={copy.dayNightSwitch}
+            description={copy.dayNightDescription}
+            onCheckedChange={(on) =>
+              onInput({ kind: "dayNight", on }, find('[data-part="day-night"] [data-scope="switch"][data-part="root"]'))
+            }
+          />
+          <div data-part="day-night-body" data-state={view.dayNight ? "open" : "closed"} inert={!view.dayNight}>
             <div data-part="day-night-lists">
               {(["dayLook", "nightLook"] as const).map((kind) => {
-                const listId = kind === "dayLook" ? dayListId : nightListId;
-                const current = view.pairing === null ? null : kind === "dayLook" ? view.pairing.day : view.pairing.night;
+                const options: SelectOption[] = LOOK_IDS.map((look) => ({
+                  value: look,
+                  label: lookLabel(copy, look),
+                  leading: <LookSwatch look={look} />,
+                }));
+                const pairing = view.pairing;
                 return (
-                  <div key={kind} data-part="look-list">
-                    <span id={listId} data-part="look-list-label" data-type="section-label">
-                      {kind === "dayLook" ? copy.dayLookLabel : copy.nightLookLabel}
-                    </span>
-                    <div role="radiogroup" aria-labelledby={listId} data-part="look-options">
-                      {LOOK_IDS.map((look, index) => {
-                        const selected = current === look;
-                        const entry: { name: string; variant?: string } = copy.looks[look];
-                        return (
-                          <button
-                            key={look}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            tabIndex={selected || (current === null && index === 0) ? 0 : -1}
-                            data-part="look-option"
-                            data-selected={selected ? "" : undefined}
-                            onClick={(event) => onInput({ kind, look }, event.currentTarget)}
-                            onKeyDown={(event) =>
-                              radioKey(event, index, LOOK_IDS.length, (next, element) =>
-                                onInput({ kind, look: LOOK_IDS[next] }, element),
-                              )
-                            }
-                          >
-                            <span className={`hub-look-${look}`} data-hub-preview="" data-part="swatch" aria-hidden="true">
-                              <span data-part="swatch-accent" />
-                            </span>
-                            <span data-part="look-name" data-type="caption" data-truncate="">
-                              <span lang="en">{entry.name}</span>
-                              {entry.variant === undefined ? null : `${copy.lookSeparator}${entry.variant}`}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <HubSelect
+                    key={kind}
+                    id={selectIds[kind]}
+                    label={kind === "dayLook" ? copy.dayLookLabel : copy.nightLookLabel}
+                    value={pairing === null ? null : kind === "dayLook" ? pairing.day : pairing.night}
+                    placeholder={copy.lookPlaceholder}
+                    options={options}
+                    onValueChange={(value) => {
+                      const look = lookOf(value);
+                      if (look !== null) onInput({ kind, look }, document.getElementById(selectIds[kind]));
+                    }}
+                  />
                 );
               })}
             </div>
@@ -457,7 +417,10 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
   const [latched, setLatched] = useState(() => latchFor(variant, choiceOf(appearanceStore.getState())));
   const [accents, setAccents] = useState(NO_ACCENTS);
   const prefersDark = usePrefersDark();
-  const busyTrigger = useStore(switchStatusStore, (state) => (state.phase === "busy" ? state.trigger : null));
+  // The card the running switch came from, while it prepares (the card shows busy past 300 ms).
+  const busyCard = useStore(switchStatusStore, (state) =>
+    state.phase === "preparing" ? cardOfTrigger(state.trigger) : null,
+  );
 
   const choiceRef = useRef(choice);
   choiceRef.current = choice;
@@ -552,10 +515,6 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
   );
 
   const view = derivePickerView(choice, prefersDark, { variant, dayNightLatched: latched });
-  const busyCard =
-    busyTrigger === null
-      ? null
-      : (EXPERIENCE_IDS.find((experience) => busyTrigger.dataset.experience === experience) ?? null);
 
   const onInput = (input: PickerInput, trigger: HTMLElement | null) => {
     const next = applyPickerInput(choice, input, variant, latched);

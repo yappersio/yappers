@@ -35,6 +35,9 @@
   --hub-ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
   --hub-motion-instant: 0ms;
 
+  /* loop periods, not themed: the skeleton's opacity loop (design-system 6.31) and one spinner turn */
+  --hub-motion-skeleton: 1400ms; --hub-motion-spinner: 700ms;
+
   /* fixed timing semantics (not themed) */
   --hub-delay-tooltip-open: 500ms; --hub-delay-tooltip-close: 100ms; --hub-delay-busy-show: 120ms;
   --hub-delay-skeleton-show: 150ms;
