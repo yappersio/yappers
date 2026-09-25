@@ -10,8 +10,9 @@ use std::{
 
 use hub_app::{
     AccountContentRuntimeConfig, AccountNetworkRefresh, AccountNetworkRouteReport,
-    AccountNetworkSupervisor, AccountNetworkSupervisorError, ContentResourceSignals,
-    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
+    AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
+    ContentResourceSignals, DefaultMailboxRoute, FriendRequestIngress, HubApp,
+    InitialVaultProtector,
 };
 use hub_core::{
     codec::decode_canonical_body,
@@ -469,6 +470,7 @@ async fn content_supervisor_restart_keeps_shared_blob_store_open() {
             Arc::clone(&app),
             EndpointMode::LocalOnly,
             mailbox_route.clone(),
+            AccountNetworkRuntimeConfig::default(),
             content.clone(),
         )
         .await

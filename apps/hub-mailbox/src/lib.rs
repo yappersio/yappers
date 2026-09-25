@@ -8,6 +8,7 @@ mod health;
 mod observability;
 mod policy;
 mod protocol;
+mod route_file;
 mod service;
 mod store;
 mod telemetry;
@@ -23,6 +24,7 @@ pub use policy::{
     AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxPolicyError,
     MailboxProofOfWorkRequirement, MailboxSubmitSource,
 };
+pub use route_file::{MAX_MAILBOX_ROUTE_FILE_BYTES, MailboxRouteFile, MailboxRouteFileError};
 pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadinessError};
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,

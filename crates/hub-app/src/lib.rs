@@ -118,8 +118,9 @@ pub use account_network_runtime::{
     AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
-    AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
-    AccountNetworkSupervisorError, AccountNetworkTransportReadinessError, CleanupDisposition,
+    AccountMailboxAdoption, AccountNetworkFailureClass, AccountNetworkRefresh,
+    AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountNetworkTransportReadinessError,
+    CleanupDisposition,
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{

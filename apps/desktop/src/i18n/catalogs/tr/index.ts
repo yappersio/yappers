@@ -6,6 +6,7 @@ import { deviceMessages } from "./devices";
 import { dockMessages } from "./dock";
 import { feedbackMessages } from "./feedback";
 import { homeMessages } from "./home";
+import { mailboxMessages } from "./mailbox";
 import { messagesMessages } from "./messages";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
@@ -29,6 +30,7 @@ export const trCatalog: MessageCatalog = {
   messages: messagesMessages,
   scopedSpaces: scopedSpacesMessages,
   voice: voiceMessages,
+  mailbox: mailboxMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,

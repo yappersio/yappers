@@ -123,6 +123,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSourceUnavailable => {
                 "space_attachment_source_unavailable"
             }
+            DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
+            DesktopStateError::MailboxRotationInGrace => "mailbox_rotation_in_grace",
+            DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
         };
         Self { code }

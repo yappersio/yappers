@@ -8,8 +8,8 @@ use std::{
 
 use clap::Parser;
 use hub_mailbox::{
-    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxService,
-    MailboxServiceConfig,
+    DEFAULT_MAILBOX_OBSERVABILITY_ADDR, MailboxObservabilityServer, MailboxRouteFile,
+    MailboxService, MailboxServiceConfig,
 };
 use hub_net::EndpointMode;
 
@@ -84,31 +84,15 @@ fn write_client_config(
     address: &iroh::EndpointAddr,
     require_relay: bool,
 ) -> Result<(), std::io::Error> {
-    let mut direct_addresses = address
-        .ip_addrs()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>();
-    direct_addresses.sort();
-    direct_addresses.dedup();
-    let mut relay_urls = address
-        .relay_urls()
-        .map(|value| value.to_string())
-        .collect::<Vec<_>>();
-    relay_urls.sort();
-    relay_urls.dedup();
-    if require_relay && relay_urls.is_empty() {
+    let route = MailboxRouteFile::from_endpoint_addr(address);
+    if require_relay && route.relay_urls.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "public mailbox client config requires a relay URL",
         ));
     }
-    let value = serde_json::json!({
-        "endpoint_id": data_encoding::HEXLOWER.encode(address.id.as_bytes()),
-        "direct_addresses": direct_addresses,
-        "relay_urls": relay_urls,
-    });
     let mut file = File::create(path)?;
-    serde_json::to_writer_pretty(&mut file, &value).map_err(std::io::Error::other)?;
+    serde_json::to_writer_pretty(&mut file, &route).map_err(std::io::Error::other)?;
     writeln!(file)?;
     file.sync_all()
 }

@@ -40,6 +40,7 @@ impl FriendPair {
                 Some(directory_a.path()),
                 false,
                 EndpointMode::LocalOnly,
+                None,
             )
             .await
             .unwrap(),
@@ -49,6 +50,7 @@ impl FriendPair {
                 Some(directory_b.path()),
                 false,
                 EndpointMode::LocalOnly,
+                None,
             )
             .await
             .unwrap(),

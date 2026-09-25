@@ -2,6 +2,7 @@
 pub mod audio;
 mod commands;
 mod invalidation;
+mod mailbox_commands;
 mod network;
 mod projection;
 mod scoped_attachment_commands;
@@ -55,19 +56,20 @@ pub fn run() {
     ));
     let app = builder
         .setup(|app| {
-            let state =
-                match tauri::async_runtime::block_on(state::DesktopState::open_embedded(None)) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        if let Some(failure) = state::DesktopStartupFailure::from_open_error(&error)
-                        {
-                            app.manage(failure);
-                            window_lifecycle::install(app)?;
-                            return Ok(());
-                        }
-                        return Err(error.into());
+            // Plan slice M07i: a bundled operator mailbox route lives here.
+            let resource_dir = app.path().resource_dir().ok();
+            let opened = state::DesktopState::open_embedded(None, resource_dir.as_deref());
+            let state = match tauri::async_runtime::block_on(opened) {
+                Ok(state) => state,
+                Err(error) => {
+                    if let Some(failure) = state::DesktopStartupFailure::from_open_error(&error) {
+                        app.manage(failure);
+                        window_lifecycle::install(app)?;
+                        return Ok(());
                     }
-                };
+                    return Err(error.into());
+                }
+            };
             app.manage(state);
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
@@ -170,7 +172,9 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_set_transmit,
             scoped_voice_commands::scoped_voice_state,
             scoped_voice_commands::scoped_voice_participants,
-            scoped_voice_commands::scoped_voice_speakers
+            scoped_voice_commands::scoped_voice_speakers,
+            mailbox_commands::mailbox_settings,
+            mailbox_commands::set_mailbox_settings
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -537,5 +541,34 @@ mod tests {
             invalidations < voice_events,
             "the voice events task starts beside the state invalidations'"
         );
+    }
+
+    /// Plan slice M07i: the mailbox settings commands, registered beside the
+    /// others, and the app's resource directory handed to the desktop state,
+    /// where a bundled operator mailbox route is found.
+    #[test]
+    fn run_registers_every_mailbox_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "mailbox_commands::mailbox_settings",
+            "mailbox_commands::set_mailbox_settings",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        assert!(setup.contains("app.path().resource_dir()"));
+        assert!(setup.contains("resource_dir.as_deref()"));
     }
 }

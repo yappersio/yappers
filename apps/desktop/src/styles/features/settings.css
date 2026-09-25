@@ -345,3 +345,64 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.settings-mailbox-form {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-4);
+}
+
+.settings-mailbox-options {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.settings-mailbox-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-2);
+  color: var(--hub-text-primary);
+}
+
+.settings-mailbox-option input {
+  margin-top: var(--hub-space-1);
+  accent-color: var(--hub-accent-primary);
+}
+
+.settings-mailbox-option > span {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.settings-mailbox-option strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  font-size: var(--hub-type-control-size);
+  font-weight: 600;
+}
+
+.settings-mailbox-option small {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.settings-mailbox-option[data-disabled] {
+  color: var(--hub-text-muted);
+}
+
+.settings-mailbox-badge {
+  color: var(--hub-accent-soft);
+  font-weight: 500;
+}
+
+.settings-mailbox-route {
+  font-family: var(--hub-font-body);
+  overflow-wrap: anywhere;
+}

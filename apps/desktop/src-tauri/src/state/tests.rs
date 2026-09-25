@@ -202,6 +202,7 @@ async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
         Some(first_directory.path()),
         false,
         hub_net::EndpointMode::LocalOnly,
+        None,
     )
     .await
     .unwrap();
@@ -226,6 +227,7 @@ async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
         Some(first_directory.path()),
         false,
         hub_net::EndpointMode::LocalOnly,
+        None,
     )
     .await
     .unwrap();
@@ -244,6 +246,7 @@ async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
         Some(second_directory.path()),
         false,
         hub_net::EndpointMode::LocalOnly,
+        None,
     )
     .await
     .unwrap();
@@ -320,6 +323,7 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
             Some(directory.path()),
             false,
             EndpointMode::LocalOnly,
+            None,
         )
         .await
         .err()
@@ -3788,6 +3792,7 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             Some(directory_a.path()),
             false,
             EndpointMode::LocalOnly,
+            None,
         )
         .await
         .unwrap();
@@ -3795,6 +3800,7 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             Some(directory_b.path()),
             false,
             EndpointMode::LocalOnly,
+            None,
         )
         .await
         .unwrap();

@@ -76,6 +76,9 @@ pub use attachment_selections::{
 mod device;
 pub use device::DeviceRevokeResponse;
 mod device_unlock;
+mod mailbox_settings;
+use mailbox_settings::DesktopMailboxSettings;
+pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
 mod profile;
 mod scoped_attachments;
 mod scoped_channel_access;
@@ -177,6 +180,9 @@ pub struct DesktopState {
     shutting_down: AtomicBool,
     /// Voice channels (plan slice V8; see `state/scoped_voice.rs`).
     voice: Arc<DesktopVoice>,
+    /// The account's mailbox choice (plan slice M07i; see
+    /// `state/mailbox_settings.rs`).
+    mailbox_settings: DesktopMailboxSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,6 +555,13 @@ pub enum DesktopStateError {
     SpaceAttachmentSelectionEntropyUnavailable,
     SpaceAttachmentPickerUnavailable,
     SpaceAttachmentSourceUnavailable,
+    /// A custom mailbox route names no usable mailbox for the network's
+    /// transport (plan slice M07i).
+    MailboxRouteInvalid,
+    /// The account's HubCard cannot take the chosen mailbox until its latest
+    /// rotation's grace ends (plan slice M07i).
+    MailboxRotationInGrace,
+    MailboxSettingsUnavailable,
     Scoped(ScopedErrorKind),
 }
 
@@ -804,7 +817,13 @@ impl DesktopState {
         Self::open_with_network(data_dir, None)
     }
 
-    pub async fn open_embedded(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
+    /// Opens the desktop state with its embedded mailbox; `resource_dir` is
+    /// the app's resource directory, where a bundled operator mailbox route
+    /// is found (see `state/mailbox_settings.rs`).
+    pub async fn open_embedded(
+        data_dir: Option<&Path>,
+        resource_dir: Option<&Path>,
+    ) -> Result<Self, DesktopOpenError> {
         let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
             .is_some_and(|value| value == "1");
         let mode = if std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
@@ -814,15 +833,23 @@ impl DesktopState {
         } else {
             EndpointMode::Public
         };
-        Self::open_embedded_with_options(data_dir, disabled, mode).await
+        let operator_route = mailbox_settings::operator_mailbox_path(
+            std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
+            resource_dir,
+        );
+        let operator = mailbox_settings::load_operator_mailbox(operator_route.as_deref(), mode);
+        Self::open_embedded_with_options(data_dir, disabled, mode, operator).await
     }
 
     async fn open_embedded_with_options(
         data_dir: Option<&Path>,
         disabled: bool,
         mode: EndpointMode,
+        operator: Option<hub_app::DefaultMailboxRoute>,
     ) -> Result<Self, DesktopOpenError> {
         let mut state = Self::open_with_network(data_dir, None)?;
+        state.mailbox_settings =
+            DesktopMailboxSettings::open(state.app.store().data_dir(), mode, operator);
         if disabled {
             return Ok(state);
         }
@@ -872,6 +899,13 @@ impl DesktopState {
         let (network_generation, _) = tokio::sync::broadcast::channel(1);
         let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let voice = DesktopVoice::open(Arc::clone(&app));
+        let mailbox_settings = DesktopMailboxSettings::open(
+            app.store().data_dir(),
+            network_config
+                .as_ref()
+                .map_or(EndpointMode::Public, DesktopNetworkConfig::mode),
+            None,
+        );
         Ok(Self {
             app,
             session_id,
@@ -930,6 +964,7 @@ impl DesktopState {
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             voice,
+            mailbox_settings,
         })
     }
 
@@ -1092,7 +1127,17 @@ impl DesktopState {
         };
         let mut network = self.network.lock().await;
         if !network.is_configured() {
-            network.configure(DesktopNetworkConfig::embedded(embedded.mode, mailbox));
+            // Plan slice M07i: on public transport the account's HubCard
+            // adopts a chosen hosted mailbox; otherwise, and on the
+            // local-only network, it keeps the one it names.
+            let adopted = (embedded.mode != EndpointMode::LocalOnly)
+                .then(|| self.mailbox_settings.start_adoption())
+                .flatten();
+            network.configure(DesktopNetworkConfig::embedded(
+                embedded.mode,
+                mailbox,
+                adopted,
+            ));
         }
         let status = if network.is_running() {
             NetworkStatus::Ready

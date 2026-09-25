@@ -5,18 +5,18 @@ use std::sync::{
 
 use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
-    AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
-    AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
-    AccountPairingApprovalReport, AccountSyncRuntimeSnapshot, CleanupDisposition,
-    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryRuntimeReport, HubApp,
-    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
-    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
-    ScopedInviteRedemptionError, ScopedInviteTicket,
+    AccountFriendInviteReport, AccountMailboxAdoption, AccountNetworkRefresh,
+    AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
+    AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
+    AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
+    DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
+    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError, ScopedInviteTicket,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId, RoomId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, RoomId},
     pairing::PairingQrPayload,
 };
 use hub_net::EndpointMode;
@@ -91,12 +91,35 @@ impl Default for DesktopNetworkDiagnosticSnapshot {
 #[derive(Clone)]
 pub struct DesktopNetworkConfig {
     mode: EndpointMode,
+    /// The embedded mailbox: the account's HubCard names it while it names
+    /// no other.
     mailbox: DefaultMailboxRoute,
+    /// The mailbox the card adopts (plan slice M07i); `None` keeps the one
+    /// the card names, as on the local-only network.
+    adopted: Option<DesktopAdoptedMailbox>,
+}
+
+/// The mailbox the account's HubCard adopts at every network start (plan
+/// slice M07i, owner decision 58), and the hosted mailbox service it is,
+/// which the account's Space routes advertise; `hosted` is `None` for the
+/// embedded mailbox, which is never advertised.
+#[derive(Clone)]
+pub(crate) struct DesktopAdoptedMailbox {
+    pub(crate) route: DefaultMailboxRoute,
+    pub(crate) hosted: Option<IrohEndpointId>,
 }
 
 impl DesktopNetworkConfig {
-    pub(crate) fn embedded(mode: EndpointMode, mailbox: DefaultMailboxRoute) -> Self {
-        Self { mode, mailbox }
+    pub(crate) fn embedded(
+        mode: EndpointMode,
+        mailbox: DefaultMailboxRoute,
+        adopted: Option<DesktopAdoptedMailbox>,
+    ) -> Self {
+        Self {
+            mode,
+            mailbox,
+            adopted,
+        }
     }
 
     #[cfg(test)]
@@ -104,7 +127,12 @@ impl DesktopNetworkConfig {
         Self {
             mode: EndpointMode::LocalOnly,
             mailbox,
+            adopted: None,
         }
+    }
+
+    pub(crate) const fn mode(&self) -> EndpointMode {
+        self.mode
     }
 }
 
@@ -391,6 +419,29 @@ impl DesktopNetwork {
     pub(crate) fn configure(&mut self, config: DesktopNetworkConfig) {
         debug_assert!(self.owner.is_none(), "cannot reconfigure a running network");
         self.config = Some(config);
+    }
+
+    /// The embedded mailbox a configured network runs beside.
+    pub(crate) fn embedded_mailbox(&self) -> Option<&DefaultMailboxRoute> {
+        self.config.as_ref().map(|config| &config.mailbox)
+    }
+
+    /// Replaces the mailbox the account's HubCard adopts (plan slice M07i).
+    /// Read only when a full network starts, so it applies at the next
+    /// start; [`Self::restart`] applies it to a running one. Nothing for an
+    /// unconfigured network.
+    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DesktopAdoptedMailbox>) {
+        if let Some(config) = self.config.as_mut() {
+            config.adopted = adopted;
+        }
+    }
+
+    /// How the running network's latest start settled the account's HubCard
+    /// mailbox (plan slice M07i); `None` without a full network, or when it
+    /// adopts none.
+    pub(crate) fn mailbox_adoption(&self) -> Option<AccountMailboxAdoption> {
+        self.full_supervisor()
+            .and_then(AccountNetworkSupervisor::mailbox_adoption)
     }
 
     pub fn install_content_runtime(&mut self, content: AccountContentRuntimeConfig) {
@@ -687,13 +738,33 @@ impl DesktopNetwork {
                     },
                 );
                 // Keep supervisor lifecycle futures off every enclosing IPC future.
-                let result = Box::pin(AccountNetworkSupervisor::start_with_content(
-                    app,
-                    config.mode,
-                    config.mailbox.clone(),
-                    content,
-                ))
-                .await;
+                let result = match config.adopted.clone() {
+                    // Plan slice M07i: the card adopts the chosen mailbox.
+                    Some(adopted) => {
+                        Box::pin(AccountNetworkSupervisor::start_adopting_mailbox(
+                            app,
+                            config.mode,
+                            adopted.route,
+                            config.mailbox.clone(),
+                            AccountNetworkRuntimeConfig {
+                                hosted_mailbox: adopted.hosted,
+                                ..AccountNetworkRuntimeConfig::default()
+                            },
+                            content,
+                        ))
+                        .await
+                    }
+                    None => {
+                        Box::pin(AccountNetworkSupervisor::start_with_content(
+                            app,
+                            config.mode,
+                            config.mailbox.clone(),
+                            AccountNetworkRuntimeConfig::default(),
+                            content,
+                        ))
+                        .await
+                    }
+                };
                 guard.complete_start(&result);
                 let supervisor = result?;
                 self.full_owner_generation = attempted_generation;
@@ -933,6 +1004,20 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    /// Stops a running full network and starts it again from the current
+    /// configuration (plan slice M07i: a changed mailbox applies at a start
+    /// only). The full owner's shutdown completes before the start begins,
+    /// so two account runtimes never run at once, and both are traced like
+    /// any other shutdown and start. `Ok(false)`, with nothing touched,
+    /// without a full owner.
+    pub async fn restart(&mut self, app: Arc<HubApp>) -> Result<bool, DesktopNetworkRestartError> {
+        if !matches!(self.owner.as_ref(), Some(DesktopNetworkOwner::Full(_))) {
+            return Ok(false);
+        }
+        Box::pin(self.shutdown()).await?;
+        Ok(Box::pin(self.ensure_running(app)).await?)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
         let Some(owner) = self.owner.as_ref() else {
             return Ok(false);
@@ -1104,6 +1189,16 @@ pub enum DesktopNetworkShutdownError {
     Recovery(#[from] RelationshipPublicationRuntimeError),
     #[error("desktop network shutdown task failed: {0}")]
     Join(tokio::task::JoinError),
+}
+
+/// Why [`DesktopNetwork::restart`] left the network stopped: its shutdown or
+/// its start failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopNetworkRestartError {
+    #[error(transparent)]
+    Shutdown(#[from] DesktopNetworkShutdownError),
+    #[error(transparent)]
+    Start(#[from] AccountNetworkSupervisorError),
 }
 
 impl DesktopNetworkShutdownError {

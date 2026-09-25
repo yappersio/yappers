@@ -135,6 +135,7 @@ fn emit_executable_input_reruns(repo_root: &Path, manifest_dir: &Path) {
         manifest_dir.join("build.rs"),
         manifest_dir.join("src"),
         manifest_dir.join("icons"),
+        manifest_dir.join("operator"),
         manifest_dir.join("tauri.conf.json"),
         manifest_dir.join("tauri.linux.conf.json"),
         manifest_dir.join("tauri.macos.conf.json"),

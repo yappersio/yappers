@@ -1,14 +1,17 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use hub_core::ids::ManifestId;
+use hub_core::ids::{IrohEndpointId, ManifestId};
 use hub_net::{EndpointMode, IrohEndpointAddr};
-use hub_store::LocalIdentity;
+use hub_store::{HubCardStoreError, LocalIdentity};
 
 use crate::{
     AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
-    AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, IncomingAudioSessions,
-    LocalHubCardError,
+    AccountProtocolServerError, AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp,
+    IncomingAudioSessions, LocalHubCardError,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -144,10 +147,31 @@ pub enum AccountNetworkRefresh {
     },
 }
 
+/// How a supervisor started with a chosen mailbox
+/// ([`AccountNetworkSupervisor::start_adopting_mailbox`]) settled the mailbox
+/// the account's HubCard names at its latest runtime start (plan slice M07i,
+/// owner decision 58). The start never fails over the choice: a card that
+/// cannot take the chosen mailbox keeps the one it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountMailboxAdoption {
+    /// The card names the chosen mailbox.
+    Adopted,
+    /// The card keeps its mailbox: its rotation from another one is still
+    /// in the grace that one is polled in, until `grace_ends_at_ms`, and a
+    /// card rotates to a third mailbox only after it. Switching back to the
+    /// mailbox in grace is always taken.
+    RotationInGrace { grace_ends_at_ms: u64 },
+    /// The card keeps its mailbox: preparing it with the chosen one failed.
+    Refused,
+}
+
 pub struct AccountNetworkSupervisor {
     app: Arc<HubApp>,
     mode: EndpointMode,
     mailbox_fallback: DefaultMailboxRoute,
+    /// The mailbox the card adopts, for a supervisor started with one.
+    mailbox_choice: Option<DefaultMailboxRoute>,
+    mailbox_adoption: Option<AccountMailboxAdoption>,
     config: AccountNetworkRuntimeConfig,
     content: Option<AccountContentRuntimeConfig>,
     runtime: Option<AccountNetworkRuntime>,
@@ -165,6 +189,7 @@ impl AccountNetworkSupervisor {
             app,
             mode,
             mailbox,
+            None,
             AccountNetworkRuntimeConfig::default(),
             None,
         )
@@ -177,29 +202,42 @@ impl AccountNetworkSupervisor {
         mailbox: DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, mailbox, config, None).await
+        Self::start_inner(app, mode, mailbox, None, config, None).await
     }
 
     pub async fn start_with_content(
         app: Arc<HubApp>,
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
+        config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(
-            app,
-            mode,
-            mailbox,
-            AccountNetworkRuntimeConfig::default(),
-            Some(content),
-        )
-        .await
+        Self::start_inner(app, mode, mailbox, None, config, Some(content)).await
+    }
+
+    /// Starts the account network with `chosen` as the mailbox its HubCard
+    /// names (plan slice M07i, owner decision 58): adopted at every runtime
+    /// start the card can take it, else the card keeps the mailbox it names,
+    /// or `fallback` -- the host's own embedded mailbox -- while it names
+    /// none. [`Self::mailbox_adoption`] says which. `config.hosted_mailbox`
+    /// names `chosen` when that is a hosted mailbox, so the account's Space
+    /// routes advertise it once the card names it.
+    pub async fn start_adopting_mailbox(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        chosen: DefaultMailboxRoute,
+        fallback: DefaultMailboxRoute,
+        config: AccountNetworkRuntimeConfig,
+        content: AccountContentRuntimeConfig,
+    ) -> Result<Self, AccountNetworkSupervisorError> {
+        Self::start_inner(app, mode, fallback, Some(chosen), config, Some(content)).await
     }
 
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
+        mailbox_choice: Option<DefaultMailboxRoute>,
         config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkSupervisorError> {
@@ -207,6 +245,8 @@ impl AccountNetworkSupervisor {
             app,
             mode,
             mailbox_fallback: mailbox,
+            mailbox_choice,
+            mailbox_adoption: None,
             config,
             content,
             runtime: None,
@@ -311,6 +351,57 @@ impl AccountNetworkSupervisor {
             .map(AccountNetworkRuntime::authority_manifest_id)
     }
 
+    /// How the latest runtime start settled the account's HubCard mailbox,
+    /// for a supervisor started with a chosen one
+    /// ([`Self::start_adopting_mailbox`]); `None` for any other.
+    #[must_use]
+    pub const fn mailbox_adoption(&self) -> Option<AccountMailboxAdoption> {
+        self.mailbox_adoption
+    }
+
+    /// Whether the account's HubCard can take `chosen` at `now_ms` (plan
+    /// slice M07i): [`AccountMailboxAdoption::Adopted`] unless the card names
+    /// another mailbox while its rotation from a third one is still in its
+    /// grace. Never [`AccountMailboxAdoption::Refused`], which only a runtime
+    /// start observes. Reads the store alone, so a host asks it before it
+    /// restarts its network for a changed mailbox.
+    pub fn check_mailbox_adoption(
+        app: &HubApp,
+        chosen: &DefaultMailboxRoute,
+        now_ms: u64,
+    ) -> Result<AccountMailboxAdoption, AccountNetworkSupervisorError> {
+        let Some(identity) = app
+            .store()
+            .local_identity()
+            .map_err(|error| AccountNetworkSupervisorError::MailboxRoute(error.into()))?
+        else {
+            return Ok(AccountMailboxAdoption::Adopted);
+        };
+        let routes = match app
+            .store()
+            .hub_cards()
+            .mailbox_poll_routes(identity.account_id(), now_ms)
+        {
+            Ok(Some(routes)) => routes,
+            Ok(None) | Err(HubCardStoreError::AuthorityMismatch) => {
+                return Ok(AccountMailboxAdoption::Adopted);
+            }
+            Err(error) => return Err(AccountNetworkSupervisorError::MailboxRoute(error.into())),
+        };
+        let chosen = mailbox_endpoint_id(chosen);
+        if routes.current().unsigned.mailbox_service_endpoint_id == chosen {
+            return Ok(AccountMailboxAdoption::Adopted);
+        }
+        Ok(match routes.grace() {
+            Some(grace) if grace.card().unsigned.mailbox_service_endpoint_id != chosen => {
+                AccountMailboxAdoption::RotationInGrace {
+                    grace_ends_at_ms: grace.expires_at_ms(),
+                }
+            }
+            _ => AccountMailboxAdoption::Adopted,
+        })
+    }
+
     pub(crate) fn shared_app(&self) -> Arc<HubApp> {
         Arc::clone(&self.app)
     }
@@ -321,6 +412,32 @@ impl AccountNetworkSupervisor {
         self.app
             .preferred_local_mailbox_route(&self.mailbox_fallback)
             .map_err(AccountNetworkSupervisorError::MailboxRoute)
+    }
+
+    /// The mailbox the next runtime prepares the account's HubCard with:
+    /// the chosen one when the card can take it (plan slice M07i), else the
+    /// one the card names ([`Self::mailbox_route`]), with how the choice
+    /// settled; the latter alone for a supervisor started without a choice.
+    fn runtime_mailbox(
+        &self,
+    ) -> Result<(DefaultMailboxRoute, Option<AccountMailboxAdoption>), AccountNetworkSupervisorError>
+    {
+        let Some(chosen) = self.mailbox_choice.as_ref() else {
+            return Ok((self.mailbox_route()?, None));
+        };
+        let adoption = Self::check_mailbox_adoption(&self.app, chosen, supervisor_now_ms()?)?;
+        let mailbox = match adoption {
+            AccountMailboxAdoption::Adopted => chosen.clone(),
+            AccountMailboxAdoption::RotationInGrace { grace_ends_at_ms } => {
+                tracing::info!(
+                    grace_ends_at_ms,
+                    "account network: the HubCard keeps its mailbox until its rotation grace ends"
+                );
+                self.mailbox_route()?
+            }
+            AccountMailboxAdoption::Refused => self.mailbox_route()?,
+        };
+        Ok((mailbox, Some(adoption)))
     }
 
     pub(crate) fn active_runtime(
@@ -439,30 +556,32 @@ impl AccountNetworkSupervisor {
     }
 
     async fn start_stable_runtime(
-        &self,
+        &mut self,
     ) -> Result<AccountNetworkRuntime, AccountNetworkSupervisorError> {
         for _ in 0..MAX_AUTHORITY_RESTART_ATTEMPTS {
-            let mailbox = self.mailbox_route()?;
-            let started = match &self.content {
-                Some(content) => {
-                    AccountNetworkRuntime::start_with_content(
-                        Arc::clone(&self.app),
-                        self.mode,
-                        &mailbox,
-                        self.config,
-                        content.clone(),
-                    )
-                    .await
+            let (mailbox, mut adoption) = self.runtime_mailbox()?;
+            let started = match self.start_runtime(&mailbox).await {
+                // Plan slice M07i: a chosen mailbox the card could not be
+                // prepared with never stops the network; the card keeps the
+                // mailbox it names.
+                Err(error)
+                    if adoption == Some(AccountMailboxAdoption::Adopted)
+                        && mailbox_preparation_failed(&error) =>
+                {
+                    let current = self.mailbox_route()?;
+                    if mailbox_endpoint_id(&current) == mailbox_endpoint_id(&mailbox) {
+                        Err(error)
+                    } else {
+                        tracing::warn!(
+                            ?error,
+                            "account network: preparing the HubCard with the chosen mailbox \
+                             failed; the card keeps its mailbox"
+                        );
+                        adoption = Some(AccountMailboxAdoption::Refused);
+                        self.start_runtime(&current).await
+                    }
                 }
-                None => {
-                    AccountNetworkRuntime::start_with_config(
-                        Arc::clone(&self.app),
-                        self.mode,
-                        &mailbox,
-                        self.config,
-                    )
-                    .await
-                }
+                started => started,
             };
             let runtime = match started {
                 Ok(runtime) => runtime,
@@ -489,6 +608,7 @@ impl AccountNetworkSupervisor {
                 }
             };
             if captured == durable {
+                self.mailbox_adoption = adoption;
                 return Ok(runtime);
             }
             runtime
@@ -497,6 +617,33 @@ impl AccountNetworkSupervisor {
                 .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))?;
         }
         Err(AccountNetworkSupervisorError::AuthorityUnstable)
+    }
+
+    async fn start_runtime(
+        &self,
+        mailbox: &DefaultMailboxRoute,
+    ) -> Result<AccountNetworkRuntime, AccountNetworkRuntimeError> {
+        match &self.content {
+            Some(content) => {
+                AccountNetworkRuntime::start_with_content(
+                    Arc::clone(&self.app),
+                    self.mode,
+                    mailbox,
+                    self.config,
+                    content.clone(),
+                )
+                .await
+            }
+            None => {
+                AccountNetworkRuntime::start_with_config(
+                    Arc::clone(&self.app),
+                    self.mode,
+                    mailbox,
+                    self.config,
+                )
+                .await
+            }
+        }
     }
 
     fn current_manifest_id(
@@ -652,6 +799,33 @@ async fn wait_for_endpoint_online(
             result.map_err(|_| AccountNetworkTransportReadinessError::Timeout)
         }
     }
+}
+
+/// The endpoint of the mailbox service `mailbox` names.
+fn mailbox_endpoint_id(mailbox: &DefaultMailboxRoute) -> IrohEndpointId {
+    IrohEndpointId::from_bytes(*mailbox.destination().id.as_bytes())
+}
+
+/// Whether a runtime start failed preparing the account's HubCard with its
+/// mailbox, before any runtime of it started, with nothing left to clean up.
+fn mailbox_preparation_failed(error: &AccountNetworkRuntimeError) -> bool {
+    matches!(
+        error,
+        AccountNetworkRuntimeError::Protocol(server)
+            if matches!(server.as_ref(), AccountProtocolServerError::LocalHubCard(_))
+    )
+}
+
+/// The wall clock, for the mailbox grace an adoption is checked against.
+fn supervisor_now_ms() -> Result<u64, AccountNetworkSupervisorError> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+        AccountNetworkSupervisorError::Restart(Box::new(
+            AccountNetworkRuntimeError::ClockUnavailable,
+        ))
+    })?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| {
+        AccountNetworkSupervisorError::Restart(Box::new(AccountNetworkRuntimeError::ClockOverflow))
+    })
 }
 
 fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetworkFailureClass {
@@ -1074,6 +1248,120 @@ mod tests {
         );
         supervisor.shutdown().await.unwrap();
         mailbox.close().await;
+    }
+
+    /// Plan slice M07i: a supervisor adopting a chosen mailbox rotates the
+    /// HubCard to it and keeps the previous mailbox in its grace; one whose
+    /// chosen mailbox the card cannot take during that grace still starts,
+    /// on the card's mailbox, and says why; switching back is taken.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn adopting_supervisor_rotates_the_card_and_falls_back_during_a_grace() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(&directory.path().join("app"))).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let account_id = app.store().local_identity().unwrap().unwrap().account_id();
+        let blobs = hub_net::FilesystemBlobStore::load(directory.path().join("blobs"))
+            .await
+            .unwrap();
+        let (signals, _) = tokio::sync::watch::channel(crate::ContentResourceSignals::unknown());
+        let content = AccountContentRuntimeConfig::new(blobs.clone(), signals.subscribe());
+        let mut endpoints = Vec::new();
+        let mut routes = Vec::new();
+        for marker in [0xc1, 0xc2, 0xc3] {
+            let endpoint = hub_net::EndpointConfig::new(
+                iroh::SecretKey::from_bytes(&[marker; 32]),
+                EndpointMode::LocalOnly,
+            )
+            .bind()
+            .await
+            .unwrap();
+            routes.push(DefaultMailboxRoute::from_endpoint_addr(endpoint.addr()).unwrap());
+            endpoints.push(endpoint);
+        }
+        let embedded = routes[0].clone();
+        let start = |chosen: &DefaultMailboxRoute| {
+            AccountNetworkSupervisor::start_adopting_mailbox(
+                Arc::clone(&app),
+                EndpointMode::LocalOnly,
+                chosen.clone(),
+                embedded.clone(),
+                AccountNetworkRuntimeConfig::default(),
+                content.clone(),
+            )
+        };
+        let card_mailboxes = || {
+            let stored = app
+                .store()
+                .hub_cards()
+                .mailbox_poll_routes(account_id, supervisor_now_ms().unwrap())
+                .unwrap()
+                .expect("a started supervisor installed the account's HubCard");
+            (
+                stored.current().unsigned.mailbox_service_endpoint_id,
+                stored.current().unsigned.rotation_epoch,
+                stored
+                    .grace()
+                    .map(|grace| grace.card().unsigned.mailbox_service_endpoint_id),
+            )
+        };
+
+        let supervisor = start(&routes[0]).await.unwrap();
+        assert_eq!(
+            supervisor.mailbox_adoption(),
+            Some(AccountMailboxAdoption::Adopted)
+        );
+        supervisor.shutdown().await.unwrap();
+        let (current, first_epoch, grace) = card_mailboxes();
+        assert_eq!(current, mailbox_endpoint_id(&routes[0]));
+        assert_eq!(grace, None);
+
+        let supervisor = start(&routes[1]).await.unwrap();
+        assert_eq!(
+            supervisor.mailbox_adoption(),
+            Some(AccountMailboxAdoption::Adopted)
+        );
+        supervisor.shutdown().await.unwrap();
+        let (current, epoch, grace) = card_mailboxes();
+        assert_eq!(current, mailbox_endpoint_id(&routes[1]));
+        assert_eq!(epoch, first_epoch + 1);
+        assert_eq!(grace, Some(mailbox_endpoint_id(&routes[0])));
+
+        let now_ms = supervisor_now_ms().unwrap();
+        let refused =
+            AccountNetworkSupervisor::check_mailbox_adoption(&app, &routes[2], now_ms).unwrap();
+        let AccountMailboxAdoption::RotationInGrace { grace_ends_at_ms } = refused else {
+            panic!("a third mailbox during the grace is not taken: {refused:?}");
+        };
+        assert!(grace_ends_at_ms > now_ms);
+        let supervisor = start(&routes[2]).await.unwrap();
+        assert!(supervisor.identity().is_some());
+        assert_eq!(supervisor.mailbox_adoption(), Some(refused));
+        supervisor.shutdown().await.unwrap();
+        let (current, unchanged_epoch, grace) = card_mailboxes();
+        assert_eq!(current, mailbox_endpoint_id(&routes[1]));
+        assert_eq!(unchanged_epoch, epoch);
+        assert_eq!(grace, Some(mailbox_endpoint_id(&routes[0])));
+
+        assert_eq!(
+            AccountNetworkSupervisor::check_mailbox_adoption(&app, &routes[0], now_ms).unwrap(),
+            AccountMailboxAdoption::Adopted
+        );
+        let supervisor = start(&routes[0]).await.unwrap();
+        assert_eq!(
+            supervisor.mailbox_adoption(),
+            Some(AccountMailboxAdoption::Adopted)
+        );
+        supervisor.shutdown().await.unwrap();
+        let (current, _, grace) = card_mailboxes();
+        assert_eq!(current, mailbox_endpoint_id(&routes[0]));
+        assert_eq!(grace, Some(mailbox_endpoint_id(&routes[1])));
+
+        blobs.shutdown().await.unwrap();
+        for endpoint in endpoints {
+            endpoint.close().await;
+        }
     }
 
     #[test]

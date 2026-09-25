@@ -11,6 +11,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
+import { SettingsMailboxSection } from "./SettingsMailboxSection";
 import {
   isSettingsSectionId,
   SettingsNavigator,
@@ -97,6 +98,7 @@ export function SettingsRoute({
             <ContentContributionSection />
           )}
           {activeSection === "voice" && <SettingsVoiceSection />}
+          {activeSection === "mailbox" && <SettingsMailboxSection />}
           {activeSection === "desktop" && (
             <InfoSection
               title={messages.settings.desktopTitle}
