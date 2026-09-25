@@ -10,11 +10,10 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 };
 
 /**
- * The plan asks for 0.005; the published stops of design-system 3.7 differ
- * from the exact damped-oscillator samples by up to 0.0069 (lens, relay), so
- * the tolerance is 0.0075, still far below a visible difference.
+ * The token files and design-system 3.7 carry the exact damped-oscillator
+ * samples of `springs.ts`, rounded to three decimals.
  */
-const TOKEN_TOLERANCE = 0.0075;
+const TOKEN_TOLERANCE = 0.001;
 
 function token(css: string, name: string): string {
   const match = new RegExp(`${name}:\\s*([^;]+);`).exec(css);
@@ -54,7 +53,7 @@ describe("springs (design-system 3.7)", () => {
   });
 
   for (const experience of EXPERIENCE_IDS) {
-    it(`${experience}: the linear() strings match the token files within 0.0075`, () => {
+    it(`${experience}: the linear() strings match the token files within 0.001`, () => {
       const css = readFileSync(new URL(`../../../styles/tokens/experiences/${experience}.css`, import.meta.url), "utf8");
       const pairs = [
         [EXPERIENCE_SPRINGS[experience].spring, "--hub-ease-spring", "--hub-motion-spring"],
