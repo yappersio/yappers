@@ -170,6 +170,88 @@ the ones that already exist in today's UI run for real (see the
 `TRANSITIONS` registry) -- the rest report "not wired yet" rather than
 fabricate a pass.
 
+## Fidelity: implemented screen against its concept mockup
+
+```powershell
+node e2e/preview/fidelity.mjs --experience sky --state chat --port 1430
+```
+
+Measures how far a screen is from its approved concept
+(`docs/design/mockups/<exp>/index.html`, 1:1 by owner decision). One run
+freezes and captures the mockup state (`#chat`, `#voice` or `#portal`) and
+the matching catalogue scenario (`mockup-<exp>-chat` or `-voice`, in the
+experience's look, English) at 1440x900, then writes
+`e2e/preview/out/<--out>/<exp>-<state>[-<p>]/` with `report.md`,
+`report.json`, `mockup.png`, `app.png`, `side-by-side.png`, `overlay.png`
+(50 % onion skin), `diff.png` (a thresholded YIQ heatmap over the dimmed
+mockup, the worst tiles numbered) and `boxes.png` (each out-of-tolerance
+element: mockup box cyan, app box magenta dashed). It prints one summary line
+per run (`mapped elements in tolerance / total, pixel mismatch %`), writes
+them all to `out/<--out>/summary.txt`, and exits 1 when any mapped element is
+missing or out of tolerance, 2 on a tool error.
+
+Options: `--experience a,b|all`, `--state chat,voice,portal|all`, `--look`
+(one experience; defaults to the mapping's look), `--port`, `--scale`,
+`--at 0.25,0.5,0.75|still` (portal fractions; `still` is the mockup's own
+`#portal` frame), `--time <ms>` (the virtual moment; 1200 by default),
+`--threshold` (per-pixel YIQ threshold, 0.1), `--out` (`fidelity`),
+`--determinism` (captures both pages twice and reports whether the PNGs are
+identical; a differing second capture is kept as `*-again.png`) and
+`--outline` (writes `mockup-outline.txt` and `app-outline.txt`, every
+visible element with its classes, anatomy hooks and box: what you read to
+name selectors).
+
+**Element deltas are the main instrument.** `fidelity/<exp>.json` lists
+pairs `{ "label", "mockup": "<selector>", "app": "<selector>", "states"? }`
+(`states` defaults to chat and voice); the first match of each selector is
+compared. Geometry (x, y, width, height, effective corner radii) within
+1 px; borders and shadows structurally (layer count, inset, offsets, blur,
+spread within 0.5 px, colours); opacity within 0.01; background colour and
+gradient stops; and, when either side holds text of its own, font family
+(declared, and the platform font CDP says really rendered it), size, weight,
+line height, letter spacing and text colour, all exact. Colours are resolved
+to RGBA through a canvas and compared with CIEDE2000 (under 1 is equal) plus
+alpha. A selector that matches nothing is an error on that side. The file
+also holds `look`, optional `timeMs`, and `portal`: `still` (the mockup's
+frozen fraction), `mockupUrl` (`{p}` is replaced), `mockupSeek` (a function
+body of `p` evaluated in the mockup) and `appTrigger` (the switcher item the
+app travels through).
+
+**How a pack uses it.** Run it for its experience and states, open
+`report.md`, fix the worst element first (the table is sorted by severity),
+rerun; add pairs as it builds screens until every visible element of the
+mockup states is mapped, and move app selectors to the anatomy hooks
+(`data-scope`, `data-part`) its screens add. The loop is done when the run
+exits 0; the pixel mismatch and the worst tiles show what is still unmapped.
+
+**How freezing works** (`fidelity-page.mjs`). An init script, installed
+before any page script runs, replaces `Date`, `performance.now`, timers,
+`requestAnimationFrame`, `requestIdleCallback` and `Math.random` (seeded)
+with a virtual clock. The mockup runs on it from its first line: its scripted
+sequences, rAF loops and timers advance only in virtual frames of 1/60 s, up
+to `--time`. The app boots on real time (its router settle wait and backend
+latency need it; intervals are held), then switches to the virtual clock and
+runs frames until its mocked backend's answers have landed. On both sides
+every CSS animation, transition, Web Animation and SMIL timeline that is
+running is paused and posed at its virtual age: the ones present from the
+start are exactly `--time` old, so ambient loops match phase for phase. Each
+side then waits for fonts and for every `<img>` and CSS image to decode. A
+portal frame comes from the mockup's still or seek on one side, and from the
+engine's `window.__HUB_PORTAL__.freeze(kind, p)` plus a click on
+`appTrigger` on the other. The browser runs with software raster on one
+thread, sRGB output and greyscale text.
+
+**What cannot be frozen.** Night's portal script is closed in an IIFE: only
+its still (p = 0.5) is reachable. A mockup's scripted events are replayed
+only up to `--time`: the default shows the state before the first one;
+seeking a portal with a mockup's render function skips the side effects its
+own travel loop runs (content swaps, the sheets' rise). The app's live state
+(voice speaking set, relative times) is the one its fixtures give at boot.
+Software raster of CSS `filter` layers (night) and of down-scaled images can
+differ by a few pixels between two page loads (at most a few dozen levels in
+one channel, below the default threshold), so `--determinism` is exact on
+most pages and reports the residue where it is not.
+
 ## Verification and commits
 
 `node e2e/preview/check-owned.mjs --package <id>` runs `tsc --noEmit` and

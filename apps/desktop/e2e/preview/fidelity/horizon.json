@@ -1,0 +1,212 @@
+{
+  "$comment": "Fidelity mapping for docs/design/mockups/horizon/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Starter set (P0, 2026-09-26): the shell and the text channel as they exist today; the theme pack extends it until every visible element of the mockup states is mapped, and moves app selectors to the anatomy hooks its screens add.",
+  "look": "horizon-dark",
+  "portal": {
+    "kind": "space",
+    "appTrigger": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"]",
+    "still": 0.42,
+    "mockupUrl": "?p={p}#portal"
+  },
+  "pairs": [
+    {
+      "label": "world backdrop",
+      "mockup": "#world",
+      "app": "[data-scope=\"world\"][data-part=\"root\"]"
+    },
+    {
+      "label": "title strip",
+      "mockup": ".topbar",
+      "app": "[data-scope=\"shell\"][data-part=\"titlebar\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "brand",
+      "mockup": ".topbar .brand",
+      "app": "[data-scope=\"shell\"][data-part=\"brand\"]"
+    },
+    {
+      "label": "home button",
+      "mockup": "#tabbar .tab",
+      "app": "[data-scope=\"sysnav\"][data-part=\"entry\"]:first-child [data-part=\"item\"]"
+    },
+    {
+      "label": "destinations (system nav)",
+      "mockup": "#tabbar",
+      "app": "[data-scope=\"sysnav\"][data-part=\"root\"]"
+    },
+    {
+      "label": "search",
+      "mockup": ".topbar button.jump",
+      "app": "[data-scope=\"search-pill\"][data-part=\"root\"]"
+    },
+    {
+      "label": "network status",
+      "mockup": ".topbar .netpill",
+      "app": "[data-scope=\"shell\"][data-part=\"status\"]"
+    },
+    {
+      "label": "window controls",
+      "mockup": ".topbar .caption",
+      "app": "[data-scope=\"window-controls\"][data-part=\"root\"]"
+    },
+    {
+      "label": "minimize button",
+      "mockup": ".caption button[aria-label=\"Minimize\"]",
+      "app": "[data-scope=\"window-controls\"][data-part=\"minimize\"]"
+    },
+    {
+      "label": "switcher",
+      "mockup": "#ring",
+      "app": "[data-scope=\"switcher\"][data-part=\"root\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "switcher tile (active Space)",
+      "mockup": "button.beacon[aria-label=\"Open Tokyo Crew\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-current=\"page\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "switcher tile (Istanbul)",
+      "mockup": "button.beacon[aria-label=\"Open Istanbul\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "nav column",
+      "mockup": "#sidebar",
+      "app": "[data-scope=\"shell\"][data-part=\"nav\"]"
+    },
+    {
+      "label": "nav header (Space card)",
+      "mockup": "#sidebar .sb-head",
+      "app": "[data-scope=\"shell\"][data-part=\"nav-header\"]"
+    },
+    {
+      "label": "Space name",
+      "mockup": ".sb-title",
+      "app": "[data-scope=\"shell\"][data-part=\"nav-title\"]"
+    },
+    {
+      "label": "channel list category header",
+      "mockup": ".sb-list .cat",
+      "app": ".scoped-channel-group-title"
+    },
+    {
+      "label": "channel row (first)",
+      "mockup": ".sb-list .ch",
+      "app": "a.scoped-channel-link"
+    },
+    {
+      "label": "channel row (active)",
+      "mockup": ".sb-list .ch.is-active",
+      "app": "a.scoped-channel-link.active",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel row name (active)",
+      "mockup": ".sb-list .ch.is-active .ch-name",
+      "app": "a.scoped-channel-link.active .scoped-channel-name",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "stage frame (text channel)",
+      "mockup": "#main",
+      "app": "[data-scope=\"shell\"][data-part=\"stage\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel header",
+      "mockup": "#main header.ch-head",
+      "app": "[data-scope=\"shell\"][data-part=\"stage-header\"], .scoped-channel-view-toolbar",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message author (first)",
+      "mockup": ".msg-main .author",
+      "app": ".scoped-message-author",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message text (first)",
+      "mockup": ".msg-main .line",
+      "app": ".scoped-message-text",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer",
+      "mockup": "#main .composer",
+      "app": "form.scoped-composer",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer field",
+      "mockup": "#main .composer .field",
+      "app": "form.scoped-composer input",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "stage frame (voice channel)",
+      "mockup": "#main",
+      "app": "[data-scope=\"shell\"][data-part=\"stage\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel",
+      "mockup": "#vdock",
+      "app": "[data-scope=\"shell\"][data-part=\"voice-slot\"] > *",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "context column",
+      "mockup": "#presence",
+      "app": "[data-scope=\"shell\"][data-part=\"context\"]"
+    },
+    {
+      "label": "identity strip",
+      "mockup": "#me",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"root\"]"
+    },
+    {
+      "label": "identity name",
+      "mockup": ".me-name",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"name\"]"
+    }
+  ]
+}
