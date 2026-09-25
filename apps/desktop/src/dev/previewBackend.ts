@@ -82,6 +82,9 @@ async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | 
     import("../i18n/I18nProvider"),
     import("react"),
   ]);
+  // As `mountDesktopApp` and `TokenGallery` do: Turkish casing (İ, ı) and
+  // hyphenation follow the document language, not the catalog.
+  document.documentElement.lang = locale;
   createRoot(root).render(
     createElement(
       StrictMode,
