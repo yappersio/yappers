@@ -18,9 +18,21 @@ import {
   previewDevices,
   previewProfile,
 } from "./fixtures/people.mjs";
+import { CROWD_SPACES } from "./fixtures/crowd.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
 import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
+import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
+import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
+import { PORTALS_SCENARIOS } from "./scenarios/portals.mjs";
+import { SPACES_SCENARIOS } from "./scenarios/spaces.mjs";
+import { SPACES_ADMIN_SCENARIOS } from "./scenarios/spaces-admin.mjs";
+import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
+import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
+import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
+import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
+import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
+import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 
 export const PREVIEW_SCENARIOS = {
@@ -147,14 +159,17 @@ function directMessagesFor(empty) {
 /**
  * Everything the preview backends start from for `scenario`. `options.delayMs`
  * (from `?delay=`) delays every read in any scenario; `loading` defaults it
- * to `LOADING_DELAY_MS`.
+ * to `LOADING_DELAY_MS`. `options.crowd` adds the 30 Spaces of
+ * `fixtures/crowd.mjs` (including the 500-member one) on top of whatever
+ * `scenario` already has, for scale scenarios like `spaces-members-500`.
  */
 export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
   const offline = scenario === "offline";
   const onboarding = scenario === "onboarding";
   const spaceSpecs = empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
-  const spaces = spaceSpecs.map((spec) => buildSpaceState(spec, LOCAL_KEY));
+  const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
+  const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
     channel: null,
     pushToTalk: false,
@@ -200,4 +215,60 @@ export function buildPreviewWorld(scenario, options = {}) {
     voice,
     mailbox: mailboxFor({ offline, onboarding }),
   };
+}
+
+/** Every owner module's package id, for `--scenario package:<id>` (capture.mjs). */
+export const SCENARIO_MODULE_OWNERS = {
+  gallery: "P1B",
+  shell: "P2A",
+  portals: "P2A",
+  spaces: "P3",
+  "spaces-admin": "P4",
+  voice: "P5",
+  messages: "P6",
+  "people-home": "P7",
+  "devices-activity": "P8",
+  settings: "P9",
+  onboarding: "P10",
+};
+
+const SCENARIO_MODULES = {
+  gallery: GALLERY_SCENARIOS,
+  shell: SHELL_SCENARIOS,
+  portals: PORTALS_SCENARIOS,
+  spaces: SPACES_SCENARIOS,
+  "spaces-admin": SPACES_ADMIN_SCENARIOS,
+  voice: VOICE_SCENARIOS,
+  messages: MESSAGES_SCENARIOS,
+  "people-home": PEOPLE_HOME_SCENARIOS,
+  "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
+  settings: SETTINGS_SCENARIOS,
+  onboarding: ONBOARDING_SCENARIOS,
+};
+
+/** Every catalogue entry across every owner module, keyed by id (`?scenario=` accepts these too, section 6.3). */
+export const SCENARIO_CATALOGUE = Object.fromEntries(
+  Object.entries(SCENARIO_MODULES).flatMap(([module, entries]) =>
+    entries.map((entry) => [entry.id, { ...entry, module }]),
+  ),
+);
+
+/** Every catalogue id owned by `packageId` (P1A's `gallery-tokens`/`gallery-picker` stay with gallery.mjs's owner, P1B, until P1A's step fills them). */
+export function catalogueIdsForPackage(packageId) {
+  return Object.values(SCENARIO_CATALOGUE)
+    .filter((entry) => SCENARIO_MODULE_OWNERS[entry.module] === packageId)
+    .map((entry) => entry.id);
+}
+
+/**
+ * `name` resolved against the catalogue first (a scenario id built from a
+ * world plus a route, steps and named alternate `runs`), then against the
+ * nine committed worlds; an unknown name resolves to the `default` world
+ * with nothing else set, exactly like `resolvePreviewScenario`.
+ */
+export function resolveCatalogueScenario(name) {
+  if (typeof name === "string" && Object.hasOwn(SCENARIO_CATALOGUE, name)) {
+    return SCENARIO_CATALOGUE[name];
+  }
+  return { id: resolvePreviewScenario(name), world: resolvePreviewScenario(name) };
 }

@@ -1,0 +1,288 @@
+// Extends the mocked backend's `window.__HUB_PREVIEW__` (`scenario` and
+// `backend`, set by `installPreviewBackend` in e2e/preview/install-preview.mjs)
+// with what a live preview tab adds on top: a readiness signal, translated
+// lookups so scenario steps address elements by catalog key rather than raw
+// English text, a step runner, an animation freeze/thaw pair, a look switch
+// and direct navigation -- the surface capture.mjs and motion.mjs drive.
+
+import { enCatalog } from "../i18n/catalogs/en";
+import { trCatalog } from "../i18n/catalogs/tr";
+import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
+import { productRouter } from "../app/router/router";
+import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
+import { switchPreviewLook } from "./previewLook";
+import { previewIds } from "../../e2e/preview/index.mjs";
+import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
+
+/**
+ * One scenario step: a click or key press addressed by ARIA role and an
+ * i18n catalog key (resolved through `t`, so the same step list runs in
+ * either locale), or a plain wait. `scenarios/*.mjs`'s `steps` and `runs`
+ * are built from these.
+ */
+export type PreviewStep =
+  | { readonly kind: "click"; readonly role: string; readonly nameKey: string }
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "wait"; readonly ms: number };
+
+export interface PreviewControls {
+  readonly scenario: PreviewScenarioName;
+  readonly backend: ScopedPreviewBackend;
+  /** The joiner pairing mock (`e2e/preview/pairing-backend.mjs`); a scenario's steps pick its script before starting one. */
+  readonly pairing?: PairingBackend;
+  /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
+  readonly ready: Promise<void>;
+  /** A dotted path into the active locale's catalog (e.g. `"common.cancel"`); throws on a missing or non-string leaf. */
+  t(key: string): string;
+  run(steps: readonly PreviewStep[]): Promise<void>;
+  /** Pauses every running animation at its current frame. */
+  freeze(): void;
+  /** Resumes animations `freeze()` paused. */
+  thaw(): void;
+  setLook(look: string): Promise<void>;
+  navigate(path: string): void;
+}
+
+declare global {
+  interface Window {
+    __HUB_PREVIEW__?: PreviewControls;
+  }
+}
+
+const catalogs = { en: enCatalog, tr: trCatalog };
+
+function activeLocale(): "en" | "tr" {
+  return resolveLocalePreference(readLocalePreference(), navigator.languages);
+}
+
+function t(key: string): string {
+  const locale = activeLocale();
+  let value: unknown = catalogs[locale];
+  for (const segment of key.split(".")) {
+    if (typeof value !== "object" || value === null) {
+      value = undefined;
+      break;
+    }
+    value = (value as Record<string, unknown>)[segment];
+  }
+  if (typeof value !== "string") {
+    throw new Error(`previewControls.t: "${key}" is not a string in the ${locale} catalog`);
+  }
+  return value;
+}
+
+/** Elements an ARIA role resolves to, by tag when there is no explicit `role="..."`. */
+const IMPLICIT_ROLE_SELECTORS: Record<string, string> = {
+  button: "button, [type=button], [type=submit]",
+  link: "a[href]",
+  textbox: "input:not([type]), input[type=text], input[type=search], textarea",
+  checkbox: "input[type=checkbox]",
+  radio: "input[type=radio]",
+  menuitem: "[role=menuitem]",
+  tab: "[role=tab]",
+};
+
+function accessibleName(element: Element): string {
+  const label = element.getAttribute("aria-label");
+  if (label !== null && label.trim().length > 0) return label.trim();
+  return (element.textContent ?? "").trim();
+}
+
+function findByRole(role: string, name: string): HTMLElement | null {
+  const selector = `[role="${role}"]${IMPLICIT_ROLE_SELECTORS[role] ? `, ${IMPLICIT_ROLE_SELECTORS[role]}` : ""}`;
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
+  return (
+    candidates.find((element) => !isHidden(element) && accessibleName(element).includes(name)) ?? null
+  );
+}
+
+function isHidden(element: HTMLElement): boolean {
+  // `hidden` is `boolean | "until-found"`: any non-`false` value hides the element from this lookup.
+  return (
+    Boolean(element.hidden) ||
+    element.getAttribute("aria-hidden") === "true" ||
+    element.closest("[hidden]") !== null
+  );
+}
+
+function assertNeverStep(step: never): never {
+  throw new Error(`previewControls.run: unhandled step kind ${String((step as { kind: string }).kind)}`);
+}
+
+const FIND_RETRY_MS = 50;
+const FIND_TIMEOUT_MS = 5_000;
+
+/**
+ * Retries `findByRole` for up to `FIND_TIMEOUT_MS`: `ready` (fonts, images,
+ * a couple of frames) resolving is no guarantee that account-snapshot- or
+ * query-dependent content -- exactly what most steps click -- has rendered
+ * yet, so a single lookup right after `ready` is unreliable. Bounded, not a
+ * busy loop: it gives up and the step fails loudly instead of hanging.
+ */
+async function waitForRole(role: string, name: string): Promise<HTMLElement | null> {
+  const deadline = performance.now() + FIND_TIMEOUT_MS;
+  for (;;) {
+    const found = findByRole(role, name);
+    if (found !== null) return found;
+    if (performance.now() >= deadline) return null;
+    await new Promise((resolve) => window.setTimeout(resolve, FIND_RETRY_MS));
+  }
+}
+
+async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
+  for (const step of steps) {
+    switch (step.kind) {
+      case "click": {
+        const name = t(step.nameKey);
+        const target = await waitForRole(step.role, name);
+        if (target === null) {
+          throw new Error(
+            `previewControls.run: no ${step.role} named "${name}" (key "${step.nameKey}") within ${FIND_TIMEOUT_MS}ms`,
+          );
+        }
+        target.click();
+        break;
+      }
+      case "key":
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: step.key, bubbles: true, cancelable: true }),
+        );
+        break;
+      case "wait":
+        await new Promise((resolve) => window.setTimeout(resolve, step.ms));
+        break;
+      default:
+        assertNeverStep(step);
+    }
+    // One frame between steps, so React has committed before the next lookup.
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  }
+}
+
+function freeze(): void {
+  for (const animation of document.getAnimations()) animation.pause();
+}
+
+function thaw(): void {
+  for (const animation of document.getAnimations()) animation.play();
+}
+
+/**
+ * The router's current location state carries the active account id
+ * (`productLocationState`) only right after account activation; once
+ * elsewhere (any in-app navigation that does not repeat it, exactly what a
+ * bare `productRouter.navigate(path)` would do) it reads back `null`, and a
+ * product route with no account in its state renders nothing. So this
+ * always rebuilds a valid state instead of forwarding whatever is current,
+ * falling back to the preview's own known local account id.
+ *
+ * Callers should `await window.__HUB_PREVIEW__.ready` first:
+ * `ProductRouterGate` (app/shell/ShellGate.tsx) re-activates the account (and,
+ * under `StrictMode`, briefly twice) while it settles in, and that
+ * activation itself calls `productRouter.navigate("/home")`, which would
+ * otherwise race a navigation made too early and win. `ready` waits out
+ * that settling (`waitForRouterSettled` below) for exactly this reason.
+ */
+function navigate(path: string): void {
+  const accountId = readProductLocationAccount(productRouter.state.location.state) ?? previewIds.localAccountId;
+  void productRouter.navigate(path, { state: productLocationState(accountId) });
+}
+
+function waitForImagesDecoded(): Promise<void> {
+  const images = Array.from(document.images);
+  return Promise.all(
+    images.map((image) =>
+      image.complete ? Promise.resolve() : image.decode().catch(() => undefined),
+    ),
+  ).then(() => undefined);
+}
+
+function waitForSettledFrames(count: number): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) resolve();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+/** Waits for React's first commit into `#root`, so an image check right after sees what was actually rendered. */
+function waitForMount(): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      const root = document.getElementById("root");
+      if (root !== null && root.firstElementChild !== null) resolve();
+      else requestAnimationFrame(check);
+    };
+    check();
+  });
+}
+
+const ROUTER_SETTLE_QUIET_MS = 400;
+const ROUTER_SETTLE_POLL_MS = 100;
+const ROUTER_SETTLE_TIMEOUT_MS = 3_000;
+
+/**
+ * Waits for `productRouter`'s pathname to stop changing on its own: on
+ * startup, `ProductRouterGate` (app/shell/ShellGate.tsx) activates the
+ * account by navigating to `/home` itself, once and then -- `StrictMode`
+ * double-invokes its mount effect -- once again a moment later, replacing
+ * whatever route a caller already navigated to in between. Bounded, not a
+ * busy loop: a one-shot startup settle wait, not a recurring poll.
+ */
+function waitForRouterSettled(): Promise<void> {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + ROUTER_SETTLE_TIMEOUT_MS;
+    let lastPathname = productRouter.state.location.pathname;
+    let quietSince = Date.now();
+    const check = () => {
+      const pathname = productRouter.state.location.pathname;
+      const now = Date.now();
+      if (pathname !== lastPathname) {
+        lastPathname = pathname;
+        quietSince = now;
+      }
+      if (now - quietSince >= ROUTER_SETTLE_QUIET_MS || now >= deadline) {
+        resolve();
+        return;
+      }
+      window.setTimeout(check, ROUTER_SETTLE_POLL_MS);
+    };
+    check();
+  });
+}
+
+function createReadySignal(): Promise<void> {
+  return waitForMount()
+    .then(() => Promise.all([document.fonts.ready, waitForImagesDecoded(), waitForSettledFrames(2)]))
+    .then(() => waitForRouterSettled())
+    .then(() => undefined);
+}
+
+/**
+ * Installs the full preview control surface once `installPreviewBackend` has
+ * set `scenario`, `backend` and (always) `pairing` on `window.__HUB_PREVIEW__`;
+ * this replaces that object, so it carries `pairing` forward rather than
+ * dropping it.
+ */
+export function installPreviewControls(base: {
+  scenario: PreviewScenarioName;
+  backend: ScopedPreviewBackend;
+}): void {
+  const pairing = window.__HUB_PREVIEW__?.pairing;
+  window.__HUB_PREVIEW__ = {
+    scenario: base.scenario,
+    backend: base.backend,
+    pairing,
+    ready: createReadySignal(),
+    t,
+    run: runSteps,
+    freeze,
+    thaw,
+    setLook: switchPreviewLook,
+    navigate,
+  };
+}

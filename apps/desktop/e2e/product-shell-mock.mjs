@@ -7,6 +7,41 @@ export function installTauriMock(initial) {
   const nativeClearInterval = window.clearInterval.bind(window);
   const activeTimeouts = new Set();
   const activeIntervals = new Set();
+
+  // A baseline read latency (`initial.latencyMs`, default 0 -- only the
+  // preview harness opts in) with small deterministic jitter, so timings
+  // look realistic without making runs non-reproducible. A fixed-seed
+  // mulberry32 generator, not Math.random(): the jitter sequence is the
+  // same on every run.
+  const latencyMs = initial.latencyMs ?? 0;
+  let jitterState = 0x9e3779b9;
+  function nextJitterMs() {
+    jitterState = (jitterState + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(jitterState ^ (jitterState >>> 15), 1 | jitterState);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    const unit = ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    return Math.round((unit - 0.5) * latencyMs); // +/- half the base latency
+  }
+  function simulatedLatency() {
+    if (latencyMs <= 0) return Promise.resolve();
+    return new Promise((resolve) =>
+      nativeSetTimeout(resolve, Math.max(0, latencyMs + nextJitterMs())),
+    );
+  }
+
+  // A general per-command hold (`holdNext`/`releaseNext`, next to the
+  // specific holds below and `failNext`): the next call to `command` waits
+  // for `releaseNext(command)` before it answers, so loading, pending and
+  // late-arrival states can be shot for any command, scoped ones included
+  // (`space-portal-late-arrival` holds the destination's first
+  // `scoped_channel_messages`).
+  const pendingHolds = new Map();
+  function awaitHold(command) {
+    const hold = pendingHolds.get(command);
+    if (hold === undefined) return Promise.resolve();
+    pendingHolds.delete(command);
+    return hold.promise;
+  }
   window.setTimeout = (handler, delay, ...args) => {
     let timerId;
     const trackedHandler = (...handlerArgs) => {
@@ -215,6 +250,8 @@ export function installTauriMock(initial) {
       delete callbacks[id];
     },
     async invoke(command, args = {}) {
+      await simulatedLatency();
+      await awaitHold(command);
       if (failCommand === command) {
         failCommand = null;
         const code = failCode;
@@ -835,6 +872,16 @@ export function installTauriMock(initial) {
     failNext(command, code = "mock_command_failed") {
       failCommand = command;
       failCode = code;
+    },
+    holdNext(command) {
+      let release;
+      const promise = new Promise((resolve) => {
+        release = resolve;
+      });
+      pendingHolds.set(command, { promise, release });
+    },
+    releaseNext(command) {
+      pendingHolds.get(command)?.release();
     },
     setNextFriendOutcome(outcome) {
       nextFriendOutcome = structuredClone(outcome);

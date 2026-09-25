@@ -9,11 +9,15 @@
 import { installTauriMock } from "../product-shell-mock.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
 import { BASE_TIME_MS } from "./ids.mjs";
+import { createPairingBackend } from "./pairing-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
 
 /** How often the speaking set moves on: well under the backend's ten times a second. */
 const SPEAKING_TICK_MS = 650;
+
+/** The baseline simulated read latency (`product-shell-mock.mjs`'s `initial.latencyMs`); jittered, not flat. */
+const DEFAULT_LATENCY_MS = 60;
 
 /** Makes `Date` start at `baseMs` and run on from there in real time. */
 function anchorClock(baseMs) {
@@ -41,12 +45,13 @@ function isInstant(command) {
 
 /**
  * `scenario` is a resolved scenario name; `delayMs` (or `null`) overrides the
- * scenario's read delay; `liveClock` keeps the real clock. Answers the route
- * the scenario opens when the URL names none.
+ * scenario's read delay; `liveClock` keeps the real clock; `crowd` adds the
+ * 30 Spaces of fixtures/crowd.mjs. Answers the route the scenario opens
+ * when the URL names none.
  */
-export function installPreviewBackend({ scenario, delayMs, liveClock }) {
+export function installPreviewBackend({ scenario, delayMs, liveClock, crowd }) {
   if (!liveClock) anchorClock(BASE_TIME_MS);
-  const world = buildPreviewWorld(scenario, delayMs === null ? {} : { delayMs });
+  const world = buildPreviewWorld(scenario, { ...(delayMs === null ? {} : { delayMs }), crowd });
   let host = null;
   let scoped = null;
   installTauriMock({
@@ -58,6 +63,7 @@ export function installPreviewBackend({ scenario, delayMs, liveClock }) {
     settings: world.contentSettings,
     handoffMode: world.handoffMode,
     holdSnapshot: world.holdSnapshot,
+    latencyMs: DEFAULT_LATENCY_MS,
     createFallback(mockHost) {
       host = {
         ...mockHost,
@@ -69,18 +75,21 @@ export function installPreviewBackend({ scenario, delayMs, liveClock }) {
   });
 
   const directMessages = createDirectMessageBackend(world, host);
+  const pairing = createPairingBackend();
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
+    if (pairing.handles(command)) return pairing.invoke(command, args);
     return directMessages.handles(command)
       ? directMessages.invoke(command, args)
       : mockInvoke(command, args);
   };
   window.setInterval(() => scoped.tick(), SPEAKING_TICK_MS);
-  // For poking at the preview from the devtools console.
-  window.__HUB_PREVIEW__ = { scenario, backend: scoped };
+  // For poking at the preview from the devtools console, and for a
+  // scenario's steps to pick a pairing script before starting one.
+  window.__HUB_PREVIEW__ = { scenario, backend: scoped, pairing };
   return { defaultRoute: world.defaultRoute };
 }

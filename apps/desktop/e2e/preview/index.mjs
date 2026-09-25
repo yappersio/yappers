@@ -8,11 +8,16 @@ import { accountId, categoryId, channelId, roleId, spaceId } from "./ids.mjs";
 export { createDirectMessageBackend } from "./dm-backend.mjs";
 export { BASE_TIME_MS } from "./ids.mjs";
 export { installPreviewBackend } from "./install-preview.mjs";
+export { createPairingBackend, PAIRING_SCRIPT_NAMES } from "./pairing-backend.mjs";
 export {
   buildPreviewWorld,
+  catalogueIdsForPackage,
   PREVIEW_SCENARIO_NAMES,
   PREVIEW_SCENARIOS,
+  resolveCatalogueScenario,
   resolvePreviewScenario,
+  SCENARIO_CATALOGUE,
+  SCENARIO_MODULE_OWNERS,
 } from "./scenarios.mjs";
 export { createScopedBackend } from "./scoped-backend.mjs";
 

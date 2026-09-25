@@ -5,17 +5,25 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildPreviewWorld,
   createDirectMessageBackend,
+  createPairingBackend,
   createScopedBackend,
   previewIds,
+  resolveCatalogueScenario,
   resolvePreviewScenario,
   type PreviewHost,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
 import {
+  cancelDevicePairing,
+  commandErrorCode,
   discardSpaceAttachmentSelection,
   pickSpaceAttachments,
   removeSpaceAttachmentSelectionFile,
+  resumeDevicePairing,
+  startDevicePairing,
+  type AppSnapshot,
   type ConversationPageResponse,
+  type JoinerPairingSnapshot,
 } from "../bridge/backend";
 import { getMailboxSettings, setMailboxSettings } from "../bridge/mailboxSettingsBridge";
 import {
@@ -127,7 +135,7 @@ interface Emitted {
 }
 
 /** Puts the scenario's scoped backend behind the mocked `invoke`; `runScheduled` lands its later effects. */
-function installScenario(scenario: PreviewScenarioName) {
+function installScenario(scenario: PreviewScenarioName, options?: { crowd?: boolean }) {
   const emitted: Emitted[] = [];
   const scheduled: (() => void)[] = [];
   const host: PreviewHost = {
@@ -141,10 +149,14 @@ function installScenario(scenario: PreviewScenarioName) {
       scheduled.push(callback);
     },
   };
-  const backend = createScopedBackend(buildPreviewWorld(scenario), host);
-  vi.mocked(invoke).mockImplementation((command, args) => backend.invoke(command, args));
+  const backend = createScopedBackend(buildPreviewWorld(scenario, options), host);
+  const pairing = createPairingBackend();
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    pairing.handles(command) ? pairing.invoke(command, args) : backend.invoke(command, args),
+  );
   return {
     backend,
+    pairing,
     emitted,
     runScheduled() {
       for (const callback of scheduled.splice(0)) callback();
@@ -658,6 +670,131 @@ describe("preview scenarios", () => {
     expect(buildPreviewWorld("loading", { delayMs: 250 }).delayMs).toBe(250);
     expect(buildPreviewWorld("default").delayMs).toBe(0);
     expect(buildPreviewWorld("startup").holdSnapshot).toBe(true);
+  });
+
+  it("adds the crowd fixture's 30 Spaces, including the 500-member one, only when asked", async () => {
+    installScenario("default");
+    expect((await scopedListSpaces()).spaces).toHaveLength(5);
+
+    installScenario("default", { crowd: true });
+    const { spaces } = await scopedListSpaces();
+    expect(spaces).toHaveLength(35);
+    const names = spaces.map((space) => space.name);
+    expect(names).toContain("Book Club");
+    expect(names).toContain("Aile");
+    const large = spaces.find((space) => space.name === "Five Hundred");
+    if (large === undefined) throw new Error("no Five Hundred Space");
+    expect((await scopedSpaceMembers(large.spaceId)).members).toHaveLength(500);
+    expect(await allMessages(large.spaceId, previewIds.channel("crowd-large-space", "general"))).toHaveLength(
+      600,
+    );
+  });
+
+  it("resolves a catalogue id to its world and route, and a bare world name to itself", () => {
+    const entry = resolveCatalogueScenario("spaces-text");
+    expect(entry.world).toBe("default");
+    expect(entry.route).toContain("/spaces/");
+    expect(resolveCatalogueScenario("offline")).toEqual({ id: "offline", world: "offline" });
+    expect(resolveCatalogueScenario("not-a-real-id")).toEqual({ id: "default", world: "default" });
+  });
+});
+
+/** The joiner pairing snapshot on an `AppSnapshot`, or `null` once the account is past "uninitialized". */
+function pairingOf(snapshot: AppSnapshot): JoinerPairingSnapshot | null {
+  return snapshot.account.state === "uninitialized" ? snapshot.account.pairing : null;
+}
+
+/** The session id of a "waiting" pairing snapshot; throws otherwise, so a test fails loudly instead of on a later `null`. */
+function waitingSessionId(snapshot: AppSnapshot): string {
+  const pairing = pairingOf(snapshot);
+  if (pairing?.state !== "waiting") throw new Error("expected a waiting pairing session");
+  return pairing.session_id;
+}
+
+describe("preview device pairing", () => {
+  it("starts a session waiting with a code and an expiry, then steps to installed and ready", async () => {
+    installScenario("onboarding");
+    const started = await startDevicePairing();
+    expect(pairingOf(started)).toMatchObject({ state: "waiting", pairing_code: expect.any(String) });
+    const sessionId = waitingSessionId(started);
+    const waiting = pairingOf(started);
+    if (waiting?.state === "waiting") expect(waiting.expires_at_ms).toBeGreaterThan(Date.now());
+
+    const catchingUp = await resumeDevicePairing(sessionId);
+    expect(pairingOf(catchingUp)?.state).toBe("catching_up");
+    const installing = await resumeDevicePairing(sessionId);
+    expect(pairingOf(installing)?.state).toBe("installing");
+    const ready = await resumeDevicePairing(sessionId);
+    expect(ready.account.state).toBe("ready");
+    if (ready.account.state === "ready") {
+      expect(ready.account.profile?.displayName).toBe("Paired account");
+    }
+
+    // The session is gone once paired: resuming it now is refused.
+    await expect(resumeDevicePairing(sessionId)).rejects.toEqual({ code: "pairing_session_not_found" });
+  });
+
+  it("plays the expired, failed, recovery and discard-required scripts on request", async () => {
+    const { pairing } = installScenario("onboarding");
+
+    pairing.setNextPairingScript("expired");
+    const expiredStart = pairingOf(await startDevicePairing());
+    expect(expiredStart?.state).toBe("waiting");
+    if (expiredStart?.state === "waiting") expect(expiredStart.expires_at_ms).toBeLessThan(Date.now());
+
+    pairing.setNextPairingScript("failed");
+    const failedSession = waitingSessionId(await startDevicePairing());
+    expect(pairingOf(await resumeDevicePairing(failedSession))).toMatchObject({
+      state: "failed",
+      reason: "timed_out",
+    });
+
+    pairing.setNextPairingScript("recovery");
+    const recoverySession = waitingSessionId(await startDevicePairing());
+    expect(pairingOf(await resumeDevicePairing(recoverySession))).toMatchObject({
+      state: "recovery",
+      history_unavailable: false,
+      reason: "interrupted",
+    });
+
+    pairing.setNextPairingScript("discardRequired");
+    const discardSession = waitingSessionId(await startDevicePairing());
+    expect(pairingOf(await resumeDevicePairing(discardSession))).toMatchObject({
+      state: "discard_required",
+      discard_started: false,
+      reason: "interrupted",
+    });
+  });
+
+  it("shows cancelling once, then returns to the entry screen on a second cancel", async () => {
+    installScenario("onboarding");
+    const sessionId = waitingSessionId(await startDevicePairing());
+
+    const cancelling = await cancelDevicePairing(sessionId);
+    expect(pairingOf(cancelling)?.state).toBe("cancelling");
+
+    const entry = await cancelDevicePairing(sessionId);
+    expect(entry.account).toEqual({ state: "uninitialized", pairing: null });
+  });
+
+  it("refuses resume and cancel for an unknown session", async () => {
+    installScenario("onboarding");
+    await expect(resumeDevicePairing("not-a-real-session")).rejects.toEqual({
+      code: "pairing_session_not_found",
+    });
+    await expect(cancelDevicePairing("not-a-real-session")).rejects.toEqual({
+      code: "pairing_session_not_found",
+    });
+  });
+
+  it("gives commandErrorCode something it can read on a refusal", async () => {
+    installScenario("onboarding");
+    try {
+      await resumeDevicePairing("not-a-real-session");
+      throw new Error("expected a rejection");
+    } catch (cause) {
+      expect(commandErrorCode(cause)).toBe("pairing_session_not_found");
+    }
   });
 });
 

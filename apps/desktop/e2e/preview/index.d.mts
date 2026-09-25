@@ -3,6 +3,7 @@
 // settings without `allowJs`.
 
 import type { AppSnapshot } from "../../src/bridge/backend";
+import type { PreviewStep } from "../../src/dev/previewControls";
 
 export type PreviewScenarioName =
   | "default"
@@ -40,7 +41,7 @@ export interface PreviewWorld {
 
 export function buildPreviewWorld(
   scenario: PreviewScenarioName,
-  options?: { delayMs?: number },
+  options?: { delayMs?: number; crowd?: boolean },
 ): PreviewWorld;
 
 /** What the shared mock hands a fallback backend, plus `schedule` in a browser. */
@@ -77,12 +78,57 @@ export interface PreviewInstallOptions {
   delayMs: number | null;
   /** Keeps the real clock instead of anchoring it at `BASE_TIME_MS`. */
   liveClock: boolean;
+  /** Adds the 30 Spaces of `fixtures/crowd.mjs`; defaults to `false`. */
+  crowd?: boolean;
 }
 
 /** Installs the mocked backend in the page; answers the scenario's default route. */
 export function installPreviewBackend(options: PreviewInstallOptions): {
   defaultRoute: string | null;
 };
+
+/** One catalogue entry (hub-rebuild-plan.md 6.3): a world plus what makes it this specific scenario. */
+export interface ScenarioCatalogueEntry {
+  readonly id: string;
+  readonly world: PreviewScenarioName;
+  /** The `scenarios/*.mjs` module this entry came from (e.g. `"spaces"`); absent for a bare world name. */
+  readonly module?: string;
+  readonly route?: string;
+  /** Adds the 30 Spaces of `fixtures/crowd.mjs` (`buildPreviewWorld`'s `crowd` option), for scale scenarios. */
+  readonly crowd?: boolean;
+  /** The steps `run()` performs by default, unless `?run=` names one of `runs` instead. */
+  readonly steps?: readonly PreviewStep[];
+  readonly runs?: Readonly<Record<string, readonly PreviewStep[]>>;
+  readonly viewports?: readonly string[];
+}
+
+/** Every catalogue entry across every owner module, keyed by id. */
+export const SCENARIO_CATALOGUE: Readonly<Record<string, ScenarioCatalogueEntry>>;
+
+/** The package id owning each `scenarios/*.mjs` module (for `--scenario package:<id>`). */
+export const SCENARIO_MODULE_OWNERS: Readonly<Record<string, string>>;
+
+/** Every catalogue id whose module `SCENARIO_MODULE_OWNERS` assigns to `packageId`. */
+export function catalogueIdsForPackage(packageId: string): string[];
+
+/**
+ * `name` resolved against the catalogue first, then against the nine
+ * committed worlds (falling back to `"default"`); a bare world name comes
+ * back as `{ id: world, world }` with every optional field absent, which is
+ * a valid (if minimal) `ScenarioCatalogueEntry`.
+ */
+export function resolveCatalogueScenario(name: string | null): ScenarioCatalogueEntry;
+
+/** Named scripts `resume_device_pairing` steps a joiner pairing session through; see pairing-backend.mjs. */
+export const PAIRING_SCRIPT_NAMES: readonly string[];
+
+/** A joiner-side device pairing mock: `start_device_pairing`, `resume_device_pairing`, `cancel_device_pairing`. */
+export interface PairingBackend extends PreviewCommandBackend {
+  /** Which script the next `start_device_pairing` plays (`PAIRING_SCRIPT_NAMES`); default `"default"`. */
+  setNextPairingScript(name: string): void;
+}
+
+export function createPairingBackend(): PairingBackend;
 
 /** The fixtures' ids by readable key. */
 export const previewIds: {

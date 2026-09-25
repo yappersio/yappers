@@ -1,0 +1,65 @@
+// Pure parser for the preview URL contract (hub-rebuild-plan.md 6.3): every
+// `?param=` capture.mjs, motion.mjs or a manual browser tab may pass. Kept
+// side-effect free (no `window`, nothing beyond the search string in) so it
+// is exhaustively unit tested; `previewBackend.ts` is the only caller that
+// touches the page with what this returns.
+
+const LOOK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/u;
+const MAX_DELAY_MS = 600_000;
+
+export type PreviewLocale = "en" | "tr";
+
+export interface PreviewUrlParams {
+  /** A committed world name or a scenario-catalogue id; resolving it is `index.mjs`'s job, not this parser's. */
+  readonly scenario: string | null;
+  readonly route: string | null;
+  /** From `look=`, falling back to the `theme=` alias. */
+  readonly look: string | null;
+  readonly locale: PreviewLocale | null;
+  /** Every read's artificial wait, in ms; `null` keeps the scenario's own default. */
+  readonly delayMs: number | null;
+  /** `clock=live` keeps the real clock instead of anchoring it at the fixtures' base time. */
+  readonly liveClock: boolean;
+  /** A scenario's named step list (`scenarios/*.mjs`'s `runs`); `"none"` runs no steps. */
+  readonly run: string | null;
+  /** Pauses every animation at its start frame once the steps (if any) finish. */
+  readonly freeze: boolean;
+  /** A portal frame fraction in `[0, 1]`, only meaningful together with `freeze`. */
+  readonly p: number | null;
+}
+
+function parseDelay(value: string | null): number | null {
+  if (value === null || !/^\d+$/u.test(value)) return null;
+  return Math.min(Number(value), MAX_DELAY_MS);
+}
+
+function parseLook(value: string | null): string | null {
+  return value !== null && LOOK_ID_PATTERN.test(value) ? value : null;
+}
+
+function parseLocale(value: string | null): PreviewLocale | null {
+  return value === "en" || value === "tr" ? value : null;
+}
+
+function parseFraction(value: string | null): number | null {
+  if (value === null) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : null;
+}
+
+/** `search` is `window.location.search` or an equivalent query string; a leading `?` is optional. */
+export function parsePreviewUrl(search: string): PreviewUrlParams {
+  const params = new URLSearchParams(search);
+  const route = params.get("route");
+  return {
+    scenario: params.get("scenario"),
+    route: route !== null && route.startsWith("/") ? route : null,
+    look: parseLook(params.get("look")) ?? parseLook(params.get("theme")),
+    locale: parseLocale(params.get("locale")),
+    delayMs: parseDelay(params.get("delay")),
+    liveClock: params.get("clock") === "live",
+    run: params.get("run"),
+    freeze: params.get("freeze") === "1",
+    p: parseFraction(params.get("p")),
+  };
+}

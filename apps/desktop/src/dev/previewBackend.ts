@@ -1,31 +1,33 @@
 // Dev-only preview entry (`npm run dev:preview`): before the app mounts,
 // installs the mocked Tauri backend from `e2e/preview` for the scenario the
-// URL names, marks the theme the future theme engine will read, and opens the
-// product route the URL names once the account is active. `main.tsx` imports
-// this module dynamically and only when `import.meta.env.DEV` and the
-// preview mode's `VITE_HUB_PREVIEW` flag are both set, so a production build
-// never contains it.
+// URL names, applies the requested look and locale, and opens the product
+// route the URL or the scenario names once the account is active. `main.tsx`
+// imports this module dynamically and only when `import.meta.env.DEV` and
+// the preview mode's `VITE_HUB_PREVIEW` flag are both set, so a production
+// build never contains it.
 //
-// URL parameters: `scenario` (see e2e/preview/scenarios.mjs), `route` (a
-// product route such as `/spaces/<spaceId>/channels/<channelId>`), `theme`
-// (a theme id, set as `data-theme` on `<html>`), `delay` (milliseconds every
-// read waits) and `clock=live` (keep the real clock).
+// The URL contract itself (every `?param=`) lives in the pure, tested
+// `previewUrl.ts`; this module is the one place that acts on it.
 
-import { installPreviewBackend, resolvePreviewScenario } from "../../e2e/preview/index.mjs";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+
+import {
+  installPreviewBackend,
+  resolveCatalogueScenario,
+  type PreviewScenarioName,
+} from "../../e2e/preview/index.mjs";
 import { productRouter } from "../app/router/router";
 import {
   productLocationState,
   productRoutePaths,
   readProductLocationAccount,
 } from "../app/router/routeDescriptors";
-
-const THEME_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/u;
-const MAX_DELAY_MS = 600_000;
-
-function parseDelay(value: string | null): number | null {
-  if (value === null || !/^\d+$/u.test(value)) return null;
-  return Math.min(Number(value), MAX_DELAY_MS);
-}
+import { writeLocalePreference } from "../i18n/localePreference";
+import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/TokenGallery";
+import { installPreviewControls } from "./previewControls";
+import { seedPreviewLook } from "./previewLook";
+import { parsePreviewUrl } from "./previewUrl";
 
 /**
  * The account activation navigates the product router to `/home` with the
@@ -46,19 +48,73 @@ function openRouteOnActivation(route: string): void {
   });
 }
 
-export function installPreview(): void {
-  const params = new URLSearchParams(window.location.search);
-  const theme = params.get("theme");
-  if (theme !== null && THEME_ID_PATTERN.test(theme)) {
-    document.documentElement.dataset.theme = theme;
+/**
+ * Mounts a gallery page instead of the app, for every `gallery-*` scenario:
+ * `gallery-tokens` and `gallery-picker` mount P1A's `TokenGallery`; the rest
+ * mount today's primitive fixture until their owner builds a gallery of its
+ * own.
+ */
+async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | "tr"): Promise<void> {
+  const view = galleryViewForScenario(scenario);
+  if (view !== null) {
+    mountTokenGallery(root, view, locale);
+    return;
   }
+  const [{ PrimitiveFixture }, { HubMotionProvider }, { StrictMode }] = await Promise.all([
+    import("../test/PrimitiveFixture"),
+    import("../shared/ui/motion/HubMotionProvider"),
+    import("react"),
+  ]);
+  createRoot(root).render(
+    createElement(StrictMode, null, createElement(HubMotionProvider, null, createElement(PrimitiveFixture))),
+  );
+}
+
+/** Runs the entry's default steps, or the ones `run=` names by id; `run=none` runs nothing. */
+async function runCatalogueSteps(
+  entry: ReturnType<typeof resolveCatalogueScenario>,
+  run: string | null,
+): Promise<void> {
+  if (run === "none") return;
+  const steps = run === null ? entry.steps : entry.runs?.[run];
+  if (steps === undefined || steps.length === 0) return;
+  await window.__HUB_PREVIEW__?.ready;
+  await window.__HUB_PREVIEW__?.run(steps);
+}
+
+/** Installs the preview; returns whether `main.tsx` should still mount the desktop app itself. */
+export function installPreview(root: HTMLElement): boolean {
+  const params = parsePreviewUrl(window.location.search);
+
+  if (params.locale !== null) writeLocalePreference(params.locale);
+  // Before any mount, including the gallery's: seedPreviewLook applies to
+  // <html> directly, so a gallery-* scenario (no AppearanceProvider in its
+  // tree) still gets `look=` right.
+  seedPreviewLook(params.look);
+
+  if (params.scenario !== null && params.scenario.startsWith("gallery-")) {
+    void mountGallery(root, params.scenario, params.locale ?? "en");
+    return false;
+  }
+
+  const entry = resolveCatalogueScenario(params.scenario);
+  const scenario: PreviewScenarioName = entry.world;
   const { defaultRoute } = installPreviewBackend({
-    scenario: resolvePreviewScenario(params.get("scenario")),
-    delayMs: parseDelay(params.get("delay")),
-    liveClock: params.get("clock") === "live",
+    scenario,
+    delayMs: params.delayMs,
+    liveClock: params.liveClock,
+    crowd: entry.crowd,
   });
-  const route = params.get("route") ?? defaultRoute;
-  if (route !== null && route.startsWith("/") && route !== productRoutePaths.home) {
+  const installed = window.__HUB_PREVIEW__;
+  if (installed !== undefined) {
+    installPreviewControls({ scenario: installed.scenario, backend: installed.backend });
+  }
+
+  const route = params.route ?? entry.route ?? defaultRoute ?? null;
+  if (route !== null && route !== productRoutePaths.home) {
     openRouteOnActivation(route);
   }
+
+  void runCatalogueSteps(entry, params.run);
+  return true;
 }

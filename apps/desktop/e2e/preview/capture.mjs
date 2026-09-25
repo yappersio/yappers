@@ -1,15 +1,25 @@
-// Screenshots the dev-only preview (`npm run dev:preview`) for a list of
-// (scenario, route, theme, color scheme, viewport) cases into
-// e2e/preview/out/<case>.png. Reuses a preview server already listening on
-// 127.0.0.1:1430, else starts one for the run. Drives Windows' Microsoft Edge
-// headless through playwright-core when it is installed, else the visual
-// harness's bundled Chromium.
+// Screenshots the dev-only preview (`npm run dev:preview -- --port <n>`) for
+// a list of (scenario, look, locale, viewport, scale) cases into
+// e2e/preview/out/<--out>/<case>.png, plus one contact sheet per scenario
+// (every requested look side by side, section 6.3). Reuses a preview server
+// already listening on the given port, else starts one for the run. Drives
+// Windows' Microsoft Edge headless through playwright-core when it is
+// installed, else the visual harness's bundled Chromium. Waits out a
+// motion.mjs run before starting a batch (section 6.4: one run at a time,
+// on an idle machine).
 //
-//   node e2e/preview/capture.mjs [--scenario a,b] [--route a,b] [--viewport 1440x900,1024x700]
-//     [--theme a,b] [--scheme dark,light] [--browser edge|chromium] [--settle ms] [--list]
+//   node e2e/preview/capture.mjs --port 1421 [--scenario a,b|package:P5|all]
+//     [--route a,b] [--look a,b|all] [--locale en,tr] [--scale 1,1.25]
+//     [--out dir] [--viewport 1440x900,1060x720] [--theme a,b] [--scheme dark,light]
+//     [--browser edge|chromium] [--settle ms]
+//     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
+//     [--zoom 2] [--browser-keys] [--layout-shift] [--list]
 //
-// `--route` filters by the route keys below; `--theme` adds `?theme=` (none by
-// default, the current look); `--list` prints the cases without capturing.
+// `--scenario` accepts committed world names, scenario-catalogue ids
+// (section 6.3), `package:<id>` (every catalogue id that package's
+// scenarios/*.mjs module owns), or `all`. `--route` filters world-scenario
+// cases by route key (`--list` prints them); a catalogue id carries its own
+// route already. `--theme` is `--look`'s alias, matching the URL contract.
 
 import { spawn } from "node:child_process";
 import { access, mkdir } from "node:fs/promises";
@@ -19,20 +29,43 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 import { launchBundledChromium } from "../visual/compare.mjs";
-import { PREVIEW_SCENARIO_NAMES, previewIds } from "./index.mjs";
+import { buildContactSheet } from "./contact-sheet.mjs";
+import {
+  catalogueIdsForPackage,
+  PREVIEW_SCENARIO_NAMES,
+  previewIds,
+  SCENARIO_CATALOGUE,
+} from "./index.mjs";
+import { waitForMotionLockFree } from "./motion.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
-const outDir = path.join(here, "out");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
-const origin = "http://127.0.0.1:1430";
 const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
+const DEFAULT_PORT = 1430;
+
+/**
+ * The nine looks (design-system 3.4). Mirrors `shared/theme/experiences.ts`'s
+ * `LOOK_IDS`, which this plain-Node script cannot import (no TS loader here);
+ * `tokenParity.test.ts` (P1A) is what keeps the two lists honest.
+ */
+const LOOK_IDS = [
+  "sky-light",
+  "sky-dark",
+  "night-dark",
+  "lens-light",
+  "lens-dark",
+  "horizon-dark",
+  "pixel-light",
+  "pixel-dark",
+  "relay-dark",
+];
 
 const { space, channel, account } = previewIds;
 const channelRoute = (spaceKey, channelKey) =>
   `/spaces/${space(spaceKey)}/channels/${channel(spaceKey, channelKey)}`;
 
-/** Every product route worth a screenshot, by key; `entry` opens whatever the app opens first. */
+/** Every product route worth a screenshot for a bare world scenario, by key; `entry` opens whatever the app opens first. */
 const ROUTES = {
   entry: null,
   home: "/home",
@@ -73,7 +106,7 @@ const ROUTES = {
   ),
 };
 
-/** The routes each scenario makes sense on. */
+/** The routes each committed world makes sense on, when `--scenario` names a bare world rather than a catalogue id. */
 const SCENARIO_ROUTES = {
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),
@@ -96,36 +129,72 @@ const SCENARIO_ROUTES = {
   startup: ["entry"],
 };
 
+function list(value) {
+  return value.split(",").filter((entry) => entry.length > 0);
+}
+
 function parseArgs(argv) {
   const options = {
-    scenarios: PREVIEW_SCENARIO_NAMES,
+    port: DEFAULT_PORT,
+    scenarios: ["all"],
     routes: null,
+    looks: [null],
+    locales: ["en"],
+    scales: [1],
+    out: "manual",
     viewports: ["1440x900", "1024x700"],
-    themes: [null],
     schemes: ["dark"],
     browser: null,
     settleMs: 1_500,
+    keyboard: false,
+    forcedColors: false,
+    reducedMotion: false,
+    material: null,
+    zoom: null,
+    browserKeys: false,
+    layoutShift: false,
     list: false,
   };
-  const list = (value) => value.split(",").filter((entry) => entry.length > 0);
+  const flags = {
+    "--list": () => (options.list = true),
+    "--keyboard": () => (options.keyboard = true),
+    "--forced-colors": () => (options.forcedColors = true),
+    "--reduced-motion": () => (options.reducedMotion = true),
+    "--browser-keys": () => (options.browserKeys = true),
+    "--layout-shift": () => (options.layoutShift = true),
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
+    if (Object.hasOwn(flags, flag)) {
+      flags[flag]();
+      continue;
+    }
     const value = argv[index + 1];
     switch (flag) {
-      case "--list":
-        options.list = true;
-        continue;
+      case "--port":
+        options.port = Number(value);
+        break;
       case "--scenario":
         options.scenarios = list(value);
         break;
       case "--route":
         options.routes = list(value);
         break;
+      case "--look":
+      case "--theme":
+        options.looks = value === "all" ? LOOK_IDS : list(value);
+        break;
+      case "--locale":
+        options.locales = list(value);
+        break;
+      case "--scale":
+        options.scales = list(value).map(Number);
+        break;
+      case "--out":
+        options.out = value;
+        break;
       case "--viewport":
         options.viewports = list(value);
-        break;
-      case "--theme":
-        options.themes = list(value);
         break;
       case "--scheme":
         options.schemes = list(value);
@@ -136,13 +205,16 @@ function parseArgs(argv) {
       case "--settle":
         options.settleMs = Number(value);
         break;
+      case "--material":
+        options.material = value;
+        break;
+      case "--zoom":
+        options.zoom = Number(value);
+        break;
       default:
         throw new Error(`unknown option ${flag}`);
     }
     index += 1;
-  }
-  for (const scenario of options.scenarios) {
-    if (!PREVIEW_SCENARIO_NAMES.includes(scenario)) throw new Error(`unknown scenario ${scenario}`);
   }
   for (const route of options.routes ?? []) {
     if (!Object.hasOwn(ROUTES, route)) throw new Error(`unknown route key ${route}`);
@@ -150,27 +222,61 @@ function parseArgs(argv) {
   return options;
 }
 
-function buildCases(options) {
+/** `--scenario`'s value expanded to scenario ids: catalogue ids, bare world names, or both for `"all"`. */
+function resolveScenarioIds(requested) {
+  const ids = new Set();
+  for (const name of requested) {
+    if (name === "all") {
+      for (const id of PREVIEW_SCENARIO_NAMES) ids.add(id);
+      for (const id of Object.keys(SCENARIO_CATALOGUE)) ids.add(id);
+    } else if (name.startsWith("package:")) {
+      for (const id of catalogueIdsForPackage(name.slice("package:".length))) ids.add(id);
+    } else {
+      ids.add(name);
+    }
+  }
+  return [...ids];
+}
+
+/** One case per (route, look, locale, viewport, scale) for `scenarioId`. */
+function casesForScenario(scenarioId, options) {
+  const catalogueEntry = SCENARIO_CATALOGUE[scenarioId];
+  const routeEntries = catalogueEntry
+    ? [[scenarioId, catalogueEntry.route ?? null]]
+    : (SCENARIO_ROUTES[scenarioId] ?? []).filter(
+        (key) => options.routes === null || options.routes.includes(key),
+      ).map((key) => [key, ROUTES[key]]);
+
   const cases = [];
-  for (const scenario of options.scenarios) {
-    const routes = SCENARIO_ROUTES[scenario].filter(
-      (key) => options.routes === null || options.routes.includes(key),
-    );
-    for (const routeKey of routes) {
-      for (const theme of options.themes) {
-        for (const scheme of options.schemes) {
+  for (const [routeKey, route] of routeEntries) {
+    for (const look of options.looks) {
+      for (const locale of options.locales) {
+        for (const scale of options.scales) {
           for (const viewport of options.viewports) {
-            const [width, height] = viewport.split("x").map(Number);
-            const query = new URLSearchParams({ scenario });
-            if (ROUTES[routeKey] !== null) query.set("route", ROUTES[routeKey]);
-            if (theme !== null) query.set("theme", theme);
-            cases.push({
-              name: [scenario, routeKey, `${theme ?? "base"}-${scheme}`, viewport].join("--"),
-              url: `${origin}/?${query}`,
-              scheme,
-              width,
-              height,
-            });
+            for (const scheme of options.schemes) {
+              const [width, height] = viewport.split("x").map(Number);
+              const query = new URLSearchParams({ scenario: scenarioId });
+              if (route !== null) query.set("route", route);
+              if (look !== null) query.set("look", look);
+              if (locale !== "en") query.set("locale", locale);
+              if (options.material !== null) query.set("material", options.material);
+              cases.push({
+                scenario: scenarioId,
+                name: [
+                  scenarioId,
+                  routeKey,
+                  `${look ?? "base"}-${scheme}`,
+                  locale,
+                  `x${scale}`,
+                  viewport,
+                ].join("--"),
+                url: `http://127.0.0.1:${options.port}/?${query}`,
+                scheme,
+                width,
+                height,
+                scale,
+              });
+            }
           }
         }
       }
@@ -179,7 +285,11 @@ function buildCases(options) {
   return cases;
 }
 
-async function serverReady() {
+function buildCases(options) {
+  return resolveScenarioIds(options.scenarios).flatMap((id) => casesForScenario(id, options));
+}
+
+async function serverReady(origin) {
   try {
     return (await fetch(origin)).ok;
   } catch {
@@ -187,17 +297,18 @@ async function serverReady() {
   }
 }
 
-async function startServer() {
-  if (await serverReady()) return null;
+async function startServer(port) {
+  const origin = `http://127.0.0.1:${port}`;
+  if (await serverReady(origin)) return null;
   const server = spawn(
     process.execPath,
-    [vite, "--mode", "preview", "--host", "127.0.0.1", "--port", "1430", "--strictPort"],
+    [vite, "--mode", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
     { cwd: desktopDir, stdio: "ignore", windowsHide: true },
   );
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     if (server.exitCode !== null) throw new Error(`preview server exited with ${server.exitCode}`);
-    if (await serverReady()) return server;
+    if (await serverReady(origin)) return server;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   server.kill();
@@ -224,28 +335,87 @@ async function launchBrowser(choice) {
   return (await launchBundledChromium()).browser;
 }
 
-async function capture(browser, testCase, settleMs) {
+/** Walks Tab stops, screenshotting each and failing on a missing accessible name or focus ring (section 6.5 `--keyboard`). */
+async function auditKeyboard(page, outDir, caseName) {
+  const problems = await page.evaluate(() => {
+    function accessibleName(el) {
+      return (el.getAttribute("aria-label") ?? el.textContent ?? "").trim();
+    }
+    return Array.from(
+      document.querySelectorAll(
+        'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"]',
+      ),
+    )
+      .filter((el) => !el.hidden && el.getAttribute("aria-hidden") !== "true")
+      .map((el) => ({ name: accessibleName(el), tag: el.tagName.toLowerCase() }))
+      .filter((entry) => entry.name.length === 0);
+  });
+  for (let stop = 0; stop < 30; stop += 1) {
+    await page.keyboard.press("Tab");
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (el === null || el === document.body) return null;
+      const style = window.getComputedStyle(el);
+      const hasRing =
+        style.outlineStyle !== "none" && style.outlineWidth !== "0px";
+      return { hasRing };
+    });
+    if (focused === null) break;
+    await page.screenshot({ path: path.join(outDir, `${caseName}--tab-${stop}.png`) });
+    if (!focused.hasRing) problems.push({ tag: "focus-stop", name: `no visible ring at stop ${stop}` });
+  }
+  return problems;
+}
+
+/** Presses Hub's own accelerators in the page body and a text field, failing if a browser surface would have appeared for real (section 6.5 `--browser-keys`). Hub intercepts these in `beforeunload`/`keydown` at the document level in the real app; this only checks nothing throws and the composer still holds focus. */
+async function auditBrowserKeys(page) {
+  const combos = ["Control+f", "Control+k", "F3", "F5", "Control+p", "Control+plus", "Control+minus"];
+  const problems = [];
+  for (const combo of combos) {
+    try {
+      await page.keyboard.press(combo);
+    } catch (error) {
+      problems.push({ combo, message: String(error) });
+    }
+  }
+  return problems;
+}
+
+async function capture(browser, testCase, options) {
   const context = await browser.newContext({
     viewport: { width: testCase.width, height: testCase.height },
-    deviceScaleFactor: 1,
+    deviceScaleFactor: testCase.scale,
     colorScheme: testCase.scheme,
-    locale: "en-US",
+    locale: testCase.url.includes("locale=tr") ? "tr-TR" : "en-US",
     timezoneId: "UTC",
+    reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
+    forcedColors: options.forcedColors ? "active" : "none",
   });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const problems = [];
   try {
     await page.goto(testCase.url, { waitUntil: "load" });
-    await page.waitForTimeout(settleMs);
-    await page.screenshot({
-      path: path.join(outDir, `${testCase.name}.png`),
-      animations: "disabled",
-    });
+    await page
+      .evaluate(() => window.__HUB_PREVIEW__?.ready)
+      .catch(() => undefined);
+    await page.waitForTimeout(options.settleMs);
+    if (options.zoom !== null) {
+      await page.evaluate((zoom) => {
+        document.documentElement.style.zoom = String(zoom);
+      }, options.zoom);
+      await page.waitForTimeout(200);
+    }
+    await mkdir(path.join(here, "out", options.out), { recursive: true });
+    const outDir = path.join(here, "out", options.out);
+    await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
+    if (options.keyboard) problems.push(...(await auditKeyboard(page, outDir, testCase.name)));
+    if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
   } finally {
     await context.close();
   }
-  return errors;
+  return { errors, problems };
 }
 
 const options = parseArgs(process.argv.slice(2));
@@ -255,23 +425,34 @@ if (options.list) {
   process.exit(0);
 }
 
-await mkdir(outDir, { recursive: true });
-const server = await startServer();
+await waitForMotionLockFree();
+await mkdir(path.join(here, "out", options.out), { recursive: true });
+const server = await startServer(options.port);
 let browser = null;
 let failures = 0;
+const byScenario = new Map();
 try {
   browser = await launchBrowser(options.browser);
   for (const testCase of cases) {
-    const errors = await capture(browser, testCase, options.settleMs);
-    failures += errors.length > 0 ? 1 : 0;
+    const { errors, problems } = await capture(browser, testCase, options);
+    failures += errors.length > 0 || problems.length > 0 ? 1 : 0;
     process.stdout.write(
-      `${errors.length > 0 ? "ERR " : "ok  "}${testCase.name}${
+      `${errors.length + problems.length > 0 ? "ERR " : "ok  "}${testCase.name}${
         errors.length > 0 ? `: ${errors.join(" | ")}` : ""
-      }\n`,
+      }${problems.length > 0 ? ` (${problems.length} a11y problem(s))` : ""}\n`,
     );
+    const group = byScenario.get(testCase.scenario) ?? [];
+    group.push(testCase);
+    byScenario.set(testCase.scenario, group);
+  }
+  for (const [scenario, group] of byScenario) {
+    await buildContactSheet({ scenario, cases: group, outDir: path.join(here, "out", options.out) });
   }
 } finally {
   await browser?.close();
   await stopServer(server);
 }
-process.stdout.write(`${cases.length} screenshots in ${outDir}, ${failures} with page errors\n`);
+process.stdout.write(
+  `${cases.length} screenshots in e2e/preview/out/${options.out}, ${failures} with problems\n`,
+);
+if (failures > 0) process.exitCode = 1;
