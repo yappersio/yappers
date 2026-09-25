@@ -31,8 +31,10 @@ describe("ScopedComposer", () => {
     const html = render(true);
     expect(html).toContain('data-read-only="true"');
     expect(html).toContain("You can read this channel but not post in it.");
-    // The attach button, the text field and Send.
-    expect(count(html, 'disabled=""')).toBe(3);
+    // The text field is natively disabled; the attach button and Send are
+    // HubButtons, which stay focusable and use aria-disabled (design-system 6.7).
+    expect(count(html, 'disabled=""')).toBe(1);
+    expect(count(html, 'aria-disabled="true"')).toBe(2);
     const input = html.split("<input")[1]?.split(">")[0] ?? "";
     expect(input).toContain('disabled=""');
     expect(input).toContain("aria-describedby=");

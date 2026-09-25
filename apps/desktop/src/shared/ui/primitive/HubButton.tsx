@@ -1,76 +1,290 @@
 import {
   forwardRef,
+  useEffect,
+  useRef,
+  useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
-interface HubButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "quiet" | "danger";
-  size?: "compact" | "default" | "large";
+import { AlertIcon, SuccessIcon } from "../icons/HubIcons";
+import { HubKbd } from "./HubKbd";
+import { HubSpinner } from "./HubSpinner";
+import { HubTooltip } from "./HubTooltip";
+
+// design-system 6.7: appears after --hub-delay-busy-show (120ms), stays
+// visible at least 400ms once shown, so a fast round trip never flickers.
+const BUSY_APPEAR_DELAY_MS = 120;
+const BUSY_MIN_VISIBLE_MS = 400;
+
+export type HubButtonVariant = "primary" | "secondary" | "ghost" | "quiet" | "danger" | "link";
+/** "compact"/"default"/"large" are the pre-rebuild names, kept as aliases of "sm"/"md"/"lg". */
+export type HubButtonSize = "xs" | "sm" | "md" | "lg" | "compact" | "default" | "large";
+export type HubButtonState = "idle" | "busy" | "done" | "failed";
+
+export interface HubButtonShortcut {
+  /** Localized display keys ("Ctrl", "K"), rendered as a trailing `HubKbd`. */
+  readonly keys: readonly string[];
+  /** The `aria-keyshortcuts` value ("Control+K"); derived by joining `keys` with "+" when omitted. */
+  readonly ariaKeyShortcuts?: string;
+}
+
+export interface HubButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
+  variant?: HubButtonVariant;
+  size?: HubButtonSize;
+  /** The full lifecycle state (design-system 6.7). Omitted: derived from the legacy `busy` prop. */
+  state?: HubButtonState;
+  /** Legacy: equivalent to `state="busy"` when `state` is not given. */
   busy?: boolean;
+  icon?: ReactNode;
+  /** Shown in the label stack while `state === "busy"`; the idle label stays reserved beneath it. */
+  busyLabel?: ReactNode;
+  /** Shown in the label stack for the "done" flash (the caller returns to `state="idle"` after, at most 900ms). */
+  doneLabel?: ReactNode;
+  /** For toggle buttons: `aria-pressed` and `data-pressed`. */
+  pressed?: boolean;
+  shortcut?: HubButtonShortcut;
+  /** A trailing part (a count, a chevron); rendered after `shortcut`, if both are given. */
+  trailing?: ReactNode;
+  /** `0..1`: shows the `progress` part's determinate fill. */
+  progress?: number;
   children: ReactNode;
 }
 
-export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(
-  function HubButton(
-    {
-      variant = "secondary",
-      size = "default",
-      busy = false,
-      className,
-      disabled,
-      children,
-      ...props
-    },
-    ref,
-  ) {
-    return (
-      <button
-        ref={ref}
-        className={joinClassNames(
-          "hub-button",
-          `hub-button-${variant}`,
-          `hub-button-${size}`,
-          className,
-        )}
-        disabled={disabled || busy}
-        aria-busy={busy || undefined}
-        {...props}
-      >
-        {children}
-      </button>
-    );
+export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function HubButton(
+  {
+    variant = "secondary",
+    size = "default",
+    state,
+    busy = false,
+    icon,
+    busyLabel,
+    doneLabel,
+    pressed,
+    shortcut,
+    trailing,
+    progress,
+    className,
+    disabled,
+    onClick,
+    onKeyDown,
+    children,
+    ...props
   },
-);
+  ref,
+) {
+  const effectiveState: HubButtonState = state ?? (busy ? "busy" : "idle");
+  const showBusyIndicator = useDelayedBusyIndicator(effectiveState);
+  const blocked = effectiveState === "busy" || disabled === true;
 
-interface HubIconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (blocked) {
+      event.preventDefault();
+      return;
+    }
+    onClick?.(event);
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (blocked && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      return;
+    }
+    onKeyDown?.(event);
+  };
+
+  const hasIcon = icon !== undefined;
+  const indicator =
+    effectiveState === "failed" ? (
+      <AlertIcon aria-hidden="true" size={16} />
+    ) : effectiveState === "done" ? (
+      <SuccessIcon aria-hidden="true" size={16} />
+    ) : showBusyIndicator ? (
+      <HubSpinner size={16} />
+    ) : null;
+  // Without an icon the indicator overlays the label stack (design-system
+  // 6.7), so the button keeps its box in every state (8.1 invariant 2).
+  const overlay = !hasIcon && indicator !== null;
+  const activeLabel: ButtonLabelPart =
+    effectiveState === "busy" && busyLabel !== undefined
+      ? "busy-label"
+      : effectiveState === "done" && doneLabel !== undefined
+        ? "done-label"
+        : "label";
+  const labelProps = (part: ButtonLabelPart) => ({
+    "data-scope": "button",
+    "data-part": part,
+    "data-type": "button",
+    "data-inactive": part === activeLabel ? undefined : "",
+    // Only a label another label replaces leaves the accessible name; the
+    // active one stays named even while the indicator covers it.
+    "aria-hidden": part === activeLabel ? undefined : true,
+  });
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={[
+        "hub-button",
+        // Legacy classnames, kept alongside the new anatomy hooks so a
+        // feature stylesheet still unmigrated from hub.legacy (design-system
+        // 2.5) keeps whatever positioning it layered on top of them.
+        `hub-button-${variant}`,
+        `hub-button-${size}`,
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      data-scope="button"
+      data-part="root"
+      data-variant={variant === "quiet" ? "ghost" : variant}
+      data-size={normalizeButtonSize(size)}
+      data-state={effectiveState}
+      data-pressed={pressed === true ? "" : undefined}
+      data-indicator={overlay ? "" : undefined}
+      aria-pressed={pressed}
+      aria-busy={effectiveState === "busy" ? true : undefined}
+      aria-disabled={blocked ? true : undefined}
+      aria-keyshortcuts={shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+")}
+      onClick={handleClick}
+      onKeyDown={handleKeyDown}
+      {...props}
+    >
+      {hasIcon && (
+        <span data-scope="button" data-part="icon" aria-hidden="true">
+          {indicator ?? icon}
+        </span>
+      )}
+      <span data-scope="button" data-part="label-stack">
+        <span {...labelProps("label")}>{children}</span>
+        {busyLabel !== undefined && <span {...labelProps("busy-label")}>{busyLabel}</span>}
+        {doneLabel !== undefined && <span {...labelProps("done-label")}>{doneLabel}</span>}
+        {overlay && (
+          <span data-scope="button" data-part="indicator" aria-hidden="true">
+            {indicator}
+          </span>
+        )}
+      </span>
+      {(shortcut !== undefined || trailing !== undefined) && (
+        <span data-scope="button" data-part="trailing" aria-hidden="true">
+          {shortcut !== undefined && <HubKbd keys={shortcut.keys} />}
+          {trailing}
+        </span>
+      )}
+      {progress !== undefined && (
+        <span
+          data-scope="button"
+          data-part="progress"
+          aria-hidden="true"
+          style={{ "--p": Math.min(1, Math.max(0, progress)) } as CSSProperties}
+        />
+      )}
+    </button>
+  );
+});
+
+type ButtonLabelPart = "label" | "busy-label" | "done-label";
+
+function normalizeButtonSize(size: HubButtonSize): "sm" | "md" | "lg" | "xs" {
+  if (size === "compact") return "sm";
+  if (size === "default") return "md";
+  if (size === "large") return "lg";
+  return size;
+}
+
+/** `true` from 120ms after entering "busy" until at least 400ms have passed since it first showed. */
+function useDelayedBusyIndicator(state: HubButtonState): boolean {
+  const [visible, setVisible] = useState(false);
+  const shownAt = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (state === "busy") {
+      const timer = setTimeout(() => {
+        shownAt.current = performance.now();
+        setVisible(true);
+      }, BUSY_APPEAR_DELAY_MS);
+      return () => clearTimeout(timer);
+    }
+    if (shownAt.current === null) {
+      setVisible(false);
+      return;
+    }
+    const elapsed = performance.now() - shownAt.current;
+    const timer = setTimeout(() => {
+      shownAt.current = null;
+      setVisible(false);
+    }, Math.max(0, BUSY_MIN_VISIBLE_MS - elapsed));
+    return () => clearTimeout(timer);
+  }, [state]);
+
+  return visible;
+}
+
+export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
+  /** Required: becomes `aria-label` and the automatic label tooltip. */
   label: string;
-  size?: "compact" | "default";
-  children: ReactNode;
+  icon?: ReactNode;
+  /** The pressed glyph, stacked in the same box, crossfaded in (design-system 6.8). */
+  iconAlt?: ReactNode;
+  pressed?: boolean;
+  tone?: "neutral" | "danger";
+  /** "compact"/"default" are the pre-rebuild names, kept as aliases of "sm"/"md". */
+  size?: "xs" | "sm" | "md" | "lg" | "compact" | "default";
+  shortcut?: HubButtonShortcut;
+  /** An absolutely positioned badge; never affects the button's own size. */
+  badge?: ReactNode;
+  /** Legacy: the icon, when `icon` is not given (kept so existing `<HubIconButton>{glyph}</HubIconButton>` calls still work). */
+  children?: ReactNode;
 }
 
-export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(
-  function HubIconButton(
-    { label, size = "default", className, children, ...props },
-    ref,
-  ) {
-    return (
+/**
+ * design-system 6.8: `label` is the accessible name and, through P1C's
+ * `HubTooltip` (kind "label", aria-hidden), the automatic hover and focus
+ * tooltip; a shortcut shows in the tooltip, never inside the button.
+ */
+export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(function HubIconButton(
+  { label, icon, iconAlt, pressed, tone = "neutral", size = "default", shortcut, badge, className, children, ...props },
+  ref,
+) {
+  return (
+    <HubTooltip content={label} shortcut={shortcut?.keys}>
       <button
         ref={ref}
-        className={joinClassNames(
-          "hub-icon-button",
-          `hub-icon-button-${size}`,
-          className,
-        )}
-        {...props}
+        type="button"
+        className={["hub-icon-button", `hub-icon-button-${size}`, className].filter(Boolean).join(" ")}
+        data-scope="icon-button"
+        data-part="root"
+        data-size={normalizeIconButtonSize(size)}
+        data-tone={tone}
+        data-pressed={pressed === true ? "" : undefined}
+        aria-pressed={pressed}
         aria-label={label}
+        aria-keyshortcuts={shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+")}
+        {...props}
       >
-        {children}
+        <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+          {icon ?? children}
+        </span>
+        {iconAlt !== undefined && (
+          <span data-scope="icon-button" data-part="icon-alt" aria-hidden="true">
+            {iconAlt}
+          </span>
+        )}
+        {badge !== undefined && (
+          <span data-scope="icon-button" data-part="badge" aria-hidden="true">
+            {badge}
+          </span>
+        )}
       </button>
-    );
-  },
-);
+    </HubTooltip>
+  );
+});
 
-function joinClassNames(...values: (string | undefined)[]) {
-  return values.filter(Boolean).join(" ");
+function normalizeIconButtonSize(size: NonNullable<HubIconButtonProps["size"]>): "xs" | "sm" | "md" | "lg" {
+  if (size === "compact") return "sm";
+  if (size === "default") return "md";
+  return size;
 }

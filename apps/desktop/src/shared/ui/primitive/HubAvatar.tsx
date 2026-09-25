@@ -1,32 +1,137 @@
 import type { HTMLAttributes, ReactNode } from "react";
+import { MicOff, Radio, VolumeX } from "lucide-react";
 
+import { useDecor } from "../../theme/decorSlots";
+import { userTextLang } from "../../theme/userTextLang";
+import { idInitials, initials } from "../art/initials";
+import { useAvatarArt } from "../art/useAvatarArt";
+
+/**
+ * "compact"/"default"/"large" are the pre-rebuild sizes, kept (until P1B-z)
+ * at their old nominal boxes of 36, 44 and 48 px so unmigrated layouts built
+ * around them keep their geometry.
+ */
+export type HubAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "stage" | "compact" | "default" | "large";
+
+export interface HubAvatarFlags {
+  muted?: boolean;
+  deafened?: boolean;
+  relay?: boolean;
+}
+
+export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
+  /** The account id: P1D's `useAvatarArt` seed (design-system 11.7). */
+  seed?: string;
+  /** The display name: the accessible name and the initials source. */
+  name?: string;
+  size?: HubAvatarSize;
+  /** A user picture URL; takes priority over generated art, which takes priority over initials. */
+  image?: string | null;
+  speaking?: boolean;
+  flags?: HubAvatarFlags;
+  /** The larger stage ring (the voice stage), design-system 6.27. */
+  stage?: boolean;
+  /** A visible name already sits next to this avatar, so the avatar itself is `aria-hidden` instead of duplicating it. Default true (standalone). */
+  standalone?: boolean;
+  /** Legacy: superseded by `name`. */
+  label?: string;
+  /** Legacy: superseded by `name`. */
+  fallback?: string;
+  /** Legacy: a manual fallback glyph, used when there is no `image` and no generated art. */
+  icon?: ReactNode;
+}
+
+type NormalizedAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "stage";
+type LegacyAvatarSize = "compact" | "default" | "large";
+
+const AVATAR_PIXEL_SIZES: Record<NormalizedAvatarSize | LegacyAvatarSize, number> = {
+  xs: 16,
+  sm: 20,
+  md: 24,
+  lg: 32,
+  xl: 40,
+  "2xl": 56,
+  "3xl": 80,
+  stage: 120,
+  compact: 36,
+  default: 44,
+  large: 48,
+};
+
+/** The design-system size class a legacy alias renders under (its skin recipe); its box stays the legacy one. */
+function normalizeAvatarSize(size: HubAvatarSize): NormalizedAvatarSize {
+  if (size === "compact" || size === "default" || size === "large") return "xl";
+  return size;
+}
+
+function isLegacyAvatarSize(size: HubAvatarSize): size is LegacyAvatarSize {
+  return size === "compact" || size === "default" || size === "large";
+}
+
+/**
+ * design-system 6.27: art comes from the active pack's generator through
+ * P1D's `useAvatarArt` (a `blob:` URL, or `null` while it is pending or when
+ * the pack has no avatar art), seeded by the account id; the avatar shows
+ * its initials meanwhile and whenever there is no art. Initials follow the
+ * name's own language (`userTextLang`, like Space codes), never the UI
+ * locale, so a cached avatar never changes when the UI language does. The
+ * speaking ring is P1A's `SpeakingRing` decor slot.
+ */
 export function HubAvatar({
+  seed,
+  name,
+  image,
+  speaking = false,
+  flags,
+  stage = false,
+  standalone = true,
   label,
   fallback,
   icon,
   size = "default",
   className,
   ...props
-}: HTMLAttributes<HTMLSpanElement> & {
-  label: string;
-  fallback: string;
-  icon?: ReactNode;
-  size?: "compact" | "default" | "large";
-}) {
+}: HubAvatarProps) {
+  const accessibleName = name ?? label ?? fallback ?? "";
+  const initialsSource = name ?? fallback ?? "";
+  const normalizedSize = normalizeAvatarSize(size);
+  const pixelSize = AVATAR_PIXEL_SIZES[size];
+  const SpeakingRing = useDecor("SpeakingRing");
+  const artUrl = useAvatarArt({ seed: seed ?? "", name: initialsSource, size: pixelSize });
+  const flag = flags?.deafened === true ? "deafened" : flags?.muted === true ? "muted" : flags?.relay === true ? "relay" : null;
+
+  const initialsText = initials(initialsSource, userTextLang(initialsSource));
+  const fallbackText = initialsText !== "" ? initialsText : idInitials(seed ?? initialsSource);
+
   return (
     <span
-      className={[
-        "hub-avatar",
-        `hub-avatar-${size}`,
-        className,
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      className={["hub-avatar", `hub-avatar-${size}`, className].filter(Boolean).join(" ")}
       role="img"
-      aria-label={label}
+      aria-label={standalone ? accessibleName : undefined}
+      aria-hidden={standalone ? undefined : true}
+      data-scope="avatar"
+      data-part="root"
+      data-size={normalizedSize}
+      data-legacy-size={isLegacyAvatarSize(size) ? size : undefined}
+      data-hub-art
       {...props}
     >
-      {icon ?? fallback.slice(0, 1).toLocaleUpperCase()}
+      {image != null ? (
+        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={image} alt="" draggable={false} decoding="async" />
+      ) : artUrl !== null ? (
+        <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={artUrl} alt="" draggable={false} decoding="async" />
+      ) : (
+        <span className="hub-avatar-fallback" data-scope="avatar" data-part="fallback">
+          {icon ?? fallbackText}
+        </span>
+      )}
+      <span data-scope="avatar" data-part="status" />
+      <SpeakingRing size={pixelSize} speaking={speaking} stage={stage} />
+      {flag !== null && (
+        <span data-scope="avatar" data-part="badge" aria-hidden="true">
+          {flag === "deafened" ? <VolumeX size={10} /> : flag === "muted" ? <MicOff size={10} /> : <Radio size={10} />}
+        </span>
+      )}
     </span>
   );
 }

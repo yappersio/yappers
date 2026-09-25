@@ -2,5 +2,10 @@
  * P1B import manifest (design-system 2.5): primitives and their skins.
  * This package's pre-existing stylesheets are imported into hub.legacy by
  * styles/imports/legacy.css; the rule for leaving it is stated there.
+ * styles/components/primitives.css was rewritten in place (it used to be
+ * imported only through legacy.css); importing it here, into hub.components,
+ * shadows that hub.legacy copy, per design-system 2.5's "rewritten in place"
+ * rule.
  */
+@import url("../components/primitives.css") layer(hub.components);
 @import url("../skins/primitives.css") layer(hub.skins);

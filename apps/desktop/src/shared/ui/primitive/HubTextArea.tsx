@@ -1,0 +1,50 @@
+import { forwardRef, type CSSProperties, type ReactNode, type TextareaHTMLAttributes } from "react";
+
+export interface HubTextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  /** `min-block-size` in rows (`--rows-min`). */
+  rowsMin?: number;
+  /** `max-block-size` in rows (`--rows-max`), past which the area scrolls. */
+  rowsMax?: number;
+  footer?: ReactNode;
+}
+
+/**
+ * An auto-growing multi-line field (design-system 6.13): grows instantly
+ * while typing (`field-sizing: content`, with the measured-mirror fallback
+ * of 5.6 where that is missing), never animated (animating growth adds
+ * latency). Enter's meaning belongs to the owner (the composer); this
+ * component never intercepts it.
+ */
+export const HubTextArea = forwardRef<HTMLTextAreaElement, HubTextAreaProps>(function HubTextArea(
+  { rowsMin = 2, rowsMax = 8, footer, className, disabled, readOnly, style, ...props },
+  ref,
+) {
+  return (
+    <span
+      className={["hub-textarea", className].filter(Boolean).join(" ")}
+      data-scope="text-area"
+      data-part="control"
+      data-disabled={disabled === true ? "" : undefined}
+      data-readonly={readOnly === true ? "" : undefined}
+      data-invalid={props["aria-invalid"] === true || props["aria-invalid"] === "true" ? "" : undefined}
+    >
+      <textarea
+        ref={ref}
+        data-scope="text-area"
+        data-part="input"
+        data-type="body"
+        autoComplete="off"
+        spellCheck={false}
+        disabled={disabled}
+        readOnly={readOnly}
+        style={{ "--rows-min": rowsMin, "--rows-max": rowsMax, ...style } as CSSProperties}
+        {...props}
+      />
+      {footer !== undefined && (
+        <span data-scope="text-area" data-part="footer" data-type="caption">
+          {footer}
+        </span>
+      )}
+    </span>
+  );
+});
