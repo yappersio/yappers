@@ -51,8 +51,9 @@ function openRouteOnActivation(route: string): void {
 /**
  * Mounts a gallery page instead of the app, for every `gallery-*` scenario:
  * `gallery-tokens` and `gallery-picker` mount P1A's `TokenGallery`; the rest
- * mount today's primitive fixture until their owner builds a gallery of its
- * own.
+ * mount P1B's gallery page (`PrimitiveFixture`), which picks its section from
+ * the `scenario` URL parameter. Both sit inside the i18n and appearance
+ * providers the app itself mounts, in the same order.
  */
 async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | "tr"): Promise<void> {
   const view = galleryViewForScenario(scenario);
@@ -60,13 +61,22 @@ async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | 
     mountTokenGallery(root, view, locale);
     return;
   }
-  const [{ PrimitiveFixture }, { HubMotionProvider }, { StrictMode }] = await Promise.all([
+  const [{ PrimitiveFixture }, { HubMotionProvider }, { I18nProvider }, { StrictMode }] = await Promise.all([
     import("../test/PrimitiveFixture"),
     import("../shared/ui/motion/HubMotionProvider"),
+    import("../i18n/I18nProvider"),
     import("react"),
   ]);
   createRoot(root).render(
-    createElement(StrictMode, null, createElement(HubMotionProvider, null, createElement(PrimitiveFixture))),
+    createElement(
+      StrictMode,
+      null,
+      createElement(I18nProvider, {
+        initialPreference: locale,
+        systemLanguages: [locale],
+        children: createElement(HubMotionProvider, null, createElement(PrimitiveFixture)),
+      }),
+    ),
   );
 }
 
