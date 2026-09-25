@@ -81,6 +81,7 @@ export function installTauriMock(initial) {
   let nextCallback = 1;
   let nextEvent = 1;
   const listeners = new Map();
+  const listenerEvents = new Map();
   let failCommand = null;
   let failCode = "mock_command_failed";
   let startupErrorCode = initial.initialStartupErrorCode ?? null;
@@ -177,6 +178,29 @@ export function installTauriMock(initial) {
     },
     backupPending: false,
   };
+  function emitEvent(event, payload) {
+    for (const [eventId, callbackId] of listeners) {
+      if (listenerEvents.get(eventId) !== event) continue;
+      callbacks[callbackId]?.({
+        event,
+        id: eventId,
+        payload: structuredClone(payload),
+      });
+    }
+  }
+  function readyAccount() {
+    return snapshot.account.state === "ready" ? snapshot.account : null;
+  }
+  // A caller in the page itself (the dev-only preview) may hand in a backend
+  // for every command this mock does not know; a harness passing serialized
+  // state through `addInitScript` cannot, and keeps the unknown-command error.
+  const fallback =
+    initial.createFallback?.({
+      emit: emitEvent,
+      revision: () => snapshot.revision,
+      accountId: () => readyAccount()?.accountId ?? null,
+      deviceId: () => readyAccount()?.deviceId ?? null,
+    }) ?? null;
   window.__TAURI_INTERNALS__ = {
     callbacks,
     transformCallback(callback, once = false) {
@@ -209,10 +233,12 @@ export function installTauriMock(initial) {
           startupOrder.push("listen");
           const eventId = nextEvent++;
           listeners.set(eventId, args.handler);
+          listenerEvents.set(eventId, args.event);
           return eventId;
         }
         case "plugin:event|unlisten":
           listeners.delete(args.eventId);
+          listenerEvents.delete(args.eventId);
           return null;
         case "get_app_snapshot": {
           startupOrder.push("get_app_snapshot");
@@ -706,6 +732,7 @@ export function installTauriMock(initial) {
           return structuredClone(snapshot);
         }
         default:
+          if (fallback !== null) return fallback(command, args);
           throw { code: `unexpected_mock_command:${command}` };
       }
     },
@@ -713,6 +740,7 @@ export function installTauriMock(initial) {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(_event, eventId) {
       listeners.delete(eventId);
+      listenerEvents.delete(eventId);
     },
   };
   window.__HUB_TEST__ = {

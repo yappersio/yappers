@@ -1,0 +1,314 @@
+// Spaces, channels, categories, the Space avatar, invites and join requests
+// for the scoped preview backend: every `scopedSpacesBridge.ts`,
+// `scopedCategoriesBridge.ts` (but search), `scopedAvatarBridge.ts`,
+// `scopedInvitesBridge.ts` and `scopedJoinBridge.ts` command.
+
+import { sniffAvatarMediaType } from "./fixtures/avatars.mjs";
+import { DEFAULT_PERMISSIONS } from "./fixtures/spaces.mjs";
+import { base64UrlFromHex, hexFromBase64Url } from "./ids.mjs";
+import { assertName, refuse, scope } from "./scoped-context.mjs";
+import {
+  buildSpaceState,
+  channelSummary,
+  findMember,
+  grantsForAccess,
+  listedChannels,
+  memberView,
+  spaceSummary,
+} from "./scoped-state.mjs";
+
+const INVITE_LINK_PREFIX = "hubinvite1:";
+const JOIN_LINK_PREFIX = "hubjoin1:";
+
+/** The Space id a preview link carries, or `null` for text no preview link has. */
+function linkSpaceId(linkText, prefix) {
+  if (typeof linkText !== "string" || !linkText.startsWith(prefix)) return null;
+  return hexFromBase64Url(linkText.slice(prefix.length));
+}
+
+export function spaceHandlers(context) {
+  const { state } = context;
+
+  function channelsView(space) {
+    const local = context.localAccountId();
+    return {
+      channels: listedChannels(space, local).map((channel) =>
+        channelSummary(space, channel, local),
+      ),
+      categories: space.categories.map((category) => ({ ...category })),
+    };
+  }
+
+  function category(space, categoryId) {
+    const found = space.categories.find((candidate) => candidate.categoryId === categoryId);
+    if (found === undefined) refuse("scoped_not_found");
+    return found;
+  }
+
+  function operation(kind, ...scopes) {
+    context.invalidate(...scopes);
+    return { operationId: context.nextId(kind) };
+  }
+
+  return {
+    scoped_list_spaces() {
+      const local = context.localAccountId();
+      return {
+        spaces: state.spaces
+          .filter((space) => findMember(space, local) !== null)
+          .map((space) => spaceSummary(space, local)),
+      };
+    },
+    scoped_create_space(args) {
+      assertName(args.name);
+      const local = context.localAccountId();
+      const space = {
+        spaceId: context.nextId("space"),
+        name: args.name,
+        ownerAccountId: local,
+        avatar: null,
+        avatarImage: null,
+        joinPolicy: "invite_only",
+        historyPolicy: "all_retained",
+        defaultPermissions: [...DEFAULT_PERMISSIONS],
+        roles: [],
+        members: [
+          {
+            accountId: local,
+            membershipOperationId: context.nextId("membership"),
+            isAdmin: false,
+            roleIds: [],
+          },
+        ],
+        categories: [],
+        channels: [],
+        bans: [],
+        joinRequests: [],
+        invites: [],
+      };
+      state.spaces.push(space);
+      context.invalidate(scope.spaceList());
+      return { spaceId: space.spaceId, genesisOperationId: context.nextId("genesis") };
+    },
+    scoped_space_channels(args) {
+      return channelsView(context.memberSpace(args.spaceId));
+    },
+    scoped_create_channel(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      assertName(args.name);
+      if (args.channelType !== "text" && args.channelType !== "voice") {
+        refuse("scoped_invalid_input");
+      }
+      const channel = {
+        channelId: context.nextId("channel"),
+        name: args.name,
+        channelType: args.channelType,
+        categoryId: null,
+        grants: grantsForAccess(args.access ?? { kind: "open" }, () => context.nextId("grant")),
+        unreadCount: 0,
+        messages: [],
+        participants: [],
+      };
+      space.channels.push(channel);
+      context.invalidate(scope.space(space.spaceId), scope.spaceList());
+      return { channelId: channel.channelId };
+    },
+    scoped_space_members(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      return { members: space.members.map((member) => memberView(space, member, local)) };
+    },
+    scoped_create_category(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      assertName(args.name);
+      const created = { categoryId: context.nextId("category"), name: args.name };
+      space.categories.push(created);
+      context.invalidate(scope.space(space.spaceId));
+      return { categoryId: created.categoryId };
+    },
+    scoped_rename_category(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      assertName(args.name);
+      category(space, args.categoryId).name = args.name;
+      return operation("category", scope.space(space.spaceId));
+    },
+    scoped_archive_category(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const archived = category(space, args.categoryId);
+      space.categories = space.categories.filter((candidate) => candidate !== archived);
+      for (const channel of space.channels) {
+        if (channel.categoryId === archived.categoryId) channel.categoryId = null;
+      }
+      return operation("category", scope.space(space.spaceId));
+    },
+    scoped_move_channel(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const moved = context.channel(space, args.channelId);
+      if (args.categoryId !== null) category(space, args.categoryId);
+      space.channels = space.channels.filter((channel) => channel !== moved);
+      moved.categoryId = args.categoryId;
+      const anchorIndex = (channelIdToFind) =>
+        space.channels.findIndex((channel) => channel.channelId === channelIdToFind);
+      let index = space.channels.length;
+      if (args.afterChannelId !== null && anchorIndex(args.afterChannelId) >= 0) {
+        index = anchorIndex(args.afterChannelId) + 1;
+      } else if (args.beforeChannelId !== null && anchorIndex(args.beforeChannelId) >= 0) {
+        index = anchorIndex(args.beforeChannelId);
+      }
+      space.channels.splice(index, 0, moved);
+      return operation("move", scope.space(space.spaceId));
+    },
+    scoped_set_space_avatar(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      if (typeof args.avatarBase64 !== "string" || args.avatarBase64.length === 0) {
+        refuse("scoped_invalid_input");
+      }
+      const mediaType = sniffAvatarMediaType(args.avatarBase64);
+      const response = operation("avatar", scope.spaceList(), scope.space(space.spaceId));
+      space.avatar = {
+        operationId: response.operationId,
+        mediaType,
+        pixelWidth: 256,
+        pixelHeight: 256,
+        encodedBytes: Math.floor((args.avatarBase64.length * 3) / 4),
+        available: true,
+      };
+      space.avatarImage = {
+        mediaType,
+        pixelWidth: 256,
+        pixelHeight: 256,
+        dataBase64: args.avatarBase64,
+      };
+      return response;
+    },
+    scoped_clear_space_avatar(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      space.avatar = null;
+      space.avatarImage = null;
+      return operation("avatar", scope.spaceList(), scope.space(space.spaceId));
+    },
+    scoped_space_avatar_image(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (space.avatar === null) return { image: null };
+      if (!space.avatar.available) refuse("scoped_not_found");
+      return { image: { ...space.avatarImage } };
+    },
+    scoped_fetch_space_avatar(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (space.avatar === null) refuse("scoped_not_found");
+      if (!space.avatar.available) {
+        if (context.offline) refuse("scoped_network_unavailable");
+        space.avatar.available = true;
+      }
+      return { fetched: true };
+    },
+    scoped_create_invite_link(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      if (findMember(space, args.targetAccountId) !== null) refuse("scoped_rejected");
+      const invite = {
+        inviteOperationId: context.nextId("invite"),
+        targetAccountId: args.targetAccountId,
+      };
+      space.invites.push(invite);
+      return {
+        linkText: `${INVITE_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}`,
+        inviteOperationId: invite.inviteOperationId,
+      };
+    },
+    scoped_cancel_invite(args) {
+      const space = context.memberSpace(args.spaceId);
+      const before = space.invites.length;
+      space.invites = space.invites.filter(
+        (invite) => invite.inviteOperationId !== args.inviteOperationId,
+      );
+      if (space.invites.length === before) refuse("scoped_not_found");
+      return { cancellationOperationId: context.nextId("cancel-invite") };
+    },
+    scoped_redeem_invite_link(args) {
+      if (linkSpaceId(args.linkText, INVITE_LINK_PREFIX) === null) {
+        refuse("scoped_invalid_input");
+      }
+      if (context.offline) refuse("scoped_network_unavailable");
+      // Every preview invite lands in the one Space the fixtures keep for it.
+      const joined = buildSpaceState(state.joinableSpace, context.world.localKey);
+      if (state.spaces.some((space) => space.spaceId === joined.spaceId)) {
+        refuse("scoped_rejected");
+      }
+      const local = context.localAccountId();
+      if (findMember(joined, local) === null) {
+        // An account created in the preview itself is not the fixtures' own.
+        joined.members.push({
+          accountId: local,
+          membershipOperationId: context.nextId("membership"),
+          isAdmin: false,
+          roleIds: [],
+        });
+      }
+      state.spaces.push(joined);
+      context.invalidate(scope.spaceList());
+      return { spaceId: joined.spaceId };
+    },
+    scoped_join_policy(args) {
+      return { policy: context.memberSpace(args.spaceId).joinPolicy };
+    },
+    scoped_set_join_policy(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      if (!["invite_only", "approval", "open"].includes(args.policy)) {
+        refuse("scoped_invalid_input");
+      }
+      space.joinPolicy = args.policy;
+      return operation("join-policy", scope.space(space.spaceId));
+    },
+    scoped_create_join_link(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      if (space.joinPolicy === "invite_only") refuse("scoped_rejected");
+      return { linkText: `${JOIN_LINK_PREFIX}${base64UrlFromHex(space.spaceId)}` };
+    },
+    scoped_redeem_join_link(args) {
+      const linked = linkSpaceId(args.linkText, JOIN_LINK_PREFIX);
+      if (linked === null) refuse("scoped_invalid_input");
+      if (context.offline) refuse("scoped_network_unavailable");
+      const known = state.spaces.find((space) => space.spaceId === linked);
+      if (known !== undefined && findMember(known, context.localAccountId()) !== null) {
+        return { outcome: "joined", spaceId: linked };
+      }
+      return { outcome: "requestPending", spaceId: linked };
+    },
+    scoped_pending_join_requests(args) {
+      const space = context.memberSpace(args.spaceId);
+      return { requests: space.joinRequests.map((request) => ({ ...request })) };
+    },
+    scoped_approve_join_request(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      const before = space.joinRequests.length;
+      space.joinRequests = space.joinRequests.filter(
+        (request) => request.requesterAccountId !== args.requesterAccountId,
+      );
+      if (space.joinRequests.length === before) refuse("scoped_not_found");
+      context.invalidate(scope.space(space.spaceId));
+      return { inviteOperationId: context.nextId("invite") };
+    },
+    scoped_deny_join_request(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "invite");
+      const before = space.joinRequests.length;
+      space.joinRequests = space.joinRequests.filter(
+        (request) => request.requesterAccountId !== args.requesterAccountId,
+      );
+      const removed = space.joinRequests.length !== before;
+      if (removed) context.invalidate(scope.space(space.spaceId));
+      return { removed };
+    },
+  };
+}

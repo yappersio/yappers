@@ -1,0 +1,152 @@
+// The local account and the people around it: friends (the snapshot's
+// contacts, which is where every surface reads a display name from), a
+// pending request, a blocked account, and Space members who are nobody's
+// friend and so show as an account id prefix.
+
+import { accountId, deviceId, hexId } from "../ids.mjs";
+
+export const LOCAL_KEY = "deniz";
+
+/** Every person the fixtures name, by key. `friend` is the contact state the local account holds with them. */
+const PEOPLE = {
+  deniz: {
+    displayName: "Deniz",
+    about: "Building Hub. Tea over coffee.",
+    status: "Online",
+    friend: null,
+  },
+  aiko: {
+    displayName: "Aiko Tanaka",
+    about: "Tokyo native, ramen critic, trip organizer",
+    status: "Online",
+    friend: "accepted",
+  },
+  kenji: {
+    displayName: "Kenji Sato",
+    about: "Photographer. Mostly film.",
+    status: "Out shooting",
+    friend: "accepted",
+  },
+  elif: {
+    displayName: "Elif Y\u0131ld\u0131z",
+    about: "Istanbul to Tokyo, one noodle at a time",
+    status: "Online",
+    friend: "accepted",
+  },
+  mert: {
+    displayName: "Mert Kaya",
+    about: "Night owl, radio nerd",
+    status: "Away",
+    friend: "accepted",
+  },
+  sofia: {
+    displayName: "Sofia Rossi",
+    about: "Product designer",
+    status: "Do not disturb",
+    friend: "accepted",
+  },
+  ada: {
+    displayName: "Ada Park",
+    about: "Distributed systems, mostly Rust",
+    status: "Reviewing PRs",
+    friend: "accepted",
+  },
+  lina: {
+    displayName: "Lina Haddad",
+    about: "Film club host. Subtitles always.",
+    status: "Online",
+    friend: "accepted",
+  },
+  yusuf: {
+    displayName: "Yusuf Demir",
+    about: "Release manager",
+    status: null,
+    friend: "accepted",
+  },
+  sam: {
+    displayName: "Sam Carter",
+    about: "Met you at the Rust meetup",
+    status: "Online",
+    friend: "pending",
+  },
+  noah: { displayName: "Noah", about: null, status: null, friend: null },
+  riku: { displayName: "Riku", about: null, status: null, friend: null },
+  hana: { displayName: "Hana", about: null, status: null, friend: null },
+  troll: { displayName: "Spam Account", about: null, status: null, friend: null },
+  blocked: { displayName: "Blocked", about: null, status: null, friend: "blocked" },
+};
+
+export const LOCAL_ACCOUNT_ID = accountId(LOCAL_KEY);
+export const LOCAL_DEVICE_ID = deviceId(LOCAL_KEY);
+export const LOCAL_ENDPOINT_ID = hexId("endpoint:deniz:desktop");
+
+function contactFor(key) {
+  const person = PEOPLE[key];
+  const profile =
+    person.friend === "blocked"
+      ? null
+      : {
+          displayName: person.displayName,
+          about: person.about,
+          status: person.status,
+          hasAvatar: false,
+          revision: 2,
+        };
+  const pending = person.friend === "pending";
+  return {
+    accountId: accountId(key),
+    state: person.friend,
+    requestId: pending ? `request-${key}` : null,
+    canAccept: pending,
+    canIgnore: pending,
+    canBlock: person.friend !== "blocked",
+    profile,
+  };
+}
+
+/** The ready account's contacts: every friend, the pending request, then the blocked account. */
+export function previewContacts() {
+  return Object.keys(PEOPLE)
+    .filter((key) => PEOPLE[key].friend !== null)
+    .map(contactFor);
+}
+
+export function previewDevices() {
+  return {
+    manifestId: "preview-manifest-4",
+    items: [
+      {
+        deviceId: LOCAL_DEVICE_ID,
+        deviceGeneration: 1,
+        status: "active",
+        isLocal: true,
+        irohEndpointId: LOCAL_ENDPOINT_ID,
+      },
+      {
+        deviceId: hexId("device:deniz:laptop"),
+        deviceGeneration: 2,
+        status: "active",
+        isLocal: false,
+        irohEndpointId: hexId("endpoint:deniz:laptop"),
+      },
+      {
+        deviceId: hexId("device:deniz:old-phone"),
+        deviceGeneration: 1,
+        status: "revoked",
+        isLocal: false,
+        irohEndpointId: null,
+      },
+    ],
+  };
+}
+
+export function previewProfile() {
+  const local = PEOPLE[LOCAL_KEY];
+  return {
+    displayName: local.displayName,
+    about: local.about,
+    status: local.status,
+    hasAvatar: false,
+    revision: 3,
+  };
+}

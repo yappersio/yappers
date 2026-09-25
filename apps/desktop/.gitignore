@@ -1,0 +1,5 @@
+# Preview harness screenshots (e2e/preview/capture.mjs).
+/e2e/preview/out/
+
+# The preview mode's env file is committed; the root ignores every .env.*.
+!/.env.preview

@@ -1,0 +1,280 @@
+// Roles, Admins, moderation, channel access and the history policy for the
+// scoped preview backend: every `scopedRolesBridge.ts`,
+// `scopedModerationBridge.ts`, `scopedChannelAccessBridge.ts` and
+// `scopedHistoryBridge.ts` command, refusing with the same closed codes the
+// real commands do.
+
+import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
+import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
+
+function sameGrantee(left, right) {
+  if (left.kind !== right.kind) return false;
+  switch (left.kind) {
+    case "role":
+      return left.roleId === right.roleId;
+    case "member":
+      return left.accountId === right.accountId;
+    default:
+      return true;
+  }
+}
+
+export function governanceHandlers(context) {
+  const { state } = context;
+
+  function role(space, roleId) {
+    const found = space.roles.find((candidate) => candidate.roleId === roleId);
+    if (found === undefined) refuse("scoped_not_found");
+    return found;
+  }
+
+  function subject(space, accountId) {
+    const member = findMember(space, accountId);
+    if (member === null) refuse("scoped_not_member");
+    return member;
+  }
+
+  /** A role's permissions as sent: known names the local account itself holds, none twice. */
+  function assertGrantablePermissions(space, permissions) {
+    const held = permissionsOf(space, context.localAccountId());
+    if (
+      !Array.isArray(permissions) ||
+      new Set(permissions).size !== permissions.length ||
+      permissions.some((permission) => !ALL_PERMISSIONS.includes(permission))
+    ) {
+      refuse("scoped_invalid_input");
+    }
+    if (permissions.some((permission) => !held.includes(permission))) refuse("scoped_rejected");
+  }
+
+  /** A write that answers its own operation id and invalidates the Space. */
+  function spaceOperation(space, kind) {
+    context.invalidate(scope.space(space.spaceId));
+    return { operationId: context.nextId(kind) };
+  }
+
+  /** Removes `accountId` from the Space as a kick or ban does, and from its voice channels. */
+  function removeMember(space, accountId) {
+    space.members = space.members.filter((member) => member.accountId !== accountId);
+    for (const channel of space.channels) {
+      channel.participants = channel.participants.filter(
+        (participant) => participant.accountId !== accountId,
+      );
+    }
+  }
+
+  function moderationTarget(args, permission) {
+    const space = context.memberSpace(args.spaceId);
+    context.requirePermission(space, permission);
+    if (args.accountId === space.ownerAccountId) refuse("scoped_rejected");
+    return space;
+  }
+
+  function accessChannel(args) {
+    const space = context.memberSpace(args.spaceId);
+    context.requirePermission(space, "manage_channels");
+    return { space, channel: context.channel(space, args.channelId) };
+  }
+
+  return {
+    scoped_space_roles(args) {
+      const space = context.memberSpace(args.spaceId);
+      return {
+        roles: space.roles.map((candidate) => ({
+          roleId: candidate.roleId,
+          name: candidate.name,
+          permissions: ALL_PERMISSIONS.filter((permission) =>
+            candidate.permissions.includes(permission),
+          ),
+          memberCount: space.members.filter((member) =>
+            member.roleIds.includes(candidate.roleId),
+          ).length,
+        })),
+      };
+    },
+    scoped_define_role(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      assertName(args.name);
+      assertGrantablePermissions(space, args.permissions);
+      const defined = {
+        roleId: context.nextId("role"),
+        name: args.name,
+        permissions: [...args.permissions],
+      };
+      space.roles.push(defined);
+      context.invalidate(scope.space(space.spaceId));
+      return { roleId: defined.roleId };
+    },
+    scoped_update_role(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const updated = role(space, args.roleId);
+      assertName(args.name);
+      assertGrantablePermissions(space, args.permissions);
+      updated.name = args.name;
+      updated.permissions = [...args.permissions];
+      return spaceOperation(space, "role");
+    },
+    scoped_delete_role(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const deleted = role(space, args.roleId);
+      space.roles = space.roles.filter((candidate) => candidate !== deleted);
+      for (const member of space.members) {
+        member.roleIds = member.roleIds.filter((roleId) => roleId !== deleted.roleId);
+      }
+      for (const channel of space.channels) {
+        channel.grants = channel.grants.filter(
+          (grant) => grant.grantee.kind !== "role" || grant.grantee.roleId !== deleted.roleId,
+        );
+      }
+      return spaceOperation(space, "role");
+    },
+    scoped_assign_role(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const assigned = role(space, args.roleId);
+      const member = subject(space, args.accountId);
+      if (
+        member.accountId === space.ownerAccountId ||
+        member.isAdmin ||
+        member.roleIds.includes(assigned.roleId)
+      ) {
+        refuse("scoped_rejected");
+      }
+      member.roleIds.push(assigned.roleId);
+      return spaceOperation(space, "assignment");
+    },
+    scoped_unassign_role(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const unassigned = role(space, args.roleId);
+      const member = subject(space, args.accountId);
+      if (!member.roleIds.includes(unassigned.roleId)) refuse("scoped_not_found");
+      member.roleIds = member.roleIds.filter((roleId) => roleId !== unassigned.roleId);
+      context.invalidate(scope.space(space.spaceId));
+      return { operationIds: [context.nextId("unassignment")] };
+    },
+    scoped_appoint_admin(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requireOwner(space);
+      const member = subject(space, args.accountId);
+      if (member.accountId === space.ownerAccountId || member.isAdmin) refuse("scoped_rejected");
+      member.isAdmin = true;
+      return spaceOperation(space, "admin");
+    },
+    scoped_remove_admin(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requireOwner(space);
+      const member = subject(space, args.accountId);
+      if (!member.isAdmin) refuse("scoped_not_found");
+      member.isAdmin = false;
+      context.invalidate(scope.space(space.spaceId));
+      return { operationIds: [context.nextId("admin-removal")] };
+    },
+    scoped_space_moderation(args) {
+      const space = context.memberSpace(args.spaceId);
+      const held = permissionsOf(space, context.localAccountId());
+      const canUnban = held.includes("unban");
+      return {
+        canKick: held.includes("kick"),
+        canBan: held.includes("ban"),
+        canUnban,
+        canLeave: space.ownerAccountId !== context.localAccountId(),
+        bans: canUnban
+          ? space.bans.map((ban) => ({
+              accountId: ban.accountId,
+              banOperationIds: [...ban.banOperationIds],
+            }))
+          : [],
+      };
+    },
+    scoped_kick_member(args) {
+      const space = moderationTarget(args, "kick");
+      subject(space, args.accountId);
+      removeMember(space, args.accountId);
+      return spaceOperation(space, "kick");
+    },
+    scoped_ban_member(args) {
+      const space = moderationTarget(args, "ban");
+      subject(space, args.accountId);
+      if (space.bans.some((ban) => ban.accountId === args.accountId)) refuse("scoped_rejected");
+      const response = spaceOperation(space, "ban");
+      space.bans.push({ accountId: args.accountId, banOperationIds: [response.operationId] });
+      removeMember(space, args.accountId);
+      return response;
+    },
+    scoped_unban_member(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "unban");
+      const before = space.bans.length;
+      space.bans = space.bans.filter((ban) => ban.accountId !== args.accountId);
+      if (space.bans.length === before) refuse("scoped_not_found");
+      return spaceOperation(space, "unban");
+    },
+    scoped_leave_space(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (space.ownerAccountId === context.localAccountId()) refuse("scoped_rejected");
+      removeMember(space, context.localAccountId());
+      if (state.voice.channel?.spaceId === space.spaceId) {
+        state.voice.channel = null;
+        context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
+      }
+      context.invalidate(scope.spaceList(), scope.space(space.spaceId));
+      return { operationId: context.nextId("leave") };
+    },
+    scoped_channel_access(args) {
+      const { channel } = accessChannel(args);
+      return {
+        grants: [...channel.grants]
+          .sort((left, right) => (left.grantId < right.grantId ? -1 : 1))
+          .map((grant) => structuredClone(grant)),
+      };
+    },
+    scoped_grant_channel_access(args) {
+      const { space, channel } = accessChannel(args);
+      const grantee = args.grantee;
+      if (grantee.kind === "role") role(space, grantee.roleId);
+      if (grantee.kind === "member") {
+        const member = subject(space, grantee.accountId);
+        if (member.membershipOperationId !== grantee.membershipOperationId) {
+          refuse("scoped_not_member");
+        }
+      }
+      if (channel.grants.some((grant) => sameGrantee(grant.grantee, grantee))) {
+        refuse("scoped_rejected");
+      }
+      const grantId = context.nextId("grant");
+      channel.grants.push({ grantId, grantee: structuredClone(grantee), mode: args.mode });
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: grantId };
+    },
+    scoped_revoke_channel_access(args) {
+      const { space, channel } = accessChannel(args);
+      const before = channel.grants.length;
+      channel.grants = channel.grants.filter((grant) => grant.grantId !== args.grantId);
+      if (channel.grants.length === before) refuse("scoped_not_found");
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("revoke") };
+    },
+    scoped_history_policy(args) {
+      return { policy: context.memberSpace(args.spaceId).historyPolicy };
+    },
+    scoped_set_history_policy(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      if (args.policy !== "all_retained" && args.policy !== "from_grant") {
+        refuse("scoped_invalid_input");
+      }
+      space.historyPolicy = args.policy;
+      return spaceOperation(space, "history-policy");
+    },
+  };
+}

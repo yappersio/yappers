@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tauri dev",
     "dev:web": "vite --host 127.0.0.1 --port 1420",
+    "dev:preview": "vite --mode preview --host 127.0.0.1 --port 1430",
     "build": "tauri build",
     "build:web": "tsc && vite build",
     "check": "tsc --noEmit",

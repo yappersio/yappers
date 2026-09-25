@@ -1,0 +1,260 @@
+// Declarative Space fixtures: who owns and administers each Space, its
+// roles, categories, channels (with their access choice, unread count,
+// history and voice participants), bans, join policy and pending requests.
+// `scoped-state.mjs` turns these into the backend's mutable state.
+
+import {
+  FILM_CLUB_MESSAGES,
+  HUB_DEV_MESSAGES,
+  ISTANBUL_MESSAGES,
+  NIGHT_OWLS_MESSAGES,
+} from "./other-messages.mjs";
+import { TOKYO_MESSAGES } from "./tokyo-messages.mjs";
+
+/** What every member of a Space holds before any role (ascending, as the wire carries it). */
+export const DEFAULT_PERMISSIONS = ["join_voice", "send_message", "speak", "view_channel"];
+
+const open = { kind: "open" };
+
+/** `[person, minutesAgo, flags]` voice participants; `via` is how the local device reaches them once it has media there. */
+const TOKYO_LOUNGE = [
+  ["aiko", 42, { via: "direct" }],
+  ["kenji", 38, { muted: true, via: "direct" }],
+  ["elif", 25, { muted: true, deafened: true, via: "direct" }],
+  ["sofia", 11, { via: "relayed" }],
+];
+
+const TOKYO_CREW = {
+  key: "tokyo",
+  name: "Tokyo Crew",
+  owner: "aiko",
+  admins: ["deniz"],
+  avatar: { from: "#ff5f6d", to: "#ffc371", glyph: "TC", available: true },
+  joinPolicy: "approval",
+  historyPolicy: "all_retained",
+  members: ["aiko", "deniz", "kenji", "elif", "mert", "sofia", "noah"],
+  roles: [
+    {
+      key: "organizer",
+      name: "Organizer",
+      permissions: ["invite", "kick", "manage_channels", "send_message", "view_channel"],
+      members: ["kenji"],
+    },
+    {
+      key: "photographer",
+      name: "Photographer",
+      permissions: ["send_message", "view_channel"],
+      members: ["kenji", "sofia"],
+    },
+  ],
+  bans: ["troll"],
+  joinRequests: [
+    ["hana", "Hana", 40],
+    ["riku", null, 190],
+  ],
+  categories: [
+    ["info", "Info"],
+    ["chat", "Chat"],
+    ["voice", "Voice"],
+  ],
+  channels: [
+    { key: "welcome", category: null, access: open, unread: 0 },
+    {
+      key: "announcements",
+      category: "info",
+      access: { kind: "announcement", writers: ["role:organizer"] },
+      unread: 1,
+    },
+    { key: "rules-and-faq", category: "info", access: open, unread: 0 },
+    { key: "general", category: "chat", access: open, unread: 3 },
+    { key: "trip-planning", category: "chat", access: open, unread: 12 },
+    { key: "food-spots", category: "chat", access: open, unread: 1 },
+    {
+      key: "mods",
+      category: "chat",
+      access: { kind: "private", grantees: ["role:organizer", "member:kenji"] },
+      unread: 0,
+    },
+    { key: "lounge", name: "Lounge", type: "voice", category: "voice", access: open },
+    { key: "study-room", name: "Study Room", type: "voice", category: "voice", access: open },
+  ],
+  messages: TOKYO_MESSAGES,
+  voice: { lounge: TOKYO_LOUNGE },
+};
+
+const ISTANBUL = {
+  key: "istanbul",
+  name: "Istanbul",
+  owner: "deniz",
+  admins: ["elif"],
+  avatar: { from: "#e52d27", to: "#b31217", glyph: "IST", available: true },
+  joinPolicy: "invite_only",
+  historyPolicy: "all_retained",
+  members: ["deniz", "elif", "mert"],
+  roles: [],
+  bans: [],
+  joinRequests: [],
+  categories: [["genel", "Genel"]],
+  channels: [
+    { key: "genel", category: "genel", access: open, unread: 0 },
+    { key: "etkinlikler", category: "genel", access: open, unread: 0 },
+    { key: "kahve", name: "Kahve", type: "voice", category: "genel", access: open },
+  ],
+  messages: ISTANBUL_MESSAGES,
+  voice: {},
+};
+
+const HUB_DEV = {
+  key: "hub-dev",
+  name: "Hub Dev",
+  owner: "ada",
+  admins: [],
+  avatar: { from: "#4776e6", to: "#8e54e9", glyph: "&lt;/&gt;", available: true },
+  joinPolicy: "open",
+  historyPolicy: "from_grant",
+  members: ["ada", "yusuf", "deniz", "sam"],
+  roles: [
+    {
+      key: "maintainer",
+      name: "Maintainer",
+      permissions: [
+        "delete_others_messages",
+        "invite",
+        "kick",
+        "manage_channels",
+        "send_message",
+        "view_channel",
+      ],
+      members: ["yusuf"],
+    },
+    {
+      key: "contributor",
+      name: "Contributor",
+      permissions: ["invite", "send_message", "view_channel"],
+      members: ["deniz", "sam"],
+    },
+  ],
+  bans: [],
+  joinRequests: [],
+  categories: [["project", "Project"]],
+  channels: [
+    { key: "dev", category: "project", access: open, unread: 5 },
+    {
+      key: "releases",
+      category: "project",
+      access: { kind: "announcement", writers: ["role:maintainer"] },
+      unread: 1,
+    },
+    { key: "bugs", category: "project", access: open, unread: 0 },
+    {
+      key: "maintainers",
+      category: "project",
+      access: { kind: "private", grantees: ["role:maintainer"] },
+      unread: 0,
+    },
+    { key: "standup", name: "Standup", type: "voice", category: null, access: open },
+  ],
+  messages: HUB_DEV_MESSAGES,
+  voice: {
+    standup: [
+      ["ada", 14, { via: "direct" }],
+      ["yusuf", 9, { via: "relayed" }],
+    ],
+  },
+};
+
+const NIGHT_OWLS = {
+  key: "night-owls",
+  name: "Night Owls",
+  owner: "mert",
+  admins: [],
+  avatar: { from: "#141e30", to: "#4b6cb7", glyph: "NO", available: false },
+  joinPolicy: "approval",
+  historyPolicy: "all_retained",
+  members: ["mert", "deniz", "sofia"],
+  roles: [],
+  bans: [],
+  joinRequests: [],
+  categories: [],
+  channels: [
+    { key: "late-night", category: null, access: open, unread: 0 },
+    { key: "night-radio", name: "Night Radio", type: "voice", category: null, access: open },
+  ],
+  messages: NIGHT_OWLS_MESSAGES,
+  voice: { "night-radio": [["mert", 95, { via: "direct" }]] },
+};
+
+const FILM_CLUB = {
+  key: "film-club",
+  name: "Film Club",
+  owner: "lina",
+  admins: [],
+  avatar: null,
+  joinPolicy: "approval",
+  historyPolicy: "all_retained",
+  members: ["lina", "deniz", "sofia", "mert"],
+  roles: [],
+  bans: [],
+  joinRequests: [],
+  categories: [],
+  channels: [
+    {
+      key: "announcements",
+      category: null,
+      access: { kind: "announcement", writers: [] },
+      unread: 1,
+    },
+    { key: "watchlist", category: null, access: open, unread: 1 },
+    { key: "reviews", category: null, access: open, unread: 0 },
+    { key: "screening-room", name: "Screening Room", type: "voice", category: null, access: open },
+  ],
+  messages: FILM_CLUB_MESSAGES,
+  voice: {},
+};
+
+/** The one Space of the `new-space` scenario: freshly created, nothing said yet. */
+export const SUNDAY_HIKES = {
+  key: "sunday-hikes",
+  name: "Sunday Hikes",
+  owner: "deniz",
+  admins: [],
+  avatar: null,
+  joinPolicy: "invite_only",
+  historyPolicy: "all_retained",
+  members: ["deniz"],
+  roles: [],
+  bans: [],
+  joinRequests: [],
+  categories: [],
+  channels: [
+    { key: "general", category: null, access: open, unread: 0 },
+    { key: "trailhead", name: "Trailhead", type: "voice", category: null, access: open },
+  ],
+  messages: {},
+  voice: {},
+};
+
+/** The Space a redeemed invite link joins. */
+export const BOOK_CLUB = {
+  key: "book-club",
+  name: "Book Club",
+  owner: "lina",
+  admins: [],
+  avatar: { from: "#11998e", to: "#38ef7d", glyph: "BC", available: true },
+  joinPolicy: "invite_only",
+  historyPolicy: "all_retained",
+  members: ["lina", "deniz"],
+  roles: [],
+  bans: [],
+  joinRequests: [],
+  categories: [],
+  channels: [
+    { key: "this-month", category: null, access: open, unread: 1 },
+  ],
+  messages: {
+    "this-month": [["lina", 20, "Welcome! This month we're reading Kitchen by Banana Yoshimoto"]],
+  },
+  voice: {},
+};
+
+export const DEFAULT_SPACES = [TOKYO_CREW, ISTANBUL, HUB_DEV, NIGHT_OWLS, FILM_CLUB];
