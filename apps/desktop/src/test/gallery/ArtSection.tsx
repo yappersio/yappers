@@ -5,7 +5,7 @@
  * codes), each shown through the active pack's kit when it has art, and the
  * portal lab: a miniature shell whose regions and world are registered with
  * the portal engine, so the crossfade portal, a late arrival and a synthetic
- * stress portal (eight full-screen layers) can be reviewed and measured
+ * stress portal (eight full-screen layers) and a peer portal can be reviewed and measured
  * before the shell exists. `window.__HUB_PORTAL__.lab.travel(name)` runs one
  * lab portal and resolves at Settle (development builds). P1D owns and fills
  * this section; P1B's gallery page (`PrimitiveFixture`) renders it for the
@@ -39,6 +39,7 @@ import { choreograph, type Choreography } from "../../shared/ui/motion/choreogra
 import { setPortalLab } from "../../shared/ui/motion/frameLogger";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
 import { createCrossfadeDirector } from "../../shared/ui/portal/crossfadeDirector";
+import { createPeerDirector } from "../../shared/ui/portal/peerPortal";
 import { portalEngine } from "../../shared/ui/portal/portalEngine";
 import { setPortalRegions } from "../../shared/ui/portal/portalStore";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../shared/ui/portal/types";
@@ -55,6 +56,7 @@ const copy = {
   crossfade: "Crossfade",
   lateArrival: "Late arrival",
   stress: "Stress portal",
+  peer: "Peer portal",
   labNav: "Spaces",
   labContext: "About this Space",
   labMembers: "members",
@@ -420,7 +422,7 @@ const LAB_SPACES: readonly LabSpace[] = [
   { id: "lab-field-lab", name: "Field Lab", place: { kind: "generated", seed: "lab-field-lab", variant: 0 }, members: 7, channels: 3 },
 ];
 
-const LAB_NAMES = ["crossfade", "late-arrival", "stress"] as const;
+const LAB_NAMES = ["crossfade", "late-arrival", "stress", "peer"] as const;
 type LabName = (typeof LAB_NAMES)[number];
 
 function tokenMs(name: string, root: HTMLElement): number {
@@ -578,31 +580,46 @@ function PortalLab() {
     const fromIndex = current.current;
     const toIndex = (fromIndex + 1) % LAB_SPACES.length;
     const back = 1 - front.current;
+    // A peer portal keeps the world: it flies the destination's nav entry to the stage title.
+    const peer = name === "peer";
     // The destination world goes into the back slot before Commit.
-    flushSync(() =>
-      setSlots((previous) => {
-        const next: [number, number] = [previous[0], previous[1]];
-        next[back] = toIndex;
-        return next;
-      }),
-    );
+    if (!peer) {
+      flushSync(() =>
+        setSlots((previous) => {
+          const next: [number, number] = [previous[0], previous[1]];
+          next[back] = toIndex;
+          return next;
+        }),
+      );
+    }
+    const entry = nav.current?.querySelectorAll<HTMLElement>("[data-type=\"nav-item\"]")[toIndex];
+    const title = stage.current?.querySelector("h4")?.getBoundingClientRect();
+    const origin = peer ? entry?.getBoundingClientRect() : undefined;
+    const target = peer && title !== undefined ? new DOMRect(title.x, title.y, title.height, title.height) : undefined;
     sequence.current += 1;
     const arrivalKey = `lab:${LAB_SPACES[toIndex].id}:${sequence.current}`;
     const from = LAB_SPACES[fromIndex];
     const to = LAB_SPACES[toIndex];
     const req: PortalRequest = {
-      kind: "space",
-      from: { place: from.place, label: from.name, code: codes.get(from.id) },
-      to: { place: to.place, label: to.name, code: codes.get(to.id), facts: { members: to.members, channels: to.channels } },
+      kind: peer ? "peer" : "space",
+      from: { place: from.place, label: from.name, code: codes.get(from.id), origin },
+      to: {
+        place: peer ? from.place : to.place,
+        label: to.name,
+        code: codes.get(to.id),
+        target,
+        facts: { members: to.members, channels: to.channels },
+      },
       navigate: () => {
         current.current = toIndex;
         setState({ index: toIndex, arrivalKey, late: name === "late-arrival" });
       },
       arrivalKey,
     };
-    const director = name === "stress" ? createStressDirector() : createCrossfadeDirector();
+    const director =
+      name === "stress" ? createStressDirector() : peer ? createPeerDirector(() => []) : createCrossfadeDirector();
     await portalEngine.travel(req, { director });
-    front.current = back;
+    if (!peer) front.current = back;
   }, [codes]);
 
   useEffect(() => {
@@ -629,6 +646,7 @@ function PortalLab() {
         </HubButton>
         <HubButton onClick={() => void travel("late-arrival")}>{copy.lateArrival}</HubButton>
         <HubButton onClick={() => void travel("stress")}>{copy.stress}</HubButton>
+        <HubButton onClick={() => void travel("peer")}>{copy.peer}</HubButton>
       </div>
       <div
         data-part="portal-lab"

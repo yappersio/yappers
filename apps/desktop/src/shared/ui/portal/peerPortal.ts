@@ -105,23 +105,15 @@ export function createPeerDirector(accent: PortalKit["peerAccent"]): PortalDirec
 
       return {
         async cover() {
-          const clock: LayerAnimation = {
-            element: layer,
-            keyframes: [{ opacity: 1 }, { opacity: 1 }],
-            timing: { duration: PEER_COVER_AT_MS },
-          };
+          const stageFades = stage.parts.map(
+            (part): LayerAnimation => ({
+              element: part,
+              keyframes: [{ opacity: 1 }, { opacity: 0 }],
+              timing: { duration: PEER_COVER_AT_MS, easing: "linear" },
+            }),
+          );
           const phase = choreograph(
-            [
-              { element: layer, keyframes: flight, timing: { duration: FLIGHT_MS } },
-              ...stage.parts.map(
-                (part): LayerAnimation => ({
-                  element: part,
-                  keyframes: [{ opacity: 1 }, { opacity: 0 }],
-                  timing: { duration: PEER_COVER_AT_MS, easing: "linear" },
-                }),
-              ),
-              clock,
-            ],
+            [{ element: layer, keyframes: flight, timing: { duration: FLIGHT_MS } }, ...stageFades],
             { hold: true },
           );
           phases.push(phase);
@@ -129,7 +121,14 @@ export function createPeerDirector(accent: PortalKit["peerAccent"]): PortalDirec
           for (const animation of accentAnimations) animation.pause();
           const start = await phase.ready;
           for (const animation of accentAnimations) animation.startTime = start;
-          await phase.animations[phase.animations.length - 1].finished;
+          // Covered when the stage has faded out. Without stage parts, a timer
+          // from the shared start stands in (an animation with no visible
+          // change would not run on the compositor).
+          if (stageFades.length > 0) {
+            await Promise.all(phase.animations.slice(1).map((animation) => animation.finished));
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, Math.max(0, start + PEER_COVER_AT_MS - performance.now())));
+          }
         },
         async reveal() {
           const phase = choreograph(
