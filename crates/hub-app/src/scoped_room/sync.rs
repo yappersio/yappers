@@ -106,6 +106,16 @@
 //!    forwarding it; a `VoiceStateRequest` is answered with the channel's
 //!    live states when the peer may read it. Both travel on the control
 //!    class (see `voice_presence`'s module doc).
+//! 8. **Delivery evidence (plan slice M07e1, ADR 0055 owner decision 57):**
+//!    once admitting a push of step 4 or 6 has committed, this side sends
+//!    its peer one [`RoomScopedFrameKind::OpsAdmitted`] per writer lane of
+//!    the peer's that the admission newly filled, naming what it newly
+//!    admitted there, on the control class: a dropped one only waits for the
+//!    next heads or digest round. A received `OpsAdmitted`, the peer's
+//!    `Heads` of the local account's writer lanes (step 2) and an equal
+//!    digest (step 5) raise the local account's delivery watermarks, which
+//!    turn its messages' ticks from sent to delivered -- only when the peer
+//!    is another account. See [`delivery`]'s module doc.
 //!
 //! ## Writer task: the loop never stops reading while it writes
 //!
@@ -474,7 +484,8 @@ use tokio_util::sync::CancellationToken;
 use crate::HubApp;
 
 use super::{
-    EstablishedScopedSession, ScopedRoomError, admission, authoring, gossip, voice_presence,
+    EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip,
+    voice_presence,
 };
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
@@ -1491,6 +1502,8 @@ pub(super) struct WrittenFrames {
     pub(super) digests: u64,
     /// Of `digests`, those with `request` set.
     pub(super) digest_requests: u64,
+    /// Plan slice M07e1: `OpsAdmitted` frames.
+    pub(super) ops_admitted: u64,
 }
 
 #[cfg(test)]
@@ -1513,6 +1526,7 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
             frames.digests += 1;
             frames.digest_requests += u64::from(*request);
         }
+        RoomScopedFrameKind::OpsAdmitted { .. } => frames.ops_admitted += 1,
         _ => {}
     }
     WRITTEN_FRAMES.set(frames);
@@ -1718,6 +1732,9 @@ async fn run_scoped_sync_loop_body(
     // Plan slice P1: what this session learns of its peer's operations and
     // heads rounds -- see `PeerKnowledge`.
     let mut peer = PeerKnowledge::default();
+    // Plan slice M07e1: this session's delivery evidence -- see `delivery`.
+    let local_account_id = app.scoped_rooms().local_account_id()?;
+    let mut delivery = delivery::SessionDelivery::new(room_id, local_account_id, peer_account_id);
     // Set once every sender for `permit_commands` has been dropped, which
     // disables that arm below for the rest of this session. It must: a
     // closed `mpsc` channel's `recv()` resolves to `None` immediately on
@@ -1801,6 +1818,7 @@ async fn run_scoped_sync_loop_body(
                     &mut authority_relay,
                     &mut answered_digests,
                     &mut peer,
+                    &mut delivery,
                     gossip,
                     voice,
                 )
@@ -1873,6 +1891,7 @@ async fn handle_inbound_frame(
     authority_relay: &mut AuthorityRelayState,
     answered_digests: &mut BTreeSet<RoomScopeId>,
     peer: &mut PeerKnowledge,
+    delivery: &mut delivery::SessionDelivery,
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
 ) -> Result<LoopControl, ScopedSyncError> {
@@ -1884,10 +1903,11 @@ async fn handle_inbound_frame(
             ..
         } => {
             handle_heads(
-                app.store(),
+                app,
                 queue,
                 gossip,
                 peer,
+                delivery,
                 scope,
                 heads.as_slice(),
                 page,
@@ -1918,6 +1938,7 @@ async fn handle_inbound_frame(
                 chase_budget,
                 authority_relay,
                 peer,
+                delivery,
                 gossip,
             )
             .await?;
@@ -2025,6 +2046,7 @@ async fn handle_inbound_frame(
                 peer_account_id,
                 queue,
                 gossip,
+                delivery,
                 topic,
                 entries,
                 objects.into_inner(),
@@ -2070,6 +2092,7 @@ async fn handle_inbound_frame(
                 gossip,
                 answered_digests,
                 peer,
+                delivery,
                 topic,
                 digest,
                 request,
@@ -2084,6 +2107,16 @@ async fn handle_inbound_frame(
         }
         RoomScopedFrameKind::VoiceStateRequest { topic } => {
             voice.requested(topic, queue)?;
+            Ok(LoopControl::Continue)
+        }
+        // Plan slice M07e1: delivery evidence (see the module doc's step 8).
+        // An id that names nothing of the local account's is ignored, never
+        // an error.
+        RoomScopedFrameKind::OpsAdmitted {
+            scope,
+            operation_ids,
+        } => {
+            note_delivery_evidence(delivery.ops_admitted(app, scope, operation_ids.as_slice()));
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::SupportFetchRequest(_)
@@ -2605,7 +2638,10 @@ fn send_all_digests(
 /// read afresh (ADR 0055 plan slice S34e), must-deliver like every heads
 /// round, and, when `digest` was no request itself, this side's digest with
 /// `request` set, which the peer answers with its own heads -- noted in
-/// `peer`, so those heads are never taken for a nudge (plan slice P1).
+/// `peer`, so those heads are never taken for a nudge (plan slice P1). An
+/// equal digest is delivery evidence for the local account's writer lanes of
+/// `topic` (plan slice M07e1), read only the first time the session finds it
+/// equal ([`delivery::SessionDelivery::awaits_digest`]).
 async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2614,6 +2650,7 @@ async fn handle_heads_digest(
     gossip: &gossip::SessionGossip,
     answered_digests: &mut BTreeSet<RoomScopeId>,
     peer: &mut PeerKnowledge,
+    delivery: &mut delivery::SessionDelivery,
     topic: RoomScopeId,
     digest: RoomScopedHeadsDigest,
     request: bool,
@@ -2623,6 +2660,10 @@ async fn handle_heads_digest(
     }
     let own = gossip.heads_digest(app.store(), room_id, topic)?;
     if own == digest {
+        if delivery.awaits_digest(topic, own) {
+            let scopes = known_topic_scopes(app.store(), room_id, topic)?;
+            note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
+        }
         return Ok(());
     }
     let visible = visible_scopes_for_peer(app, room_id, peer_account_id)?;
@@ -2791,31 +2832,39 @@ pub(super) fn heads_frames(
 /// noted in `peer` as held there, and what is asked for on heads the peer
 /// sent unprompted -- a nudge ([`PeerKnowledge::unprompted_heads`]) -- is
 /// noted as a nudge's pull, which nudges nobody in turn (see [`gossip`]'s
-/// "Pulled operations").
+/// "Pulled operations"). Plan slice M07e1: heads of one of the local
+/// account's writer lanes this device holds are delivery evidence
+/// ([`delivery::SessionDelivery::counts_lane`]), found by the same lookups.
 async fn handle_heads(
-    store: &Store,
+    app: &Arc<HubApp>,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     peer: &mut PeerKnowledge,
+    delivery: &mut delivery::SessionDelivery,
     scope: RoomScopeIdBody,
     heads: &[RoomOperationId],
     page: u16,
 ) -> Result<(), ScopedSyncError> {
+    let store = app.store();
     let scope_id = derive_room_scope_id(&scope)?;
     let topic = derive_room_scoped_gossip_topic(&scope)?;
     let unprompted = peer.unprompted_heads(scope_id, topic, page);
     peer.note_held(heads.iter().copied());
+    let delivery_evidence = delivery.counts_lane(&scope);
+    let mut held = Vec::new();
     let mut unknown = Vec::new();
     for head in heads {
-        if store
+        match store
             .room_scoped_durable_operation(scope_id, *head)
             .map_err(ScopedRoomError::from)?
-            .is_none()
-            && !gossip.is_arriving(head)
         {
-            unknown.push(*head);
+            Some(operation) if delivery_evidence => held.push(operation),
+            Some(_) => {}
+            None if !gossip.is_arriving(head) => unknown.push(*head),
+            None => {}
         }
     }
+    note_delivery_evidence(delivery.held_by_peer(app, held));
     if unknown.is_empty() {
         return Ok(());
     }
@@ -2935,7 +2984,9 @@ async fn serve_want_ops(
 /// holds or is admitting is dropped before admission, while one still
 /// pending here is kept ([`gossip::SessionGossip::unknown_operations`]); a
 /// push left with nothing reaches no admission at all. What a nudge's pull still misses is noted as
-/// a nudge's pull too, so it nudges nobody either.
+/// a nudge's pull too, so it nudges nobody either. What the admission newly
+/// admitted of the peer's own is acknowledged to it (plan slice M07e1,
+/// [`send_ops_admitted`]).
 async fn handle_ops_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2946,6 +2997,7 @@ async fn handle_ops_push(
     chase_budget: &mut ChaseBudget,
     authority_relay: &mut AuthorityRelayState,
     peer: &mut PeerKnowledge,
+    delivery: &delivery::SessionDelivery,
     gossip: &gossip::SessionGossip,
 ) -> Result<(), ScopedSyncError> {
     peer.note_held(ops.iter().map(|operation| operation.unsigned.operation_id));
@@ -2978,6 +3030,7 @@ async fn handle_ops_push(
     // verdicts too, so a later push or announcement of an operation left
     // pending or rejected here goes no further.
     gossip.settle(&[], Some(&outcome.report));
+    send_ops_admitted(queue, delivery, &outcome.report)?;
     if !outcome.missing.is_empty() {
         if answers_nudge {
             gossip.note_nudge_pulls(&outcome.missing);
@@ -3001,13 +3054,15 @@ async fn handle_ops_push(
 /// admitted as an eager push from the peer -- step 4's chase and authority
 /// relay included -- with their verdicts recorded, and the push's
 /// duplicates go to the room's driver, which prunes the peer from the
-/// topic's tree for them.
+/// topic's tree for them. What the admission newly admitted of the peer's own
+/// is acknowledged to it (plan slice M07e1, [`send_ops_admitted`]).
 async fn handle_gossip_push(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
+    delivery: &delivery::SessionDelivery,
     topic: RoomScopeId,
     entries: Vec<RoomScopedGossipPushEntry>,
     objects: Vec<RoomScopedObjectPush>,
@@ -3046,6 +3101,7 @@ async fn handle_gossip_push(
         let report = result.as_ref().ok().map(|outcome| &outcome.report);
         gossip.settle(&in_flight, report);
         let outcome = result?;
+        send_ops_admitted(queue, delivery, &outcome.report)?;
         if !outcome.missing.is_empty() {
             send_want_ops(queue, &outcome.missing).await?;
         }
@@ -3055,6 +3111,32 @@ async fn handle_gossip_push(
         }
     }
     gossip.report_duplicates(topic, triage).await;
+    Ok(())
+}
+
+/// Plan slice M07e1: delivery evidence is best-effort. A failure to record
+/// it (a full watermark table, a store error) only leaves ticks at sent
+/// until later evidence, and must never end the session that carried it.
+fn note_delivery_evidence(result: Result<(), ScopedRoomError>) {
+    if let Err(error) = result {
+        tracing::warn!(?error, "scoped sync: delivery evidence was not recorded");
+    }
+}
+
+/// Plan slice M07e1 (ADR 0055 owner decision 57): acknowledges to this
+/// session's peer what admitting one of its pushes newly admitted of the
+/// peer's own operations in its writer lanes -- `report`'s commit has
+/// returned, so never a pending, rejected or duplicate operation -- as
+/// `OpsAdmitted` frames on the control class (module doc step 8). Nothing
+/// when the peer is the local account itself.
+fn send_ops_admitted(
+    queue: &WriterQueue,
+    delivery: &delivery::SessionDelivery,
+    report: &admission::ScopedAdmissionReport,
+) -> Result<(), ScopedSyncError> {
+    for frame in delivery.ops_admitted_frames(&report.newly_admitted)? {
+        queue.enqueue_control(frame)?;
+    }
     Ok(())
 }
 

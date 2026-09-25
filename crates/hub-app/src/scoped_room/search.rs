@@ -75,7 +75,8 @@ use hub_crypto::DeviceKeyBundle;
 
 use super::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageView, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, authoring, projection::message_cursor_key,
+    ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks,
+    projection::message_cursor_key,
 };
 
 /// Bounds one [`ScopedRoomUseCases::search_messages`] page's own result
@@ -298,6 +299,13 @@ impl ScopedRoomUseCases {
         };
 
         let limit = limit.clamp(1, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS);
+        // ADR 0055 plan slice M07e1: the ticks of every candidate this call
+        // may inspect, read at once.
+        let inspectable =
+            &ascending[end.saturating_sub(MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES)..end];
+        let deliveries =
+            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, inspectable)
+                .map_err(ScopedProjectionError::from)?;
         let (results, next_position) = scan_search_candidates(
             &ascending,
             end,
@@ -305,7 +313,10 @@ impl ScopedRoomUseCases {
             MAX_SCOPED_MESSAGE_SEARCH_NORMALIZED_BYTES,
             limit,
             &normalized_query,
-            |operation| self.open_scoped_message_view(device, room_id, &state, operation),
+            |operation| {
+                let delivery = deliveries.delivery(operation);
+                self.open_scoped_message_view(device, room_id, &state, operation, delivery)
+            },
         )?;
 
         let next_cursor =

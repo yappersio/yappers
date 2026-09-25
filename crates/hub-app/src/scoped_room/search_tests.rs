@@ -330,7 +330,9 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
         1_000_000,
         50,
         "needle",
-        |operation| use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation),
+        |operation| {
+            use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation, None)
+        },
     )
     .unwrap();
     assert_eq!(first_batch.len(), 2, "{first_batch:?}");
@@ -344,7 +346,9 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
         1_000_000,
         50,
         "needle",
-        |operation| use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation),
+        |operation| {
+            use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation, None)
+        },
     )
     .unwrap();
     assert_eq!(second_batch.len(), 2, "{second_batch:?}");

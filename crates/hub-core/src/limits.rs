@@ -379,6 +379,9 @@ pub const ROOM_SCOPED_SESSION_HEADS_PER_PAGE: usize = ROOM_SCOPE_FRONTIER_PAGE_H
 pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS: usize = 32;
 /// `WantOps` names at most this many missing operation ids per frame.
 pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
+/// ADR 0055 plan slice M07e1 (owner decision 57): `OpsAdmitted` names at most
+/// this many admitted operation ids per frame, like `WantOps`.
+pub const ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS: usize = 64;
 /// `ObjectFetch` names at most this many object ids per frame.
 pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
 /// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
@@ -522,6 +525,22 @@ const _: () = assert!(
         && ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
         && ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
     "every fixed-shape gossip frame must fit the scoped session frame budget"
+);
+
+/// ADR 0055 plan slice M07e1 (owner decision 57): exact maximum canonical
+/// `OpsAdmitted` frame: V1 byte + tag byte + a writer-lane scope body (V1
+/// byte, kind byte, 32-byte room id and three option-tagged 32-byte
+/// selectors = 133) + one-byte length prefix + 64 operation ids of 32 bytes =
+/// 1 + 1 + 133 + 1 + 64 * 32 = 2,184.
+pub const ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES: usize =
+    1 + 1 + (1 + 1 + 32 + 3 * 33) + 1 + ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS * 32;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS < 1 << 7,
+    "a full admitted-operation list's length prefix must be exactly one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "the ops-admitted frame must fit the scoped session frame budget"
 );
 
 /// Plan milestone M12 (ADR 0055 owner decision 43): the oldest a signed voice

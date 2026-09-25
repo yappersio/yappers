@@ -1433,7 +1433,8 @@ async fn partitioned_space_converges_once_healed() {
 
 /// Whether `kind` shows anything of `channel_id`, whose topic is `topic`: a
 /// heads round of its scope or of one of its writer lanes, one of its
-/// operations, or its topic, a heads digest's included.
+/// operations, its topic, a heads digest's included, or an acknowledgement of
+/// one of its writer lanes (plan slice M07e1).
 fn touches_channel(
     kind: &RoomScopedFrameKind,
     channel_id: RoomChannelId,
@@ -1464,6 +1465,7 @@ fn touches_channel(
         RoomScopedFrameKind::HeadsDigest {
             topic: digested, ..
         } => *digested == topic,
+        RoomScopedFrameKind::OpsAdmitted { scope, .. } => scope.channel_id == Some(channel_id),
         _ => false,
     }
 }
@@ -1853,6 +1855,7 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         heads: 0,
         digests,
         digest_requests: 0,
+        ops_admitted: 0,
     };
     assert_eq!(
         written, expected,

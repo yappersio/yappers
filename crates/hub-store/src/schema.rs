@@ -42,6 +42,11 @@ pub(crate) const ROOM_SCOPED_ADMISSION_LOG: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_log");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
+// ADR 0055 plan slice M07e1, owner decision 57: the highest author sequence of
+// each of the local account's writer-lane chains another account is known to
+// hold (schema 67).
+pub(crate) const ROOM_SCOPED_DELIVERY_WATERMARKS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_delivery_watermarks");
 // ADR 0055 plan slice S25b1, owner decision 23: the device-local pending
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
@@ -281,7 +286,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 122] = [
+pub(crate) const TABLE_NAMES: [&str; 123] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -302,6 +307,7 @@ pub(crate) const TABLE_NAMES: [&str; 122] = [
     "room_scoped_admission_revision",
     "room_scoped_admission_log",
     "room_scoped_read_markers",
+    "room_scoped_delivery_watermarks",
     "room_scoped_join_requests",
     "room_scoped_mailbox_intake",
     "room_scoped_mailbox_fanout_queue",

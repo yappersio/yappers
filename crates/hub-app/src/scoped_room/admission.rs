@@ -183,12 +183,25 @@ pub struct ScopedAdmissionRejection {
     pub reason: ScopedAdmissionRejectReason,
 }
 
+/// One operation an admission call's own commit newly admitted, with its
+/// scope and author: what a session acknowledges to the peer that authored it
+/// (plan slice M07e1, ADR 0055 owner decision 57; see `super::delivery`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedNewlyAdmitted {
+    pub operation_id: RoomOperationId,
+    pub scope: RoomScopeIdBody,
+    pub author_account_id: AccountId,
+}
+
 /// Outcome of one [`ScopedRoomUseCases::admit_batch`] call.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ScopedAdmissionReport {
     pub admitted: Vec<RoomOperationId>,
     pub pending: Vec<ScopedAdmissionPending>,
     pub rejected: Vec<ScopedAdmissionRejection>,
+    /// Of `admitted`, what this call's own commit admitted, never an
+    /// operation that was durable already (plan slice M07e1).
+    pub newly_admitted: Vec<ScopedNewlyAdmitted>,
 }
 
 /// How a batch handed to [`ScopedRoomUseCases::admit_batch_with_arrival`]
@@ -673,6 +686,16 @@ impl ScopedRoomUseCases {
             };
             #[cfg(test)]
             drop(_admission_commit_timer);
+            report.newly_admitted = batch
+                .operations
+                .as_slice()
+                .iter()
+                .map(|operation| ScopedNewlyAdmitted {
+                    operation_id: operation.unsigned.operation_id,
+                    scope: operation.unsigned.id_body.scope,
+                    author_account_id: operation.unsigned.id_body.author_account_id,
+                })
+                .collect();
             // ADR 0055 plan slice P2: the candidates' fold goes back to the
             // cache before anything below wakes a reader of its scopes.
             if let Some(fold) = candidate_fold.take() {

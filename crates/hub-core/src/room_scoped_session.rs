@@ -24,6 +24,11 @@
 //! decoded frame proves that its states are well formed and belong to the
 //! topic, never that they are signed, current or from a participant who may
 //! join the channel.
+//!
+//! Plan slice M07e1 (ADR 0055 owner decision 57) adds the delivery evidence
+//! frame `OpsAdmitted`: the ids of operations of one writer lane its sender
+//! admitted from a push. A decoded frame proves that the lane and ids are
+//! well formed, never that the sender holds any of them.
 
 use std::fmt;
 
@@ -47,15 +52,15 @@ use crate::{
         RoomScopeId,
     },
     limits::{
-        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
-        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
-        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS,
+        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
+        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
+        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
+        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
@@ -85,6 +90,10 @@ pub type RoomScopedOpsList =
 pub type RoomScopedObjectBatch =
     BoundedVec<RoomScopedObjectPush, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH>;
 pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_WANT_OPERATIONS>;
+/// Plan slice M07e1: the operation ids one [`RoomScopedFrameKind::OpsAdmitted`]
+/// names.
+pub type RoomScopedAdmittedOpsList =
+    BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS>;
 pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
 /// One bounded page of the G11 peer account-authority exchange (see
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
@@ -1157,6 +1166,16 @@ pub enum RoomScopedFrameKind {
     VoiceStateRequest {
         topic: RoomScopeId,
     },
+    /// Plan slice M07e1 (ADR 0055 owner decision 57): delivery evidence. The
+    /// sender admitted, from a push, the operations `operation_ids` names --
+    /// 1 to 64 strictly ascending nonzero ids -- in the writer lane `scope`,
+    /// and the receiver authored them. Unsigned: only the session's own
+    /// authenticated peer is believed, and nobody forwards it. Nothing here
+    /// shows that the sender holds any of them.
+    OpsAdmitted {
+        scope: RoomScopeIdBody,
+        operation_ids: RoomScopedAdmittedOpsList,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -1395,6 +1414,15 @@ impl RoomScopedFrameKind {
                 validate_voice_states(topic, states.as_slice())
             }
             Self::VoiceStateRequest { topic } => validate_gossip_topic(topic),
+            Self::OpsAdmitted {
+                scope,
+                operation_ids,
+            } => {
+                if scope.validate_shape().is_err() || scope.kind != RoomScopeKind::WRITER_LANE {
+                    return Err(RoomScopedSessionShapeError::InvalidOpsAdmittedScope);
+                }
+                validate_operation_id_selector(operation_ids.as_slice())
+            }
         }
     }
 }
@@ -1618,6 +1646,16 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&25_u16)?;
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::OpsAdmitted {
+                scope,
+                operation_ids,
+            } => {
+                tuple.serialize_element(&26_u16)?;
+                tuple.serialize_element(scope)?;
+                tuple.serialize_element(operation_ids)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2058,6 +2096,24 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
                         RoomScopedFrameKind::VoiceStateRequest { topic }
                     }
+                    26 => {
+                        let scope = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let operation_ids = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::OpsAdmitted {
+                            scope,
+                            operation_ids,
+                        }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -2260,6 +2316,8 @@ pub enum RoomScopedSessionShapeError {
     VoiceStateTopicMismatch,
     #[error("room scoped voice states must be strictly ascending by account then device")]
     InvalidVoiceStateOrder,
+    #[error("room scoped ops-admitted scope must be a valid writer lane")]
+    InvalidOpsAdmittedScope,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

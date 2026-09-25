@@ -526,6 +526,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Admission(_)
         | E::Durable(_)
         | E::ReadMarker(_)
+        | E::Delivery(_)
         | E::Governance(_)
         | E::RoomAccountAuthority(_)
         | E::ScopedSpace(_)

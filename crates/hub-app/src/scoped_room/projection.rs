@@ -122,6 +122,14 @@
 //! book (`super::voice_presence`), never from the store.
 //! [`ScopedVoiceLinkStatus`] is how each of this device's voice links stands
 //! (`ScopedRoomUseCases::voice_links`, `super::voice_links`).
+//!
+//! # Delivery (ADR 0055 plan slice M07e1)
+//!
+//! Each of the local account's own messages carries its ticks,
+//! [`ScopedMessageView::delivery`]: sent, or delivered once a device of
+//! another account is known to hold it (owner decision 57; see
+//! `super::delivery`). A page reads the delivery watermarks its own messages
+//! need in one store read, never one per message.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,7 +162,7 @@ use hub_room::{
 };
 use hub_store::Store;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks};
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
 /// larger `limit` is silently clamped down to this, never rejected.
@@ -690,6 +698,18 @@ pub enum ScopedAttachmentState {
     Invalid,
 }
 
+/// How far one of the local account's own messages got (ADR 0055 plan slice
+/// M07e1, owner decision 57): the double tick. Never whether it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedMessageDelivery {
+    /// Authored and committed on a device of the local account; no device of
+    /// another account is known to hold it yet.
+    Sent,
+    /// A device of another account holds it. Neither the local account's own
+    /// other devices nor a mailbox accepting it ever make a message this.
+    Delivered,
+}
+
 /// One projected scoped message. Reactions, pins, mentions, attachments and
 /// thread parents are all deferred (M05/M07/M10 per the plan) and simply do
 /// not exist as scoped operations yet, so this view carries no placeholder
@@ -721,6 +741,10 @@ pub struct ScopedMessageView {
     /// admitted in), so a deleted message never also reports its last
     /// edit.
     pub edited: bool,
+    /// The message's ticks (ADR 0055 plan slice M07e1): `None` for a message
+    /// another account authored, else whether a device of another account is
+    /// known to hold it ([`ScopedMessageDelivery`]).
+    pub delivery: Option<ScopedMessageDelivery>,
 }
 
 /// One [`ScopedRoomUseCases::messages`] page: newest-first, bounded by
@@ -1229,9 +1253,18 @@ impl ScopedRoomUseCases {
             None
         };
 
-        let mut messages = Vec::with_capacity(window.len() - start);
-        for operation in window[start..].iter().rev() {
-            messages.push(self.open_scoped_message_view(device, room_id, &state, operation)?);
+        let page_operations = &window[start..];
+        let deliveries =
+            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, page_operations)?;
+        let mut messages = Vec::with_capacity(page_operations.len());
+        for operation in page_operations.iter().rev() {
+            messages.push(self.open_scoped_message_view(
+                device,
+                room_id,
+                &state,
+                operation,
+                deliveries.delivery(operation),
+            )?);
         }
 
         Ok(ScopedMessagePage {
@@ -1296,8 +1329,14 @@ impl ScopedRoomUseCases {
         else {
             return Ok(None);
         };
+        let deliveries =
+            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, [&operation])?;
         Ok(Some(self.open_scoped_message_view(
-            device, room_id, &state, &operation,
+            device,
+            room_id,
+            &state,
+            &operation,
+            deliveries.delivery(&operation),
         )?))
     }
 
@@ -1569,13 +1608,16 @@ impl ScopedRoomUseCases {
     /// in this create's own writer lane (`authoring::find_scope_operation`;
     /// an edit always lives in its create's own lane, since only the
     /// original author ever edits) -- supplies `content` instead of the
-    /// create's own object, and `edited` is `true`.
+    /// create's own object, and `edited` is `true`. `delivery` is the
+    /// message's ticks, which the caller read for its whole page
+    /// (`super::delivery::ScopedDeliveryWatermarks`).
     pub(super) fn open_scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         state: &ScopedSpaceState,
         operation: &SignedRoomScopedOperation,
+        delivery: Option<ScopedMessageDelivery>,
     ) -> Result<ScopedMessageView, ScopedProjectionError> {
         let body = &operation.unsigned.id_body;
         let create_operation_id = operation.unsigned.operation_id;
@@ -1598,6 +1640,7 @@ impl ScopedRoomUseCases {
                 created_at_ms: body.created_at_ms,
                 content: ScopedMessageContent::Deleted,
                 edited: false,
+                delivery,
             });
         }
         // ADR 0055 plan slice S31b: durable here, but held back by the fold
@@ -1612,6 +1655,7 @@ impl ScopedRoomUseCases {
                 created_at_ms: body.created_at_ms,
                 content: ScopedMessageContent::ContentPending,
                 edited: false,
+                delivery,
             });
         }
 
@@ -1660,6 +1704,7 @@ impl ScopedRoomUseCases {
             created_at_ms: body.created_at_ms,
             content,
             edited,
+            delivery,
         })
     }
 

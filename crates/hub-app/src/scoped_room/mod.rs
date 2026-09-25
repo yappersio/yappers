@@ -53,6 +53,9 @@ mod channel_access_tests;
 // by one, which only a private channel still leaves anyone out of.
 #[cfg(test)]
 mod channel_members;
+// ADR 0055 plan slice M07e1, owner decision 57: the delivery evidence behind
+// the double tick, from authenticated sessions, and the watermarks it raises.
+mod delivery;
 // ADR 0055 plan slices S31b and S34a, owner decisions 28 and 33: kick, ban,
 // unban and leave, and the loss batches every revocation is authored in --
 // a Space revocation and its channel cutoff records as one batch.
@@ -211,10 +214,10 @@ pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest,
-    ScopedMessageView, ScopedProjectionError, ScopedRoleSummary, ScopedSpaceAvatarSummary,
-    ScopedSpaceMember, ScopedSpaceSummary, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedRoleSummary,
+    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedVoiceLinkRetry,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus,
 };
 pub use read_marker::ScopedReadMarkerError;
 pub use search::{
@@ -726,6 +729,11 @@ pub enum ScopedRoomError {
     /// sees when marking a message the local store does not hold.
     #[error(transparent)]
     ReadMarker(#[from] hub_store::RoomScopedReadMarkerError),
+    /// ADR 0055 plan slice M07e1: a fault from the local, per-device delivery
+    /// watermark table ([`hub_store::Store::room_scoped_delivery_watermarks`]/
+    /// [`hub_store::Store::raise_room_scoped_delivery_watermarks`]).
+    #[error(transparent)]
+    Delivery(#[from] hub_store::RoomScopedDeliveryError),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]

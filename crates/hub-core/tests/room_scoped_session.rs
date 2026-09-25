@@ -17,11 +17,12 @@ use hub_core::{
         RoomOperationId, RoomScopeId,
     },
     limits::{
-        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
-        ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES, ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS, ROOM_SCOPED_SESSION_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
+        ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES,
+        ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES,
         ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
     },
@@ -713,6 +714,31 @@ fn voice_state_request_kind() -> RoomScopedFrameKind {
     }
 }
 
+// ---- Plan slice M07e1 delivery evidence fixtures. ----
+
+/// `count` distinct, nonzero, ascending operation ids.
+fn ascending_operation_ids(count: usize) -> Vec<RoomOperationId> {
+    (1..=count)
+        .map(|index| {
+            let index = u64::try_from(index).unwrap();
+            let mut id = [0_u8; 32];
+            id[24..].copy_from_slice(&index.to_be_bytes());
+            RoomOperationId::from_bytes(id)
+        })
+        .collect()
+}
+
+fn ops_admitted(scope: RoomScopeIdBody, ids: Vec<RoomOperationId>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::OpsAdmitted {
+        scope,
+        operation_ids: RoomScopedAdmittedOpsList::new(ids).unwrap(),
+    }
+}
+
+fn ops_admitted_kind() -> RoomScopedFrameKind {
+    ops_admitted(writer_scope(), ascending_operation_ids(2))
+}
+
 // ---------------------------------------------------------------------------
 // Round trips.
 // ---------------------------------------------------------------------------
@@ -811,6 +837,7 @@ fn frame_round_trips_every_tag() {
         heads_digest_kind(),
         voice_state_kind(),
         voice_state_request_kind(),
+        ops_admitted_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1539,7 +1566,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 26;
+        unknown[1] = 27;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1852,7 +1879,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 26;
+        unknown[1] = 27;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1986,4 +2013,85 @@ fn voice_frames_reject_zero_topics() {
             Err(RoomScopedSessionShapeError::InvalidGossipTopic)
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Plan slice M07e1 (ADR 0055 owner decision 57): delivery evidence.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ops_admitted_frame_tag_is_twenty_six() {
+    let value = frame(ops_admitted_kind());
+    let encoded = encode_canonical_body(&value).unwrap();
+    // `version` is the first byte; the frame-kind tag is the next one.
+    assert_eq!(encoded[1], 26);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        value
+    );
+    let mut unknown = encoded;
+    unknown[1] = 27;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+}
+
+#[test]
+fn ops_admitted_frame_meets_its_exact_bound() {
+    // Sixty-four ids fill the frame exactly.
+    let full = ascending_operation_ids(ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS);
+    let mut encoded = encode_canonical_body(&frame(ops_admitted(writer_scope(), full))).unwrap();
+    assert_eq!(encoded.len(), ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES);
+
+    // One id more fails at construction, and at decode: the length prefix
+    // after the V1 byte, the tag and the 133-byte writer lane, 64, becomes
+    // 65, followed by one more id.
+    let over = ascending_operation_ids(ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS + 1);
+    let extra = *over.last().unwrap();
+    assert!(RoomScopedAdmittedOpsList::new(over).is_err());
+    let prefix_at = 1 + 1 + 133;
+    assert_eq!(
+        usize::from(encoded[prefix_at]),
+        ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS
+    );
+    encoded[prefix_at] += 1;
+    encoded.extend_from_slice(extra.as_bytes());
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn ops_admitted_needs_a_writer_lane_and_sorted_unique_nonzero_ids() {
+    ops_admitted_kind().validate_shape().unwrap();
+    assert!(matches!(
+        ops_admitted(writer_scope(), Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptySelector)
+    ));
+    let ids = ascending_operation_ids(2);
+    let (first, second) = (ids[0], ids[1]);
+    let zero = RoomOperationId::from_bytes([0; 32]);
+    for ids in [vec![second, first], vec![first, first], vec![zero, first]] {
+        assert!(matches!(
+            ops_admitted(writer_scope(), ids).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidSelector)
+        ));
+    }
+
+    // Another kind of scope, or a writer lane without its membership
+    // incarnation, is no writer lane.
+    let mut without_incarnation = writer_scope();
+    without_incarnation.authority_grant_id = None;
+    for scope in [
+        space_scope(),
+        channel_authority_scope(),
+        without_incarnation,
+    ] {
+        assert!(matches!(
+            ops_admitted(scope, vec![first]).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidOpsAdmittedScope)
+        ));
+    }
+
+    // The same on decode: the fixture frame with its last id zeroed.
+    let mut encoded = encode_canonical_body(&frame(ops_admitted_kind())).unwrap();
+    let last_id_at = encoded.len() - 32;
+    encoded[last_id_at..].fill(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
 }

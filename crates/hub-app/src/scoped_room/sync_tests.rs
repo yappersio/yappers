@@ -33,11 +33,11 @@ use hub_core::{
     limits::{ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH},
     message::MessageType,
     room_operation::RoomOperationKind,
-    room_scope::{RoomScopeKind, derive_room_scope_id},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitGrant,
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedAdmittedOpsList, RoomScopedAttachmentPermitGrant,
         RoomScopedAttachmentPermitRefusal, RoomScopedAttachmentPermitResult,
         RoomScopedAuthorityEnvelopes, RoomScopedAuthorityRequestNonce,
         RoomScopedAuthorityResponsePage, RoomScopedFrame, RoomScopedFrameKind,
@@ -50,15 +50,16 @@ use hub_net::{
     EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
     read_frame_generic, write_frame_generic,
 };
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentPermitRequestError,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedMessageSent, ScopedOutgoingAttachment, attachment_permit::ScopedAttachmentPermitOutcome,
-    authoring, scoped_session_accept, scoped_session_initiate, sync,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageDelivery,
+    ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
+    admission::ScopedNewlyAdmitted, attachment_permit::ScopedAttachmentPermitOutcome, authoring,
+    delivery, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3560,4 +3561,394 @@ async fn forged_authority_response_closes_protocol_and_persists_nothing() {
             .is_none(),
         "a forged response must persist nothing"
     );
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice M07e1 (owner decision 57): delivery evidence and the
+// double tick.
+// ---------------------------------------------------------------------------
+
+/// How long a test waits for a tick to turn delivered: well inside the first
+/// anti-entropy round, so an equal heads digest never stands in for the
+/// evidence under test.
+const DELIVERY_BOUND: Duration = Duration::from_secs(10);
+
+/// `create_operation_id`'s message as `account` reads it on the newest page
+/// of `channel_id`, if it holds it.
+fn message_view(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> Option<ScopedMessageView> {
+    let page = account
+        .app
+        .scoped_rooms()
+        .messages(
+            account.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .ok()?;
+    page.messages
+        .into_iter()
+        .find(|message| message.create_operation_id == create_operation_id)
+}
+
+/// Whether `account` reads its own message `create_operation_id` as
+/// delivered.
+fn reads_delivered(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> bool {
+    message_view(account, room_id, channel_id, create_operation_id)
+        .is_some_and(|view| view.delivery == Some(ScopedMessageDelivery::Delivered))
+}
+
+/// `account`'s own writer lane in `channel_id`.
+fn own_lane(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeIdBody {
+    let membership = channel_lane(account, room_id, channel_id, account.account_id());
+    authoring::writer_scope(room_id, channel_id, account.account_id(), membership)
+}
+
+/// Writes one bare `OpsAdmitted` on `send`, as a hand-driven peer.
+async fn write_ops_admitted(
+    send: &mut hub_net::ScopedSendStream,
+    scope: RoomScopeIdBody,
+    mut operation_ids: Vec<RoomOperationId>,
+) {
+    operation_ids.sort_unstable();
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::OpsAdmitted {
+            scope,
+            operation_ids: RoomScopedAdmittedOpsList::new(operation_ids).expect("bounded ids"),
+        },
+    };
+    write_frame_generic(
+        send,
+        MessageType::RoomScoped,
+        &encode_canonical_body(&frame).expect("encode ops admitted"),
+        TEST_TIMEOUT,
+    )
+    .await
+    .expect("write ops admitted");
+}
+
+/// Plan slice M07e1, evidence 1: the owner's message reads sent right after
+/// it is authored and delivered once the member, connected, admitted it --
+/// told by the member's `OpsAdmitted` well before any anti-entropy round.
+/// The member reads the same message without ticks: another account wrote
+/// it.
+#[tokio::test(start_paused = true)]
+async fn own_message_turns_delivered_once_the_peer_admits_it() {
+    let owner = TestAccount::create("m07e1-owner-1").await;
+    let member = TestAccount::create("m07e1-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 170, 171).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    settle().await;
+    let _ = sync::take_written_frames();
+
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "tick", 2_500)
+        .expect("owner sends text");
+    let view = message_view(&owner, room_id, channel_id, sent.operation_id)
+        .expect("the owner reads its own message");
+    assert_eq!(view.delivery, Some(ScopedMessageDelivery::Sent));
+
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner's message turned delivered once the member admitted it");
+    let single = owner
+        .app
+        .scoped_rooms()
+        .scoped_message_view(owner.device(), room_id, channel_id, sent.operation_id)
+        .expect("read the owner's message by id")
+        .expect("the owner holds its message");
+    assert_eq!(single.delivery, Some(ScopedMessageDelivery::Delivered));
+    assert!(
+        sync::take_written_frames().ops_admitted >= 1,
+        "the member never acknowledged the message"
+    );
+
+    let member_view = message_view(&member, room_id, channel_id, sent.operation_id)
+        .expect("the member holds the owner's message");
+    assert_eq!(member_view.delivery, None);
+    assert!(!owner_handle.is_finished() && !member_handle.is_finished());
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// Plan slice M07e1, evidences 2 and 3: the owner authors while no session is
+/// up, and the member receives everything another way -- imported straight
+/// into its store. A session between them turns the message delivered
+/// through the member's heads or an equal digest alone: nothing is pushed,
+/// so no `OpsAdmitted` is written.
+#[tokio::test(start_paused = true)]
+async fn message_the_peer_already_holds_turns_delivered_without_ops_admitted() {
+    let owner = TestAccount::create("m07e1-owner-2").await;
+    let member = TestAccount::create("m07e1-member-2").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "carried over", 1_100)
+        .expect("owner sends text");
+
+    let lane = channel_lane(&owner, room_id, channel_id, owner.account_id());
+    let mut operations = space_ops(&owner.app, room_id);
+    operations.extend(
+        authoring::fetch_scope_operations(
+            owner.app.store(),
+            authoring::channel_scope(room_id, channel_id),
+        )
+        .expect("read the channel scope"),
+    );
+    let (lane_operations, objects) =
+        writer_lane_payload(&owner.app, room_id, channel_id, owner.account_id(), lane);
+    operations.extend(lane_operations);
+    let objects = objects
+        .into_iter()
+        .map(|object| RoomScopedAdmissionObject {
+            commitment: object.commitment,
+            ciphertext: object.ciphertext.into_inner(),
+        })
+        .collect();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("the member imports the owner's history");
+    assert!(
+        report.pending.is_empty() && report.rejected.is_empty(),
+        "{report:?}"
+    );
+    assert!(report.admitted.contains(&sent.operation_id), "{report:?}");
+    let view = message_view(&owner, room_id, channel_id, sent.operation_id)
+        .expect("the owner reads its own message");
+    assert_eq!(view.delivery, Some(ScopedMessageDelivery::Sent));
+
+    let _ = sync::take_written_frames();
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 172, 173).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner's message turned delivered through the member's heads");
+    assert_eq!(
+        sync::take_written_frames().ops_admitted,
+        0,
+        "nothing was pushed, so nothing was acknowledged"
+    );
+    let member_view = message_view(&member, room_id, channel_id, sent.operation_id)
+        .expect("the member holds the owner's message");
+    assert_eq!(member_view.delivery, None);
+    assert!(!owner_handle.is_finished() && !member_handle.is_finished());
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// Plan slice M07e1: an `OpsAdmitted` naming nothing of the owner's changes
+/// nothing and keeps the session up -- an unknown id, an operation the owner
+/// did not author, and the owner's own message named in a lane that is not
+/// the owner's. The same frame naming the message in the owner's own lane,
+/// written after them, turns it delivered, so the ones before it were read.
+#[tokio::test(start_paused = true)]
+async fn ops_admitted_naming_nothing_of_the_owners_changes_nothing() {
+    let owner = TestAccount::create("m07e1-owner-3").await;
+    let member = TestAccount::create("m07e1-member-3").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "not yet", 1_100)
+        .expect("owner sends text");
+    let owner_lane = own_lane(&owner, room_id, channel_id);
+    let member_membership = channel_lane(&owner, room_id, channel_id, member.account_id());
+    let member_lane =
+        authoring::writer_scope(room_id, channel_id, member.account_id(), member_membership);
+
+    let network = MemoryNetwork::new();
+    let (dialer_link, acceptor_link) = dial_pair(&network, 174, 175).await;
+    // The owner runs the real loop; the member is hand-driven.
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &owner.app,
+            dialer_link.clone(),
+            room_id,
+            owner.device(),
+            2_000
+        ),
+        scoped_session_accept(&member.app, acceptor_link.clone(), member.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        dialer_link,
+        init.expect("owner initiates"),
+        owner.device_arc(),
+    );
+    let (mut member_send, member_recv) =
+        sync::establish_sync_stream(&acceptor_link, &acc.expect("member accepts"))
+            .await
+            .expect("member establishes its own stream");
+
+    let unknown = RoomOperationId::from_bytes([0x55; 32]);
+    write_ops_admitted(
+        &mut member_send,
+        owner_lane,
+        vec![unknown, member_membership],
+    )
+    .await;
+    write_ops_admitted(&mut member_send, member_lane, vec![sent.operation_id]).await;
+    settle().await;
+    assert!(
+        !owner_handle.is_finished(),
+        "an ops-admitted frame naming nothing of the owner's must not end the session"
+    );
+    let view = message_view(&owner, room_id, channel_id, sent.operation_id)
+        .expect("the owner reads its own message");
+    assert_eq!(view.delivery, Some(ScopedMessageDelivery::Sent));
+
+    write_ops_admitted(&mut member_send, owner_lane, vec![sent.operation_id]).await;
+    tokio::time::timeout(
+        DELIVERY_BOUND,
+        wait_for(|| reads_delivered(&owner, room_id, channel_id, sent.operation_id)),
+    )
+    .await
+    .expect("the owner's message turned delivered");
+    assert!(!owner_handle.is_finished());
+
+    drop(member_send);
+    drop(member_recv);
+    let _ = owner_handle.stop().await;
+}
+
+/// Plan slice M07e1: evidence from a session whose peer is the local account
+/// itself counts for nothing, and such a session acknowledges nothing. The
+/// same evidence from the member's session turns the message delivered, and
+/// the member's side acknowledges the owner's message to the owner.
+#[tokio::test]
+async fn delivery_evidence_from_the_local_account_itself_is_ignored() {
+    let owner = TestAccount::create("m07e1-owner-4").await;
+    let member = TestAccount::create("m07e1-member-4").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "to myself", 1_100)
+        .expect("owner sends text");
+    let owner_lane = own_lane(&owner, room_id, channel_id);
+    let admitted = [ScopedNewlyAdmitted {
+        operation_id: sent.operation_id,
+        scope: owner_lane,
+        author_account_id: owner.account_id(),
+    }];
+
+    let mut own = delivery::SessionDelivery::new(room_id, owner.account_id(), owner.account_id());
+    assert!(!own.counts_lane(&owner_lane));
+    own.ops_admitted(&owner.app, owner_lane, &[sent.operation_id])
+        .expect("evidence from the owner's own account");
+    let lane_operations = authoring::fetch_scope_operations(owner.app.store(), owner_lane)
+        .expect("read the owner's lane");
+    own.held_by_peer(&owner.app, lane_operations)
+        .expect("heads from the owner's own account");
+    assert!(
+        own.ops_admitted_frames(&admitted)
+            .expect("acknowledge to the owner's own account")
+            .is_empty()
+    );
+    let view = message_view(&owner, room_id, channel_id, sent.operation_id)
+        .expect("the owner reads its own message");
+    assert_eq!(view.delivery, Some(ScopedMessageDelivery::Sent));
+
+    let member_side =
+        delivery::SessionDelivery::new(room_id, member.account_id(), owner.account_id());
+    let frames = member_side
+        .ops_admitted_frames(&admitted)
+        .expect("acknowledge to the owner");
+    assert!(
+        matches!(
+            frames.as_slice(),
+            [RoomScopedFrame {
+                kind: RoomScopedFrameKind::OpsAdmitted { scope, operation_ids },
+                ..
+            }] if *scope == owner_lane && operation_ids.as_slice() == [sent.operation_id]
+        ),
+        "{frames:?}"
+    );
+
+    let mut from_member =
+        delivery::SessionDelivery::new(room_id, owner.account_id(), member.account_id());
+    assert!(from_member.counts_lane(&owner_lane));
+    from_member
+        .ops_admitted(&owner.app, owner_lane, &[sent.operation_id])
+        .expect("evidence from the member");
+    assert!(reads_delivered(
+        &owner,
+        room_id,
+        channel_id,
+        sent.operation_id
+    ));
 }

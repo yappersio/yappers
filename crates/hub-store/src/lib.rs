@@ -48,6 +48,11 @@ pub use room_scoped_admission::{
     RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
     RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince,
 };
+mod room_scoped_delivery;
+pub use room_scoped_delivery::{
+    MAX_ROOM_SCOPED_DELIVERY_CHAINS_PER_CALL, MAX_ROOM_SCOPED_DELIVERY_WATERMARKS,
+    RoomScopedDeliveryChain, RoomScopedDeliveryError,
+};
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
 mod room_scoped_join_request;
