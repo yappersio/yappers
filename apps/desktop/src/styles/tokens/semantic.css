@@ -1,5 +1,101 @@
-:root,
-:root[data-hub-theme="dark"] {
+/*
+ * Legacy tokens kept for the unmigrated stylesheets in hub.legacy until P1A-z
+ * deletes this file. The first two blocks are the pre-rebuild foundation
+ * tokens; names the new contract also defines (design-system 3) resolve to
+ * the new values, because hub.tokens outranks hub.legacy.
+ *
+ * The light and dark blocks follow the effective look's scheme
+ * (data-hub-scheme, written by the boot script before first paint), so legacy
+ * surfaces and the look's text tokens always share one scheme. The
+ * --hub-legacy-* names keep the old meaning where the new contract changed a
+ * shared name's role (accent-soft was a text colour, text-on-accent and
+ * accent-hover paired with the legacy accent fill, the drag layer was 40);
+ * legacy stylesheets read those aliases.
+ */
+:root {
+  --hub-ink-1000: #061417;
+  --hub-ink-950: #0b2227;
+  --hub-ink-900: #102a30;
+  --hub-mist-200: #d9e7e4;
+  --hub-paper-100: #edf4f0;
+  --hub-cream-100: #f0eee7;
+  --hub-teal-900: #09282e;
+  --hub-teal-600: #31575d;
+  --hub-teal-500: #4b747a;
+  --hub-cyan-200: #addde3;
+
+  --hub-font-display: "Monda", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --hub-font-heading: var(--hub-font-display);
+  --hub-font-body: "Fira Code", "Cascadia Code", "Segoe UI", ui-monospace, monospace;
+  --hub-font-weight-medium: 600;
+
+  --hub-surface-field: var(--hub-surface-content);
+  --hub-border-subtle: var(--hub-border-quiet);
+  --hub-text-accent: var(--hub-legacy-text-accent);
+  --hub-state-danger-soft: var(--hub-surface-danger-muted);
+  --hub-accent-strong: var(--hub-accent-primary);
+  --hub-legacy-layer-drag: 40;
+
+  --hub-space-1: 4px;
+  --hub-space-2: 8px;
+  --hub-space-3: 12px;
+  --hub-space-4: 16px;
+  --hub-space-5: 20px;
+  --hub-space-6: 24px;
+  --hub-space-8: 32px;
+  --hub-space-10: 40px;
+  --hub-space-12: 48px;
+  --hub-space-14: 56px;
+  --hub-space-16: 64px;
+  --hub-space-20: 80px;
+
+  --hub-radius-technical: 9px;
+  --hub-radius-control: 14px;
+  --hub-radius-row: 18px;
+  --hub-radius-panel: 24px;
+  --hub-radius-floating: 30px;
+  --hub-radius-stage: 36px;
+  --hub-radius-capsule: 999px;
+  --hub-focus-width: 2px;
+  --hub-focus-offset: 3px;
+
+  --hub-control-compact: 36px;
+  --hub-control-default: 44px;
+  --hub-control-large: 48px;
+  --hub-material-blur-soft: 14px;
+  --hub-material-blur-floating: 18px;
+  --hub-material-filter-soft:
+    blur(var(--hub-material-blur-soft))
+    saturate(138%);
+  --hub-material-filter-floating:
+    blur(var(--hub-material-blur-floating))
+    saturate(128%);
+
+  --hub-type-display-size: 42px;
+  --hub-type-display-line: 48px;
+  --hub-type-page-size: 30px;
+  --hub-type-page-line: 36px;
+  --hub-type-section-size: 22px;
+  --hub-type-section-line: 28px;
+  --hub-type-panel-size: 17px;
+  --hub-type-panel-line: 24px;
+  --hub-type-body-size: 15px;
+  --hub-type-body-line: 24px;
+  --hub-type-control-size: 13px;
+  --hub-type-control-line: 18px;
+  --hub-type-caption-size: 11px;
+  --hub-type-caption-line: 16px;
+  --hub-type-heading-line: 1.3;
+}
+
+:root[data-hub-density="compact"] {
+  --hub-control-compact: 32px;
+  --hub-control-default: 38px;
+  --hub-control-large: 42px;
+  --hub-type-body-line: 21px;
+}
+
+:root[data-hub-scheme="dark"] {
   color-scheme: dark;
   --hub-surface-canvas: #061417;
   --hub-surface-shell: #081b1f;
@@ -22,6 +118,7 @@
   --hub-text-quiet: #709597;
   --hub-text-inverse: #061417;
   --hub-text-on-accent: #061417;
+  --hub-legacy-text-on-accent: #061417;
   --hub-text-bright: #ffffff;
 
   --hub-border-quiet: #214046;
@@ -33,7 +130,9 @@
 
   --hub-accent-primary: #addde3;
   --hub-accent-hover: #c9ebed;
+  --hub-legacy-accent-hover: #c9ebed;
   --hub-accent-soft: #8bc5c9;
+  --hub-legacy-text-accent: #8bc5c9;
   --hub-accent-on-muted: #d9f4f3;
 
   --hub-state-info: #a8c5c5;
@@ -111,7 +210,7 @@
   --hub-atmosphere-grain: rgb(240 238 231 / 8%);
 }
 
-:root[data-hub-theme="light"] {
+:root[data-hub-scheme="light"] {
   color-scheme: light;
   --hub-surface-canvas: #edf4f0;
   --hub-surface-shell: #e5efeb;
@@ -133,6 +232,7 @@
   --hub-text-quiet: #4b747a;
   --hub-text-inverse: #edf4f0;
   --hub-text-on-accent: #f0eee7;
+  --hub-legacy-text-on-accent: #f0eee7;
   --hub-text-bright: #061417;
   --hub-border-quiet: #b7cbc7;
   --hub-border-material: #9fbab5;
@@ -142,7 +242,9 @@
   --hub-border-focus: #0c6872;
   --hub-accent-primary: #4b747a;
   --hub-accent-hover: #31575d;
+  --hub-legacy-accent-hover: #31575d;
   --hub-accent-soft: #0c6872;
+  --hub-legacy-text-accent: #0c6872;
   --hub-accent-on-muted: #09282e;
   --hub-state-info: #31575d;
   --hub-state-pending: #705b08;
@@ -211,109 +313,4 @@
   --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
   --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
   --hub-atmosphere-grain: rgb(6 20 23 / 8%);
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-hub-theme="dark"]),
-  :root[data-hub-theme="system"] {
-    color-scheme: light;
-    --hub-surface-canvas: #edf4f0;
-    --hub-surface-shell: #e5efeb;
-    --hub-surface-sidebar: #dfeae6;
-    --hub-surface-sticky: #e8f1ed;
-    --hub-surface-content: #f0eee7;
-    --hub-surface-content-muted: #d9e7e4;
-    --hub-surface-interactive: #d5e4e0;
-    --hub-surface-interactive-hover: #c7dbd6;
-    --hub-surface-interactive-strong: #bad1cc;
-    --hub-surface-accent-muted: #c8dfda;
-    --hub-surface-danger-muted: #f1d9d4;
-    --hub-surface-qr: #ffffff;
-    --hub-surface-scrim: rgb(6 20 23 / 50%);
-    --hub-surface-scrim-strong: rgb(6 20 23 / 62%);
-    --hub-text-primary: #061417;
-    --hub-text-secondary: #102a30;
-    --hub-text-muted: #31575d;
-    --hub-text-quiet: #4b747a;
-    --hub-text-inverse: #edf4f0;
-    --hub-text-on-accent: #f0eee7;
-    --hub-text-bright: #061417;
-    --hub-border-quiet: #b7cbc7;
-    --hub-border-material: #9fbab5;
-    --hub-border-interactive: #789b96;
-    --hub-border-strong: #567c78;
-    --hub-border-accent-muted: #4b747a;
-    --hub-border-focus: #0c6872;
-    --hub-accent-primary: #4b747a;
-    --hub-accent-hover: #31575d;
-    --hub-accent-soft: #0c6872;
-    --hub-accent-on-muted: #09282e;
-    --hub-state-info: #31575d;
-    --hub-state-pending: #705b08;
-    --hub-state-success: #176c5d;
-    --hub-state-warning: #735200;
-    --hub-state-warning-strong: #7c4d00;
-    --hub-state-danger: #8c3731;
-    --hub-state-danger-text: #862b25;
-    --hub-text-subtle-1: #56756f;
-    --hub-text-subtle-2: #4b6d67;
-    --hub-text-subtle-3: #41625d;
-    --hub-text-subtle-4: #355b56;
-    --hub-text-subtle-5: #2c524e;
-    --hub-text-subtle-6: #244b47;
-    --hub-text-subtle-7: #1f4541;
-    --hub-text-subtle-8: #183d3a;
-    --hub-text-subtle-9: #123532;
-    --hub-text-subtle-10: #0e302d;
-    --hub-text-subtle-11: #092a28;
-    --hub-depth-raised:
-      inset 0 1px 0 rgb(255 255 255 / 72%),
-      inset 1px 0 0 rgb(255 255 255 / 22%),
-      inset 0 -1px 0 rgb(6 20 23 / 10%),
-      0 10px 28px rgb(6 20 23 / 12%);
-    --hub-depth-inspector:
-      inset 0 1px 0 rgb(255 255 255 / 76%),
-      inset 1px 0 0 rgb(255 255 255 / 24%),
-      -16px 0 36px rgb(6 20 23 / 14%);
-    --hub-depth-floating:
-      inset 0 1px 0 rgb(255 255 255 / 82%),
-      inset 1px 0 0 rgb(255 255 255 / 28%),
-      inset 0 -1px 0 rgb(6 20 23 / 12%),
-      0 18px 52px rgb(6 20 23 / 18%);
-    --hub-depth-modal:
-      inset 0 1px 0 rgb(255 255 255 / 86%),
-      inset 1px 0 0 rgb(255 255 255 / 30%),
-      inset 0 -1px 0 rgb(6 20 23 / 14%),
-      0 20px 60px rgb(6 20 23 / 22%);
-    --hub-depth-control:
-      inset 0 1px 0 rgb(255 255 255 / 76%),
-      inset 0 -1px 0 rgb(6 20 23 / 10%),
-      0 4px 12px rgb(6 20 23 / 10%);
-    --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
-    --hub-material-solid-fill: var(--hub-surface-content);
-    --hub-material-stage-fill:
-      linear-gradient(90deg, rgb(255 255 255 / 34%), transparent 44%, rgb(255 255 255 / 16%)),
-      linear-gradient(135deg, rgb(255 255 255 / 46%), rgb(237 244 240 / 14%)),
-      rgb(217 231 228 / 44%);
-    --hub-material-soft-fill:
-      linear-gradient(90deg, rgb(255 255 255 / 30%), transparent 46%, rgb(255 255 255 / 14%)),
-      linear-gradient(135deg, rgb(255 255 255 / 54%), rgb(237 244 240 / 20%)),
-      rgb(217 231 228 / 64%);
-    --hub-material-floating-fill:
-      linear-gradient(90deg, rgb(255 255 255 / 32%), transparent 44%, rgb(255 255 255 / 16%)),
-      linear-gradient(145deg, rgb(255 255 255 / 72%), rgb(237 244 240 / 24%)),
-      rgb(237 244 240 / 88%);
-    --hub-material-interactive-fill:
-      linear-gradient(90deg, rgb(255 255 255 / 34%), transparent 48%, rgb(173 221 227 / 18%)),
-      linear-gradient(135deg, rgb(255 255 255 / 58%), rgb(173 221 227 / 24%)),
-      rgb(217 231 228 / 68%);
-    --hub-material-reduced-fill: #f0eee7;
-    --hub-material-border: rgb(9 40 46 / 30%);
-    --hub-material-interactive-border: rgb(9 40 46 / 44%);
-    --hub-material-sheen:
-      linear-gradient(90deg, rgb(255 255 255 / 34%), transparent 44%, rgb(255 255 255 / 16%));
-    --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
-    --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
-    --hub-atmosphere-grain: rgb(6 20 23 / 8%);
-  }
 }

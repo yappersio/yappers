@@ -1,0 +1,37 @@
+/*
+ * Tier A scrollbars (design-system 7.8) for every native scroller: a 10 px
+ * hit area with a slim thumb inside it, a transparent track and a themed
+ * corner. Never set scrollbar-width or scrollbar-color on these elements:
+ * in Chromium 121+ they switch this styling off. Pixel City and Relay get
+ * square thumbs from their zero pill radius. Tier B overlay scrollbars
+ * belong to HubScrollArea. Imported into hub.base by styles/imports/p1a.css.
+ */
+::-webkit-scrollbar {
+  width: var(--hub-scrollbar-size);
+  height: var(--hub-scrollbar-size);
+  background: transparent;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: var(--hub-scrollbar-inset) solid transparent;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--hub-scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}

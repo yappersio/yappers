@@ -1,0 +1,111 @@
+// Catalog of the theme engine and the experience picker (design-system 2,
+// 10.12.3 and 10.13.1): experience and look names, descriptions, scheme
+// labels, the day-and-night and picker copy, the performance preferences and
+// the switch announcement. Experience names are proper nouns and stay
+// untranslated (owner decision D4); a look's variant suffix is translated.
+
+export const appearanceMessages = {
+  experiences: {
+    sky: {
+      name: "Open Sky",
+      description: "Cities in daylight, seen through round windows above the clouds.",
+    },
+    night: {
+      name: "Night Transit",
+      description: "Stations on neon transit lines at blue hour.",
+    },
+    lens: {
+      name: "Aperture",
+      description: "Quiet scenes framed by a row of camera lenses.",
+    },
+    horizon: {
+      name: "Horizon",
+      description: "Cities on a curved globe, beacons on the horizon.",
+    },
+    pixel: {
+      name: "Pixel City",
+      description: "A pixel skyline where every Space is a landmark.",
+    },
+    relay: {
+      name: "Relay",
+      description: "Signal doors and poster type, lime on black.",
+    },
+  },
+  // A look is its experience name (untranslated, lang="en") and, for a
+  // derived scheme, a translated variant after `lookSeparator`.
+  looks: {
+    "sky-light": { name: "Open Sky" },
+    "sky-dark": { name: "Open Sky", variant: "Dusk" },
+    "night-dark": { name: "Night Transit" },
+    "lens-light": { name: "Aperture" },
+    "lens-dark": { name: "Aperture", variant: "Graphite" },
+    "horizon-dark": { name: "Horizon" },
+    "pixel-light": { name: "Pixel City" },
+    "pixel-dark": { name: "Pixel City", variant: "Night" },
+    "relay-dark": { name: "Relay" },
+  },
+  lookSeparator: " · ",
+
+  // The picker (design-system 10.12.3 and 10.13.1).
+  pickerTitle: "Pick your experience",
+  pickerSubtitle: "Six ways to see the same Hub. You can change this any time in Settings.",
+  experienceGroupLabel: "Experience",
+  schemeTagBoth: "Light · Dark",
+  schemeTagDarkOnly: "Always dark",
+  dayTag: "Day",
+  nightTag: "Night",
+  schemeLabel: "Light or dark",
+  schemeLight: "Light",
+  schemeDark: "Dark",
+  schemeSystem: "Match Windows",
+  schemeAlwaysDark: "Always dark",
+  schemeFollowsWindows: "Changes with Windows light and dark mode",
+  pairingLine: (day: string, night: string) => `${day} by day, ${night} at night`,
+  dayNightSwitch: "Use a different look at night",
+  dayNightDescription: "Hub follows Windows light and dark mode.",
+  dayLookLabel: "By day",
+  nightLookLabel: "At night",
+  preparing: (name: string) => `Preparing ${name}…`,
+  applied: (name: string) => `${name} applied`,
+
+  // The Appearance settings section (design-system 10.12.3).
+  title: "Appearance",
+  description: "How Hub looks on this device.",
+  onlyThisDevice: "Only on this device",
+  autoTunedNote: "Chosen for this device's graphics",
+  keepChanges: "Keep changes",
+  cancelPreview: "Cancel",
+  resetDefaults: "Reset to defaults",
+  previewPending: "You are previewing changes.",
+  saveFailed: "Appearance could not be saved on this device.",
+  homePlaceLabel: "Home place",
+  homePlaceDescription: "The place behind Home, People, Activity, Devices and Settings.",
+  placeTokyo: "Tokyo",
+  placeIstanbul: "Istanbul",
+  placeGenerated: (variant: number) => `Generated place ${variant + 1}`,
+  materialLabel: "Material",
+  materialDescription: "How panels show the place behind them.",
+  materialGlass: "Glass",
+  materialTinted: "Tinted",
+  materialSolid: "Solid",
+  motionLabel: "Motion",
+  motionDescription: "How much Hub moves. System follows Windows animation settings.",
+  motionSystem: "System",
+  motionFull: "Full",
+  motionReduced: "Reduced",
+  portalsLabel: "Portal transitions",
+  portalsDescription: "What plays when you move between Spaces.",
+  portalsFull: "Full",
+  portalsQuick: "Quick",
+  portalsOff: "Off",
+  portalsPlay: "Play",
+  ambientLabel: "Ambient effects",
+  ambientDescription: "Drifting clouds, lights and other motion in the background.",
+  ambientOn: "On",
+  ambientLow: "Low",
+  ambientOff: "Off",
+  densityLabel: "Density",
+  densityDescription: "The height of rows and controls. Text size stays the same.",
+  densityComfortable: "Comfortable",
+  densityCompact: "Compact",
+} as const;

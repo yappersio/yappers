@@ -1,0 +1,247 @@
+/*
+ * Accessibility overrides (design-system 3.7, 3.8, 2.11), imported into
+ * hub.a11y (the last layer) by styles/imports/p1a.css. The data-hub-*
+ * attributes on <html> carry effective values, so these rules key on them;
+ * theme-picker preview containers (a hub-look-* class) get the same
+ * overrides as the root.
+ */
+
+/* reduced motion: short fades only; components drop travel themselves */
+:root[data-hub-motion="reduced"] {
+  --hub-motion-micro: 80ms;
+  --hub-motion-control: 100ms;
+  --hub-motion-utility: 120ms;
+  --hub-motion-route: 120ms;
+  --hub-motion-enter: 120ms;
+  --hub-motion-portal: 400ms;
+  --hub-motion-portal-quick: 400ms;
+  --hub-motion-breathe: 0ms;
+  --hub-ease-spring: linear;
+  --hub-motion-spring: 120ms;
+  --hub-ease-spring-soft: linear;
+  --hub-motion-spring-soft: 120ms;
+  --hub-press-scale: 1;
+  --hub-press-shift: 0;
+}
+
+/* material solid (also forced by reduced transparency and forced colours) */
+:root[data-hub-material="solid"],
+:root[data-hub-material="solid"] :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+  --hub-surface-chrome: var(--hub-surface-chrome-solid);
+  --hub-surface-nav: var(--hub-surface-nav-solid);
+  --hub-surface-reading: var(--hub-surface-reading-solid);
+  --hub-surface-aside: var(--hub-surface-aside-solid);
+  --hub-surface-overlay: var(--hub-surface-overlay-solid);
+}
+
+@media (forced-colors: active) {
+  :root,
+  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+    --hub-bg-window: Canvas;
+    --hub-surface-chrome: Canvas;
+    --hub-surface-chrome-solid: Canvas;
+    --hub-surface-nav: Canvas;
+    --hub-surface-nav-solid: Canvas;
+    --hub-surface-reading: Canvas;
+    --hub-surface-reading-solid: Canvas;
+    --hub-surface-aside: Canvas;
+    --hub-surface-aside-solid: Canvas;
+    --hub-surface-raised: Canvas;
+    --hub-surface-sunken: Canvas;
+    --hub-surface-overlay: Canvas;
+    --hub-surface-overlay-solid: Canvas;
+    --hub-surface-scrim: Canvas;
+    --hub-surface-hover: Canvas;
+    --hub-surface-nav-hover: Canvas;
+    --hub-surface-pressed: Canvas;
+    --hub-surface-selected: Canvas;
+    --hub-surface-selected-edge: none;
+    --hub-text-primary: CanvasText;
+    --hub-text-body: CanvasText;
+    --hub-text-secondary: CanvasText;
+    --hub-text-tertiary: CanvasText;
+    --hub-text-disabled: GrayText;
+    --hub-text-placeholder: CanvasText;
+    --hub-text-on-accent: HighlightText;
+    --hub-text-link: LinkText;
+    --hub-text-on-art: CanvasText;
+    --hub-text-on-art-shadow: none;
+    --hub-text-on-chrome: CanvasText;
+    --hub-text-on-chrome-muted: CanvasText;
+    --hub-line-subtle: CanvasText;
+    --hub-line-default: CanvasText;
+    --hub-line-strong: CanvasText;
+    --hub-line-accent: Highlight;
+    --hub-accent: Highlight;
+    --hub-accent-hover: Highlight;
+    --hub-accent-pressed: Highlight;
+    --hub-accent-soft: Canvas;
+    --hub-accent-ink: CanvasText;
+    --hub-attention: CanvasText;
+    --hub-attention-soft: Canvas;
+    --hub-attention-ink: CanvasText;
+    --hub-action-primary-bg: Highlight;
+    --hub-action-primary-bg-hover: Highlight;
+    --hub-action-primary-bg-pressed: Highlight;
+    --hub-action-primary-fg: HighlightText;
+    --hub-action-secondary-bg: Canvas;
+    --hub-action-secondary-bg-hover: Canvas;
+    --hub-action-secondary-fg: CanvasText;
+    --hub-action-secondary-edge: none;
+    --hub-action-ghost-fg: CanvasText;
+    --hub-action-ghost-bg-hover: Canvas;
+    --hub-action-idle-bg: Canvas;
+    --hub-action-idle-fg: CanvasText;
+    --hub-info: CanvasText;
+    --hub-info-soft: Canvas;
+    --hub-info-ink: CanvasText;
+    --hub-positive: CanvasText;
+    --hub-positive-soft: Canvas;
+    --hub-positive-ink: CanvasText;
+    --hub-warning: CanvasText;
+    --hub-warning-soft: Canvas;
+    --hub-warning-ink: CanvasText;
+    --hub-danger: CanvasText;
+    --hub-danger-soft: Canvas;
+    --hub-danger-ink: CanvasText;
+    --hub-danger-fill: Canvas;
+    --hub-danger-fill-hover: Canvas;
+    --hub-danger-fill-fg: CanvasText;
+    --hub-danger-fill-hover-fg: CanvasText;
+    --hub-danger-fill-edge: none;
+    --hub-presence-online: CanvasText;
+    --hub-presence-away: CanvasText;
+    --hub-presence-offline: CanvasText;
+    --hub-voice-live: CanvasText;
+    --hub-voice-speaking: Highlight;
+    --hub-voice-speaking-glow: transparent;
+    --hub-voice-panel-bg: Canvas;
+    --hub-voice-panel-edge: none;
+    --hub-voice-panel-fg: CanvasText;
+    --hub-voice-panel-fg-muted: CanvasText;
+    --hub-voice-panel-live: CanvasText;
+    --hub-voice-panel-danger: CanvasText;
+    --hub-voice-button-bg: Canvas;
+    --hub-voice-button-bg-hover: Canvas;
+    --hub-voice-button-fg: CanvasText;
+    --hub-voice-toggle-on-bg: Canvas;
+    --hub-voice-toggle-on-fg: CanvasText;
+    --hub-link-direct: CanvasText;
+    --hub-link-relay: CanvasText;
+    --hub-link-mailbox: CanvasText;
+    --hub-link-unknown: CanvasText;
+    --hub-tick-pending: CanvasText;
+    --hub-tick-sent: CanvasText;
+    --hub-tick-delivered: CanvasText;
+    --hub-tick-failed: Mark;
+    --hub-arrival-tint: transparent;
+    --hub-badge-bg: Canvas;
+    --hub-badge-fg: CanvasText;
+    --hub-badge-attention-bg: Highlight;
+    --hub-badge-attention-fg: HighlightText;
+    --hub-badge-dot: CanvasText;
+    --hub-author-color: CanvasText;
+    --hub-editing-ring: Highlight;
+    --hub-focus-ring: Highlight;
+    --hub-focus-halo: transparent;
+    --hub-focus-ring-on-chrome: Highlight;
+    --hub-shadow-panel: none;
+    --hub-shadow-raised: none;
+    --hub-shadow-float: none;
+    --hub-shadow-dialog: none;
+    --hub-glow-accent: none;
+    --hub-rim: none;
+    --hub-field-bg: Canvas;
+    --hub-field-bg-hover: Canvas;
+    --hub-field-border: CanvasText;
+    --hub-field-border-hover: CanvasText;
+    --hub-field-focus: none;
+    --hub-switch-track: Canvas;
+    --hub-switch-track-on: Canvas;
+    --hub-switch-thumb: CanvasText;
+    --hub-switch-thumb-on: Highlight;
+    --hub-switch-edge: CanvasText;
+    --hub-check-border: CanvasText;
+    --hub-check-on-bg: Highlight;
+    --hub-check-on-fg: HighlightText;
+    --hub-slider-track: Canvas;
+    --hub-slider-fill: Highlight;
+    --hub-slider-thumb: Highlight;
+    --hub-slider-thumb-edge: none;
+    --hub-menu-item-hover: Canvas;
+    --hub-menu-danger-fg: CanvasText;
+    --hub-tooltip-bg: Canvas;
+    --hub-tooltip-fg: CanvasText;
+    --hub-tooltip-edge: none;
+    --hub-kbd-bg: Canvas;
+    --hub-kbd-fg: CanvasText;
+    --hub-kbd-edge: none;
+    --hub-scrollbar-thumb: CanvasText;
+    --hub-scrollbar-thumb-hover: CanvasText;
+    --hub-selection-bg: Highlight;
+    --hub-match-bg: Mark;
+    --hub-match-fg: MarkText;
+    --hub-skeleton: Canvas;
+    --hub-caret: CanvasText;
+  }
+
+  /* decorative slots go; functional ones stay (design-system 2.7) */
+  [data-decor] {
+    display: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: var(--hub-focus-offset);
+  }
+
+  [data-scope="avatar"][data-part="ring"] {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    animation: none;
+  }
+
+  [data-scope="delivery-tick"] {
+    color: CanvasText;
+  }
+
+  [data-scope="delivery-tick"][data-state="failed"] {
+    color: Mark;
+  }
+
+  /*
+   * Functional parts (design-system 3.8, part names of 6.20, 6.21 and 2.7):
+   * box-shadow edges vanish in forced colours, so boundaries become borders.
+   */
+  [data-scope="switch"][data-part="track"] {
+    border: 1px solid CanvasText;
+  }
+
+  [data-scope="switch"][data-part="thumb"] {
+    background: CanvasText;
+  }
+
+  [data-scope="switch"][data-state="checked"] [data-part="thumb"],
+  [data-scope="switch"][data-part="thumb"][data-state="checked"] {
+    background: Highlight;
+  }
+
+  [data-scope="slider"][data-part="thumb"] {
+    border: 1px solid CanvasText;
+    background: Highlight;
+  }
+
+  [data-scope="link-map"] [data-part="edge"] {
+    stroke: CanvasText;
+  }
+
+  [data-scope="link-map"] [data-part="edge"][data-path="relayed"] {
+    stroke-dasharray: 4 3;
+  }
+
+  /* people and places stay recognisable, framed by a 1 px outline */
+  [data-hub-art] {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+}

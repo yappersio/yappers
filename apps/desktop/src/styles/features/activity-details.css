@@ -13,7 +13,7 @@
 
 .activity-state-received .activity-summary-state,
 .activity-state-sent .activity-summary-state {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .activity-state-pending .activity-summary-state,

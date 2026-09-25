@@ -3,13 +3,6 @@
   background: var(--hub-surface-canvas);
 }
 
-@media (prefers-color-scheme: light) {
-  :root:not([data-hub-theme]),
-  :root[data-hub-theme="system"] {
-    color-scheme: light;
-  }
-}
-
 @media (forced-colors: active) {
   :root {
     --hub-surface-canvas: Canvas;

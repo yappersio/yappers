@@ -1,0 +1,8 @@
+/*
+ * Text selection (design-system 6.2): only opted-in text is selectable
+ * (reset.css); its highlight comes from the look.
+ * Imported into hub.base by styles/imports/p1a.css.
+ */
+::selection {
+  background: var(--hub-selection-bg);
+}

@@ -1,0 +1,7 @@
+/*
+ * The cascade layer order (design-system 2.5), declared once. Later layers
+ * win regardless of selector specificity. Unlayered CSS and !important are
+ * banned in src. hub.legacy holds every pre-existing stylesheet during the
+ * rebuild (styles/imports/legacy.css); P1A-z removes it once it is empty.
+ */
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins, hub.a11y;

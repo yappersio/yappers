@@ -1,0 +1,6 @@
+/*
+ * P3 import manifest (design-system 2.5): Spaces text and navigation.
+ * This package's pre-existing stylesheets are imported into hub.legacy by
+ * styles/imports/legacy.css; the rule for leaving it is stated there.
+ */
+@import url("../skins/spaces.css") layer(hub.skins);

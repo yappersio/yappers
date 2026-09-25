@@ -334,7 +334,7 @@
 .canvas-panel-host::after {
   content: "";
   position: absolute;
-  z-index: var(--hub-layer-drag);
+  z-index: var(--hub-legacy-layer-drag);
   pointer-events: none;
   opacity: var(--canvas-seam-progress, 0);
   background: var(--hub-accent-primary);
@@ -447,7 +447,7 @@
 
 .canvas-resize-handle {
   position: absolute;
-  z-index: var(--hub-layer-drag);
+  z-index: var(--hub-legacy-layer-drag);
   inset-inline-start: var(--canvas-resize-inline-start);
   inset-block-start: var(--canvas-resize-block-start);
   inline-size: var(--canvas-resize-inline-size);
@@ -520,7 +520,7 @@
 
 .canvas-drag-placeholder {
   position: absolute;
-  z-index: var(--hub-layer-drag);
+  z-index: var(--hub-legacy-layer-drag);
   inset-inline-start: var(--canvas-inline-start);
   inset-block-start: var(--canvas-block-start);
   inline-size: var(--canvas-inline-size);

@@ -1,9 +1,16 @@
 import { activityMessages } from "./activity";
 import { appMessages } from "./app";
-import { commonMessages } from "./common";
+import { appearanceMessages } from "./appearance";
 import { commandMessages } from "./command";
+import { commonMessages } from "./common";
 import { deviceMessages } from "./devices";
 import { dockMessages } from "./dock";
+import { experienceHorizonMessages } from "./experienceHorizon";
+import { experienceLensMessages } from "./experienceLens";
+import { experienceNightMessages } from "./experienceNight";
+import { experiencePixelMessages } from "./experiencePixel";
+import { experienceRelayMessages } from "./experienceRelay";
+import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { homeMessages } from "./home";
 import { mailboxMessages } from "./mailbox";
@@ -14,6 +21,9 @@ import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
 import { scopedSpacesMessages } from "./scopedSpaces";
 import { settingsMessages } from "./settings";
+import { shellMessages } from "./shell";
+import { spaceAdminMessages } from "./spaceAdmin";
+import { uiMessages } from "./ui";
 import { voiceMessages } from "./voice";
 
 export const enCatalog = {
@@ -34,4 +44,14 @@ export const enCatalog = {
   settings: settingsMessages,
   profile: profileMessages,
   recovery: recoveryMessages,
+  appearance: appearanceMessages,
+  ui: uiMessages,
+  shell: shellMessages,
+  spaceAdmin: spaceAdminMessages,
+  experienceSky: experienceSkyMessages,
+  experienceNight: experienceNightMessages,
+  experienceLens: experienceLensMessages,
+  experienceHorizon: experienceHorizonMessages,
+  experiencePixel: experiencePixelMessages,
+  experienceRelay: experienceRelayMessages,
 } as const;

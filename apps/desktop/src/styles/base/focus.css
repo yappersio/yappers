@@ -1,0 +1,31 @@
+/*
+ * Focus visibility (design-system 6.3): the ring appears instantly on
+ * :focus-visible only, from the experience's width, style and offset
+ * tokens (Pixel City: 2 px dashed at offset 3). Inside the chrome surface
+ * (title strip, pre-product strip; marked `data-hub-chrome`) the ring uses
+ * its own colour. The chamfer rings of Relay are drawn by components on
+ * ::after; forced colours are in a11y.css.
+ * Imported into hub.base by styles/imports/p1a.css.
+ */
+[data-hub-chrome] {
+  --hub-focus-ring: var(--hub-focus-ring-on-chrome);
+}
+
+:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+/*
+ * The inner halo of design-system 6.3 (Open Sky, Horizon): opt-in, because
+ * a component may already use ::after. A component whose ::after is taken
+ * puts data-focus-halo on another part instead.
+ */
+[data-focus-halo]:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-halo);
+  pointer-events: none;
+}

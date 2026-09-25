@@ -113,7 +113,7 @@
 }
 
 .settings-scope {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   font-size: var(--hub-type-caption-size);
 }
 
@@ -200,7 +200,7 @@
   place-items: center;
   border: 1px solid var(--hub-border-interactive);
   border-radius: var(--hub-radius-row);
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   background: var(--hub-material-interactive-fill);
 }
 
@@ -398,7 +398,7 @@
 }
 
 .settings-mailbox-badge {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   font-weight: 500;
 }
 

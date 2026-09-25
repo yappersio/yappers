@@ -94,7 +94,7 @@
   padding-inline: var(--hub-space-1);
   border: 1px solid var(--hub-material-solid-fill);
   border-radius: var(--hub-radius-capsule);
-  color: var(--hub-text-on-accent);
+  color: var(--hub-legacy-text-on-accent);
   background: var(--hub-state-warning);
   font-size: var(--hub-type-caption-size);
   line-height: 1;
@@ -212,7 +212,7 @@
 }
 
 .dock-entity[data-dragging="true"] {
-  z-index: var(--hub-layer-drag);
+  z-index: var(--hub-legacy-layer-drag);
   opacity: 0.72;
 }
 
@@ -352,7 +352,7 @@
   display: grid;
   place-items: center;
   border-radius: var(--hub-radius-capsule);
-  color: var(--hub-text-on-accent);
+  color: var(--hub-legacy-text-on-accent);
   background: var(--hub-accent-primary);
   font-size: var(--hub-type-caption-size);
 }

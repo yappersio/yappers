@@ -1,0 +1,188 @@
+/*
+ * Type roles (design-system 3.6). Each role exposes four tokens per
+ * experience (a font shorthand, stretch, tracking and case); one shared rule
+ * applies them together. Uppercase comes from CSS with `lang` set on <html>,
+ * so Turkish casing is right; components never uppercase in TypeScript.
+ * Imported into hub.base by styles/imports/p1a.css.
+ */
+html {
+  font-synthesis: none;
+  text-rendering: auto;
+}
+
+body {
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
+  color: var(--hub-text-body);
+}
+
+[data-type] {
+  font: var(--_t);
+  font-stretch: var(--_s, 100%);
+  letter-spacing: var(--_k, 0);
+  text-transform: var(--_c, none);
+}
+
+[data-type="display"] {
+  --_t: var(--hub-type-display);
+  --_s: var(--hub-type-display-stretch);
+  --_k: var(--hub-type-display-tracking);
+  --_c: var(--hub-type-display-case);
+}
+
+[data-type="page-title"] {
+  --_t: var(--hub-type-page-title);
+  --_s: var(--hub-type-page-title-stretch);
+  --_k: var(--hub-type-page-title-tracking);
+  --_c: var(--hub-type-page-title-case);
+}
+
+[data-type="space-title"] {
+  --_t: var(--hub-type-space-title);
+  --_s: var(--hub-type-space-title-stretch);
+  --_k: var(--hub-type-space-title-tracking);
+  --_c: var(--hub-type-space-title-case);
+}
+
+[data-type="channel-title"] {
+  --_t: var(--hub-type-channel-title);
+  --_s: var(--hub-type-channel-title-stretch);
+  --_k: var(--hub-type-channel-title-tracking);
+  --_c: var(--hub-type-channel-title-case);
+}
+
+[data-type="panel-title"] {
+  --_t: var(--hub-type-panel-title);
+  --_s: var(--hub-type-panel-title-stretch);
+  --_k: var(--hub-type-panel-title-tracking);
+  --_c: var(--hub-type-panel-title-case);
+}
+
+[data-type="dialog-title"] {
+  --_t: var(--hub-type-dialog-title);
+  --_s: var(--hub-type-dialog-title-stretch);
+  --_k: var(--hub-type-dialog-title-tracking);
+  --_c: var(--hub-type-dialog-title-case);
+}
+
+[data-type="section-label"] {
+  --_t: var(--hub-type-section-label);
+  --_s: var(--hub-type-section-label-stretch);
+  --_k: var(--hub-type-section-label-tracking);
+  --_c: var(--hub-type-section-label-case);
+}
+
+[data-type="nav-item"] {
+  --_t: var(--hub-type-nav-item);
+  --_s: var(--hub-type-nav-item-stretch);
+  --_k: var(--hub-type-nav-item-tracking);
+  --_c: var(--hub-type-nav-item-case);
+}
+
+[data-type="body"] {
+  --_t: var(--hub-type-body);
+  --_s: var(--hub-type-body-stretch);
+  --_k: var(--hub-type-body-tracking);
+  --_c: var(--hub-type-body-case);
+}
+
+[data-type="author"] {
+  --_t: var(--hub-type-author);
+  --_s: var(--hub-type-author-stretch);
+  --_k: var(--hub-type-author-tracking);
+  --_c: var(--hub-type-author-case);
+}
+
+[data-type="meta"] {
+  --_t: var(--hub-type-meta);
+  --_s: var(--hub-type-meta-stretch);
+  --_k: var(--hub-type-meta-tracking);
+  --_c: var(--hub-type-meta-case);
+}
+
+[data-type="caption"] {
+  --_t: var(--hub-type-caption);
+  --_s: var(--hub-type-caption-stretch);
+  --_k: var(--hub-type-caption-tracking);
+  --_c: var(--hub-type-caption-case);
+}
+
+[data-type="micro"] {
+  --_t: var(--hub-type-micro);
+  --_s: var(--hub-type-micro-stretch);
+  --_k: var(--hub-type-micro-tracking);
+  --_c: var(--hub-type-micro-case);
+}
+
+[data-type="badge"] {
+  --_t: var(--hub-type-badge);
+  --_s: var(--hub-type-badge-stretch);
+  --_k: var(--hub-type-badge-tracking);
+  --_c: var(--hub-type-badge-case);
+}
+
+[data-type="button"] {
+  --_t: var(--hub-type-button);
+  --_s: var(--hub-type-button-stretch);
+  --_k: var(--hub-type-button-tracking);
+  --_c: var(--hub-type-button-case);
+}
+
+[data-type="kicker"] {
+  --_t: var(--hub-type-kicker);
+  --_s: var(--hub-type-kicker-stretch);
+  --_k: var(--hub-type-kicker-tracking);
+  --_c: var(--hub-type-kicker-case);
+}
+
+[data-type="brand"] {
+  --_t: var(--hub-type-brand);
+  --_s: var(--hub-type-brand-stretch);
+  --_k: var(--hub-type-brand-tracking);
+  --_c: var(--hub-type-brand-case);
+}
+
+/* tabular figures on meta, badge and micro, and on every live number */
+[data-type="meta"],
+[data-type="badge"],
+[data-type="micro"],
+[data-numeric] {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * The shared truncation rule. Roles whose line height is below 1.2 extend
+ * the clip box by .14em above and below without changing the line box, so the
+ * dot of a capital I and the marks of S, C, G, U and O with their Turkish
+ * accents are never cut by the ellipsis clip.
+ */
+[data-truncate] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-truncate][data-type="display"],
+[data-truncate][data-type="page-title"],
+[data-truncate][data-type="space-title"],
+[data-truncate][data-type="channel-title"],
+[data-truncate][data-type="panel-title"],
+[data-truncate][data-type="dialog-title"],
+[data-truncate][data-type="section-label"],
+[data-truncate][data-type="badge"],
+[data-truncate][data-type="kicker"],
+[data-truncate][data-type="brand"],
+.hub-exp-relay [data-truncate][data-type="button"] {
+  padding-block: 0.14em;
+  margin-block: -0.14em;
+}
+
+/* search and filter matches (design-system 6.17) */
+mark,
+[data-part="item-match"] {
+  border-radius: var(--hub-radius-xs);
+  background: var(--hub-match-bg);
+  color: var(--hub-match-fg);
+}

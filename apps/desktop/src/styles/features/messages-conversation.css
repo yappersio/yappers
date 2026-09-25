@@ -499,7 +499,7 @@
   padding: 0 var(--hub-space-4);
   border: 1px solid var(--hub-border-interactive);
   border-radius: var(--hub-radius-control);
-  color: var(--hub-text-on-accent);
+  color: var(--hub-legacy-text-on-accent);
   background: var(--hub-accent-primary);
 }
 

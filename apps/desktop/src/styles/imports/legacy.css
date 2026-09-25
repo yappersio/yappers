@@ -1,0 +1,43 @@
+/*
+ * Every pre-existing stylesheet (design-system 2.5), in the order the old
+ * styles/index.css imported them, in one layer: hub.legacy, the lowest. One
+ * layer keeps the old cascade exactly (specificity still decides between
+ * files, then this order); the reset, tokens, components, features, skins
+ * and accessibility rules all outrank it. The pre-rebuild foundation tokens
+ * now sit at the top of tokens/semantic.css, which keeps their place.
+ *
+ * How an owner leaves this file (no package edits it):
+ * - An owner that rewrites a legacy stylesheet in place also imports it from
+ *   its own manifest into its new layer. The copy imported here is then
+ *   fully shadowed: the same declarations in a lower layer never change a
+ *   computed value.
+ * - An owner that replaces a legacy stylesheet with new files empties the
+ *   replaced rules from the old file, which it owns.
+ * P1A-z deletes the stale lines and files, and hub.legacy, at the end.
+ */
+@import url("../tokens/semantic.css") layer(hub.legacy);
+@import url("../tokens/themes.css") layer(hub.legacy);
+@import url("../tokens/motion.css") layer(hub.legacy);
+@import url("../tokens/layout.css") layer(hub.legacy);
+@import url("../globals.css") layer(hub.legacy);
+@import url("../materials/surfaces.css") layer(hub.legacy);
+@import url("../components/primitives.css") layer(hub.legacy);
+@import url("../components/utility-frames.css") layer(hub.legacy);
+@import url("../components/orbiting-items.css") layer(hub.legacy);
+@import url("../app/shell.css") layer(hub.legacy);
+@import url("../features/home.css") layer(hub.legacy);
+@import url("../features/onboarding.css") layer(hub.legacy);
+@import url("../features/devices.css") layer(hub.legacy);
+@import url("../features/people.css") layer(hub.legacy);
+@import url("../app/utility-activity-sidebar.css") layer(hub.legacy);
+@import url("../features/settings.css") layer(hub.legacy);
+@import url("../features/activity.css") layer(hub.legacy);
+@import url("../features/content-settings.css") layer(hub.legacy);
+@import url("../features/activity-details.css") layer(hub.legacy);
+@import url("../responsive/product-responsive.css") layer(hub.legacy);
+@import url("../features/messages-base.css") layer(hub.legacy);
+@import url("../features/messages-appearance.css") layer(hub.legacy);
+@import url("../features/messages-conversation.css") layer(hub.legacy);
+@import url("../features/scoped-spaces.css") layer(hub.legacy);
+@import url("../features/scoped-voice.css") layer(hub.legacy);
+@import url("../app/command.css") layer(hub.legacy);

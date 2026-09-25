@@ -1,0 +1,179 @@
+/*
+ * Pixel City (`pixel`) structure, type and motion tokens (design-system 3.5 to
+ * 3.7), shared by both looks of the experience (design-system 4.5). Imported
+ * into hub.tokens by styles/imports/p1a.css; tokenParity.test.ts reads this
+ * file.
+ */
+.hub-exp-pixel {
+  /* shape (3.5) */
+  --hub-corner: pixel;
+  --hub-radius-xs: 0;
+  --hub-radius-sm: 0;
+  --hub-radius-md: 0;
+  --hub-radius-lg: 0;
+  --hub-radius-xl: 0;
+  --hub-radius-panel: 0;
+  --hub-radius-stage: 0;
+  --hub-radius-pill: 0;
+  --hub-radius-badge: 0;
+  --hub-radius-control: 0;
+  --hub-radius-row: 0;
+  --hub-radius-avatar: 0;
+  --hub-cut-s: 0;
+  --hub-cut-m: 0;
+  --hub-cut-l: 0;
+  --hub-px: calc(round(nearest, 2px * var(--hub-dpr), 1px) / var(--hub-dpr));
+  --hub-notch: var(--hub-px);
+  --hub-line-width: var(--hub-px);
+  --hub-focus-width: 2px;
+  --hub-focus-offset: 3px;
+  --hub-focus-style: dashed;
+  --hub-voice-speaking-width: 2px;
+  --hub-voice-speaking-gap: 2px;
+  --hub-voice-speaking-width-stage: 4px;
+  --hub-voice-speaking-gap-stage: 4px;
+  /* layout (3.5) */
+  --hub-layout-chrome-h: 84px;
+  --hub-layout-switcher-extent: 84px;
+  --hub-layout-nav-w: 288px;
+  --hub-layout-aside-w: 272px;
+  --hub-layout-gutter: 0;
+  --hub-layout-gap: 2px;
+  --hub-layout-header-h: 56px;
+  --hub-layout-row-h: 32px;
+  --hub-layout-person-h: 44px;
+  --hub-layout-msg-avatar: 36px;
+  --hub-layout-msg-gap: 14px;
+  --hub-layout-composer-h: 48px;
+  --hub-layout-identity-h: 60px;
+  --hub-layout-reading-max: 960px;
+  --hub-layout-ornament-w: 0;
+  --hub-layout-ornament-w-expanded: 0;
+  --hub-control-xs: 24px;
+  --hub-control-sm: 26px;
+  --hub-control-md: 32px;
+  --hub-control-lg: 36px;
+  --hub-control-xl: 44px;
+  /* glass (3.5, 2.11) */
+  --hub-glass-blur: 0px;
+  --hub-glass-saturate: 1;
+  --hub-glass-brightness: 1;
+  --hub-glass-blur-stage: 0px;
+  --hub-glass-saturate-stage: 1;
+  /* type families (3.6) */
+  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Segoe UI Emoji", sans-serif;
+  --hub-font-display: "Monda", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --hub-font-label: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  --hub-font-mono: "Fira Code", "Cascadia Mono", Consolas, monospace;
+  --hub-font-brand: "Monda", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  /* type roles (3.6): font shorthand, stretch, tracking, case */
+  --hub-type-display: 700 36px/1.1 var(--hub-font-display);
+  --hub-type-display-stretch: 100%;
+  --hub-type-display-tracking: 0;
+  --hub-type-display-case: none;
+  --hub-type-page-title: 700 24px/30px var(--hub-font-display);
+  --hub-type-page-title-stretch: 100%;
+  --hub-type-page-title-tracking: 0;
+  --hub-type-page-title-case: none;
+  --hub-type-space-title: 700 19px/24px var(--hub-font-display);
+  --hub-type-space-title-stretch: 100%;
+  --hub-type-space-title-tracking: -0.01em;
+  --hub-type-space-title-case: none;
+  --hub-type-channel-title: 700 17px/24px var(--hub-font-display);
+  --hub-type-channel-title-stretch: 100%;
+  --hub-type-channel-title-tracking: 0;
+  --hub-type-channel-title-case: none;
+  --hub-type-panel-title: 700 15px/20px var(--hub-font-display);
+  --hub-type-panel-title-stretch: 100%;
+  --hub-type-panel-title-tracking: 0;
+  --hub-type-panel-title-case: none;
+  --hub-type-dialog-title: 700 18px/24px var(--hub-font-display);
+  --hub-type-dialog-title-stretch: 100%;
+  --hub-type-dialog-title-tracking: 0;
+  --hub-type-dialog-title-case: none;
+  --hub-type-section-label: 600 12px/1 var(--hub-font-label);
+  --hub-type-section-label-stretch: 75%;
+  --hub-type-section-label-tracking: 0.08em;
+  --hub-type-section-label-case: uppercase;
+  --hub-type-nav-item: 400 14px/1.3 var(--hub-font-ui);
+  --hub-type-nav-item-stretch: 100%;
+  --hub-type-nav-item-tracking: 0;
+  --hub-type-nav-item-case: none;
+  --hub-type-body: 400 15px/22px var(--hub-font-ui);
+  --hub-type-body-stretch: 100%;
+  --hub-type-body-tracking: 0;
+  --hub-type-body-case: none;
+  --hub-type-author: 600 14.5px/1.3 var(--hub-font-ui);
+  --hub-type-author-stretch: 100%;
+  --hub-type-author-tracking: 0;
+  --hub-type-author-case: none;
+  --hub-type-meta: 400 11px/1.3 var(--hub-font-mono);
+  --hub-type-meta-stretch: 100%;
+  --hub-type-meta-tracking: 0;
+  --hub-type-meta-case: none;
+  --hub-type-caption: 400 12px/1.4 var(--hub-font-ui);
+  --hub-type-caption-stretch: 100%;
+  --hub-type-caption-tracking: 0;
+  --hub-type-caption-case: none;
+  --hub-type-micro: 500 10.5px/16px var(--hub-font-mono);
+  --hub-type-micro-stretch: 100%;
+  --hub-type-micro-tracking: 0;
+  --hub-type-micro-case: none;
+  --hub-type-badge: 600 12px/16px var(--hub-font-label);
+  --hub-type-badge-stretch: 75%;
+  --hub-type-badge-tracking: 0.02em;
+  --hub-type-badge-case: none;
+  --hub-type-button: 600 13.5px/1.2 var(--hub-font-ui);
+  --hub-type-button-stretch: 100%;
+  --hub-type-button-tracking: 0;
+  --hub-type-button-case: none;
+  --hub-type-kicker: 600 12px/1 var(--hub-font-label);
+  --hub-type-kicker-stretch: 75%;
+  --hub-type-kicker-tracking: 0.12em;
+  --hub-type-kicker-case: uppercase;
+  --hub-type-brand: 700 15px/1 var(--hub-font-brand);
+  --hub-type-brand-stretch: 100%;
+  --hub-type-brand-tracking: 0;
+  --hub-type-brand-case: none;
+  /* motion (3.7) */
+  --hub-motion-micro: 80ms;
+  --hub-motion-control: 140ms;
+  --hub-motion-utility: 220ms;
+  --hub-motion-route: 360ms;
+  --hub-motion-enter: 280ms;
+  --hub-motion-portal: 1100ms;
+  --hub-motion-portal-quick: 480ms;
+  --hub-motion-breathe: 1400ms;
+  --hub-ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hub-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --hub-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --hub-ease-emphasis: steps(2, jump-end);
+  --hub-ease-spring: linear(0, 0.089, 0.289, 0.51, 0.716, 0.871, 0.981, 1.042, 1.07, 1.074, 1.064, 1.048, 1.032, 1.017, 1.007, 1, 0.996, 0.995, 0.995, 0.996, 0.997, 0.998, 0.999, 1, 1);
+  --hub-motion-spring: 380ms;
+  --hub-ease-spring-soft: linear(0, 0.049, 0.161, 0.293, 0.43, 0.553, 0.661, 0.75, 0.819, 0.874, 0.914, 0.944, 0.965, 0.979, 0.989, 0.995, 0.999, 1.001, 1.002, 1.003, 1.003, 1.002, 1.002, 1.002, 1);
+  --hub-motion-spring-soft: 400ms;
+  --hub-motion-quantize: steps(2, jump-end);
+  --hub-motion-quantize-enter: steps(4, jump-end);
+  --hub-press-scale: 1;
+  --hub-press-shift: 2px;
+}
+
+/* density: compact (3.5); hit targets never drop below 24 px, type never changes */
+.hub-exp-pixel[data-hub-density="compact"] {
+  --hub-layout-row-h: 30px;
+  --hub-layout-person-h: 40px;
+  --hub-layout-header-h: 52px;
+  --hub-layout-composer-h: 44px;
+  --hub-layout-identity-h: 56px;
+  --hub-control-sm: 24px;
+  --hub-control-md: 30px;
+  --hub-control-lg: 32px;
+  --hub-control-xl: 40px;
+}
+
+/* without CSS round() the frame unit stays 2 CSS px (design-system 5.6) */
+@supports not (width: round(nearest, 2.5px, 1px)) {
+  .hub-exp-pixel {
+    --hub-px: 2px;
+  }
+}

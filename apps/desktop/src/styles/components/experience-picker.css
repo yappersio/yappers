@@ -1,0 +1,547 @@
+/*
+ * The experience picker (design-system 10.12.3, 10.13.1, 11.9): structure and
+ * token use for shared/theme/ExperiencePicker.tsx. Imported into
+ * hub.components by styles/imports/p1a.css; skins restyle the parts by their
+ * data-scope and data-part hooks. Nothing here changes a box between states:
+ * selection, hover, press and busy only change paint, opacity or transform.
+ */
+[data-scope="experience-picker"][data-part="root"] {
+  container: hub-picker / inline-size;
+  display: grid;
+  gap: var(--hub-space-4);
+  min-width: 0;
+}
+
+/*
+ * Settings grid (design-system 10.12.3): 240 x 150 previews in fixed tracks,
+ * three columns when the stage is 1024 px or wider, two below. The stage is
+ * the container P2A names hub-stage; without one the grid shows two columns.
+ */
+[data-scope="experience-picker"] [data-part="grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, 240px);
+  gap: var(--hub-space-3);
+}
+
+@container hub-stage (min-width: 1024px) {
+  [data-scope="experience-picker"][data-variant="settings"] [data-part="grid"] {
+    grid-template-columns: repeat(3, 240px);
+  }
+}
+
+/*
+ * Onboarding: compact 184 x 175 cards, 3 x 2 in a 576 px content box; 2 x 3
+ * when narrower and the stage is at least 800 px high; one scrolling row with
+ * snap when the stage (the viewport minus the 40 px strip) is under 620 px.
+ */
+[data-scope="experience-picker"][data-variant="onboarding"] [data-part="grid"] {
+  grid-template-columns: repeat(3, 184px);
+  justify-content: center;
+}
+
+@container hub-picker (max-width: 575.98px) {
+  [data-scope="experience-picker"][data-variant="onboarding"] [data-part="grid"] {
+    grid-template-columns: repeat(2, 184px);
+  }
+
+  @media (max-height: 839.98px) {
+    [data-scope="experience-picker"][data-variant="onboarding"] [data-part="grid"] {
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: 184px;
+      justify-content: start;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x mandatory;
+      scroll-padding-inline: var(--hub-space-1);
+      padding: var(--hub-space-1);
+    }
+  }
+}
+
+@media (max-height: 659.98px) {
+  [data-scope="experience-picker"][data-variant="onboarding"] [data-part="grid"] {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 184px;
+    justify-content: start;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scroll-padding-inline: var(--hub-space-1);
+    padding: var(--hub-space-1);
+  }
+}
+
+/* ---- card ---- */
+[data-scope="experience-picker"] [data-part="card"] {
+  --hub-picker-card-radius: var(--hub-radius-lg);
+  position: relative;
+  display: grid;
+  grid-template-rows: auto auto;
+  min-width: 0;
+  border-radius: var(--hub-picker-card-radius);
+  color: var(--hub-text-primary);
+  cursor: pointer;
+  isolation: isolate;
+  scroll-snap-align: start;
+  transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+/* fill and edge on ::before, the selection frame on ::after (design-system 6.1) */
+[data-scope="experience-picker"] [data-part="card"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  border-radius: inherit;
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+}
+
+[data-scope="experience-picker"] [data-part="card"]::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--hub-space-1));
+  border: 2px solid var(--hub-accent);
+  border-radius: calc(var(--hub-picker-card-radius) + var(--hub-space-1));
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-scope="experience-picker"] [data-part="card"][data-selected]::after {
+  opacity: 1;
+}
+
+/* design-system 6.19: a card presses to 0.985, whatever the experience's button press */
+[data-scope="experience-picker"] [data-part="card"]:active {
+  transform: scale(var(--hub-press-scale-card, 0.985));
+}
+
+[data-scope="experience-picker"] [data-part="card"]:focus-visible {
+  outline-offset: calc(var(--hub-space-1) + var(--hub-focus-offset));
+}
+
+/* ---- preview: the look's miniature over its backdrop (11.9) ---- */
+[data-scope="experience-picker"] [data-part="preview"] {
+  position: relative;
+  aspect-ratio: 8 / 5;
+  overflow: clip;
+  border-start-start-radius: var(--hub-picker-card-radius);
+  border-start-end-radius: var(--hub-picker-card-radius);
+  background: var(--hub-bg-window);
+  isolation: isolate;
+}
+
+[data-scope="experience-picker"] [data-part="backdrop"] {
+  position: absolute;
+  inset: 0;
+  background: var(--hub-bg-window);
+}
+
+[data-scope="experience-picker"] [data-part="preview"] > [data-scope="preview-art"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+[data-scope="experience-picker"] [data-part="accent"] {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+[data-scope="experience-picker"] [data-part="tags"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-2);
+  inset-inline-start: var(--hub-space-2);
+  display: flex;
+  gap: var(--hub-space-1);
+}
+
+[data-scope="experience-picker"] [data-part="item-tag"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding-inline: var(--hub-space-2);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-badge-bg);
+  color: var(--hub-badge-fg);
+}
+
+[data-scope="experience-picker"] [data-part="item-tag"][data-tag="night"] {
+  background: var(--hub-tooltip-bg);
+  color: var(--hub-tooltip-fg);
+}
+
+/* busy: preparation passed 300 ms (design-system 2.10, 6.19) */
+[data-scope="experience-picker"] [data-part="busy"] {
+  position: absolute;
+  inset-block-end: var(--hub-space-2);
+  inset-inline-end: var(--hub-space-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: var(--hub-icon-lg);
+  height: var(--hub-icon-lg);
+  border: 2px solid var(--hub-line-strong);
+  border-block-start-color: var(--hub-accent);
+  border-radius: var(--hub-radius-avatar);
+  opacity: 0;
+}
+
+[data-scope="experience-picker"] [data-part="busy-dot"] {
+  display: none;
+  width: 3px;
+  height: 3px;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-accent);
+}
+
+[data-scope="experience-picker"] [data-part="card"][data-busy] [data-part="busy"] {
+  opacity: 1;
+  animation: hub-picker-busy calc(var(--hub-motion-route) * 2) linear infinite;
+}
+
+@keyframes hub-picker-busy {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes hub-picker-busy-dot {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+
+  33% {
+    opacity: 1;
+  }
+}
+
+/* ---- text ---- */
+[data-scope="experience-picker"] [data-part="body"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  padding: var(--hub-space-3);
+}
+
+[data-scope="experience-picker"] [data-part="heading"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+/* the name keeps its width; the scheme tag gives way first */
+[data-scope="experience-picker"] [data-part="name"] {
+  flex: none;
+  max-width: 100%;
+}
+
+[data-scope="experience-picker"] [data-part="scheme-tag"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="experience-picker"] [data-part="description"] {
+  color: var(--hub-text-secondary);
+}
+
+/* onboarding's compact text block: 60 px, two 22 px lines inside 8 px padding */
+[data-scope="experience-picker"][data-variant="onboarding"] [data-part="body"] {
+  grid-template-rows: 22px 22px;
+  gap: 0;
+  height: 60px;
+  padding: var(--hub-space-2);
+}
+
+[data-scope="experience-picker"][data-variant="onboarding"] [data-part="heading"],
+[data-scope="experience-picker"][data-variant="onboarding"] [data-part="description"] {
+  align-self: center;
+}
+
+/* ---- scheme row: reserved, so switching between its forms moves nothing ---- */
+[data-scope="experience-picker"] [data-part="scheme-row"] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--hub-space-4);
+  min-width: 0;
+  block-size: var(--hub-control-md);
+}
+
+[data-scope="experience-picker"][data-variant="onboarding"] [data-part="scheme-row"] {
+  justify-content: center;
+  block-size: 36px;
+}
+
+[data-scope="experience-picker"] [data-part="scheme-label"] {
+  flex: none;
+  color: var(--hub-text-secondary);
+}
+
+/* a label stack: the row keeps the larger of the control and the note */
+[data-scope="experience-picker"] [data-part="scheme-slot"] {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+}
+
+[data-scope="experience-picker"] [data-part="scheme-slot"] > * {
+  grid-area: 1 / 1;
+}
+
+[data-scope="experience-picker"] [data-part="scheme-slot"] > [data-hidden] {
+  visibility: hidden;
+}
+
+[data-scope="experience-picker"] [data-part="scheme-note"] {
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="experience-picker"] [data-part="scheme-group"] {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
+  padding: 2px;
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+}
+
+[data-scope="experience-picker"] [data-part="scheme-option"] {
+  min-height: calc(var(--hub-control-md) - 4px);
+  padding-inline: var(--hub-space-3);
+  border-radius: calc(var(--hub-radius-control) - 2px);
+  color: var(--hub-text-secondary);
+  transition:
+    background-color var(--hub-motion-control) var(--hub-ease-standard),
+    color var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="experience-picker"] [data-part="scheme-option"]:hover {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="experience-picker"] [data-part="scheme-option"][data-selected] {
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-primary);
+}
+
+/* ---- day and night (Settings) ---- */
+[data-scope="experience-picker"] [data-part="day-night"] {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+[data-scope="experience-picker"] [data-part="day-night-switch"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-4);
+  min-height: var(--hub-control-md);
+  color: var(--hub-text-primary);
+  text-align: start;
+}
+
+[data-scope="experience-picker"] [data-part="switch-track"] {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-switch-track);
+  box-shadow: inset 0 0 0 1px var(--hub-switch-edge);
+  transition: background-color var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="experience-picker"] [data-part="switch-thumb"] {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-start: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-switch-thumb);
+  box-shadow: 0 0 0 1px var(--hub-switch-edge);
+  transition: transform var(--hub-motion-control) var(--hub-ease-settle);
+}
+
+[data-scope="experience-picker"] [data-part="day-night-switch"][data-state="checked"] [data-part="switch-track"] {
+  background: var(--hub-switch-track-on);
+  box-shadow: none;
+}
+
+[data-scope="experience-picker"] [data-part="day-night-switch"][data-state="checked"] [data-part="switch-thumb"] {
+  background: var(--hub-switch-thumb-on);
+  box-shadow: none;
+  transform: translateX(16px);
+}
+
+[data-scope="experience-picker"] [data-part="switch-description"] {
+  color: var(--hub-text-tertiary);
+}
+
+/* the measured disclosure (design-system 5.2): height auto through interpolate-size */
+[data-scope="experience-picker"] [data-part="day-night-body"] {
+  height: 0;
+  overflow: clip;
+  interpolate-size: allow-keywords;
+  opacity: 0;
+  transition:
+    height var(--hub-motion-utility) var(--hub-ease-settle),
+    opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="experience-picker"] [data-part="day-night-body"][data-state="open"] {
+  height: auto;
+  opacity: 1;
+}
+
+[data-scope="experience-picker"] [data-part="day-night-lists"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-4);
+  padding-block: var(--hub-space-3) var(--hub-space-1);
+}
+
+@container hub-picker (max-width: 559.98px) {
+  [data-scope="experience-picker"] [data-part="day-night-lists"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-scope="experience-picker"] [data-part="look-list"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="experience-picker"] [data-part="look-list-label"] {
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="experience-picker"] [data-part="look-options"] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--hub-space-1);
+}
+
+[data-scope="experience-picker"] [data-part="look-option"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  min-height: var(--hub-control-sm);
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+  text-align: start;
+}
+
+[data-scope="experience-picker"] [data-part="look-option"]:hover {
+  background: var(--hub-surface-hover);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="experience-picker"] [data-part="look-option"][data-selected] {
+  background: var(--hub-surface-selected);
+  box-shadow: var(--hub-surface-selected-edge);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="experience-picker"] [data-part="swatch"] {
+  position: relative;
+  flex: none;
+  width: var(--hub-icon-xl);
+  height: var(--hub-icon-xl);
+  border-radius: var(--hub-radius-xs);
+  background: var(--hub-bg-window);
+  box-shadow: inset 0 0 0 1px var(--hub-line-default);
+}
+
+[data-scope="experience-picker"] [data-part="swatch-accent"] {
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-end: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-accent);
+}
+
+/* forced colours: the frame and the selected state keep a system colour */
+@media (forced-colors: active) {
+  [data-scope="experience-picker"] [data-part="card"]::after {
+    border-color: Highlight;
+  }
+
+  [data-scope="experience-picker"] [data-part="scheme-option"][data-selected],
+  [data-scope="experience-picker"] [data-part="look-option"][data-selected] {
+    outline: 2px solid Highlight;
+  }
+
+  [data-scope="experience-picker"] [data-part="preview"] {
+    forced-color-adjust: none;
+  }
+
+  [data-scope="experience-picker"] [data-part="switch-track"] {
+    border: 1px solid CanvasText;
+  }
+
+  [data-scope="experience-picker"] [data-part="switch-thumb"] {
+    background: CanvasText;
+  }
+
+  [data-scope="experience-picker"] [data-part="day-night-switch"][data-state="checked"] [data-part="switch-thumb"] {
+    background: Highlight;
+  }
+}
+
+/*
+ * Reduced motion (design-system 8.5, 3.7): no travel and no loops. The card
+ * does not press, the switch thumb jumps, the disclosure opens at once with a
+ * short fade, and the busy ring becomes three stepped dots.
+ */
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="card"] {
+  --hub-press-scale-card: 1;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="switch-thumb"] {
+  transition: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="day-night-body"] {
+  transition: opacity var(--hub-motion-control) linear;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="card"][data-busy] [data-part="busy"] {
+  border-color: transparent;
+  animation: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"] {
+  display: block;
+  animation: hub-picker-busy-dot calc(var(--hub-motion-route) * 8) steps(1, end) infinite;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"]:nth-child(2) {
+  animation-delay: calc(var(--hub-motion-route) * 8 / 3);
+}
+
+:root[data-hub-motion="reduced"] [data-scope="experience-picker"] [data-part="busy-dot"]:nth-child(3) {
+  animation-delay: calc(var(--hub-motion-route) * 16 / 3);
+}

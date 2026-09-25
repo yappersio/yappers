@@ -1,0 +1,172 @@
+/*
+ * Relay (`relay`) structure, type and motion tokens (design-system 3.5 to
+ * 3.7), shared by both looks of the experience (design-system 4.6). Imported
+ * into hub.tokens by styles/imports/p1a.css; tokenParity.test.ts reads this
+ * file.
+ */
+.hub-exp-relay {
+  /* shape (3.5) */
+  --hub-corner: chamfer;
+  --hub-radius-xs: 0;
+  --hub-radius-sm: 0;
+  --hub-radius-md: 0;
+  --hub-radius-lg: 0;
+  --hub-radius-xl: 0;
+  --hub-radius-panel: 0;
+  --hub-radius-stage: 0;
+  --hub-radius-pill: 0;
+  --hub-radius-badge: 0;
+  --hub-radius-control: 0;
+  --hub-radius-row: 0;
+  --hub-radius-avatar: 0;
+  --hub-cut-s: 6px;
+  --hub-cut-m: 10px;
+  --hub-cut-l: 16px;
+  --hub-px: 1px;
+  --hub-notch: 0;
+  --hub-line-width: 1px;
+  --hub-focus-width: 2px;
+  --hub-focus-offset: 2px;
+  --hub-focus-style: solid;
+  --hub-voice-speaking-width: 2px;
+  --hub-voice-speaking-gap: 1px;
+  --hub-voice-speaking-width-stage: 3px;
+  --hub-voice-speaking-gap-stage: 6px;
+  /* layout (3.5) */
+  --hub-layout-chrome-h: 40px;
+  --hub-layout-switcher-extent: 96px;
+  --hub-layout-nav-w: 264px;
+  --hub-layout-aside-w: 272px;
+  --hub-layout-gutter: 0;
+  --hub-layout-gap: 1px;
+  --hub-layout-header-h: 64px;
+  --hub-layout-row-h: 32px;
+  --hub-layout-person-h: 42px;
+  --hub-layout-msg-avatar: 36px;
+  --hub-layout-msg-gap: 14px;
+  --hub-layout-composer-h: 52px;
+  --hub-layout-identity-h: 60px;
+  --hub-layout-reading-max: 960px;
+  --hub-layout-ornament-w: 0;
+  --hub-layout-ornament-w-expanded: 0;
+  --hub-control-xs: 24px;
+  --hub-control-sm: 26px;
+  --hub-control-md: 34px;
+  --hub-control-lg: 36px;
+  --hub-control-xl: 44px;
+  /* glass (3.5, 2.11) */
+  --hub-glass-blur: 0px;
+  --hub-glass-saturate: 1;
+  --hub-glass-brightness: 1;
+  --hub-glass-blur-stage: 0px;
+  --hub-glass-saturate-stage: 1;
+  /* type families (3.6) */
+  --hub-font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, "Segoe UI Emoji", sans-serif;
+  --hub-font-display: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  --hub-font-label: "Fira Code", "Cascadia Mono", Consolas, monospace;
+  --hub-font-mono: "Fira Code", "Cascadia Mono", Consolas, monospace;
+  --hub-font-brand: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
+  /* type roles (3.6): font shorthand, stretch, tracking, case */
+  --hub-type-display: 700 50px/0.92 var(--hub-font-display);
+  --hub-type-display-stretch: 75%;
+  --hub-type-display-tracking: 0.005em;
+  --hub-type-display-case: uppercase;
+  --hub-type-page-title: 700 33px/0.95 var(--hub-font-display);
+  --hub-type-page-title-stretch: 75%;
+  --hub-type-page-title-tracking: 0.015em;
+  --hub-type-page-title-case: uppercase;
+  --hub-type-space-title: 700 33px/0.9 var(--hub-font-display);
+  --hub-type-space-title-stretch: 75%;
+  --hub-type-space-title-tracking: 0.015em;
+  --hub-type-space-title-case: uppercase;
+  --hub-type-channel-title: 700 27px/1 var(--hub-font-display);
+  --hub-type-channel-title-stretch: 75%;
+  --hub-type-channel-title-tracking: 0.025em;
+  --hub-type-channel-title-case: uppercase;
+  --hub-type-panel-title: 700 22px/1 var(--hub-font-display);
+  --hub-type-panel-title-stretch: 75%;
+  --hub-type-panel-title-tracking: 0.05em;
+  --hub-type-panel-title-case: uppercase;
+  --hub-type-dialog-title: 700 24px/1 var(--hub-font-display);
+  --hub-type-dialog-title-stretch: 75%;
+  --hub-type-dialog-title-tracking: 0.03em;
+  --hub-type-dialog-title-case: uppercase;
+  --hub-type-section-label: 500 10.5px/1.2 var(--hub-font-label);
+  --hub-type-section-label-stretch: 100%;
+  --hub-type-section-label-tracking: 0.12em;
+  --hub-type-section-label-case: uppercase;
+  --hub-type-nav-item: 400 15px/1.3 var(--hub-font-display);
+  --hub-type-nav-item-stretch: 100%;
+  --hub-type-nav-item-tracking: 0.01em;
+  --hub-type-nav-item-case: none;
+  --hub-type-body: 400 15px/22px var(--hub-font-ui);
+  --hub-type-body-stretch: 100%;
+  --hub-type-body-tracking: 0;
+  --hub-type-body-case: none;
+  --hub-type-author: 600 15px/1.3 var(--hub-font-display);
+  --hub-type-author-stretch: 100%;
+  --hub-type-author-tracking: 0.01em;
+  --hub-type-author-case: none;
+  --hub-type-meta: 400 10.5px/1.3 var(--hub-font-mono);
+  --hub-type-meta-stretch: 100%;
+  --hub-type-meta-tracking: 0.03em;
+  --hub-type-meta-case: none;
+  --hub-type-caption: 400 12.5px/1.4 var(--hub-font-ui);
+  --hub-type-caption-stretch: 100%;
+  --hub-type-caption-tracking: 0;
+  --hub-type-caption-case: none;
+  --hub-type-micro: 500 10px/1.2 var(--hub-font-mono);
+  --hub-type-micro-stretch: 100%;
+  --hub-type-micro-tracking: 0.12em;
+  --hub-type-micro-case: uppercase;
+  --hub-type-badge: 700 10px/1 var(--hub-font-mono);
+  --hub-type-badge-stretch: 100%;
+  --hub-type-badge-tracking: 0;
+  --hub-type-badge-case: none;
+  --hub-type-button: 600 12.5px/1 var(--hub-font-display);
+  --hub-type-button-stretch: 87.5%;
+  --hub-type-button-tracking: 0.1em;
+  --hub-type-button-case: uppercase;
+  --hub-type-kicker: 500 10.5px/1 var(--hub-font-mono);
+  --hub-type-kicker-stretch: 100%;
+  --hub-type-kicker-tracking: 0.08em;
+  --hub-type-kicker-case: uppercase;
+  --hub-type-brand: 700 16px/1 var(--hub-font-brand);
+  --hub-type-brand-stretch: 100%;
+  --hub-type-brand-tracking: 0.06em;
+  --hub-type-brand-case: uppercase;
+  /* motion (3.7) */
+  --hub-motion-micro: 90ms;
+  --hub-motion-control: 160ms;
+  --hub-motion-utility: 260ms;
+  --hub-motion-route: 420ms;
+  --hub-motion-enter: 460ms;
+  --hub-motion-portal: 1150ms;
+  --hub-motion-portal-quick: 420ms;
+  --hub-motion-breathe: 1600ms;
+  --hub-ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
+  --hub-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
+  --hub-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --hub-ease-emphasis: cubic-bezier(0.9, 0, 0.1, 1);
+  --hub-ease-spring: linear(0, 0.053, 0.169, 0.308, 0.447, 0.572, 0.679, 0.766, 0.836, 0.887, 0.925, 0.952, 0.971, 0.984, 0.992, 0.998, 1.001, 1.002, 1.003, 1.003, 1.003, 1.002, 1.002, 1.001, 1);
+  --hub-motion-spring: 370ms;
+  --hub-ease-spring-soft: linear(0, 0.039, 0.129, 0.242, 0.359, 0.47, 0.571, 0.658, 0.734, 0.794, 0.843, 0.882, 0.912, 0.936, 0.953, 0.967, 0.977, 0.984, 0.989, 0.993, 0.996, 0.998, 0.999, 0.999, 1);
+  --hub-motion-spring-soft: 420ms;
+  --hub-motion-quantize: linear;
+  --hub-motion-quantize-enter: linear;
+  --hub-press-scale: 1;
+  --hub-press-shift: 1px;
+}
+
+/* density: compact (3.5); hit targets never drop below 24 px, type never changes */
+.hub-exp-relay[data-hub-density="compact"] {
+  --hub-layout-row-h: 30px;
+  --hub-layout-person-h: 38px;
+  --hub-layout-header-h: 60px;
+  --hub-layout-composer-h: 48px;
+  --hub-layout-identity-h: 56px;
+  --hub-control-sm: 24px;
+  --hub-control-md: 32px;
+  --hub-control-lg: 32px;
+  --hub-control-xl: 40px;
+}

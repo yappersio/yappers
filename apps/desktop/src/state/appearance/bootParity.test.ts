@@ -1,0 +1,287 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  applyAppearanceToDocument,
+  MEDIA_QUERIES,
+  readAppearanceEnv,
+  type AppearanceEnv,
+} from "../../shared/theme/applyAppearance";
+import {
+  APPEARANCE_STORAGE_KEY,
+  DEFAULT_APPEARANCE,
+  parseAppearance,
+  type AppearanceDocument,
+} from "./appearanceSchema";
+import { readAppearanceWithState } from "./appearanceStorage";
+import { resolveLook } from "./resolveLook";
+
+/** Node's file reader, typed locally (the desktop app has no Node type definitions). */
+const nodeFs: string = "node:fs";
+const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
+  readFileSync(path: URL, encoding: "utf8"): string;
+};
+
+const BOOT_SOURCE = readFileSync(
+  new URL("../../../public/boot-appearance.js", import.meta.url),
+  "utf8",
+);
+
+/** A Storage whose stored items are its own enumerable properties, like the real one. */
+class FakeStorage implements Storage {
+  [name: string]: unknown;
+
+  constructor(entries: Record<string, string>) {
+    for (const [key, value] of Object.entries(entries)) this.setItem(key, value);
+  }
+
+  get length(): number {
+    return Object.keys(this).length;
+  }
+
+  key(index: number): string | null {
+    return Object.keys(this)[index] ?? null;
+  }
+
+  getItem(key: string): string | null {
+    return Object.prototype.hasOwnProperty.call(this, key) ? String(this[key]) : null;
+  }
+
+  setItem(key: string, value: string): void {
+    this[key] = String(value);
+  }
+
+  removeItem(key: string): void {
+    delete this[key];
+  }
+
+  clear(): void {
+    for (const key of Object.keys(this)) delete this[key];
+  }
+
+  entries(): Record<string, string> {
+    return Object.fromEntries(Object.keys(this).map((key) => [key, String(this[key])]));
+  }
+}
+
+interface FakeRoot {
+  classes: Set<string>;
+  dataset: Record<string, string>;
+  props: Map<string, string>;
+  colorScheme: string;
+  element: HTMLElement;
+}
+
+function fakeRoot(): FakeRoot {
+  const classes = new Set<string>(["legacy-class", "hub-exp-relay", "hub-look-relay-dark"]);
+  const dataset: Record<string, string> = {};
+  const props = new Map<string, string>();
+  const root: FakeRoot = { classes, dataset, props, colorScheme: "", element: undefined! };
+  const element = {
+    classList: {
+      add: (...names: string[]) => names.forEach((name) => classes.add(name)),
+      remove: (name: string) => classes.delete(name),
+      [Symbol.iterator]: () => classes.values(),
+    },
+    dataset,
+    style: {
+      set colorScheme(value: string) {
+        root.colorScheme = value;
+      },
+      setProperty: (name: string, value: string) => props.set(name, value),
+    },
+    ownerDocument: { documentElement: null },
+  };
+  root.element = element as unknown as HTMLElement;
+  return root;
+}
+
+function runBoot(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
+  const root = fakeRoot();
+  const active = new Set<string>();
+  if (env.prefersDark) active.add(MEDIA_QUERIES.dark);
+  if (env.reducedMotion) active.add(MEDIA_QUERIES.reducedMotion);
+  if (env.reducedTransparency) active.add(MEDIA_QUERIES.reducedTransparency);
+  if (env.forcedColors) active.add(MEDIA_QUERIES.forcedColors);
+  const fakeWindow = {
+    localStorage: storage,
+    matchMedia: (query: string) => ({ matches: active.has(query) }),
+    devicePixelRatio: env.dpr,
+  };
+  new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+  return root;
+}
+
+function runApp(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
+  const root = fakeRoot();
+  const { document } = readAppearanceWithState(storage);
+  const effective = applyAppearanceToDocument(document, env, root.element);
+  expect(effective.look).toBe(resolveLook(document.selection, env.prefersDark));
+  return root;
+}
+
+function snapshot(root: FakeRoot) {
+  return {
+    classes: [...root.classes].sort(),
+    dataset: root.dataset,
+    colorScheme: root.colorScheme,
+    dpr: root.props.get("--hub-dpr"),
+  };
+}
+
+const doc = (patch: Partial<AppearanceDocument>): string =>
+  JSON.stringify({ ...DEFAULT_APPEARANCE, ...patch });
+
+const STORED: Array<[string, string | null]> = [
+  ["absent", null],
+  ["default", doc({})],
+  ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
+  ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
+  ["day and night lens and pixel", doc({ selection: { kind: "auto", day: "lens-light", night: "pixel-dark" } })],
+  [
+    "every preference changed",
+    doc({
+      selection: { kind: "fixed", look: "lens-light" },
+      schemePreference: "light",
+      material: "tinted",
+      motion: "reduced",
+      portals: "quick",
+      ambient: "low",
+      density: "compact",
+      autoTuned: { material: true, ambient: false },
+      pickedAt: 1_758_800_000_000,
+    }),
+  ],
+  ["full motion, solid material", doc({ motion: "full", material: "solid", portals: "off" })],
+  ["unknown key", JSON.stringify({ ...DEFAULT_APPEARANCE, theme: "dark" })],
+  ["unknown look", doc({ selection: { kind: "fixed", look: "aurora-dark" as "sky-light" } })],
+  ["wrong type", JSON.stringify({ ...DEFAULT_APPEARANCE, pickedAt: "yesterday" })],
+  ["infinite pickedAt", JSON.stringify({ ...DEFAULT_APPEARANCE, pickedAt: 1e400 })],
+  ["missing key", JSON.stringify({ ...DEFAULT_APPEARANCE, density: undefined })],
+  ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
+  ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
+  ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
+  ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
+  ["array", "[]"],
+  ["null", "null"],
+  ["not JSON", "{\"version\":1,"],
+  ["oversized", doc({}).replace("{", `{${" ".repeat(2_100)}`)],
+  ["array kind", doc({ selection: { kind: ["fixed"], look: "relay-dark" } as never })],
+  ["array kind, auto", doc({ selection: { kind: ["auto"], day: "relay-dark", night: "relay-dark" } as never })],
+];
+
+const ENVS: AppearanceEnv[] = [];
+for (let mask = 0; mask < 16; mask += 1) {
+  for (const dpr of [1, 1.25, 1.5, 2]) {
+    ENVS.push({
+      prefersDark: (mask & 1) !== 0,
+      reducedMotion: (mask & 2) !== 0,
+      reducedTransparency: (mask & 4) !== 0,
+      forcedColors: (mask & 8) !== 0,
+      dpr,
+    });
+  }
+}
+
+describe("boot-appearance.js parity with the app", () => {
+  it("stays under 2 KiB", () => {
+    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_048);
+  });
+
+  for (const [name, stored] of STORED) {
+    it(`applies the same look for "${name}" under every media combination and scale`, () => {
+      for (const env of ENVS) {
+        const entries: Record<string, string> = stored === null ? {} : { [APPEARANCE_STORAGE_KEY]: stored };
+        const boot = snapshot(runBoot(new FakeStorage(entries), env));
+        const app = snapshot(runApp(new FakeStorage(entries), env));
+        expect(boot, `${name} ${JSON.stringify(env)}`).toEqual(app);
+        expect(boot.classes).toContain("legacy-class");
+      }
+    });
+  }
+
+  it("accepts exactly the documents parseAppearance accepts", () => {
+    for (const [, stored] of STORED) {
+      if (stored === null) continue;
+      let parsed: AppearanceDocument | null = null;
+      try {
+        parsed = new TextEncoder().encode(stored).byteLength <= 2_048 ? parseAppearance(JSON.parse(stored)) : null;
+      } catch {
+        parsed = null;
+      }
+      const lightEnv: AppearanceEnv = { ...ENVS[0], prefersDark: false };
+      const boot = runBoot(new FakeStorage({ [APPEARANCE_STORAGE_KEY]: stored }), lightEnv);
+      const expected = runApp(
+        new FakeStorage(parsed === null ? {} : { [APPEARANCE_STORAGE_KEY]: JSON.stringify(parsed) }),
+        lightEnv,
+      );
+      expect(snapshot(boot)).toEqual(snapshot(expected));
+    }
+  });
+
+  it("removes the legacy per-account keys only when no document exists", () => {
+    const legacy = {
+      "hub.preferences.v1.account-a": "{}",
+      "hub.preferences.v1.account-b": "{}",
+      "hub.locale.v1": "tr",
+    };
+    const fresh = new FakeStorage(legacy);
+    runBoot(fresh, ENVS[0]);
+    expect(fresh.entries()).toEqual({ "hub.locale.v1": "tr" });
+
+    const existing = new FakeStorage({ ...legacy, [APPEARANCE_STORAGE_KEY]: doc({}) });
+    runBoot(existing, ENVS[0]);
+    expect(Object.keys(existing.entries()).sort()).toEqual(
+      [APPEARANCE_STORAGE_KEY, ...Object.keys(legacy)].sort(),
+    );
+
+    const app = new FakeStorage(legacy);
+    readAppearanceWithState(app);
+    expect(app.getItem("hub.preferences.v1.account-a")).toBeNull();
+    expect(app.getItem("hub.locale.v1")).toBe("tr");
+  });
+
+  it("never writes the document itself", () => {
+    const storage = new FakeStorage({});
+    runBoot(storage, ENVS[0]);
+    expect(storage.entries()).toEqual({});
+  });
+});
+
+describe("boot-appearance.js against a hostile platform", () => {
+  function bootWith(fakeWindow: object): FakeRoot {
+    const root = fakeRoot();
+    new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+    return root;
+  }
+  const defaults = () => snapshot(runApp(new FakeStorage({}), ENVS[0]));
+
+  it("a localStorage getter that throws gives the defaults", () => {
+    const root = bootWith({
+      get localStorage(): Storage {
+        throw new Error("SecurityError");
+      },
+      matchMedia: () => ({ matches: false }),
+      devicePixelRatio: 1,
+    });
+    expect(snapshot(root)).toEqual(defaults());
+  });
+
+  it("a matchMedia that throws reads every query as not matching", () => {
+    const root = bootWith({
+      localStorage: new FakeStorage({}),
+      matchMedia: () => {
+        throw new Error("unsupported");
+      },
+      devicePixelRatio: 1,
+    });
+    expect(snapshot(root)).toEqual(defaults());
+  });
+
+  it.each([0, Number.NaN, Number.POSITIVE_INFINITY, -1])("a device pixel ratio of %s becomes 1", (dpr) => {
+    const root = bootWith({ localStorage: new FakeStorage({}), matchMedia: () => ({ matches: false }), devicePixelRatio: dpr });
+    expect(root.props.get("--hub-dpr")).toBe("1");
+    // The app reads the ratio through readAppearanceEnv, which makes the same correction.
+    const env = readAppearanceEnv({ matchMedia: () => ({ matches: false }), devicePixelRatio: dpr } as unknown as Window);
+    expect(env.dpr).toBe(1);
+  });
+});

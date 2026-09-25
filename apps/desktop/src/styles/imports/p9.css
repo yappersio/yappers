@@ -1,0 +1,6 @@
+/*
+ * P9 import manifest (design-system 2.5): Settings.
+ * This package's pre-existing stylesheets are imported into hub.legacy by
+ * styles/imports/legacy.css; the rule for leaving it is stated there.
+ */
+@import url("../skins/settings.css") layer(hub.skins);

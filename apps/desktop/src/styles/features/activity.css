@@ -243,7 +243,7 @@
 }
 
 .provider-outcome-accepted .activity-direction {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .provider-outcome-rejected .activity-direction,

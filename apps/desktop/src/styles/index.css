@@ -1,28 +1,27 @@
-@import "../shared/fonts/fonts.css";
-@import "./tokens/foundation.css";
-@import "./tokens/semantic.css";
-@import "./tokens/themes.css";
-@import "./tokens/motion.css";
-@import "./tokens/layout.css";
-@import "./globals.css";
-@import "./materials/surfaces.css";
-@import "./components/primitives.css";
-@import "./components/utility-frames.css";
-@import "./components/orbiting-items.css";
-@import "./app/shell.css";
-@import "./features/home.css";
-@import "./features/onboarding.css";
-@import "./features/devices.css";
-@import "./features/people.css";
-@import "./app/utility-activity-sidebar.css";
-@import "./features/settings.css";
-@import "./features/activity.css";
-@import "./features/content-settings.css";
-@import "./features/activity-details.css";
-@import "./responsive/product-responsive.css";
-@import "./features/messages-base.css";
-@import "./features/messages-appearance.css";
-@import "./features/messages-conversation.css";
-@import "./features/scoped-spaces.css";
-@import "./features/scoped-voice.css";
-@import "./app/command.css";
+/*
+ * Import-only entry stylesheet (design-system 2.5): the layer order, the
+ * legacy stylesheets in hub.legacy, then one import manifest per package in a
+ * fixed order. No package edits this file; each edits only its own manifest.
+ */
+@import url("./layers.css");
+@import url("./imports/legacy.css");
+@import url("./imports/p1a.css");
+@import url("./imports/p1b.css");
+@import url("./imports/p1c.css");
+@import url("./imports/p1d.css");
+@import url("./imports/p1e.css");
+@import url("./imports/p2a.css");
+@import url("./imports/sky.css");
+@import url("./imports/night.css");
+@import url("./imports/lens.css");
+@import url("./imports/horizon.css");
+@import url("./imports/pixel.css");
+@import url("./imports/relay.css");
+@import url("./imports/p3.css");
+@import url("./imports/p4.css");
+@import url("./imports/p5.css");
+@import url("./imports/p6.css");
+@import url("./imports/p7.css");
+@import url("./imports/p8.css");
+@import url("./imports/p9.css");
+@import url("./imports/p10.css");

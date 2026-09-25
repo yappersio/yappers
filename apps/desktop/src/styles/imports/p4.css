@@ -1,0 +1,6 @@
+/*
+ * P4 import manifest (design-system 2.5): Spaces management.
+ * The package has no pre-existing stylesheets.
+ */
+@import url("../features/spaces-admin.css") layer(hub.features);
+@import url("../skins/spaces-admin.css") layer(hub.skins);

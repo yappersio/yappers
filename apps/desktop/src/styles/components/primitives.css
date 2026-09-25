@@ -31,14 +31,14 @@
 }
 
 .hub-button-primary {
-  color: var(--hub-text-on-accent);
+  color: var(--hub-legacy-text-on-accent);
   background: var(--hub-accent-primary);
   border-color: var(--hub-accent-primary);
   box-shadow: var(--hub-depth-control);
 }
 
 .hub-button-primary:hover:not(:disabled) {
-  background: var(--hub-accent-hover);
+  background: var(--hub-legacy-accent-hover);
 }
 
 .hub-button-quiet {
@@ -214,7 +214,7 @@
 }
 
 .hub-combobox-option[data-option-kind="custom"] {
-  color: var(--hub-text-accent);
+  color: var(--hub-legacy-text-accent);
 }
 
 .hub-field > textarea {
@@ -535,7 +535,7 @@
 }
 
 .hub-status-success {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .hub-status-warning {

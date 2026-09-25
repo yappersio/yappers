@@ -1,0 +1,33 @@
+/*
+ * P1A import manifest (design-system 2.5): fonts, tokens, reset, base and accessibility rules.
+ * This package's pre-existing stylesheets are imported into hub.legacy by
+ * styles/imports/legacy.css; the rule for leaving it is stated there.
+ */
+@import url("../reset.css") layer(hub.reset);
+
+@import url("../tokens/foundation.css") layer(hub.tokens);
+@import url("../tokens/looks/sky-light.css") layer(hub.tokens);
+@import url("../tokens/looks/sky-dark.css") layer(hub.tokens);
+@import url("../tokens/looks/night-dark.css") layer(hub.tokens);
+@import url("../tokens/looks/lens-light.css") layer(hub.tokens);
+@import url("../tokens/looks/lens-dark.css") layer(hub.tokens);
+@import url("../tokens/looks/horizon-dark.css") layer(hub.tokens);
+@import url("../tokens/looks/pixel-light.css") layer(hub.tokens);
+@import url("../tokens/looks/pixel-dark.css") layer(hub.tokens);
+@import url("../tokens/looks/relay-dark.css") layer(hub.tokens);
+@import url("../tokens/experiences/sky.css") layer(hub.tokens);
+@import url("../tokens/experiences/night.css") layer(hub.tokens);
+@import url("../tokens/experiences/lens.css") layer(hub.tokens);
+@import url("../tokens/experiences/horizon.css") layer(hub.tokens);
+@import url("../tokens/experiences/pixel.css") layer(hub.tokens);
+@import url("../tokens/experiences/relay.css") layer(hub.tokens);
+
+@import url("../../shared/fonts/fonts.css") layer(hub.base);
+@import url("../base/type.css") layer(hub.base);
+@import url("../base/focus.css") layer(hub.base);
+@import url("../base/selection.css") layer(hub.base);
+@import url("../base/scrollbars.css") layer(hub.base);
+
+@import url("../components/experience-picker.css") layer(hub.components);
+
+@import url("../a11y.css") layer(hub.a11y);

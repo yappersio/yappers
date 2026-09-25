@@ -1,3 +1,16 @@
+/*
+ * Bahnschrift is a Windows system face; its bare family maps every condensed
+ * font-stretch to one instance. Declared with its ranges it exposes the real
+ * width axis (75 % to 100 %) and weights (300 to 700) that the type roles of
+ * design-system 3.6 use. Every Bahnschrift stack names this family first.
+ */
+@font-face {
+  font-family: "Hub Bahnschrift";
+  src: local("Bahnschrift");
+  font-weight: 300 700;
+  font-stretch: 75% 100%;
+}
+
 @font-face {
   font-family: "Monda";
   font-style: normal;

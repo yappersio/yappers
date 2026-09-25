@@ -1,81 +1,47 @@
+/*
+ * Foundation tokens (design-system 3.2): fixed across every look, on :root.
+ * Imported into hub.tokens by styles/imports/p1a.css. Look colour tokens live
+ * in tokens/looks/, experience structure, type and motion tokens in
+ * tokens/experiences/. Breakpoints are TypeScript constants
+ * (shared/theme/breakpoints.ts), never custom properties.
+ */
 :root {
-  --hub-ink-1000: #061417;
-  --hub-ink-950: #0b2227;
-  --hub-ink-900: #102a30;
-  --hub-mist-200: #d9e7e4;
-  --hub-paper-100: #edf4f0;
-  --hub-cream-100: #f0eee7;
-  --hub-teal-900: #09282e;
-  --hub-teal-600: #31575d;
-  --hub-teal-500: #4b747a;
-  --hub-cyan-200: #addde3;
+  /* spacing: 4 px grid */
+  --hub-space-0: 0; --hub-space-px: 1px; --hub-space-0-5: 2px; --hub-space-1: 4px; --hub-space-1-5: 6px;
+  --hub-space-2: 8px; --hub-space-2-5: 10px; --hub-space-3: 12px; --hub-space-4: 16px; --hub-space-5: 20px;
+  --hub-space-6: 24px; --hub-space-7: 28px; --hub-space-8: 32px; --hub-space-10: 40px; --hub-space-12: 48px;
+  --hub-space-14: 56px; --hub-space-16: 64px; --hub-space-20: 80px;
 
-  --hub-font-display: "Monda", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --hub-font-heading: var(--hub-font-display);
-  --hub-font-body: "Fira Code", "Cascadia Code", "Segoe UI", ui-monospace, monospace;
-  --hub-font-weight-medium: 600;
+  /* icons (lucide) */
+  --hub-icon-xs: 12px; --hub-icon-sm: 14px; --hub-icon-md: 16px; --hub-icon-lg: 18px; --hub-icon-xl: 20px; --hub-icon-2xl: 24px;
+  --hub-icon-stroke: 1.75;
 
-  --hub-surface-field: var(--hub-surface-content);
-  --hub-border-subtle: var(--hub-border-quiet);
-  --hub-text-accent: var(--hub-accent-soft);
-  --hub-state-danger-soft: var(--hub-surface-danger-muted);
-  --hub-accent-strong: var(--hub-accent-primary);
+  /* hit targets */
+  --hub-hit-min: 24px;
 
-  --hub-space-1: 4px;
-  --hub-space-2: 8px;
-  --hub-space-3: 12px;
-  --hub-space-4: 16px;
-  --hub-space-5: 20px;
-  --hub-space-6: 24px;
-  --hub-space-8: 32px;
-  --hub-space-10: 40px;
-  --hub-space-12: 48px;
-  --hub-space-14: 56px;
-  --hub-space-16: 64px;
-  --hub-space-20: 80px;
+  /* layer roots (design-system 7.1); local order inside a root */
+  --hub-layer-app: 0; --hub-layer-sheet: 40; --hub-layer-floating: 60; --hub-layer-toast: 70;
+  --hub-layer-drag: 72; --hub-layer-tooltip: 74; --hub-layer-modal: 80; --hub-layer-modal-2: 90;
+  --hub-layer-transition: 120; --hub-layer-texture: 130;
+  --hub-layer-local-behind: -1; --hub-layer-local-base: 0; --hub-layer-local-raised: 1;
+  --hub-layer-local-overlay: 2; --hub-layer-local-tooltip: 3;
+  /* inside the app root */
+  --hub-layer-world: 0; --hub-layer-shell: 1; --hub-layer-sticky: 20; --hub-layer-chrome: 30;
 
-  --hub-radius-technical: 9px;
-  --hub-radius-control: 14px;
-  --hub-radius-row: 18px;
-  --hub-radius-panel: 24px;
-  --hub-radius-floating: 30px;
-  --hub-radius-stage: 36px;
-  --hub-radius-capsule: 999px;
-  --hub-focus-width: 2px;
-  --hub-focus-offset: 3px;
+  /* scroll */
+  --hub-scrollbar-size: 10px; --hub-scrollbar-inset: 3px; --hub-scroll-overscroll: contain;
 
-  --hub-control-compact: 36px;
-  --hub-control-default: 44px;
-  --hub-control-large: 48px;
-  --hub-material-blur-soft: 14px;
-  --hub-material-blur-floating: 18px;
-  --hub-material-filter-soft:
-    blur(var(--hub-material-blur-soft))
-    saturate(138%);
-  --hub-material-filter-floating:
-    blur(var(--hub-material-blur-floating))
-    saturate(128%);
+  /* easing shared by all looks (thumbs, indicators) */
+  --hub-ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
+  --hub-motion-instant: 0ms;
 
-  --hub-type-display-size: 42px;
-  --hub-type-display-line: 48px;
-  --hub-type-page-size: 30px;
-  --hub-type-page-line: 36px;
-  --hub-type-section-size: 22px;
-  --hub-type-section-line: 28px;
-  --hub-type-panel-size: 17px;
-  --hub-type-panel-line: 24px;
-  --hub-type-body-size: 15px;
-  --hub-type-body-line: 24px;
-  --hub-type-control-size: 13px;
-  --hub-type-control-line: 18px;
-  --hub-type-caption-size: 11px;
-  --hub-type-caption-line: 16px;
-  --hub-type-heading-line: 1.3;
-}
+  /* fixed timing semantics (not themed) */
+  --hub-delay-tooltip-open: 500ms; --hub-delay-tooltip-close: 100ms; --hub-delay-busy-show: 120ms;
+  --hub-delay-skeleton-show: 150ms;
 
-:root[data-hub-density="compact"] {
-  --hub-control-compact: 32px;
-  --hub-control-default: 38px;
-  --hub-control-large: 42px;
-  --hub-type-body-line: 21px;
+  /* Windows convention for the close button, identical in every look (design-system 9.4) */
+  --hub-window-close-hover: #c42b1c; --hub-window-close-hover-fg: #ffffff;
+
+  /* device pixel ratio; the boot script overrides it inline on <html> (design-system 2.1) */
+  --hub-dpr: 1;
 }

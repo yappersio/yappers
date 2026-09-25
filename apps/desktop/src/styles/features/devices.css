@@ -38,7 +38,7 @@
   align-items: center;
   gap: 8px;
   margin: 16px 0 0;
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   font-size: 13px;
 }
 
@@ -421,7 +421,7 @@
 }
 
 .device-state-cue[data-device-state="active"] {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .device-state-cue[data-device-state="conflict"] {
@@ -469,7 +469,7 @@
   display: grid;
   place-items: center;
   border-radius: var(--hub-radius-technical);
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   background: var(--hub-surface-accent-muted);
 }
 
@@ -721,7 +721,7 @@
 
 .device-revoke-result > svg,
 .device-governance-result > svg {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .device-revoke-result dl {

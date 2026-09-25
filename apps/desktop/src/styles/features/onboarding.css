@@ -79,7 +79,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .health-pending,
@@ -261,12 +261,12 @@
 
 .primary-button {
   border: 1px solid var(--hub-accent-primary);
-  color: var(--hub-text-on-accent);
+  color: var(--hub-legacy-text-on-accent);
   background: var(--hub-accent-primary);
 }
 
 .primary-button:hover:not(:disabled) {
-  background: var(--hub-accent-hover);
+  background: var(--hub-legacy-accent-hover);
 }
 
 .secondary-button {
@@ -640,7 +640,7 @@
 }
 
 .onboarding-gate-heading > svg {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .onboarding-gate-heading h1 {
@@ -676,7 +676,7 @@
 }
 
 .onboarding-choice-copy > svg {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .onboarding-choice-copy strong {

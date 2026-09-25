@@ -1,0 +1,7 @@
+/*
+ * P1C import manifest (design-system 2.5): overlays, services and their skins.
+ * This package's pre-existing stylesheets are imported into hub.legacy by
+ * styles/imports/legacy.css; the rule for leaving it is stated there.
+ */
+@import url("../components/overlays.css") layer(hub.components);
+@import url("../skins/overlays.css") layer(hub.skins);

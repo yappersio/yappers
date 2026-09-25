@@ -1,0 +1,5 @@
+/*
+ * P2-sky import manifest (design-system 2.5): the Open Sky shell skin.
+ * The package has no pre-existing stylesheets.
+ */
+@import url("../skins/shell-sky.css") layer(hub.skins);

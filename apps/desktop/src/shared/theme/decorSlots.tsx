@@ -1,0 +1,183 @@
+// Decor slots (design-system 2.7): named places where each experience renders
+// its own component. Features render slots through `useDecor`; they never
+// import a pack. Defaults are registered, not imported: P1A registers the
+// component-level defaults below, P2A the shell-level ones from its own
+// module scope, so `shared/` never imports from `app/`.
+//
+// The props of the shell-level slots carry payload types P2A owns; they are
+// declared here as empty interfaces that P2A completes by declaration
+// merging (`declare module ".../shared/theme/decorSlots"`).
+
+import type { ComponentType, ReactNode, RefObject } from "react";
+import { useStore } from "zustand";
+
+import type { DeviceSnapshot } from "../../bridge/backend";
+import type { PlaceRef } from "../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "./applyAppearance";
+import { ArrivalEffect } from "./decor-defaults/ArrivalEffect";
+import { ChannelStart } from "./decor-defaults/ChannelStart";
+import { DeliveryTickArt } from "./decor-defaults/DeliveryTickArt";
+import { EmptyArt } from "./decor-defaults/EmptyArt";
+import { Frame } from "./decor-defaults/Frame";
+import { SpeakingRing } from "./decor-defaults/SpeakingRing";
+import { Texture } from "./decor-defaults/Texture";
+import { Wordmark } from "./decor-defaults/Wordmark";
+import type { LookId } from "./experiences";
+import type { LinkMapSelf } from "./linkMapLayout";
+import { packKitsStore, previewArtFor } from "./packRegistry";
+
+// ---------------------------------------------------------------------------
+// Link maps (Voice context, Home, Devices).
+
+export type LinkPath = "direct" | "relayed" | "connecting";
+export type DeviceState = DeviceSnapshot["status"];
+
+export interface LinkNode {
+  id: string;
+  kind: "self" | "peer" | "device";
+  label: string;
+  path?: LinkPath;
+  state?: DeviceState;
+  speaking?: boolean;
+}
+
+/** `live`: backed by a voice link in the connected state; only live edges may pulse. */
+export interface LinkEdge {
+  from: string;
+  to: string;
+  path: LinkPath;
+  live: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Payloads of the component-level slots.
+
+/** The kinds of empty-state art (design-system 11.8). */
+export type EmptyArtKind =
+  | "no-spaces"
+  | "no-channels"
+  | "pick-space"
+  | "no-messages-dm"
+  | "voice-empty"
+  | "blank-canvas"
+  | "no-friends"
+  | "no-requests"
+  | "no-ignored"
+  | "no-blocked"
+  | "no-results"
+  | "no-activity"
+  | "nothing-needs-you"
+  | "history-pending"
+  | "only-this-device"
+  | "offline"
+  | "error"
+  | "not-found";
+
+export type DeliveryTickState = "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded";
+export type TextureKind = "scanlines" | "grain" | "dither";
+export type FrameElement = "div" | "section" | "article" | "li" | "span";
+
+export interface SpeakingRingProps {
+  /** Avatar size in CSS px. */
+  size: number;
+  speaking: boolean;
+  /** True on the voice stage (the larger ring and gap). */
+  stage: boolean;
+}
+
+export interface FrameProps {
+  as: FrameElement;
+  children: ReactNode;
+}
+
+export interface ChannelStartProps {
+  channel: { id: string; name: string };
+  space: { id: string; name: string };
+  place: PlaceRef;
+}
+
+// ---------------------------------------------------------------------------
+// Payloads of the shell-level slots, completed by P2A.
+
+export interface ShellLayoutProps {}
+export interface WorldBackdropProps {}
+export interface SpaceSwitcherProps {}
+export interface SpacePeekProps {}
+export interface SpaceHeaderProps {}
+export interface OnboardingStageProps {}
+export interface HomeHeroProps {}
+export interface ContextCardProps {}
+
+export interface DecorSlotProps {
+  ShellLayout: ShellLayoutProps;
+  WorldBackdrop: WorldBackdropProps;
+  SpaceSwitcher: SpaceSwitcherProps;
+  SpacePeek: SpacePeekProps;
+  SpaceHeader: SpaceHeaderProps;
+  ChannelListDecor: { accent: string };
+  /** `layout`: the self node at the centre (Home, Devices; the default) or on the ring (voice). */
+  LinkMap: { nodes: LinkNode[]; edges: LinkEdge[]; focusId?: string; layout?: LinkMapSelf };
+  VoiceStageDecor: { place: PlaceRef; participantsCount: number };
+  SpeakingRing: SpeakingRingProps;
+  Frame: FrameProps;
+  Texture: { kind: TextureKind };
+  ArrivalEffect: { targetRef: RefObject<HTMLElement | null> };
+  DeliveryTickArt: { state: DeliveryTickState };
+  ChannelStart: ChannelStartProps;
+  Wordmark: { size: "sm" | "md" | "lg" };
+  EmptyArt: { kind: EmptyArtKind; size: "inline" | "panel" | "page" };
+  OnboardingStage: OnboardingStageProps;
+  HomeHero: HomeHeroProps;
+  ContextCard: ContextCardProps;
+  PreviewArt: { look: LookId };
+}
+
+export type DecorSlotName = keyof DecorSlotProps;
+
+/** A pack's decor kit: a missing slot keeps the default. */
+export type DecorKit = { [K in DecorSlotName]?: ComponentType<DecorSlotProps[K]> };
+
+// ---------------------------------------------------------------------------
+// Registration and resolution.
+
+const defaults: DecorKit = {};
+
+/** Registers the default renderer of a slot; the last registration wins. */
+export function registerDefaultDecor<K extends DecorSlotName>(
+  slot: K,
+  component: ComponentType<DecorSlotProps[K]>,
+): void {
+  (defaults as Record<K, ComponentType<DecorSlotProps[K]>>)[slot] = component;
+}
+
+function NullDecor(): null {
+  return null;
+}
+
+/** Picker cards preview other experiences, so this slot dispatches on its `look` prop. */
+function PreviewArtSlot({ look }: { look: LookId }) {
+  const Art = previewArtFor(look);
+  return <Art look={look} />;
+}
+
+/**
+ * The renderer of `slot` in the applied experience: the pack's component once
+ * its decor kit has loaded, else the registered default, else nothing.
+ */
+export function useDecor<K extends DecorSlotName>(slot: K): ComponentType<DecorSlotProps[K]> {
+  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
+  const packComponent = useStore(packKitsStore, (state) => state.decor[experience]?.[slot]);
+  if (slot === "PreviewArt") {
+    return PreviewArtSlot as ComponentType<DecorSlotProps[K]>;
+  }
+  return (packComponent ?? defaults[slot] ?? NullDecor) as ComponentType<DecorSlotProps[K]>;
+}
+
+registerDefaultDecor("SpeakingRing", SpeakingRing);
+registerDefaultDecor("Frame", Frame);
+registerDefaultDecor("Texture", Texture);
+registerDefaultDecor("ArrivalEffect", ArrivalEffect);
+registerDefaultDecor("DeliveryTickArt", DeliveryTickArt);
+registerDefaultDecor("ChannelStart", ChannelStart);
+registerDefaultDecor("Wordmark", Wordmark);
+registerDefaultDecor("EmptyArt", EmptyArt);

@@ -197,7 +197,7 @@
 }
 
 .home-runtime > svg {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
 }
 
 .home-runtime h2 {

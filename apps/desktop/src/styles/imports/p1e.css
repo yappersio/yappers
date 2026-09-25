@@ -1,0 +1,6 @@
+/*
+ * P1E import manifest (design-system 2.5): message composites and their skins.
+ * The package has no pre-existing stylesheets.
+ */
+@import url("../components/composites.css") layer(hub.components);
+@import url("../skins/composites.css") layer(hub.skins);

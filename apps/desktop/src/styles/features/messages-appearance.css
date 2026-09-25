@@ -196,7 +196,7 @@
 }
 
 .messages-appearance-controls output {
-  color: var(--hub-accent-soft);
+  color: var(--hub-legacy-text-accent);
   font-variant-numeric: tabular-nums;
 }
 
