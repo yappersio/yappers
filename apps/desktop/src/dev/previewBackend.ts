@@ -9,7 +9,7 @@
 // The URL contract itself (every `?param=`) lives in the pure, tested
 // `previewUrl.ts`; this module is the one place that acts on it.
 
-import { createElement } from "react";
+import { createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 
 import {
@@ -48,12 +48,27 @@ function openRouteOnActivation(route: string): void {
   });
 }
 
+/** The page a non-token gallery id mounts: each wave-1 package owns its own. */
+async function galleryPage(scenario: string): Promise<ComponentType> {
+  switch (scenario) {
+    case "gallery-overlays":
+      return (await import("../test/gallery/OverlaysSection")).OverlaysSection;
+    case "gallery-art":
+      return (await import("../test/gallery/ArtSection")).ArtSection;
+    case "gallery-composites":
+      return (await import("../test/gallery/CompositesSection")).CompositesSection;
+    default:
+      return (await import("../test/PrimitiveFixture")).PrimitiveFixture;
+  }
+}
+
 /**
  * Mounts a gallery page instead of the app, for every `gallery-*` scenario:
- * `gallery-tokens` and `gallery-picker` mount P1A's `TokenGallery`; the rest
- * mount P1B's gallery page (`PrimitiveFixture`), which picks its section from
- * the `scenario` URL parameter. Both sit inside the i18n and appearance
- * providers the app itself mounts, in the same order.
+ * `gallery-tokens` and `gallery-picker` mount P1A's `TokenGallery`,
+ * `gallery-primitives` P1B's `PrimitiveFixture`, and `gallery-overlays`,
+ * `gallery-art` and `gallery-composites` the sections P1C, P1D and P1E own.
+ * Each sits inside the i18n and appearance providers the app itself mounts,
+ * in the same order.
  */
 async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | "tr"): Promise<void> {
   const view = galleryViewForScenario(scenario);
@@ -61,8 +76,8 @@ async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | 
     mountTokenGallery(root, view, locale);
     return;
   }
-  const [{ PrimitiveFixture }, { HubMotionProvider }, { I18nProvider }, { StrictMode }] = await Promise.all([
-    import("../test/PrimitiveFixture"),
+  const [page, { HubMotionProvider }, { I18nProvider }, { StrictMode }] = await Promise.all([
+    galleryPage(scenario),
     import("../shared/ui/motion/HubMotionProvider"),
     import("../i18n/I18nProvider"),
     import("react"),
@@ -74,7 +89,7 @@ async function mountGallery(root: HTMLElement, scenario: string, locale: "en" | 
       createElement(I18nProvider, {
         initialPreference: locale,
         systemLanguages: [locale],
-        children: createElement(HubMotionProvider, null, createElement(PrimitiveFixture)),
+        children: createElement(HubMotionProvider, null, createElement(page)),
       }),
     ),
   );
