@@ -1,0 +1,140 @@
+// Message row (design-system 6.47): one message inside a group. The body is
+// selectable plain text with preserved line breaks in its own direction;
+// placeholder kinds say why there is no text. The hover and focus toolbar is
+// an overlay at the row's top-end corner and takes no space; the gutter (the
+// group's avatar column) shows a continuation row's time on hover and the
+// meta column holds the delivery tick, both in fixed boxes, so no state
+// change moves the text. Own-message actions live only in the toolbar
+// and the context menu, both supplied by the owner.
+
+import { History } from "lucide-react";
+import type { HTMLAttributes, ReactNode } from "react";
+
+/** What the row shows (the Spaces content kinds; direct messages use `available`). */
+export type MessageRowContent =
+  | { kind: "available"; text: string | null; attachments?: ReactNode; emptyLabel?: string }
+  | { kind: "keyPending"; label: string }
+  | { kind: "contentPending"; label: string }
+  | { kind: "deleted"; label: string }
+  | { kind: "malformed"; label: string };
+
+export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "content" | "title"> {
+  /** The message's stable key: `data-key`, used by the timeline's anchoring and jumps. */
+  messageKey: string;
+  content: MessageRowContent;
+  /** The edited marker's text ("edited"); absent while the message is unedited. */
+  edited?: string;
+  own: boolean;
+  /** A `HubDeliveryTick`, or nothing. */
+  tick?: ReactNode;
+  /** A `HubToolbar` of message actions, shown on hover and focus. */
+  toolbar?: ReactNode;
+  /** The message is being edited in the composer (a static ring). */
+  editing?: boolean;
+  /** A jump-to-message highlight (2 s, owned by the timeline). */
+  highlighted?: boolean;
+  /** The time shown in the gutter on hover of a continuation row. */
+  time?: { label: string; dateTime: string };
+}
+
+export function HubMessageRow({
+  messageKey,
+  content,
+  edited,
+  own,
+  tick,
+  toolbar,
+  editing = false,
+  highlighted = false,
+  time,
+  ...articleProps
+}: HubMessageRowProps) {
+  return (
+    <article
+      tabIndex={0}
+      {...articleProps}
+      data-scope="message-row"
+      data-part="row"
+      data-key={messageKey}
+      data-kind={content.kind}
+      data-own={own ? "" : undefined}
+      data-editing={editing ? "" : undefined}
+      data-highlighted={highlighted ? "" : undefined}
+    >
+      <div data-scope="message-row" data-part="gutter">
+        {time !== undefined && (
+          <time data-scope="message-row" data-part="time" data-type="meta" dateTime={time.dateTime}>
+            {time.label}
+          </time>
+        )}
+      </div>
+      <div data-scope="message-row" data-part="main">
+        <MessageRowBody content={content} edited={edited} />
+      </div>
+      <div data-scope="message-row" data-part="meta">
+        {tick}
+      </div>
+      {toolbar !== undefined && (
+        <div data-scope="message-row" data-part="toolbar">
+          {toolbar}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function MessageRowBody({ content, edited }: { content: MessageRowContent; edited: string | undefined }) {
+  const editedMarker =
+    edited === undefined ? null : (
+      // UI text inside a user-text paragraph: isolated, so it never sets or joins the text's direction.
+      <bdi data-scope="message-row" data-part="edited" data-type="meta">
+        {edited}
+      </bdi>
+    );
+  switch (content.kind) {
+    case "available": {
+      const hasText = content.text !== null && content.text.length > 0;
+      return (
+        <>
+          {hasText && (
+            <p data-scope="message-row" data-part="body" data-type="body" dir="auto" data-selectable="">
+              {content.text}
+              {editedMarker}
+            </p>
+          )}
+          {content.attachments !== undefined && (
+            <div data-scope="message-row" data-part="attachments">
+              {content.attachments}
+            </div>
+          )}
+          {!hasText && content.attachments === undefined && content.emptyLabel !== undefined && (
+            <p data-scope="message-row" data-part="status" data-type="body" data-status="empty">
+              {content.emptyLabel}
+            </p>
+          )}
+          {!hasText && editedMarker}
+        </>
+      );
+    }
+    case "keyPending":
+    case "contentPending":
+      return (
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="pending">
+          <History aria-hidden="true" focusable={false} data-scope="message-row" data-part="status-icon" />
+          <span>{content.label}</span>
+        </p>
+      );
+    case "deleted":
+      return (
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="deleted">
+          {content.label}
+        </p>
+      );
+    case "malformed":
+      return (
+        <p data-scope="message-row" data-part="status" data-type="body" data-status="malformed">
+          {content.label}
+        </p>
+      );
+  }
+}

@@ -1,4 +1,1201 @@
 /*
  * P1E message composites (design-system 6.46 to 6.50): structure and token use; imported into
- * hub.components by styles/imports/p1e.css.
+ * hub.components by styles/imports/p1e.css. Component tokens (--hub-<scope>-<property>) fall
+ * back to semantic tokens; skins in styles/skins/composites.css override them first.
+ * Motion: arrivals, the jump pill, tick morphs and the send box animate transform and opacity
+ * only; the composer's edit and feedback strips animate a measured height (design-system 8.2 C).
  */
+
+/* ------------------------------------------------------------------------------------------ */
+/* Timeline (6.46)                                                                             */
+
+[data-scope="timeline"][data-part="root"] {
+  --hub-timeline-pad-inline: var(--hub-space-4);
+  --hub-timeline-jump-bg: var(--hub-action-primary-bg);
+  --hub-timeline-jump-bg-hover: var(--hub-action-primary-bg-hover);
+  --hub-timeline-jump-fg: var(--hub-action-primary-fg);
+  --hub-timeline-divider-line: var(--hub-line-subtle);
+  --hub-timeline-new-line: var(--hub-attention);
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+  block-size: 100%;
+}
+
+[data-scope="timeline"][data-part="viewport"] {
+  position: relative;
+  min-block-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  overflow-anchor: auto;
+}
+
+[data-scope="timeline"][data-part="content"] {
+  display: flow-root;
+  max-inline-size: var(--hub-layout-reading-max);
+  margin-inline: auto;
+  padding-block-end: var(--hub-space-3);
+  animation: hub-timeline-fade var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+@keyframes hub-timeline-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+[data-scope="timeline"][data-part="head"] {
+  padding: var(--hub-space-8) var(--hub-timeline-pad-inline) var(--hub-space-4);
+  overflow-anchor: none;
+}
+
+[data-scope="timeline"][data-part="list"] {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="timeline"][data-part="item"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* Windowed groups are measured, so they render for real, and the engine (not the browser's
+   anchoring) holds the reader when a group above the viewport changes size. */
+[data-scope="timeline"][data-part="root"][data-windowed] [data-scope="timeline"][data-part="item"] {
+  content-visibility: visible;
+}
+
+[data-scope="timeline"][data-part="root"][data-windowed] [data-scope="timeline"][data-part="viewport"] {
+  overflow-anchor: none;
+}
+
+[data-scope="timeline"][data-part="spacer"] {
+  display: block;
+  overflow-anchor: none;
+}
+
+/* Arrival (5.2): the new group fades in with an 8 px rise; a group that grew animates its last
+   row. Two names per kind, so the next arrival restarts the animation. */
+[data-scope="timeline"][data-part="item"][data-arrival="group-a"],
+[data-scope="timeline"][data-part="item"][data-arrival="tail-a"]
+  [data-scope="message-group"][data-part="rows"]
+  > :last-child {
+  animation: hub-timeline-arrive-a var(--hub-motion-control) var(--hub-ease-settle) both;
+}
+
+[data-scope="timeline"][data-part="item"][data-arrival="group-b"],
+[data-scope="timeline"][data-part="item"][data-arrival="tail-b"]
+  [data-scope="message-group"][data-part="rows"]
+  > :last-child {
+  animation: hub-timeline-arrive-b var(--hub-motion-control) var(--hub-ease-settle) both;
+}
+
+@keyframes hub-timeline-arrive-a {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes hub-timeline-arrive-b {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="timeline"][data-part="item"][data-arrival],
+:root[data-hub-motion="reduced"]
+  [data-scope="timeline"][data-part="item"][data-arrival]
+  [data-scope="message-group"][data-part="rows"]
+  > :last-child {
+  animation-name: hub-timeline-arrive-fade;
+}
+
+@keyframes hub-timeline-arrive-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Dividers: a rule with a centred label. */
+[data-scope="timeline"][data-part="date-divider"],
+[data-scope="timeline"][data-part="new-divider"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-4) var(--hub-timeline-pad-inline) var(--hub-space-1);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="timeline"][data-part="date-divider"]::before,
+[data-scope="timeline"][data-part="date-divider"]::after,
+[data-scope="timeline"][data-part="new-divider"]::before,
+[data-scope="timeline"][data-part="new-divider"]::after {
+  content: "";
+  block-size: var(--hub-line-width, 1px);
+  background: var(--hub-timeline-divider-line);
+}
+
+[data-scope="timeline"][data-part="new-divider"] {
+  color: var(--hub-attention-ink);
+  transition: opacity var(--hub-motion-route) var(--hub-ease-standard);
+}
+
+[data-scope="timeline"][data-part="new-divider"]::before,
+[data-scope="timeline"][data-part="new-divider"]::after {
+  background: var(--hub-timeline-new-line);
+}
+
+/* Read: fades but keeps its space until the channel is left. */
+[data-scope="timeline"][data-part="new-divider"][data-read] {
+  opacity: 0;
+}
+
+[data-scope="timeline"][data-part="divider-label"] {
+  white-space: nowrap;
+}
+
+/* The older-page band: reserved space above the oldest message, three message shapes tall. */
+[data-scope="timeline"][data-part="older"] {
+  --hub-timeline-older-row: calc(var(--hub-layout-msg-avatar) + var(--hub-space-4));
+  position: relative;
+  block-size: calc(3 * var(--hub-timeline-older-row) + var(--hub-space-6));
+  padding: var(--hub-space-6) var(--hub-timeline-pad-inline) 0;
+  overflow: hidden;
+  overflow-anchor: none;
+}
+
+[data-scope="timeline"][data-part="older-skeleton"] {
+  display: grid;
+  gap: var(--hub-space-4);
+  opacity: 0.7;
+}
+
+[data-scope="timeline"][data-part="older"][data-state="loading"] [data-part="older-skeleton"] {
+  animation: hub-timeline-skeleton var(--hub-motion-breathe) var(--hub-ease-in-out) infinite alternate;
+}
+
+[data-scope="timeline"][data-part="older"][data-state="error"] [data-part="older-skeleton"] {
+  opacity: 0.25;
+}
+
+@keyframes hub-timeline-skeleton {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.55;
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="timeline"][data-part="older"] [data-part="older-skeleton"] {
+  animation: none;
+}
+
+[data-scope="timeline"][data-part="older-row"] {
+  display: grid;
+  grid-template-columns: var(--hub-layout-msg-avatar) minmax(0, 1fr);
+  gap: var(--hub-layout-msg-gap);
+  block-size: var(--hub-layout-msg-avatar);
+}
+
+[data-scope="timeline"][data-part="older-avatar"] {
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-skeleton);
+}
+
+[data-scope="timeline"][data-part="older-lines"] {
+  display: grid;
+  align-content: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="timeline"][data-part="older-line"] {
+  block-size: var(--hub-space-2-5);
+  border-radius: var(--hub-radius-xs);
+  background: var(--hub-skeleton);
+}
+
+[data-scope="timeline"][data-part="older-line"][data-width="short"] {
+  inline-size: 22%;
+}
+
+[data-scope="timeline"][data-part="older-line"][data-width="medium"] {
+  inline-size: 58%;
+}
+
+[data-scope="timeline"][data-part="older-line"][data-width="long"] {
+  inline-size: 84%;
+}
+
+[data-scope="timeline"][data-part="older-status"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+[data-scope="timeline"][data-part="older-loading"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-scope="timeline"][data-part="older-error"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
+  color: var(--hub-text-secondary);
+  pointer-events: auto;
+}
+
+/* The jump pill: an overlay above the list's bottom edge; it never takes space. */
+[data-scope="timeline"][data-part="jump"] {
+  position: absolute;
+  inset-block-end: var(--hub-space-3);
+  inset-inline-start: 50%;
+  z-index: var(--hub-layer-local-overlay);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  min-block-size: var(--hub-control-sm);
+  padding-inline: var(--hub-space-3) var(--hub-space-4);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-timeline-jump-bg);
+  color: var(--hub-timeline-jump-fg);
+  box-shadow: var(--hub-shadow-float);
+  white-space: nowrap;
+  cursor: pointer;
+  translate: -50% 0;
+  transition:
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    transform var(--hub-motion-control) var(--hub-ease-settle),
+    visibility 0s linear 0s;
+}
+
+[dir="rtl"] [data-scope="timeline"][data-part="jump"] {
+  translate: 50% 0;
+}
+
+[data-scope="timeline"][data-part="jump"][data-state="closed"] {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+  visibility: hidden;
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-in),
+    transform var(--hub-motion-micro) var(--hub-ease-in),
+    visibility 0s linear var(--hub-motion-micro);
+}
+
+:root[data-hub-motion="reduced"] [data-scope="timeline"][data-part="jump"][data-state="closed"] {
+  transform: none;
+}
+
+[data-scope="timeline"][data-part="jump"]:hover {
+  background: var(--hub-timeline-jump-bg-hover);
+}
+
+[data-scope="timeline"][data-part="jump-icon"] {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Message group and row (6.47)                                                                */
+
+[data-scope="message-group"][data-part="group"] {
+  --hub-message-avatar: var(--hub-layout-msg-avatar);
+  --hub-message-gap: var(--hub-layout-msg-gap);
+  --hub-message-pad-inline: var(--hub-space-4);
+  --hub-message-row-hover: var(--hub-surface-hover);
+  --hub-message-highlight: var(--hub-accent-soft);
+  --hub-message-author: var(--hub-author-color);
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--hub-message-avatar) minmax(0, 1fr);
+  column-gap: var(--hub-message-gap);
+  padding-block-start: var(--hub-space-3);
+  padding-inline: var(--hub-message-pad-inline);
+}
+
+[data-scope="message-group"][data-part="avatar"] {
+  position: relative;
+  z-index: var(--hub-layer-local-raised);
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: start;
+  display: grid;
+  inline-size: var(--hub-message-avatar);
+  block-size: var(--hub-message-avatar);
+  margin-block-start: var(--hub-space-0-5);
+  pointer-events: none;
+}
+
+[data-scope="message-group"][data-part="avatar"] > * {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+[data-scope="message-group"][data-part="header"] {
+  position: relative;
+  z-index: var(--hub-layer-local-raised);
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  pointer-events: none;
+}
+
+[data-scope="message-group"][data-part="author"] {
+  min-inline-size: 0;
+  color: var(--hub-message-author);
+}
+
+[data-scope="message-group"][data-part="role"] {
+  flex: none;
+  max-inline-size: 12em;
+  padding: var(--hub-space-0-5) var(--hub-space-1-5);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="message-group"][data-part="time"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="message-group"][data-part="rows"] {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin-inline: calc(-1 * var(--hub-message-pad-inline));
+}
+
+[data-scope="message-row"][data-part="row"] {
+  position: relative;
+  display: grid;
+  grid-template-columns:
+    var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr)
+    var(--hub-icon-md);
+  column-gap: var(--hub-message-gap, var(--hub-layout-msg-gap));
+  align-items: start;
+  padding: var(--hub-space-0-5) var(--hub-message-pad-inline, var(--hub-space-4));
+  isolation: isolate;
+}
+
+/* The hover fill and the jump highlight are pre-painted layers that fade with opacity only. */
+[data-scope="message-row"][data-part="row"]::before,
+[data-scope="message-row"][data-part="row"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-scope="message-row"][data-part="row"]::before {
+  background: var(--hub-message-row-hover, var(--hub-surface-hover));
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="message-row"][data-part="row"]::after {
+  background: var(--hub-message-highlight, var(--hub-accent-soft));
+  transition: opacity var(--hub-motion-route) var(--hub-ease-standard);
+}
+
+[data-scope="message-row"][data-part="row"]:is(:hover, :focus-within)::before {
+  opacity: 1;
+}
+
+[data-scope="message-row"][data-part="row"][data-highlighted]::after {
+  opacity: 1;
+  transition-duration: 0s;
+}
+
+/* The static editing ring (8.2 C); keyboard focus draws its own ring over it. */
+[data-scope="message-row"][data-part="row"][data-editing] {
+  outline: var(--hub-focus-width) solid var(--hub-editing-ring);
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}
+
+/* Focus is the outline alone (no filter ring: a filter on a list item repaints the whole row). */
+[data-scope="message-row"][data-part="row"]:focus-visible {
+  outline-offset: calc(-1 * var(--hub-focus-width));
+  filter: none;
+}
+
+[data-scope="message-row"][data-part="gutter"] {
+  display: flex;
+  justify-content: flex-end;
+  padding-block-start: var(--hub-space-0-5);
+}
+
+[data-scope="message-row"][data-part="time"] {
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="message-row"][data-part="row"]:is(:hover, :focus-within) [data-part="time"] {
+  opacity: 1;
+}
+
+/* The group header already shows the first row's time. */
+[data-scope="message-group"][data-part="rows"] > :first-child [data-scope="message-row"][data-part="time"] {
+  visibility: hidden;
+}
+
+[data-scope="message-row"][data-part="main"] {
+  display: grid;
+  gap: var(--hub-space-1-5);
+  min-inline-size: 0;
+}
+
+[data-scope="message-row"][data-part="body"] {
+  color: var(--hub-text-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+[data-scope="message-row"][data-part="edited"] {
+  margin-inline-start: var(--hub-space-1-5);
+  color: var(--hub-text-tertiary);
+  user-select: none;
+}
+
+[data-scope="message-row"][data-part="status"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="message-row"][data-part="status"][data-status="deleted"] {
+  font-style: italic;
+}
+
+[data-scope="message-row"][data-part="status-icon"] {
+  flex: none;
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="message-row"][data-part="attachments"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="message-row"][data-part="meta"] {
+  display: flex;
+  justify-content: center;
+  padding-block-start: var(--hub-space-1);
+}
+
+/* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */
+[data-scope="message-row"][data-part="toolbar"] {
+  position: absolute;
+  inset-block-start: calc(-1 * var(--hub-space-3));
+  inset-inline-end: var(--hub-message-pad-inline, var(--hub-space-4));
+  z-index: var(--hub-layer-local-overlay);
+  display: flex;
+  padding: var(--hub-space-0-5);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="message-row"][data-part="row"]:is(:hover, :focus-within) > [data-part="toolbar"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Delivery tick (6.48)                                                                        */
+
+[data-scope="delivery-tick"][data-part="root"] {
+  --hub-tick-color: var(--hub-tick-sent);
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  color: var(--hub-tick-color);
+}
+
+[data-scope="delivery-tick"][data-part="root"]:is([data-state="sending"], [data-state="queued"]) {
+  --hub-tick-color: var(--hub-tick-pending);
+}
+
+[data-scope="delivery-tick"][data-part="root"][data-state="delivered"] {
+  --hub-tick-color: var(--hub-tick-delivered);
+}
+
+[data-scope="delivery-tick"][data-part="root"][data-state="failed"] {
+  --hub-tick-color: var(--hub-tick-failed);
+}
+
+[data-scope="delivery-tick"][data-part="root"][data-state="degraded"] {
+  --hub-tick-color: var(--hub-warning);
+}
+
+[data-scope="delivery-tick"][data-part="box"] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+[data-scope="delivery-tick"][data-part="root"][data-changed] [data-part="box"] {
+  animation: hub-tick-morph var(--hub-motion-control) var(--hub-ease-settle) both;
+}
+
+@keyframes hub-tick-morph {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="delivery-tick"][data-part="root"][data-changed] [data-part="box"] {
+  animation-name: hub-timeline-fade;
+}
+
+[data-scope="delivery-tick"][data-part="glyph"] {
+  inline-size: var(--hub-icon-sm);
+  block-size: var(--hub-icon-sm);
+  stroke-width: 2;
+}
+
+/* Queued (held for a peer) and degraded add a dot to the glyph. */
+[data-scope="delivery-tick"][data-part="dot"] {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: var(--hub-radius-pill);
+  background: currentcolor;
+  outline: 1px solid var(--hub-surface-reading-solid);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Attachment card (6.49)                                                                      */
+
+[data-scope="attachment-card"][data-part="root"] {
+  --hub-attachment-width: 320px;
+  --hub-attachment-bg: var(--hub-surface-raised);
+  --hub-attachment-radius: var(--hub-radius-md);
+  --hub-attachment-edge: var(--hub-rim);
+  --hub-attachment-shadow: var(--hub-shadow-raised);
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--hub-control-lg) minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  grid-template-areas:
+    "icon text action"
+    "icon message message";
+  align-items: center;
+  column-gap: var(--hub-space-3);
+  inline-size: min(var(--hub-attachment-width), 100%);
+  padding: var(--hub-space-2-5) var(--hub-space-3) var(--hub-space-1-5);
+  border-radius: var(--hub-attachment-radius);
+  background: var(--hub-attachment-bg);
+  box-shadow: var(--hub-attachment-shadow);
+}
+
+/* The edge is its own layer: a shadow list with a look's "none" in it would be invalid. */
+[data-scope="attachment-card"][data-part="root"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--hub-attachment-edge);
+  pointer-events: none;
+}
+
+[data-scope="attachment-card"][data-part="icon"] {
+  position: relative;
+  grid-area: icon;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-lg);
+  block-size: var(--hub-control-lg);
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="attachment-card"][data-part="icon"] > svg:first-child {
+  inline-size: var(--hub-icon-xl);
+  block-size: var(--hub-icon-xl);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="attachment-card"][data-part="root"]:is([data-state="unavailable"], [data-state="transferring"])
+  [data-part="icon"] {
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="attachment-card"][data-part="progress"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  fill: none;
+  stroke-width: 2.5;
+  transform: rotate(-90deg);
+}
+
+[data-scope="attachment-card"][data-part="progress"] [data-part="progress-track"] {
+  stroke: var(--hub-line-subtle);
+}
+
+[data-scope="attachment-card"][data-part="progress"] [data-part="progress-range"] {
+  stroke: var(--hub-accent);
+  transition: stroke-dashoffset var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="attachment-card"][data-part="text"] {
+  grid-area: text;
+  display: grid;
+  min-inline-size: 0;
+}
+
+[data-scope="attachment-card"][data-part="name"] {
+  display: flex;
+  min-inline-size: 0;
+  color: var(--hub-text-primary);
+  unicode-bidi: isolate;
+  white-space: nowrap;
+}
+
+[data-scope="attachment-card"][data-part="name-start"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: isolate;
+}
+
+[data-scope="attachment-card"][data-part="name-end"] {
+  flex: none;
+  unicode-bidi: isolate;
+}
+
+[data-scope="attachment-card"][data-part="size"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="attachment-card"][data-part="action"] {
+  grid-area: action;
+  display: grid;
+  justify-items: end;
+}
+
+[data-scope="attachment-card"][data-part="message"] {
+  grid-area: message;
+  min-block-size: 1lh;
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="attachment-card"][data-part="message"][data-tone="positive"] {
+  color: var(--hub-positive-ink);
+}
+
+[data-scope="attachment-card"][data-part="message"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Composer (6.50)                                                                             */
+
+[data-scope="composer"][data-part="root"] {
+  --hub-composer-bg: var(--hub-surface-raised);
+  --hub-composer-radius: var(--hub-radius-lg);
+  --hub-composer-edge: var(--hub-rim);
+  --hub-composer-shadow: var(--hub-shadow-raised);
+  --hub-composer-send-size: var(--hub-control-md);
+  --hub-composer-send-radius: var(--hub-radius-pill);
+  --hub-composer-rows-max: 8;
+  position: relative;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+/* The edit and feedback strips open above the input with a measured height (8.2 C). */
+[data-scope="composer"][data-part="context"],
+[data-scope="composer"][data-part="feedback"] {
+  interpolate-size: allow-keywords;
+  block-size: auto;
+  overflow: clip;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+[data-scope="composer"][data-part="context"][data-state="closed"],
+[data-scope="composer"][data-part="feedback"][data-state="closed"] {
+  block-size: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-control);
+}
+
+[data-scope="composer"][data-part="context-body"] {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: var(--hub-control-md);
+  padding-inline: var(--hub-space-3) var(--hub-space-1);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-accent-soft);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="composer"][data-part="context-icon"] {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  color: var(--hub-accent-ink);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="composer"][data-part="context-title"] {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-scope="composer"][data-part="context-excerpt"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="composer"][data-part="context"][data-unavailable] [data-part="context-excerpt"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="composer"][data-part="context-hint"] {
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+}
+
+[data-scope="composer"][data-part="context-cancel"] {
+  display: grid;
+}
+
+[data-scope="composer"][data-part="feedback-text"] {
+  display: block;
+  padding: var(--hub-space-1) var(--hub-space-3);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="composer"][data-part="feedback"][data-tone="danger"] [data-part="feedback-text"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="composer"][data-part="attachments"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="composer"][data-part="bar"] {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--hub-space-1-5);
+  min-block-size: var(--hub-layout-composer-h);
+  padding: calc((var(--hub-layout-composer-h) - var(--hub-composer-send-size)) / 2);
+  border-radius: var(--hub-composer-radius);
+  background: var(--hub-composer-bg);
+  box-shadow: var(--hub-composer-shadow);
+}
+
+/* The edge and the focus ring are their own layer above the content, never in one list with
+   the elevation: a look's "none" in a shadow list would make the whole declaration invalid. */
+[data-scope="composer"][data-part="bar"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-raised);
+  border-radius: inherit;
+  box-shadow: var(--hub-composer-edge);
+  pointer-events: none;
+}
+
+[data-scope="composer"][data-part="bar"]:focus-within::before {
+  box-shadow: var(--hub-field-focus);
+}
+
+[data-scope="composer"][data-part="leading"],
+[data-scope="composer"][data-part="send-slot"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-composer-send-size);
+  block-size: var(--hub-composer-send-size);
+}
+
+[data-scope="composer"][data-part="leading"] {
+  grid-column: 1;
+}
+
+[data-scope="composer"][data-part="control"] {
+  grid-column: 2;
+  display: grid;
+  min-inline-size: 0;
+  cursor: text;
+}
+
+/* The input is P1B's HubTextArea; the bar is its frame, so the field's own chrome is dropped. */
+[data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="control"] {
+  display: grid;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+[data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="control"]::before,
+[data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="control"]::after {
+  content: none;
+}
+
+[data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="input"] {
+  --hub-composer-pad-block: calc((var(--hub-composer-send-size) - 1lh) / 2);
+  field-sizing: content;
+  inline-size: 100%;
+  min-block-size: calc(1lh + 2 * var(--hub-composer-pad-block));
+  max-block-size: calc(var(--hub-composer-rows-max) * 1lh + 2 * var(--hub-composer-pad-block));
+  padding-block: var(--hub-composer-pad-block);
+  padding-inline: var(--hub-space-1);
+  overflow-y: auto;
+  resize: none;
+  background: transparent;
+  color: var(--hub-text-body);
+  outline: none;
+  filter: none;
+  user-select: text;
+}
+
+[data-scope="composer"][data-part="control"] [data-scope="text-area"][data-part="input"]::placeholder {
+  color: var(--hub-text-placeholder);
+}
+
+[data-scope="composer"][data-part="root"][data-readonly] [data-scope="text-area"][data-part="input"] {
+  color: var(--hub-text-secondary);
+  cursor: default;
+}
+
+[data-scope="composer"][data-part="send-slot"] {
+  grid-column: 3;
+}
+
+/* The send box (8.2 B): a fixed square; its layers share one cell and only opacity and
+   transform move. */
+[data-scope="composer"][data-part="send"] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--hub-composer-send-radius);
+  color: var(--hub-action-idle-fg);
+  cursor: pointer;
+  isolation: isolate;
+}
+
+[data-scope="composer"][data-part="send"]::before,
+[data-scope="composer"][data-part="send"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  border-radius: inherit;
+}
+
+[data-scope="composer"][data-part="send"]::before {
+  background: var(--hub-action-idle-bg);
+}
+
+[data-scope="composer"][data-part="send"]::after {
+  background: var(--hub-action-primary-bg);
+  opacity: 0;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="composer"][data-part="send"]:is([data-phase="ready"], [data-phase="sending"], [data-phase="confirmed"]) {
+  color: var(--hub-action-primary-fg);
+}
+
+[data-scope="composer"][data-part="send"]:is(
+    [data-phase="ready"],
+    [data-phase="sending"],
+    [data-phase="confirmed"]
+  )::after {
+  opacity: 1;
+}
+
+[data-scope="composer"][data-part="send"][data-phase="ready"]:hover::after {
+  background: var(--hub-action-primary-bg-hover);
+}
+
+[data-scope="composer"][data-part="send"][data-phase="failed"] {
+  color: var(--hub-danger);
+}
+
+[data-scope="composer"][data-part="send"][aria-disabled="true"] {
+  cursor: default;
+}
+
+[data-scope="composer"][data-part="send"] > * {
+  grid-area: 1 / 1;
+}
+
+[data-scope="composer"][data-part="send-glyph"],
+[data-scope="composer"][data-part="send-done"],
+[data-scope="composer"][data-part="send-failed"] {
+  display: grid;
+  place-items: center;
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    transform var(--hub-motion-control) var(--hub-ease-settle);
+}
+
+[data-scope="composer"][data-part="send"] :is([data-part="send-glyph"], [data-part="send-done"], [data-part="send-failed"]) svg {
+  inline-size: var(--hub-icon-lg);
+  block-size: var(--hub-icon-lg);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="composer"][data-part="send"]:not([data-phase="empty"], [data-phase="ready"]) [data-part="send-glyph"] {
+  opacity: 0;
+  transform: translate(6px, -6px);
+}
+
+[data-scope="composer"][data-part="send-done"],
+[data-scope="composer"][data-part="send-failed"] {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+[data-scope="composer"][data-part="send"][data-phase="confirmed"] [data-part="send-done"],
+[data-scope="composer"][data-part="send"][data-phase="failed"] [data-part="send-failed"] {
+  opacity: 1;
+  transform: none;
+}
+
+[data-scope="composer"][data-part="send-ring"] {
+  inline-size: 78%;
+  block-size: 78%;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="composer"][data-part="send-ring"] circle {
+  stroke-dasharray: 28 72;
+  transition: stroke-dashoffset var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="composer"][data-part="send-ring"][data-determinate] {
+  transform: rotate(-90deg);
+}
+
+[data-scope="composer"][data-part="send-ring"][data-determinate] circle {
+  stroke-dasharray: 100;
+}
+
+[data-scope="composer"][data-part="send"][data-phase="sending"] [data-part="send-ring"] {
+  opacity: 1;
+}
+
+/* Confirmed (8.2 B): the ring closes to a full circle, then crossfades to the check. */
+[data-scope="composer"][data-part="send"][data-phase="confirmed"] [data-part="send-ring"] {
+  opacity: 0;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard) var(--hub-motion-micro);
+}
+
+[data-scope="composer"][data-part="send"][data-phase="confirmed"] [data-part="send-ring"] circle {
+  stroke-dasharray: 100 0;
+  stroke-dashoffset: 0;
+  transition:
+    stroke-dasharray var(--hub-motion-micro) var(--hub-ease-standard),
+    stroke-dashoffset var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="composer"][data-part="send"][data-phase="confirmed"] [data-part="send-done"] {
+  transition-delay: var(--hub-motion-micro);
+}
+
+/* Reduced motion: stepped dots instead of the rotating ring (8.5). */
+[data-scope="composer"][data-part="send-dots"] {
+  display: none;
+  gap: var(--hub-space-0-5);
+  align-items: center;
+}
+
+[data-scope="composer"][data-part="send-dots"] > span {
+  inline-size: var(--hub-space-1);
+  block-size: var(--hub-space-1);
+  border-radius: var(--hub-radius-pill);
+  background: currentcolor;
+  opacity: 0.3;
+  animation: hub-composer-dot calc(var(--hub-motion-utility) * 8) steps(1, end) infinite;
+}
+
+[data-scope="composer"][data-part="send-dots"] > span:nth-child(2) {
+  animation-delay: calc(var(--hub-motion-utility) * 8 / 3);
+}
+
+[data-scope="composer"][data-part="send-dots"] > span:nth-child(3) {
+  animation-delay: calc(var(--hub-motion-utility) * 16 / 3);
+}
+
+@keyframes hub-composer-dot {
+  0% {
+    opacity: 1;
+  }
+  33% {
+    opacity: 0.3;
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="composer"][data-part="send"][data-phase="sending"] [data-part="send-dots"] {
+  display: flex;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="composer"][data-part="send"][data-phase="sending"] [data-part="send-ring"]:not([data-determinate]) {
+  opacity: 0;
+}
+
+[data-scope="composer"][data-part="send"][data-phase="sending"] [data-part="send-ring"]:not([data-determinate]) {
+  animation: hub-composer-spin calc(var(--hub-motion-control) * 5) linear infinite;
+}
+
+@keyframes hub-composer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="composer"][data-part="send"] :is([data-part="send-glyph"], [data-part="send-done"], [data-part="send-failed"]) {
+  transform: none;
+}
+
+/* Reduced motion: the strips appear at full height with a short fade, never growing (8.5, 8.2 D). */
+:root[data-hub-motion="reduced"] [data-scope="composer"]:is([data-part="context"], [data-part="feedback"]) {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="composer"]:is([data-part="context"], [data-part="feedback"])[data-state="closed"] {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-micro);
+}
+
+/* The reserved footer line: hints at the start, the counter at the end. */
+[data-scope="composer"][data-part="footer"] {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  min-block-size: 1lh;
+  padding-inline: var(--hub-space-3);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="composer"][data-part="hint"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="composer"][data-part="counter"] {
+  flex: none;
+  visibility: hidden;
+}
+
+[data-scope="composer"][data-part="counter"][data-visible] {
+  visibility: visible;
+}
+
+[data-scope="composer"][data-part="counter"][data-invalid] {
+  color: var(--hub-danger-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forced colours (3.8): glyph shapes stay, in system colours.                                 */
+
+@media (forced-colors: active) {
+  [data-scope="delivery-tick"][data-part="root"] {
+    --hub-tick-color: CanvasText;
+  }
+
+  [data-scope="delivery-tick"][data-part="root"][data-state="failed"] {
+    --hub-tick-color: Mark;
+  }
+
+  [data-scope="message-row"][data-part="row"][data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [data-scope="message-row"][data-part="row"][data-editing] {
+    outline: 2px dashed Highlight;
+  }
+
+  [data-scope="composer"][data-part="bar"],
+  [data-scope="attachment-card"][data-part="root"],
+  [data-scope="timeline"][data-part="jump"] {
+    border: 1px solid CanvasText;
+  }
+
+  [data-scope="composer"][data-part="send"] {
+    border: 1px solid ButtonText;
+  }
+}

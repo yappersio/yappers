@@ -1,0 +1,131 @@
+// DOM side of `HubTimeline` (design-system 6.46): the anchoring snapshot and
+// the helpers that read or scroll the viewport. Called from event handlers,
+// effects and the snapshot phase only, never during render.
+
+import { Component, type ReactNode, type RefObject } from "react";
+
+import type { ScrollMetrics, StickState } from "../stickToBottom";
+import { centredTop, firstIndexBelow, jumpPlan, type ReaderAnchor } from "../timelineWindow";
+
+const ROW_SELECTOR = "[data-scope='message-row'][data-part='row']";
+const ITEM_SELECTOR = "[data-scope='timeline'][data-part='item']";
+
+export function metricsOf(viewport: HTMLElement): ScrollMetrics {
+  return { scrollTop: viewport.scrollTop, scrollHeight: viewport.scrollHeight, clientHeight: viewport.clientHeight };
+}
+
+export function findRow(list: HTMLElement | null, key: string): HTMLElement | null {
+  if (list === null) return null;
+  return list.querySelector<HTMLElement>(`${ROW_SELECTOR}[data-key="${CSS.escape(key)}"]`);
+}
+
+/** Whether any part of an element shows inside the viewport. */
+export function inView(element: HTMLElement, viewport: HTMLElement): boolean {
+  const box = element.getBoundingClientRect();
+  const frame = viewport.getBoundingClientRect();
+  return box.bottom > frame.top && box.top < frame.bottom;
+}
+
+/** The last row inside one group's list item. */
+export function lastRowOf(item: HTMLElement | undefined): HTMLElement | null {
+  if (item === undefined) return null;
+  const rows = item.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+  return rows.item(rows.length - 1);
+}
+
+export interface RowOffset {
+  /** The row and its group; `fromEnd` is filled in by the timeline, which knows the group count. */
+  anchor: Omit<ReaderAnchor, "fromEnd"> & { index: number };
+  /** The row's top relative to the viewport's top edge. */
+  offset: number;
+}
+
+/** The first row below the viewport's top edge, found by binary search over the mounted rows. */
+export function firstVisibleRow(viewport: HTMLElement, list: HTMLElement): RowOffset | null {
+  const rows = list.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+  const top = viewport.getBoundingClientRect().top;
+  const first = firstIndexBelow(rows.length, (at) => rows[at].getBoundingClientRect().bottom, top);
+  if (first < 0) return null;
+  const row = rows[first];
+  const key = row.dataset.key;
+  const item = row.closest<HTMLElement>(ITEM_SELECTOR);
+  const group = item?.dataset.key;
+  const index = Number(item?.dataset.index);
+  if (key === undefined || group === undefined || !Number.isInteger(index)) return null;
+  return { anchor: { row: key, group, index }, offset: row.getBoundingClientRect().top - top };
+}
+
+/**
+ * Scrolls an element to the centre (design-system 6.46): smoothly for three
+ * viewports or fewer, else an instant teleport to one viewport short and a
+ * smooth last viewport on the next frame. Returns a cancel for that frame.
+ * `scrollTo` performs the scroll (the windowing engine's own, while windowed,
+ * so its size corrections never cut a smooth scroll short).
+ */
+export function scrollElementIntoView(
+  viewport: HTMLElement,
+  element: HTMLElement,
+  reducedMotion: boolean,
+  scrollTo: (top: number, behavior: ScrollBehavior) => void,
+): () => void {
+  const target = () => {
+    const box = element.getBoundingClientRect();
+    return centredTop({
+      scrollTop: viewport.scrollTop,
+      elementTop: box.top - viewport.getBoundingClientRect().top,
+      elementHeight: box.height,
+      clientHeight: viewport.clientHeight,
+      scrollHeight: viewport.scrollHeight,
+    });
+  };
+  const first = target();
+  const plan = jumpPlan(first - viewport.scrollTop, viewport.clientHeight, reducedMotion);
+  const behavior = plan.smooth ? "smooth" : "auto";
+  if (plan.teleportBy === 0) {
+    scrollTo(first, behavior);
+    return () => undefined;
+  }
+  scrollTo(viewport.scrollTop + plan.teleportBy, "auto");
+  const frame = requestAnimationFrame(() => scrollTo(target(), behavior));
+  return () => cancelAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// Scroll anchoring fallback: the first visible row before a data commit keeps
+// its offset after it, whatever the browser's own anchoring did. The row is
+// kept mounted through the commit by the timeline (its reader anchor).
+
+interface AnchorKeeperProps {
+  viewportRef: RefObject<HTMLDivElement | null>;
+  listRef: RefObject<HTMLOListElement | null>;
+  stick: RefObject<StickState>;
+  /** Changes with the data; only data commits are corrected. */
+  dataVersion: unknown;
+  /** The viewport's scrollTop after a correction. */
+  onCorrected(scrollTop: number): void;
+  children: ReactNode;
+}
+
+export class AnchorKeeper extends Component<AnchorKeeperProps> {
+  getSnapshotBeforeUpdate(previous: AnchorKeeperProps): RowOffset | null {
+    if (previous.dataVersion === this.props.dataVersion || this.props.stick.current.pinned) return null;
+    const viewport = this.props.viewportRef.current;
+    const list = this.props.listRef.current;
+    if (viewport === null || list === null || viewport.clientHeight === 0) return null;
+    return firstVisibleRow(viewport, list);
+  }
+
+  componentDidUpdate(_previous: AnchorKeeperProps, _state: unknown, snapshot: RowOffset | null): void {
+    if (snapshot === null) return;
+    const viewport = this.props.viewportRef.current;
+    const row = findRow(this.props.listRef.current, snapshot.anchor.row);
+    if (viewport === null || row === null) return;
+    const delta = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - snapshot.offset;
+    if (Math.abs(delta) >= 0.5) viewport.scrollTop += delta;
+    this.props.onCorrected(viewport.scrollTop);
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
+}

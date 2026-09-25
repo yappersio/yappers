@@ -1,0 +1,426 @@
+// Composer (design-system 6.50, 8.2 B and C): a form with a multi-line input
+// that grows from one to eight rows, a fixed square send box that morphs
+// through its phases, a context strip for editing a message, a feedback
+// strip for read-only notes and send errors, an attachments slot and a
+// reserved footer line for the counter and hints. Nothing inside moves the
+// caret: the strips open above the input, so the composer grows upward
+// while the pinned timeline keeps the newest message in view.
+//
+// While sending, the input is read-only and the form is `aria-busy`; focus
+// stays in the input. Enter sends and Shift+Enter inserts a newline, never
+// while an IME composes (`isComposing`, keyCode 229); Up in an empty
+// composer edits the last own message where the owner supports it; Escape
+// cancels an edit.
+
+import { Check, CircleAlert, Paperclip, Pencil, SendHorizontal, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
+
+import { FEATURES } from "../../theme/featureSupport";
+import { HubIconButton } from "../primitive/HubButton";
+import { HubTextArea } from "../primitive/HubTextArea";
+import { announceMessage } from "../primitive/liveAnnouncer";
+import {
+  CONFIRMED_HOLD_MS,
+  SENDING_ANNOUNCE_DELAY_MS,
+  canActivate,
+  counterView,
+  expireHold,
+  initialSendTrack,
+  inputMaxLength,
+  isCancelKey,
+  isEditLastKey,
+  isSubmitKey,
+  sendLabelKey,
+  sendPhase,
+  trackSendState,
+  type ComposerKey,
+  type ComposerCounter,
+  type ComposerSendState,
+} from "./sendMorphModel";
+
+export type { ComposerCounter, ComposerSendState };
+
+export interface ComposerFeedback {
+  tone: "neutral" | "danger";
+  text: string;
+}
+
+/** The edit strip (design-system 8.2 C). */
+export interface ComposerContext {
+  /** "Editing message". */
+  title: string;
+  /** An excerpt of the message being edited. */
+  excerpt: string;
+  /** Key hints ("Esc to cancel, Enter to save"), composed by the owner from `HubKbd`s. */
+  hint?: ReactNode;
+  cancelLabel: string;
+  onCancel(): void;
+  /** Set when the message was deleted remotely: the strip says so and Save is disabled. */
+  unavailable?: string | null;
+}
+
+export interface HubComposerLabels {
+  send: string;
+  saveEdit: string;
+  /** Also announced when a send takes longer than a second. */
+  sending: string;
+  sent: string;
+  retry: string;
+  /** The attach button's name (needed with `onAttach`). */
+  attach?: string;
+  /** The counter's text, formatted for the locale ("3,712 / 4,000"); default: the runtime locale's numbers. */
+  counter?(value: number, max: number): string;
+}
+
+export interface HubComposerProps {
+  value: string;
+  onValueChange(value: string): void;
+  /** Send or save; the owner reports the outcome through `sendState`. */
+  onSubmit(): void;
+  sendState: ComposerSendState;
+  /** Determinate progress (0 to 1) while an attachment send reports bytes. */
+  sendProgress?: number | null;
+  /** The reader may not write here: the input is read-only and `feedback` says why. */
+  readOnly: boolean;
+  feedback: ComposerFeedback | null;
+  context?: ComposerContext | null;
+  /** Picked file chips; null or absent when nothing is picked (a picked file counts as content). */
+  attachments?: ReactNode;
+  onAttach?(): void;
+  attachBusy?: boolean;
+  /**
+   * The limit: characters for a `showFrom` counter (also the input's
+   * `maxLength`), UTF-8 bytes for a `bytes` counter (sending is refused
+   * above it).
+   */
+  maxLength?: number;
+  counter?: ComposerCounter;
+  placeholder: string;
+  /** The input's accessible name. */
+  label: string;
+  /** Up in an empty composer (Spaces: edit the last own message). */
+  onEditLast?(): void;
+  labels: HubComposerLabels;
+  /** A hint in the footer line (Relay's "Enter to send"). */
+  hint?: ReactNode;
+  inputRef?: Ref<HTMLTextAreaElement>;
+}
+
+export function HubComposer({
+  value,
+  onValueChange,
+  onSubmit,
+  sendState,
+  sendProgress,
+  readOnly,
+  feedback,
+  context,
+  attachments,
+  onAttach,
+  attachBusy = false,
+  maxLength,
+  counter,
+  placeholder,
+  label,
+  onEditLast,
+  labels,
+  hint,
+  inputRef,
+}: HubComposerProps) {
+  const feedbackId = useId();
+  const counterId = useId();
+  const lastContext = useRef<ComposerContext | null>(null);
+  if (context !== undefined && context !== null) lastContext.current = context;
+  const shownContext = context ?? lastContext.current;
+  const editing = context !== undefined && context !== null;
+  const unavailable = context?.unavailable ?? null;
+
+  // The owner's reports, tracked during render (derived state), so the commit that
+  // brings `confirmed` or `failed` already shows it.
+  const [track, setTrack] = useState(() => initialSendTrack(sendState));
+  let current = track;
+  if (track.previous !== sendState) {
+    current = trackSendState(track, sendState, value);
+    setTrack(current);
+  }
+  const { holding, holdSerial } = current;
+  useEffect(() => {
+    if (!holding) return undefined;
+    const timer = window.setTimeout(() => setTrack((latest) => expireHold(latest, holdSerial)), CONFIRMED_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [holding, holdSerial]);
+
+  // "Sending..." is announced only when a send takes longer than a second.
+  const sendingLabel = useRef(labels.sending);
+  sendingLabel.current = labels.sending;
+  useEffect(() => {
+    if (sendState !== "sending") return undefined;
+    const timer = window.setTimeout(() => announceMessage(sendingLabel.current), SENDING_ANNOUNCE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [sendState]);
+
+  // Auto-grow: `field-sizing: content` in CSS; where it is missing, a measured height (5.6).
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const attachInput = useCallback(
+    (element: HTMLTextAreaElement | null) => {
+      input.current = element;
+      if (typeof inputRef === "function") inputRef(element);
+      else if (inputRef !== undefined && inputRef !== null) inputRef.current = element;
+    },
+    [inputRef],
+  );
+  useLayoutEffect(() => {
+    const element = input.current;
+    if (FEATURES.fieldSizing || element === null) return;
+    element.style.blockSize = "auto";
+    element.style.blockSize = `${element.scrollHeight}px`;
+  }, [value]);
+
+  // Opening an edit loads the message text with the caret at its end (8.2 C).
+  useLayoutEffect(() => {
+    const element = input.current;
+    if (!editing || element === null) return;
+    element.focus({ preventScroll: true });
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, [editing]);
+
+  const count = counterView(value, maxLength, counter);
+  const hasAttachments = attachments !== undefined && attachments !== null;
+  const phase = sendPhase({
+    sendState,
+    hasContent: value.trim().length > 0 || hasAttachments,
+    confirmedHolding: holding,
+    editedSinceFailure: current.failedValue !== null && current.failedValue !== value,
+    overLimit: count.over,
+  });
+  const blocked = readOnly || unavailable !== null;
+  const activatable = canActivate(phase, blocked);
+  const sending = phase === "sending";
+  const sendLabel = labels[sendLabelKey(phase, editing)];
+  const determinate = sending && sendProgress !== undefined && sendProgress !== null;
+
+  function submit() {
+    if (activatable) onSubmit();
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    submit();
+  }
+
+  function handleInputKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    const key = composerKey(event);
+    if (isSubmitKey(key)) {
+      event.preventDefault();
+      submit();
+      return;
+    }
+    const empty = value.length === 0 && !hasAttachments;
+    if (onEditLast !== undefined && !editing && !readOnly && isEditLastKey(key, empty)) {
+      event.preventDefault();
+      onEditLast();
+    }
+  }
+
+  // Escape cancels an edit wherever focus is inside the composer (8.2 C).
+  function handleFormKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+    if (context === undefined || context === null || !isCancelKey(composerKey(event))) return;
+    event.preventDefault();
+    context.onCancel();
+  }
+
+  const counterText = labels.counter ?? defaultCounter;
+
+  const describedBy = [feedback === null ? null : feedbackId, count.visible ? counterId : null]
+    .filter((id): id is string => id !== null)
+    .join(" ");
+
+  return (
+    <form
+      noValidate
+      data-scope="composer"
+      data-part="root"
+      data-phase={phase}
+      data-readonly={readOnly ? "" : undefined}
+      data-editing={editing ? "" : undefined}
+      aria-busy={sending || undefined}
+      onSubmit={handleSubmit}
+      onKeyDown={handleFormKeyDown}
+    >
+      <div
+        data-scope="composer"
+        data-part="context"
+        data-state={editing ? "open" : "closed"}
+        data-unavailable={unavailable !== null ? "" : undefined}
+        aria-hidden={editing ? undefined : true}
+      >
+        {shownContext !== null && (
+          <div data-scope="composer" data-part="context-body">
+            <Pencil aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+            <span data-scope="composer" data-part="context-title" data-type="caption">
+              {shownContext.title}
+            </span>
+            <span data-scope="composer" data-part="context-excerpt" data-type="caption" dir="auto" data-truncate="">
+              {shownContext.unavailable ?? shownContext.excerpt}
+            </span>
+            {shownContext.hint !== undefined && (
+              <span data-scope="composer" data-part="context-hint" data-type="meta">
+                {shownContext.hint}
+              </span>
+            )}
+            <span data-scope="composer" data-part="context-cancel">
+              <HubIconButton
+                label={shownContext.cancelLabel}
+                size="sm"
+                icon={<X focusable={false} />}
+                tabIndex={editing ? undefined : -1}
+                onClick={() => context?.onCancel()}
+              />
+            </span>
+          </div>
+        )}
+      </div>
+      <div
+        id={feedbackId}
+        data-scope="composer"
+        data-part="feedback"
+        data-state={feedback === null ? "closed" : "open"}
+        data-tone={feedback?.tone}
+        role="status"
+      >
+        {feedback !== null && (
+          <span data-scope="composer" data-part="feedback-text" data-type="caption">
+            {feedback.text}
+          </span>
+        )}
+      </div>
+      {hasAttachments && (
+        <div data-scope="composer" data-part="attachments">
+          {attachments}
+        </div>
+      )}
+      <div data-scope="composer" data-part="bar">
+        {onAttach !== undefined && (
+          <span data-scope="composer" data-part="leading">
+            <HubIconButton
+              label={labels.attach ?? ""}
+              icon={<Paperclip focusable={false} />}
+              aria-disabled={readOnly || sending || attachBusy || undefined}
+              aria-busy={attachBusy || undefined}
+              onClick={() => {
+                if (!readOnly && !sending && !attachBusy) onAttach();
+              }}
+            />
+          </span>
+        )}
+        <div data-scope="composer" data-part="control">
+          <HubTextArea
+            ref={attachInput}
+            rowsMin={1}
+            rowsMax={8}
+            rows={1}
+            value={value}
+            placeholder={placeholder}
+            aria-label={label}
+            aria-describedby={describedBy.length > 0 ? describedBy : undefined}
+            aria-readonly={readOnly || sending || undefined}
+            readOnly={readOnly || sending}
+            maxLength={inputMaxLength(maxLength, counter)}
+            autoCapitalize="off"
+            dir="auto"
+            onChange={(event) => onValueChange(event.target.value)}
+            onKeyDown={handleInputKeyDown}
+          />
+        </div>
+        <span data-scope="composer" data-part="send-slot">
+          <button
+            type="submit"
+            data-scope="composer"
+            data-part="send"
+            data-phase={phase}
+            data-mode={editing ? "edit" : "send"}
+            aria-label={sendLabel}
+            aria-disabled={activatable ? undefined : true}
+          >
+            <span data-scope="composer" data-part="send-glyph" aria-hidden="true">
+              {editing ? <Check focusable={false} /> : <SendHorizontal focusable={false} />}
+            </span>
+            <svg
+              data-scope="composer"
+              data-part="send-ring"
+              data-determinate={determinate ? "" : undefined}
+              viewBox="0 0 36 36"
+              aria-hidden="true"
+              focusable={false}
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                pathLength={100}
+                strokeDasharray="100"
+                strokeDashoffset={determinate ? 100 - Math.min(1, Math.max(0, sendProgress)) * 100 : undefined}
+              />
+            </svg>
+            <span data-scope="composer" data-part="send-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span data-scope="composer" data-part="send-done" aria-hidden="true">
+              <Check focusable={false} />
+            </span>
+            <span data-scope="composer" data-part="send-failed" aria-hidden="true">
+              <CircleAlert focusable={false} />
+            </span>
+          </button>
+        </span>
+      </div>
+      <div data-scope="composer" data-part="footer" data-type="meta">
+        <span data-scope="composer" data-part="hint">
+          {hint}
+        </span>
+        <span
+          id={counterId}
+          data-scope="composer"
+          data-part="counter"
+          data-numeric=""
+          data-visible={count.visible ? "" : undefined}
+          data-invalid={count.over ? "" : undefined}
+          aria-hidden={count.visible ? undefined : true}
+        >
+          {count.visible ? counterText(count.value, count.max) : null}
+        </span>
+      </div>
+    </form>
+  );
+}
+
+function composerKey(event: KeyboardEvent<HTMLElement>): ComposerKey {
+  return {
+    key: event.key,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    metaKey: event.metaKey,
+    isComposing: event.nativeEvent.isComposing,
+    keyCode: event.keyCode,
+  };
+}
+
+const numbers = new Intl.NumberFormat();
+
+function defaultCounter(value: number, max: number): string {
+  return `${numbers.format(value)} / ${numbers.format(max)}`;
+}

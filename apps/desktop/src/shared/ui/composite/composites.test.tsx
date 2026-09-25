@@ -1,0 +1,504 @@
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { byRole, countRole, hasPart, parseMarkup, type MarkupNode } from "../../../test/markup";
+import { HubAttachmentCard, attachmentIcon, splitFileName, type AttachmentCardState } from "./HubAttachmentCard";
+import { HubComposer, type HubComposerProps } from "./HubComposer";
+import { HubDeliveryTick } from "./HubDeliveryTick";
+import { HubMessageGroup } from "./HubMessageGroup";
+import { HubMessageRow, type MessageRowContent } from "./HubMessageRow";
+import { HubTimeline, type HubTimelineProps } from "./HubTimeline";
+import { DELIVERY_TICK_STATES } from "./deliveryTickModel";
+
+// Strings are props fed from the catalogs; the tests pass English and Turkish copy to check
+// that nothing is hard-coded and that longer Turkish labels land in the same parts.
+const COPY = {
+  en: {
+    sent: "Sent",
+    delivered: "Delivered",
+    deliveredDescription: "Delivered to a device of another person",
+    edited: "edited",
+    deleted: "Message deleted",
+    pending: "Waiting for a peer who has this message",
+    malformed: "This message couldn't be read",
+    send: "Send",
+    saveEdit: "Save edit",
+    sending: "Sending...",
+    confirmed: "Sent",
+    retry: "Retry",
+    attach: "Attach files",
+    placeholder: "Message #general",
+    inputLabel: "Message #general",
+    readOnly: "You can read this channel but not write in it.",
+    editing: "Editing message",
+    cancelEdit: "Cancel editing",
+    timeline: "Messages in #general",
+    jump: (count: number) => (count === 0 ? "Jump to newest" : `${count} new messages`),
+    older: { loading: "Loading older messages", failed: "Couldn't load older messages", retry: "Retry" },
+    newDivider: "New messages",
+  },
+  tr: {
+    sent: "G\u00f6nderildi",
+    delivered: "Teslim edildi",
+    deliveredDescription: "Ba\u015fka bir ki\u015finin cihaz\u0131na teslim edildi",
+    edited: "d\u00fczenlendi",
+    deleted: "Mesaj silindi",
+    pending: "Bu mesaja sahip bir e\u015f bekleniyor",
+    malformed: "Bu mesaj okunamad\u0131",
+    send: "G\u00f6nder",
+    saveEdit: "D\u00fczenlemeyi kaydet",
+    sending: "G\u00f6nderiliyor...",
+    confirmed: "G\u00f6nderildi",
+    retry: "Yeniden dene",
+    attach: "Dosya ekle",
+    placeholder: "#genel kanal\u0131na mesaj",
+    inputLabel: "#genel kanal\u0131na mesaj",
+    readOnly: "Bu kanal\u0131 okuyabilirsin ama yazamazs\u0131n.",
+    editing: "Mesaj d\u00fczenleniyor",
+    cancelEdit: "D\u00fczenlemeyi iptal et",
+    timeline: "#genel kanal\u0131ndaki mesajlar",
+    jump: (count: number) => (count === 0 ? "En yeniye git" : `${count} yeni mesaj`),
+    older: { loading: "Eski mesajlar y\u00fckleniyor", failed: "Eski mesajlar y\u00fcklenemedi", retry: "Yeniden dene" },
+    newDivider: "Yeni mesajlar",
+  },
+} as const;
+
+type Locale = keyof typeof COPY;
+const LOCALES: Locale[] = ["en", "tr"];
+
+function render(node: ReactElement): string {
+  return renderToStaticMarkup(node);
+}
+
+/** Every element with this scope and part. */
+function parts(html: string, scope: string, part: string): MarkupNode[] {
+  const found: MarkupNode[] = [];
+  const visit = (node: MarkupNode) => {
+    if (node.attrs["data-scope"] === scope && node.attrs["data-part"] === part) found.push(node);
+    for (const child of node.children) visit(child);
+  };
+  visit(parseMarkup(html));
+  return found;
+}
+
+function part(html: string, scope: string, name: string): MarkupNode {
+  const [first] = parts(html, scope, name);
+  expect(first, `${scope}/${name}`).toBeDefined();
+  return first;
+}
+
+function text(node: MarkupNode): string {
+  if (node.tag === "#text") return node.text ?? "";
+  return node.children.map(text).join("");
+}
+
+describe.each(LOCALES)("HubDeliveryTick (%s)", (locale) => {
+  const copy = COPY[locale];
+
+  it("renders every state in its fixed box with a catalog name", () => {
+    for (const state of DELIVERY_TICK_STATES) {
+      const html = render(<HubDeliveryTick state={state} label={copy.sent} />);
+      const root = part(html, "delivery-tick", "root");
+      expect(root.attrs["data-state"]).toBe(state);
+      expect(byRole(html, "img", copy.sent)).not.toBeNull();
+      expect(hasPart(html, "delivery-tick", "box")).toBe(true);
+      expect(hasPart(html, "delivery-tick", "dot")).toBe(state === "queued" || state === "degraded");
+      expect(root.attrs["data-changed"]).toBeUndefined();
+    }
+  });
+
+  it("links the description, never a read claim", () => {
+    const html = render(
+      <HubDeliveryTick state="delivered" label={copy.delivered} description={copy.deliveredDescription} />,
+    );
+    const root = part(html, "delivery-tick", "root");
+    const description = part(html, "delivery-tick", "description");
+    expect(root.attrs["aria-describedby"]).toBe(description.attrs.id);
+    expect(text(description)).toBe(copy.deliveredDescription);
+  });
+});
+
+describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
+  const copy = COPY[locale];
+  const kinds: Array<[MessageRowContent, string]> = [
+    [{ kind: "available", text: "Merhaba, d\u00fcnya!\nIkinci sat\u0131r" }, "body"],
+    [{ kind: "keyPending", label: copy.pending }, "status"],
+    [{ kind: "contentPending", label: copy.pending }, "status"],
+    [{ kind: "deleted", label: copy.deleted }, "status"],
+    [{ kind: "malformed", label: copy.malformed }, "status"],
+  ];
+
+  it("renders every content kind as a focusable article", () => {
+    for (const [content, bodyPart] of kinds) {
+      const html = render(<HubMessageRow messageKey="m1" content={content} own={false} />);
+      const row = part(html, "message-row", "row");
+      expect(row.tag).toBe("article");
+      expect(row.attrs.tabindex).toBe("0");
+      expect(row.attrs["data-key"]).toBe("m1");
+      expect(row.attrs["data-kind"]).toBe(content.kind);
+      expect(hasPart(html, "message-row", bodyPart)).toBe(true);
+    }
+  });
+
+  it("keeps the body selectable plain text in its own direction", () => {
+    const html = render(
+      <HubMessageRow messageKey="m1" content={{ kind: "available", text: "<b>not markup</b>" }} own />,
+    );
+    const body = part(html, "message-row", "body");
+    expect(body.attrs.dir).toBe("auto");
+    expect(body.attrs["data-selectable"]).toBe("");
+    expect(text(body)).toBe("<b>not markup</b>");
+  });
+
+  it("marks own, editing and highlighted rows and shows the edited marker", () => {
+    const html = render(
+      <HubMessageRow
+        messageKey="m1"
+        content={{ kind: "available", text: "hi" }}
+        own
+        editing
+        highlighted
+        edited={copy.edited}
+        tick={<HubDeliveryTick state="sent" label={copy.sent} />}
+        toolbar={<button type="button">x</button>}
+      />,
+    );
+    const row = part(html, "message-row", "row");
+    expect(row.attrs["data-own"]).toBe("");
+    expect(row.attrs["data-editing"]).toBe("");
+    expect(row.attrs["data-highlighted"]).toBe("");
+    const edited = part(html, "message-row", "edited");
+    expect(edited.tag).toBe("bdi");
+    expect(text(edited)).toBe(copy.edited);
+    expect(hasPart(html, "message-row", "toolbar")).toBe(true);
+    expect(byRole(html, "img", copy.sent)).not.toBeNull();
+  });
+
+  it("reserves the gutter and meta columns even when empty", () => {
+    const html = render(<HubMessageRow messageKey="m1" content={{ kind: "deleted", label: copy.deleted }} own={false} />);
+    expect(hasPart(html, "message-row", "gutter")).toBe(true);
+    expect(hasPart(html, "message-row", "meta")).toBe(true);
+    expect(hasPart(html, "message-row", "toolbar")).toBe(false);
+  });
+});
+
+describe("HubMessageGroup", () => {
+  it("names the group by its header and keeps the author's language", () => {
+    const html = render(
+      <HubMessageGroup
+        author={{ name: "\u015eule", seed: "acct-1", roleLabel: "Moderat\u00f6r" }}
+        time={{ label: "14:05", dateTime: "2026-09-25T14:05:00.000Z" }}
+      >
+        <HubMessageRow messageKey="m1" content={{ kind: "available", text: "hi" }} own={false} />
+      </HubMessageGroup>,
+    );
+    const group = byRole(html, "group");
+    expect(group).not.toBeNull();
+    const header = part(html, "message-group", "header");
+    expect(group?.attrs["aria-labelledby"]).toBe(header.attrs.id);
+    expect(part(html, "message-group", "author").attrs.lang).toBe("tr");
+    expect(text(part(html, "message-group", "role"))).toBe("Moderat\u00f6r");
+    expect(part(html, "message-group", "time").attrs.dateTime).toBe("2026-09-25T14:05:00.000Z");
+    expect(hasPart(html, "message-group", "avatar")).toBe(true);
+    expect(part(html, "avatar", "root").attrs["aria-hidden"]).toBe("true");
+  });
+
+  it("shows the author's picture when there is one", () => {
+    const html = render(
+      <HubMessageGroup author={{ name: "Ada", seed: "acct-2", image: "blob:ada" }} time={{ label: "9:00", dateTime: "x" }}>
+        {null}
+      </HubMessageGroup>,
+    );
+    expect(part(html, "avatar", "image").attrs.src).toBe("blob:ada");
+  });
+
+  it("omits the role label until roles are loaded", () => {
+    const html = render(
+      <HubMessageGroup author={{ name: "Ada", seed: "acct-2" }} time={{ label: "9:00", dateTime: "x" }}>
+        {null}
+      </HubMessageGroup>,
+    );
+    expect(hasPart(html, "message-group", "role")).toBe(false);
+  });
+});
+
+describe("HubAttachmentCard", () => {
+  const states: AttachmentCardState[] = ["available", "downloadable", "transferring", "unavailable"];
+
+  it("renders every state with its action slot and reserved message line", () => {
+    for (const state of states) {
+      const html = render(
+        <HubAttachmentCard
+          name="report-final.pdf"
+          mediaType="application/pdf"
+          size="4.2 MB"
+          state={state}
+          action={<button type="button">Save</button>}
+        />,
+      );
+      expect(part(html, "attachment-card", "root").attrs["data-state"]).toBe(state);
+      expect(hasPart(html, "attachment-card", "action")).toBe(true);
+      expect(hasPart(html, "attachment-card", "message")).toBe(true);
+      expect(hasPart(html, "attachment-card", "progress")).toBe(false);
+    }
+  });
+
+  it("isolates the name's halves and shows progress and notes", () => {
+    const html = render(
+      <HubAttachmentCard
+        name={"invoice\u202efdp.exe"}
+        mediaType="application/octet-stream"
+        size="1 KB"
+        state="transferring"
+        action={null}
+        progress={0.4}
+        message={{ tone: "danger", text: "Couldn't save" }}
+      />,
+    );
+    const name = part(html, "attachment-card", "name");
+    expect(name.attrs.dir).toBe("auto");
+    expect(text(name)).not.toContain("\u202e");
+    expect(text(part(html, "attachment-card", "name-end")).endsWith("fdp.exe")).toBe(true);
+    expect(hasPart(html, "attachment-card", "progress")).toBe(true);
+    expect(part(html, "attachment-card", "message").attrs["data-tone"]).toBe("danger");
+  });
+
+  it("splits names so the extension always shows", () => {
+    expect(splitFileName("very-long-report-final-v2.pdf")).toEqual({ start: "very-long-report-fi", end: "nal-v2.pdf" });
+    expect(splitFileName("short.txt")).toEqual({ start: "short.txt", end: "" });
+    expect(splitFileName("a\u202eb\u2066c.txt")).toEqual({ start: "abc.txt", end: "" });
+    expect(splitFileName("README-without-extension")).toEqual({ start: "README-without-ext", end: "ension" });
+    expect(splitFileName("archive.tar.backup-2026")).toEqual({ start: "archive.tar.backu", end: "p-2026" });
+  });
+
+  it("never splits a user-perceived character", () => {
+    // A decomposed (NFD) name: the combining acute stays with its base letter.
+    const nfd = splitFileName("Me\u0301moire-du-projet.pdf");
+    expect(nfd.end.startsWith("\u0301")).toBe(false);
+    expect(nfd.start + nfd.end).toBe("Me\u0301moire-du-projet.pdf");
+    const cut = splitFileName("XMe\u0301moire.pdf");
+    expect(cut).toEqual({ start: "XM", end: "e\u0301moire.pdf" });
+    // A family emoji (a ZWJ sequence) across the cut stays whole.
+    const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+    // By code points the cut would fall inside the sequence; by graphemes it falls before it.
+    expect(splitFileName(`abc${family}defgh.zip`)).toEqual({ start: "abc", end: `${family}defgh.zip` });
+  });
+
+  it("picks the icon by media type", () => {
+    expect(attachmentIcon("image/png")).not.toBe(attachmentIcon("application/zip"));
+    expect(attachmentIcon("IMAGE/JPEG")).toBe(attachmentIcon("image/png"));
+    expect(attachmentIcon("application/x-unknown")).toBe(attachmentIcon("font/woff2"));
+  });
+});
+
+describe.each(LOCALES)("HubComposer (%s)", (locale) => {
+  const copy = COPY[locale];
+  const props = (overrides: Partial<HubComposerProps>): HubComposerProps => ({
+    value: "",
+    onValueChange: () => undefined,
+    onSubmit: () => undefined,
+    sendState: "idle",
+    readOnly: false,
+    feedback: null,
+    placeholder: copy.placeholder,
+    label: copy.inputLabel,
+    labels: {
+      send: copy.send,
+      saveEdit: copy.saveEdit,
+      sending: copy.sending,
+      sent: copy.confirmed,
+      retry: copy.retry,
+      attach: copy.attach,
+      counter: (value, max) => `${value.toLocaleString(locale)} / ${max.toLocaleString(locale)}`,
+    },
+    ...overrides,
+  });
+
+  it("keeps the empty send control focusable but inactive", () => {
+    const html = render(<HubComposer {...props({})} />);
+    const send = byRole(html, "button", copy.send);
+    expect(send?.attrs["aria-disabled"]).toBe("true");
+    expect(send?.attrs["data-phase"]).toBe("empty");
+    expect(send?.attrs.disabled).toBeUndefined();
+    expect(byRole(html, "textbox", copy.inputLabel)?.attrs.placeholder).toBe(copy.placeholder);
+    expect(part(html, "composer", "root").tag).toBe("form");
+  });
+
+  it("is ready with text", () => {
+    const html = render(<HubComposer {...props({ value: "hi" })} />);
+    const send = byRole(html, "button", copy.send);
+    expect(send?.attrs["aria-disabled"]).toBeUndefined();
+    expect(send?.attrs["data-phase"]).toBe("ready");
+  });
+
+  it("goes busy while sending: the input is read-only, never disabled", () => {
+    const html = render(<HubComposer {...props({ value: "hi", sendState: "sending" })} />);
+    expect(part(html, "composer", "root").attrs["aria-busy"]).toBe("true");
+    const input = byRole(html, "textbox", copy.inputLabel);
+    expect(input?.attrs.readOnly).toBeDefined();
+    expect(input?.attrs.disabled).toBeUndefined();
+    expect(byRole(html, "button", copy.sending)?.attrs["data-phase"]).toBe("sending");
+  });
+
+  it("shows failed with Retry", () => {
+    const html = render(
+      <HubComposer {...props({ value: "hi", sendState: "failed", feedback: { tone: "danger", text: copy.retry } })} />,
+    );
+    expect(byRole(html, "button", copy.retry)?.attrs["data-phase"]).toBe("failed");
+    expect(part(html, "composer", "feedback").attrs["data-tone"]).toBe("danger");
+  });
+
+  it("explains a read-only channel in the feedback strip", () => {
+    const html = render(<HubComposer {...props({ readOnly: true, feedback: { tone: "neutral", text: copy.readOnly } })} />);
+    const feedback = part(html, "composer", "feedback");
+    expect(feedback.attrs["data-state"]).toBe("open");
+    expect(text(feedback)).toBe(copy.readOnly);
+    const input = byRole(html, "textbox", copy.inputLabel);
+    expect(input?.attrs["aria-describedby"]).toBe(feedback.attrs.id);
+    expect(input?.attrs.readOnly).toBeDefined();
+  });
+
+  it("opens the edit strip and renames the send control", () => {
+    const html = render(
+      <HubComposer
+        {...props({
+          value: "fixed text",
+          context: { title: copy.editing, excerpt: "old text", cancelLabel: copy.cancelEdit, onCancel: () => undefined },
+        })}
+      />,
+    );
+    expect(part(html, "composer", "context").attrs["data-state"]).toBe("open");
+    expect(text(part(html, "composer", "context-title"))).toBe(copy.editing);
+    expect(byRole(html, "button", copy.saveEdit)?.attrs["data-mode"]).toBe("edit");
+    expect(byRole(html, "button", copy.cancelEdit)).not.toBeNull();
+  });
+
+  it("keeps the edit strip closed and hidden without a context", () => {
+    const html = render(<HubComposer {...props({})} />);
+    expect(part(html, "composer", "context").attrs["data-state"]).toBe("closed");
+    expect(part(html, "composer", "context").attrs["aria-hidden"]).toBe("true");
+  });
+
+  it("shows the counter in the reserved footer from 3,600 characters", () => {
+    const quiet = render(<HubComposer {...props({ value: "x".repeat(3_599), maxLength: 4_000, counter: { showFrom: 3_600 } })} />);
+    expect(part(quiet, "composer", "counter").attrs["data-visible"]).toBeUndefined();
+    expect(hasPart(quiet, "composer", "footer")).toBe(true);
+
+    const html = render(<HubComposer {...props({ value: "x".repeat(3_712), maxLength: 4_000, counter: { showFrom: 3_600 } })} />);
+    const counter = part(html, "composer", "counter");
+    expect(counter.attrs["data-visible"]).toBe("");
+    expect(text(counter)).toBe(`${(3_712).toLocaleString(locale)} / ${(4_000).toLocaleString(locale)}`);
+    expect(byRole(html, "textbox", copy.inputLabel)?.attrs.maxLength).toBe("4000");
+  });
+
+  it("counts bytes without a character limit on the input", () => {
+    const html = render(<HubComposer {...props({ value: "\u011f\u011f", maxLength: 3, counter: { bytes: true } })} />);
+    const counter = part(html, "composer", "counter");
+    expect(counter.attrs["data-invalid"]).toBe("");
+    expect(byRole(html, "textbox", copy.inputLabel)?.attrs.maxLength).toBeUndefined();
+    expect(byRole(html, "button", copy.send)?.attrs["aria-disabled"]).toBe("true");
+  });
+
+  it("limits characters without a counter rule, and counts without a counter label", () => {
+    const limited = render(<HubComposer {...props({ value: "hi", maxLength: 50 })} />);
+    expect(byRole(limited, "textbox", copy.inputLabel)?.attrs.maxLength).toBe("50");
+    const html = render(
+      <HubComposer
+        {...props({ value: "x".repeat(12), maxLength: 10, counter: { showFrom: 5 }, labels: { ...props({}).labels, counter: undefined } })}
+      />,
+    );
+    expect(text(part(html, "composer", "counter"))).toMatch(/^12 \/ 10$/u);
+  });
+
+  it("offers attaching only with a handler", () => {
+    expect(byRole(render(<HubComposer {...props({})} />), "button", copy.attach)).toBeNull();
+    expect(byRole(render(<HubComposer {...props({ onAttach: () => undefined })} />), "button", copy.attach)).not.toBeNull();
+  });
+});
+
+interface Group {
+  key: string;
+  author: string;
+  day: string;
+  messages: string[];
+}
+
+function groups(count: number, perGroup = 1): Group[] {
+  return Array.from({ length: count }, (_, index) => ({
+    key: `g${index}`,
+    author: index % 2 === 0 ? "ada" : "bo",
+    day: index < count / 2 ? "2026-09-24" : "2026-09-25",
+    messages: Array.from({ length: perGroup }, (_, row) => `g${index}-m${row}`),
+  }));
+}
+
+describe.each(LOCALES)("HubTimeline (%s)", (locale) => {
+  const copy = COPY[locale];
+  const props = (overrides: Partial<HubTimelineProps<Group>>): HubTimelineProps<Group> => ({
+    groups: groups(6),
+    groupKey: (group) => group.key,
+    renderGroup: (group) => <p data-testid={group.key}>{group.messages.join(",")}</p>,
+    head: <p>start</p>,
+    hasOlder: false,
+    olderStatus: "idle",
+    onLoadOlder: () => undefined,
+    jumpLabel: copy.jump,
+    label: copy.timeline,
+    olderCopy: copy.older,
+    messageCount: (group) => group.messages.length,
+    dayOf: (group) => ({ key: group.day, label: group.day }),
+    ...overrides,
+  });
+
+  it("renders a named list of groups under the head", () => {
+    const html = render(<HubTimeline {...props({})} />);
+    expect(byRole(html, "list", copy.timeline)).not.toBeNull();
+    expect(countRole(html, "listitem")).toBe(6);
+    expect(hasPart(html, "timeline", "head")).toBe(true);
+    expect(hasPart(html, "timeline", "older")).toBe(false);
+    expect(part(html, "timeline", "root").attrs["data-windowed"]).toBeUndefined();
+  });
+
+  it("opens a date divider on every new day", () => {
+    const html = render(<HubTimeline {...props({})} />);
+    const dividers = parts(html, "timeline", "date-divider");
+    expect(dividers.map((divider) => divider.attrs["aria-label"])).toEqual(["2026-09-24", "2026-09-25"]);
+  });
+
+  it("puts the new-messages divider above its group", () => {
+    const html = render(
+      <HubTimeline {...props({ newDividerKey: "g4", newDivider: { label: copy.newDivider, read: false } })} />,
+    );
+    const divider = part(html, "timeline", "new-divider");
+    expect(divider.attrs["aria-label"]).toBe(copy.newDivider);
+    expect(divider.attrs["data-read"]).toBeUndefined();
+    expect(divider.parent?.attrs["data-key"]).toBe("g4");
+  });
+
+  it("reserves the older band while pages remain, with Retry after an error", () => {
+    const loading = render(<HubTimeline {...props({ hasOlder: true, olderStatus: "loading" })} />);
+    const band = part(loading, "timeline", "older");
+    expect(band.attrs["data-state"]).toBe("loading");
+    expect(band.attrs["aria-busy"]).toBe("true");
+    expect(hasPart(loading, "timeline", "head")).toBe(false);
+    expect(text(part(loading, "timeline", "older-loading"))).toBe(copy.older.loading);
+
+    const failed = render(<HubTimeline {...props({ hasOlder: true, olderStatus: "error" })} />);
+    expect(text(part(failed, "timeline", "older-error"))).toContain(copy.older.failed);
+    expect(byRole(failed, "button", copy.older.retry)).not.toBeNull();
+  });
+
+  it("keeps the jump pill closed and inert until the reader scrolls away", () => {
+    const html = render(<HubTimeline {...props({})} />);
+    const jump = part(html, "timeline", "jump");
+    expect(jump.attrs["data-state"]).toBe("closed");
+    expect(jump.attrs.inert).toBeDefined();
+    expect(text(jump)).toBe(copy.jump(0));
+  });
+
+  it("windows above 400 messages", () => {
+    const html = render(<HubTimeline {...props({ groups: groups(120, 4) })} />);
+    expect(part(html, "timeline", "root").attrs["data-windowed"]).toBe("");
+  });
+});

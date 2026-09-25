@@ -438,7 +438,9 @@
       "styles/components/composites.css",
       "styles/imports/p1e.css",
       "styles/skins/composites.css",
-      "test/gallery/CompositesSection.tsx"
+      "test/gallery/CompositesSection.tsx",
+      "shared/ui/composite/timeline/TimelineParts.tsx",
+      "shared/ui/composite/timeline/timelineDom.tsx"
     ],
     "P2-horizon": [
       "i18n/catalogs/en/experienceHorizon.ts",
