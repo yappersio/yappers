@@ -2,7 +2,16 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { byRole, countRole, hasPart, parseMarkup, type MarkupNode } from "../../../test/markup";
+import {
+  accessibleDescriptionOf,
+  accessibleNameOf,
+  byRole,
+  countRole,
+  describedBy,
+  hasPart,
+  parseMarkup,
+  type MarkupNode,
+} from "../../../test/markup";
 import { HubAttachmentCard, attachmentIcon, splitFileName, type AttachmentCardState } from "./HubAttachmentCard";
 import { HubComposer, type HubComposerProps } from "./HubComposer";
 import { HubDeliveryTick } from "./HubDeliveryTick";
@@ -211,6 +220,38 @@ describe("HubMessageGroup", () => {
       </HubMessageGroup>,
     );
     expect(part(html, "avatar", "image").attrs.src).toBe("blob:ada");
+  });
+
+  it("names each row by its author and time and describes it by its content and tick", () => {
+    const html = render(
+      <HubMessageGroup author={{ name: "Ada", seed: "acct-2", roleLabel: "Crew" }} time={{ label: "14:05", dateTime: "a" }}>
+        <HubMessageRow messageKey="m1" content={{ kind: "available", text: "First" }} own={false} />
+        <HubMessageRow
+          messageKey="m2"
+          content={{ kind: "available", text: "Second" }}
+          own
+          edited="edited"
+          time={{ label: "14:07", dateTime: "b" }}
+          tick={<HubDeliveryTick state="delivered" label="Delivered" description="Delivered to a device of another person" />}
+        />
+        <HubMessageRow messageKey="m3" content={{ kind: "deleted", label: "Message deleted" }} own={false} time={{ label: "14:08", dateTime: "c" }} />
+      </HubMessageGroup>,
+    );
+    // markup.ts maps no implicit role for <article>, so the rows are found by their part.
+    const root = parseMarkup(html);
+    const rows: MarkupNode[] = [];
+    const visit = (node: MarkupNode) => {
+      if (node.tag === "article") rows.push(node);
+      node.children.forEach(visit);
+    };
+    visit(root);
+    // The first row borrows the group's time; a continuation row uses its own.
+    expect(rows.map((row) => accessibleNameOf(row, root))).toEqual(["Ada 14:05", "Ada 14:07", "Ada 14:08"]);
+    // The description is the content and the meta column (the browser adds the tick's name,
+    // "Delivered", which this helper does not compute for nested images).
+    expect(rows.map((row) => accessibleDescriptionOf(row, root))).toEqual(["First", "Second edited", "Message deleted"]);
+    // The tick keeps its own description.
+    expect(describedBy(html, "img", "Delivered")).toBe("Delivered to a device of another person");
   });
 
   it("omits the role label until roles are loaded", () => {

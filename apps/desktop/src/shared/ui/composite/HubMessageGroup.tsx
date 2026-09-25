@@ -2,9 +2,10 @@
 // The avatar shows once, beside the header (author, role label when known,
 // time); later rows keep an empty avatar column, their gutter, where the
 // row's own time appears on hover. Author names keep their own casing and
-// language (design-system 3.6).
+// language (design-system 3.6). The group hands its author and time element
+// ids to its rows, which are named "author, time" from them.
 
-import { useId, type ReactNode } from "react";
+import { createContext, useId, useMemo, type ReactNode } from "react";
 
 import { userTextLang } from "../../theme/userTextLang";
 import { HubAvatar } from "../primitive/HubAvatar";
@@ -29,8 +30,19 @@ export interface HubMessageGroupProps {
   children: ReactNode;
 }
 
+/** The ids a row names itself with: the group's author name and first-message time. */
+export interface MessageGroupIds {
+  authorId: string;
+  timeId: string;
+}
+
+export const MessageGroupContext = createContext<MessageGroupIds | null>(null);
+
 export function HubMessageGroup({ author, time, own = false, children }: HubMessageGroupProps) {
   const headerId = useId();
+  const authorId = useId();
+  const timeId = useId();
+  const ids = useMemo(() => ({ authorId, timeId }), [authorId, timeId]);
   return (
     <div
       role="group"
@@ -44,6 +56,7 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
       </div>
       <div id={headerId} data-scope="message-group" data-part="header">
         <span
+          id={authorId}
           data-scope="message-group"
           data-part="author"
           data-type="author"
@@ -57,12 +70,12 @@ export function HubMessageGroup({ author, time, own = false, children }: HubMess
             {author.roleLabel}
           </span>
         )}
-        <time data-scope="message-group" data-part="time" data-type="meta" dateTime={time.dateTime}>
+        <time id={timeId} data-scope="message-group" data-part="time" data-type="meta" dateTime={time.dateTime}>
           {time.label}
         </time>
       </div>
       <div data-scope="message-group" data-part="rows">
-        {children}
+        <MessageGroupContext.Provider value={ids}>{children}</MessageGroupContext.Provider>
       </div>
     </div>
   );

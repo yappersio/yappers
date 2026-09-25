@@ -478,7 +478,7 @@
 }
 
 [data-scope="message-row"][data-part="edited"] {
-  margin-inline-start: var(--hub-space-1-5);
+  margin-inline-start: var(--hub-space-0-5);
   color: var(--hub-text-tertiary);
   user-select: none;
 }

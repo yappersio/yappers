@@ -6,9 +6,17 @@
 // meta column holds the delivery tick, both in fixed boxes, so no state
 // change moves the text. Own-message actions live only in the toolbar
 // and the context menu, both supplied by the owner.
+//
+// Accessible name and description, after the article pattern of the APG
+// feed: an article does not take its name from its content, so each row is
+// named by its author and time ("Ada 14:05", through the enclosing group's
+// ids and the row's own time) and described by its content and delivery
+// tick, which also stay readable inside the article.
 
 import { History } from "lucide-react";
-import type { HTMLAttributes, ReactNode } from "react";
+import { useContext, useId, type HTMLAttributes, type ReactNode } from "react";
+
+import { MessageGroupContext } from "./HubMessageGroup";
 
 /** What the row shows (the Spaces content kinds; direct messages use `available`). */
 export type MessageRowContent =
@@ -49,9 +57,18 @@ export function HubMessageRow({
   time,
   ...articleProps
 }: HubMessageRowProps) {
+  const group = useContext(MessageGroupContext);
+  const timeId = useId();
+  const mainId = useId();
+  const metaId = useId();
+  const nameIds = [group?.authorId, time !== undefined ? timeId : group?.timeId].filter(
+    (id): id is string => id !== undefined,
+  );
   return (
     <article
       tabIndex={0}
+      aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
+      aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
       {...articleProps}
       data-scope="message-row"
       data-part="row"
@@ -63,15 +80,15 @@ export function HubMessageRow({
     >
       <div data-scope="message-row" data-part="gutter">
         {time !== undefined && (
-          <time data-scope="message-row" data-part="time" data-type="meta" dateTime={time.dateTime}>
+          <time id={timeId} data-scope="message-row" data-part="time" data-type="meta" dateTime={time.dateTime}>
             {time.label}
           </time>
         )}
       </div>
-      <div data-scope="message-row" data-part="main">
+      <div id={mainId} data-scope="message-row" data-part="main">
         <MessageRowBody content={content} edited={edited} />
       </div>
-      <div data-scope="message-row" data-part="meta">
+      <div id={metaId} data-scope="message-row" data-part="meta">
         {tick}
       </div>
       {toolbar !== undefined && (
@@ -99,6 +116,8 @@ function MessageRowBody({ content, edited }: { content: MessageRowContent; edite
           {hasText && (
             <p data-scope="message-row" data-part="body" data-type="body" dir="auto" data-selectable="">
               {content.text}
+              {/* A real space, so the text and the marker never run together when read out. */}
+              {editedMarker === null ? null : " "}
               {editedMarker}
             </p>
           )}
