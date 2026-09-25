@@ -414,7 +414,8 @@
       "styles/components/orbiting-items.css",
       "styles/components/portal.css",
       "styles/imports/p1d.css",
-      "test/gallery/ArtSection.tsx"
+      "test/gallery/ArtSection.tsx",
+      "shared/ui/portal/workerRuntime.test.ts"
     ],
     "P1E": [
       "shared/ui/composite/HubAttachmentCard.tsx",

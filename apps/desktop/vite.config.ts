@@ -7,6 +7,9 @@ export default defineConfig({
   optimizeDeps: {
     include: ["@floating-ui/react"],
   },
+  worker: {
+    format: "es",
+  },
   server: {
     strictPort: true,
     watch: {

@@ -1,4 +1,92 @@
 /*
  * P1D portal layers, input shield and keep container (design-system 5.3); imported into
- * hub.components by styles/imports/p1d.css.
+ * hub.components by styles/imports/p1d.css. The engine shows and hides these parts by
+ * style writes (visibility), never by attributes or classes on <html> or the shell root.
  */
+
+/* Only when the layer roots are missing: a fixed host of the same stacking. */
+[data-scope="portal"][data-part="host"] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-transition);
+  isolation: isolate;
+  pointer-events: none;
+}
+
+[data-scope="portal"][data-part="shield"],
+[data-scope="portal"][data-part="container"],
+[data-scope="portal"][data-part="keep"] {
+  position: fixed;
+  inset: 0;
+  overflow: clip;
+}
+
+[data-scope="portal"][data-part="shield"] {
+  visibility: hidden;
+  pointer-events: auto;
+  cursor: default;
+}
+
+[data-scope="portal"][data-part="container"],
+[data-scope="portal"][data-part="keep"] {
+  pointer-events: none;
+}
+
+[data-scope="portal"][data-part="keep"] {
+  visibility: hidden;
+}
+
+/* Every director layer is built hidden; the engine shows it at Commit. */
+[data-portal-layer] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  contain: layout style;
+}
+
+/* The crossfade director's centred destination caption. */
+[data-scope="portal"][data-part="caption"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-8);
+  opacity: 0;
+  color: var(--hub-text-primary);
+  text-align: center;
+}
+
+[data-scope="portal"][data-part="caption-code"] {
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="portal"][data-part="caption-label"] {
+  max-inline-size: 100%;
+}
+
+/* The peer portal's flying avatar clone, placed at the source rectangle. */
+[data-scope="portal"][data-part="peer-clone"] {
+  inset: auto;
+  transform-origin: center;
+}
+
+[data-scope="portal"][data-part="peer-clone"] [data-part="peer-avatar"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-accent-soft);
+  object-fit: cover;
+}
+
+/* The world slot a portal fills (design-system 5.3.1): transparent until the swap at Settle. */
+[data-world-slot="back"] {
+  opacity: 0;
+}
+
+@media (forced-colors: active) {
+  [data-scope="portal"][data-part="caption"] {
+    color: CanvasText;
+  }
+}
