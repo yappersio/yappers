@@ -6,8 +6,9 @@
 //! channel epoch keys, (ADR 0055 plan slice S28b) the reduced-state cache
 //! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
-//! live fan-out (see `super::gossip`), and (plan slice V4) voice presence
-//! (see `super::voice_presence`).
+//! live fan-out (see `super::gossip`), (plan slice V4) voice presence (see
+//! `super::voice_presence`), and (plan slice P3) the accepted-authority cache
+//! (see `super::authority_cache`) and the local account id.
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -26,7 +27,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use hub_core::{
@@ -35,7 +36,7 @@ use hub_core::{
 };
 use hub_crypto::ChannelEpochKey;
 use hub_room::AcceptedRoomAccountAuthority;
-use hub_store::RoomScopedAdmissionObject;
+use hub_store::{RoomScopedAdmissionObject, Store};
 use tokio::sync::broadcast;
 
 use super::{ScopedRoomError, gossip};
@@ -162,9 +163,9 @@ pub(super) struct ScopedLiveAdmission {
 
 /// `AcceptedRoomAccountAuthority` is deliberately not `Clone` (it revalidates
 /// a full governance closure at construction, so a caller is not meant to
-/// casually duplicate one); this registry keeps it behind an `Arc` so a
-/// lookup can hand back a shared reference and the caller rebuilds an owned
-/// copy only where the store API actually requires one (see
+/// casually duplicate one); this registry, like the authority cache, keeps it
+/// behind an `Arc` and hands back shared references, which the store's
+/// admission commits take as they are (ADR 0055 plan slice P3; see
 /// [`super::ScopedRoomUseCases::resolve_authority`]).
 /// `pub(crate)`: `HubApp` (crate root) holds one of these per app instance
 /// and must be able to name the type in its own struct definition and
@@ -172,6 +173,13 @@ pub(super) struct ScopedLiveAdmission {
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
+    /// ADR 0055 plan slice P3: every authority this app resolved from the
+    /// store, local or a peer's, while its inputs are unchanged; see
+    /// [`Self::authority_cache`].
+    authority_cache: super::authority_cache::AuthorityCache,
+    /// ADR 0055 plan slice P3: the local account id, once the store's
+    /// identity names one; see [`Self::local_account_id`].
+    local_account_id: OnceLock<AccountId>,
     pending: Mutex<BTreeMap<RoomId, Vec<PendingScopedOperation>>>,
     /// Lazily created per room, exactly like `pending` above; a room with no
     /// live subscriber yet has no entry, and publishing to one is a no-op
@@ -222,41 +230,54 @@ pub(crate) struct ScopedRoomRuntime {
 }
 
 impl ScopedRoomRuntime {
-    pub(super) fn register(&self, authority: AcceptedRoomAccountAuthority) {
+    pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
         let key = (authority.room_id(), authority.account_id());
         let mut authorities = self
             .authorities
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        authorities.insert(key, Arc::new(authority));
+        authorities.insert(key, authority);
     }
 
-    /// Rebuilds an owned `AcceptedRoomAccountAuthority` from the registered
-    /// entry's own raw parts (commitment, governance envelopes, historical
-    /// manifests), re-running its full construction-time validation. Returns
-    /// `Ok(None)` when nothing is registered for this room/account pair,
-    /// never a bare missing-value error, so the caller decides how to
-    /// classify that absence (see `ScopedRoomError::AuthorityUnavailable`).
-    pub(super) fn rebuild(
+    /// The authority registered for this room/account pair, validated once
+    /// when it was built. `None` when nothing is registered, never a bare
+    /// missing-value error, so the caller decides how to classify that
+    /// absence (see `ScopedRoomError::AuthorityUnavailable`).
+    pub(super) fn registered(
         &self,
         room_id: RoomId,
         account_id: AccountId,
-    ) -> Result<Option<AcceptedRoomAccountAuthority>, ScopedRoomError> {
+    ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
         let authorities = self
             .authorities
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(existing) = authorities.get(&(room_id, account_id)) else {
-            return Ok(None);
-        };
-        let rebuilt = AcceptedRoomAccountAuthority::new(
-            room_id,
-            account_id,
-            existing.commitment().clone(),
-            existing.governance_envelopes().to_vec(),
-            existing.historical_manifests().to_vec(),
-        )?;
-        Ok(Some(rebuilt))
+        authorities.get(&(room_id, account_id)).cloned()
+    }
+
+    /// ADR 0055 plan slice P3: the cache every authority resolved from the
+    /// store goes through (`super::authority_cache`).
+    pub(super) const fn authority_cache(&self) -> &super::authority_cache::AuthorityCache {
+        &self.authority_cache
+    }
+
+    /// The local account id (ADR 0055 plan slice P3), read from `store`'s
+    /// local identity the first time it names one and remembered for this
+    /// app's lifetime after: a store's local identity is installed at most
+    /// once -- installing another over it is refused -- and never removed,
+    /// so the id cannot change under a running app, while the read audits
+    /// the identity against the vault, governance and manifests each time.
+    /// Its absence is never remembered: until an account exists, every call
+    /// reads the store again.
+    pub(super) fn local_account_id(&self, store: &Store) -> Result<AccountId, ScopedRoomError> {
+        if let Some(account_id) = self.local_account_id.get() {
+            return Ok(*account_id);
+        }
+        let account_id = store
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?
+            .account_id();
+        Ok(*self.local_account_id.get_or_init(|| account_id))
     }
 
     /// A copy of the room's currently buffered pending operations (each with

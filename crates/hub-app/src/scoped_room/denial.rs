@@ -388,7 +388,7 @@ impl ScopedRoomUseCases {
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
-        author: AcceptedRoomAccountAuthority,
+        author: Arc<AcceptedRoomAccountAuthority>,
         revocations: Vec<SignedRoomScopedOperation>,
         rotate: bool,
         mut invalidations: Vec<StateInvalidationScope>,

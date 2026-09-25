@@ -98,7 +98,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::PoisonError,
+    sync::{Arc, PoisonError},
 };
 
 use hub_core::{
@@ -445,7 +445,7 @@ impl ScopedRoomUseCases {
         let mut admitted_ops: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
             BTreeMap::new();
         let mut newly_admitted = Vec::new();
-        let mut resolved_authorities: BTreeMap<AccountId, AcceptedRoomAccountAuthority> =
+        let mut resolved_authorities: BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>> =
             BTreeMap::new();
         let mut signature_passed: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
             BTreeMap::new();

@@ -46,7 +46,8 @@ pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS,
     MAX_ROOM_SCOPED_KNOWN_SCOPES, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
     RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
-    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince,
+    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince, RoomScopedAuthorChain,
+    RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{
@@ -107,6 +108,7 @@ mod pins;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
+mod room_account_authority_stamp;
 mod room_authority_guard;
 mod schema;
 mod schema_init;
@@ -288,6 +290,7 @@ pub use relationship::{
     RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
     RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
+pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{

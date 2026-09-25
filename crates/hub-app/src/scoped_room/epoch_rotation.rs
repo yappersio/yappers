@@ -86,7 +86,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
-    sync::PoisonError,
+    sync::{Arc, PoisonError},
 };
 
 use hub_core::{
@@ -592,7 +592,7 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         // Resolved only once some epoch lacks a recipient, and once each: a
         // channel whose history already reached everyone costs no authority.
-        let mut resolved: BTreeMap<AccountId, Option<AcceptedRoomAccountAuthority>> =
+        let mut resolved: BTreeMap<AccountId, Option<Arc<AcceptedRoomAccountAuthority>>> =
             BTreeMap::new();
         let mut grants = Vec::new();
         for epoch in state.channel_key_epochs(channel_id) {

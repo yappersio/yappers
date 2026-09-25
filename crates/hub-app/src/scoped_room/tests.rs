@@ -14,7 +14,9 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ChannelKeyEpochId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+    },
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -4149,4 +4151,166 @@ fn cache_miss_after_many_admissions_reads_only_the_delta() {
         *after_admissions,
         full_fold(&importer.app, room_id, &reader_scopes)
     );
+}
+
+// ADR 0055 plan slice P3: authoring's next author step from the store's
+// author chain tips.
+
+/// The scan `authoring::next_author_step` made before plan slice P3, kept
+/// only here to check its replacement against: the highest `author_seq` of
+/// `device_id` at `device_generation` among every operation of `account_id`
+/// that `app` admitted into `scope`.
+fn scanned_author_step(
+    app: &Arc<HubApp>,
+    scope: RoomScopeIdBody,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> (u64, Option<RoomOperationId>) {
+    let operations = authoring::fetch_scope_operations(app.store(), scope).unwrap();
+    let last = operations
+        .iter()
+        .filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_account_id == account_id
+                && body.author_device_id == device_id
+                && body.author_device_generation == device_generation
+        })
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq);
+    match last {
+        Some(operation) => (
+            operation.unsigned.id_body.author_seq + 1,
+            Some(operation.unsigned.operation_id),
+        ),
+        None => (1, None),
+    }
+}
+
+/// `authoring::next_author_step` answers from the store's author chain tips
+/// exactly what the scan it replaced found: for both accounts' devices, in
+/// every scope either store holds -- the Space, a channel and both writer
+/// lanes -- on the store that authored each chain and on the one that
+/// admitted it from the other, their operations interleaved. A device's next
+/// generation starts a chain of its own.
+#[test]
+fn next_author_step_from_the_chain_tips_matches_the_scope_scan() {
+    let owner = TestAccount::create("p3-owner-1");
+    let member = TestAccount::create("p3-member-1");
+    let room_id = setup_space_membership(&owner, &member, 1_000);
+    let member_account = member.account_id();
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    let space = authoring::space_scope(room_id);
+    let membership = authoring::fetch_state(&owner.app, room_id, &[space])
+        .unwrap()
+        .membership(member_account)
+        .expect("the member joined");
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .unwrap();
+    owner_rooms
+        .grant_channel_access(
+            owner.device(),
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: member_account,
+                membership_operation_id: membership,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_110,
+        )
+        .unwrap();
+    let report = member_rooms
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    owner_rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_120)
+        .unwrap();
+    member_rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_130)
+        .unwrap();
+    for index in 0..3_u64 {
+        owner_rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                "from owner",
+                1_200 + 20 * index,
+            )
+            .unwrap();
+        member_rooms
+            .send_text(
+                member.device(),
+                room_id,
+                channel_id,
+                "from member",
+                1_210 + 20 * index,
+            )
+            .unwrap();
+    }
+    owner_rooms
+        .create_category(owner.device(), room_id, "Topics", 1_300)
+        .unwrap();
+
+    let owner_store = owner.app.store();
+    let member_store = member.app.store();
+    let mut scopes = owner_store.room_scoped_known_scopes(room_id).unwrap();
+    for scope in member_store.room_scoped_known_scopes(room_id).unwrap() {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    for (from, to) in [(&owner, &member), (&member, &owner)] {
+        let missing = missing_operations(from, to, &scopes);
+        let rooms = to.app.scoped_rooms();
+        let report = rooms
+            .import_operations(room_id, missing, Vec::new())
+            .unwrap();
+        assert!(report.pending.is_empty(), "{report:?}");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+
+    for holder in [&owner, &member] {
+        let mut chains = 0;
+        for scope in &scopes {
+            for author in [&owner, &member] {
+                let device = author.device();
+                for generation in [device.generation(), device.generation() + 1] {
+                    let indexed = authoring::next_author_step(
+                        holder.app.store(),
+                        *scope,
+                        author.account_id(),
+                        device.device_id(),
+                        generation,
+                    )
+                    .unwrap();
+                    let scanned = scanned_author_step(
+                        &holder.app,
+                        *scope,
+                        author.account_id(),
+                        device.device_id(),
+                        generation,
+                    );
+                    assert_eq!(
+                        indexed,
+                        scanned,
+                        "{scope:?} by {:?} at generation {generation}",
+                        author.account_id()
+                    );
+                    if generation != device.generation() {
+                        assert_eq!(indexed, (1, None), "a new generation starts afresh");
+                    }
+                    chains += usize::from(indexed.1.is_some());
+                }
+            }
+        }
+        assert!(chains >= 5, "every device's chains are indexed: {chains}");
+    }
 }

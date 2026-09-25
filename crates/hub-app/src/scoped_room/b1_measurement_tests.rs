@@ -862,21 +862,8 @@ impl RuntimeAccount {
     }
 }
 
-/// An owned copy of `authority`, rebuilt from its parts: a registry keeps
-/// the authority it is handed, and the type is deliberately not `Clone`.
-fn copy_authority(authority: &AcceptedRoomAccountAuthority) -> AcceptedRoomAccountAuthority {
-    AcceptedRoomAccountAuthority::new(
-        authority.room_id(),
-        authority.account_id(),
-        authority.commitment().clone(),
-        authority.governance_envelopes().to_vec(),
-        authority.historical_manifests().to_vec(),
-    )
-    .expect("an accepted authority rebuilds from its own parts")
-}
-
-/// Registers with `app`, whose account is `own`, a copy of every authority
-/// of `authorities` but its own.
+/// Registers with `app`, whose account is `own`, every authority of
+/// `authorities` but its own.
 fn register_authorities(
     app: &Arc<HubApp>,
     own: AccountId,
@@ -885,7 +872,7 @@ fn register_authorities(
     for authority in authorities {
         if authority.account_id() != own {
             app.scoped_rooms()
-                .register_account_authority(copy_authority(authority));
+                .register_account_authority(Arc::clone(authority));
         }
     }
 }
@@ -1019,7 +1006,7 @@ enum Joiner {
 }
 
 /// A joiner's own authority and its acceptance.
-type Joined = (AcceptedRoomAccountAuthority, SignedRoomScopedOperation);
+type Joined = (Arc<AcceptedRoomAccountAuthority>, SignedRoomScopedOperation);
 
 /// One joiner's part of a group: the job that accepts its invite on the
 /// blocking pool.
@@ -1045,7 +1032,7 @@ async fn join_members(
         .scoped_rooms()
         .local_account_authority(room_id)
         .expect("owner local authority");
-    let mut authorities = vec![Arc::new(owner_authority)];
+    let mut authorities = vec![owner_authority];
     let mut registered = vec![0; online.len()];
     // Joiners by position: the online accounts but the owner, then the
     // offline members.
@@ -1104,7 +1091,7 @@ async fn join_members(
         }
         let mut acceptances = Vec::with_capacity(jobs.len());
         for (authority, acceptance) in run_blocking(jobs).await {
-            authorities.push(Arc::new(copy_authority(&authority)));
+            authorities.push(Arc::clone(&authority));
             owner
                 .app
                 .scoped_rooms()

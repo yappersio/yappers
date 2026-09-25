@@ -1340,20 +1340,20 @@ impl ScopedRoomUseCases {
         )?))
     }
 
-    /// The local account id, resolved fresh from the store's own identity
-    /// every call. `pub(super)`: [`super::read_marker`] needs exactly this
-    /// same resolution for its own two methods, and every other authoring
-    /// method in [`super`]/[`super::authoring`] already resolves it the
-    /// same way rather than taking it as a caller-supplied parameter, so
-    /// `read_marker`'s methods follow that same convention instead of
-    /// re-deriving it themselves.
+    /// The local account id, read from the store's own identity once and
+    /// remembered by the scoped room runtime after (ADR 0055 plan slice P3,
+    /// `registry::ScopedRoomRuntime::local_account_id`): admission, its
+    /// publishes and every authority resolve ask for it. `pub(super)`:
+    /// [`super::read_marker`] needs exactly this same resolution for its own
+    /// two methods, and every other authoring method in
+    /// [`super`]/[`super::authoring`] already resolves it the same way rather
+    /// than taking it as a caller-supplied parameter, so `read_marker`'s
+    /// methods follow that same convention instead of re-deriving it
+    /// themselves.
     pub(super) fn local_account_id(&self) -> Result<AccountId, ScopedRoomError> {
-        Ok(self
-            .app
-            .store()
-            .local_identity()?
-            .ok_or(ScopedRoomError::AccountNotInitialized)?
-            .account_id())
+        self.app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())
     }
 
     /// Every durably admitted `MESSAGE_CREATED` operation in `channel_id`,

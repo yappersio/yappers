@@ -18,7 +18,8 @@
 //! built from (scope/proof construction, per-scope author-chain and
 //! causal-parent derivation, channel-membership enumeration, and the state
 //! fold `fetch_state`, served by `reduced_state_cache`); `registry` holds
-//! the process-local accepted-authority cache and the bounded pending
+//! the process-local registered authorities, the authority cache
+//! (`authority_cache`, ADR 0055 plan slice P3) and the bounded pending
 //! buffer `admit_batch` retries against; `admission` holds the S10 inbound
 //! admission pipeline itself.
 
@@ -41,6 +42,11 @@ mod attachment_permit;
 #[cfg(test)]
 mod attachment_tests;
 mod authoring;
+// ADR 0055 plan slice P3: accepted account authorities, cached while their
+// store inputs are unchanged, held by `registry::ScopedRoomRuntime`.
+mod authority_cache;
+#[cfg(test)]
+mod authority_cache_tests;
 // ADR 0055 plan slice B1a: the release-mode baseline measurement, run by
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]
@@ -3110,24 +3116,40 @@ impl ScopedRoomUseCases {
     /// devices for key-grant recipients. Substitutes, for this slice, the
     /// still-deferred G11 authority exchange (S8-S11); see the module and
     /// [`registry`] docs.
-    pub fn register_account_authority(&self, authority: AcceptedRoomAccountAuthority) {
+    pub fn register_account_authority(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
         self.app.scoped_room_runtime.register(authority);
     }
 
-    /// This process's own accepted account authority for `room_id`, freshly
-    /// assembled from its complete local governance and current manifest.
-    /// Exposed so a peer app (in this slice's tests, another `HubApp`
-    /// instance) can obtain it and pass it to the peer's own
+    /// This process's own accepted account authority for `room_id`,
+    /// assembled from its complete local governance and current manifest --
+    /// served by the authority cache (ADR 0055 plan slice P3,
+    /// [`authority_cache`]) while the local governance frontier is unchanged,
+    /// else built afresh. Exposed so a peer app (in this slice's tests,
+    /// another `HubApp` instance) can obtain it and pass it to the peer's own
     /// `register_account_authority`.
     pub fn local_account_authority(
         &self,
         room_id: RoomId,
+    ) -> Result<Arc<AcceptedRoomAccountAuthority>, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let stamp = self.app.store().local_account_authority_stamp(account_id)?;
+        let cache = self.app.scoped_room_runtime.authority_cache();
+        let authority = cache.resolve(room_id, account_id, stamp, || {
+            self.build_local_account_authority(room_id, account_id)
+                .map(Some)
+        })?;
+        authority.ok_or(ScopedRoomError::AccountAuthorityUnavailable)
+    }
+
+    /// [`Self::local_account_authority`] built from the store: the local
+    /// account's whole governance closure, validated, and the manifest
+    /// commitment it reduces to.
+    fn build_local_account_authority(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
     ) -> Result<AcceptedRoomAccountAuthority, ScopedRoomError> {
         let store = self.app.store();
-        let identity = store
-            .local_identity()?
-            .ok_or(ScopedRoomError::AccountNotInitialized)?;
-        let account_id = identity.account_id();
         let repository = store.governance();
         let first = repository.load_page(account_id, None, GOVERNANCE_PAGE_SIZE)?;
         let frontier = first.frontier.clone();
@@ -3347,27 +3369,24 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
-    /// Resolves `account_id`'s accepted authority for `room_id`: freshly for
-    /// the local account; else durably, from the peer-governance/manifest
-    /// stores a completed S11a session handshake persists (see
-    /// [`Self::persist_peer_account_authority`]); else, only as a fallback
-    /// for tests and any caller that has not gone through a real handshake,
-    /// from the process-local registered cache (see
+    /// Resolves `account_id`'s accepted authority for `room_id`: for the
+    /// local account from its own governance; else durably, from the
+    /// peer-governance/manifest stores a completed S11a session handshake
+    /// persists (see [`Self::persist_peer_account_authority`]); else, only
+    /// as a fallback for tests and any caller that has not gone through a
+    /// real handshake, from the process-local registered cache (see
     /// [`Self::register_account_authority`]). A restart never loses a
     /// durably persisted peer authority, because the first two paths read
     /// straight from the durable store; the registry cache is process-local
-    /// and does not survive one.
+    /// and does not survive one. The first two go through the authority
+    /// cache (ADR 0055 plan slice P3, [`authority_cache`]), so an unchanged
+    /// authority costs one small store read.
     fn resolve_authority(
         &self,
         room_id: RoomId,
         account_id: AccountId,
-    ) -> Result<AcceptedRoomAccountAuthority, ScopedRoomError> {
-        let local_account_id = self
-            .app
-            .store()
-            .local_identity()?
-            .ok_or(ScopedRoomError::AccountNotInitialized)?
-            .account_id();
+    ) -> Result<Arc<AcceptedRoomAccountAuthority>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
         if account_id == local_account_id {
             return self.local_account_authority(room_id);
         }
@@ -3378,21 +3397,45 @@ impl ScopedRoomUseCases {
         }
         self.app
             .scoped_room_runtime
-            .rebuild(room_id, account_id)?
+            .registered(room_id, account_id)
             .ok_or(ScopedRoomError::AuthorityUnavailable {
                 room_id,
                 account_id,
             })
     }
 
-    /// Reassembles `peer_account_id`'s accepted authority for `room_id` from
-    /// the durable peer-governance closure and trusted manifest rows a prior
-    /// [`Self::persist_peer_account_authority`] call wrote, the same way
-    /// [`Self::local_account_authority`] reassembles the local account's own
-    /// authority from durable governance. Returns `Ok(None)` when no durable
-    /// peer-governance snapshot exists yet for this pair, so the caller can
-    /// fall back to the process-local registry.
+    /// `peer_account_id`'s accepted authority for `room_id` from the durable
+    /// peer-governance closure and trusted manifest rows a prior
+    /// [`Self::persist_peer_account_authority`] call wrote: the cached one
+    /// while those rows are unchanged, else reassembled
+    /// ([`Self::build_durable_peer_account_authority`]). Returns `Ok(None)`
+    /// when no durable peer-governance snapshot exists yet for this pair, so
+    /// the caller can fall back to the process-local registry.
     fn durable_peer_account_authority(
+        &self,
+        room_id: RoomId,
+        local_account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<Option<Arc<AcceptedRoomAccountAuthority>>, ScopedRoomError> {
+        let stamp = self
+            .app
+            .store()
+            .peer_account_authority_stamp(local_account_id, peer_account_id)?;
+        if !stamp.has_governance() {
+            return Ok(None);
+        }
+        let cache = self.app.scoped_room_runtime.authority_cache();
+        cache.resolve(room_id, peer_account_id, stamp, || {
+            self.build_durable_peer_account_authority(room_id, local_account_id, peer_account_id)
+        })
+    }
+
+    /// Reassembles `peer_account_id`'s accepted authority for `room_id` from
+    /// the durable peer-governance closure and trusted manifest rows, the
+    /// same way [`Self::build_local_account_authority`] assembles the local
+    /// account's own authority from durable governance. `Ok(None)` when no
+    /// durable peer-governance snapshot exists for this pair.
+    fn build_durable_peer_account_authority(
         &self,
         room_id: RoomId,
         local_account_id: AccountId,
@@ -3454,15 +3497,29 @@ impl ScopedRoomUseCases {
     /// plus retained historical -- as trusted rows (`Store::manifests`).
     /// [`Self::resolve_authority`] reads this same durable state back, so a
     /// process restart does not lose a previously exchanged peer authority.
+    /// Every cached authority of the peer is dropped afterwards, whether or
+    /// not the writes all landed (ADR 0055 plan slice P3; the cache's stamps
+    /// would see the change anyway, see [`authority_cache`]).
     pub(super) fn persist_peer_account_authority(
         &self,
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let persisted = self.write_peer_account_authority(local_account_id, authority);
+        self.app
+            .scoped_room_runtime
+            .authority_cache()
+            .invalidate_account(authority.account_id());
+        persisted
+    }
+
+    /// [`Self::persist_peer_account_authority`]'s writes.
+    fn write_peer_account_authority(
+        &self,
+        local_account_id: AccountId,
+        authority: &AcceptedRoomAccountAuthority,
+    ) -> Result<(), ScopedRoomError> {
         let store = self.app.store();
-        let local_account_id = store
-            .local_identity()?
-            .ok_or(ScopedRoomError::AccountNotInitialized)?
-            .account_id();
         store.peer_governance().merge_verified_closure(
             local_account_id,
             authority.account_id(),
@@ -3501,7 +3558,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operation: SignedRoomScopedOperation,
         objects: Vec<RoomScopedAdmissionObject>,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
         invalidation_scopes: Vec<StateInvalidationScope>,
     ) -> Result<(), ScopedRoomError> {
         self.commit_operations(
@@ -3557,7 +3614,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
         invalidation_scopes: Vec<StateInvalidationScope>,
     ) -> Result<(), ScopedRoomError> {
         let Some(author_account_id) = operations

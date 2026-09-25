@@ -74,8 +74,26 @@
 //! only to extend its cached reduction by the few operations it lacked. A
 //! relayed commit's rows share its deferred durability, and a crash that
 //! loses the commit loses its revision and its rows with it.
+//!
+//! ADR 0055 plan slice P3 adds the author chain tips: every commit also
+//! records, for each author chain it extends -- one device generation of one
+//! account writing in one scope of one room -- the greatest `(author_seq,
+//! operation id)` it inserted there, in the same transaction, so
+//! [`Store::room_scoped_author_chain_tip`] tells where a device's chain ends
+//! with one point read. B1 found hub-app reading a scope's whole closure on
+//! every authored operation only to find its own device's highest sequence
+//! in it. Like the admission log, a tip follows only what an admission commit
+//! inserts, and a relayed commit's tips share its deferred durability.
+//!
+//! Every commit entry point takes each author's accepted authority owned or
+//! shared (`A: Borrow<AcceptedRoomAccountAuthority>`): plan slice P3's
+//! authority cache in hub-app hands its `Arc`s to a commit without rebuilding
+//! them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{Store, StoreError, room_scoped_durable, schema};
 use hub_core::{
@@ -154,6 +172,49 @@ fn admission_log_range(
     end[..32].copy_from_slice(scope_id.as_bytes());
     end[32..40].copy_from_slice(&last_revision.to_be_bytes());
     (start, end)
+}
+
+/// One [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] key's length (ADR 0055 plan
+/// slice P3): room, scope, author account and author device, then the device
+/// generation.
+const AUTHOR_CHAIN_TIP_KEY_BYTES: usize = 4 * 32 + 4;
+/// One [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] value's length: the tip's
+/// `author_seq`, then its operation id.
+const AUTHOR_CHAIN_TIP_VALUE_BYTES: usize = 8 + 32;
+
+/// `room_id(32) ++ scope_id(32) ++ author_account_id(32) ++
+/// author_device_id(32) ++ author_device_generation(4, big-endian)`: one
+/// [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] row (ADR 0055 plan slice P3).
+fn author_chain_tip_key(chain: &RoomScopedAuthorChain) -> [u8; AUTHOR_CHAIN_TIP_KEY_BYTES] {
+    let mut key = [0_u8; AUTHOR_CHAIN_TIP_KEY_BYTES];
+    key[..32].copy_from_slice(chain.room_id.as_bytes());
+    key[32..64].copy_from_slice(chain.scope_id.as_bytes());
+    key[64..96].copy_from_slice(chain.author_account_id.as_bytes());
+    key[96..128].copy_from_slice(chain.author_device_id.as_bytes());
+    key[128..].copy_from_slice(&chain.author_device_generation.to_be_bytes());
+    key
+}
+
+/// `author_seq(8, big-endian) ++ operation_id(32)`.
+fn encode_author_chain_tip(tip: RoomScopedAuthorChainTip) -> [u8; AUTHOR_CHAIN_TIP_VALUE_BYTES] {
+    let mut value = [0_u8; AUTHOR_CHAIN_TIP_VALUE_BYTES];
+    value[..8].copy_from_slice(&tip.author_seq.to_be_bytes());
+    value[8..].copy_from_slice(tip.operation_id.as_bytes());
+    value
+}
+
+fn decode_author_chain_tip(
+    bytes: &[u8],
+) -> Result<RoomScopedAuthorChainTip, RoomScopedAdmissionError> {
+    if bytes.len() != AUTHOR_CHAIN_TIP_VALUE_BYTES {
+        return Err(corrupt().into());
+    }
+    let author_seq: [u8; 8] = bytes[..8].try_into().map_err(|_| corrupt())?;
+    let operation_id: [u8; 32] = bytes[8..].try_into().map_err(|_| corrupt())?;
+    Ok(RoomScopedAuthorChainTip {
+        author_seq: u64::from_be_bytes(author_seq),
+        operation_id: RoomOperationId::from_bytes(operation_id),
+    })
 }
 
 fn grant_key(object_id: ChannelObjectCommitmentDigest, target_device_id: DeviceId) -> [u8; 64] {
@@ -270,6 +331,28 @@ pub struct RoomScopedAdmittedSince {
     /// then by revision and operation id; `None` when there were more than
     /// the call's bound, of which none is read.
     pub operations: Option<Vec<SignedRoomScopedOperation>>,
+}
+
+/// One author chain (ADR 0055 plan slice P3): the operations
+/// `author_device_id`, at `author_device_generation`, authored for
+/// `author_account_id` in the scope `scope_id` of `room_id`, which follow one
+/// another by `author_seq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoomScopedAuthorChain {
+    pub room_id: RoomId,
+    pub scope_id: RoomScopeId,
+    pub author_account_id: AccountId,
+    pub author_device_id: DeviceId,
+    pub author_device_generation: u32,
+}
+
+/// Where one [`RoomScopedAuthorChain`] ends (ADR 0055 plan slice P3): its
+/// greatest admitted operation, ordered by `author_seq`, then by operation
+/// id -- the field order the derived `Ord` compares in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoomScopedAuthorChainTip {
+    pub author_seq: u64,
+    pub operation_id: RoomOperationId,
 }
 
 /// Result of a successful [`Store::commit_room_scoped_admission`] call.
@@ -846,11 +929,13 @@ impl Store {
     /// operation path as any other -- there is no separate epoch-grant
     /// check here. Any failure aborts the whole transaction: nothing from
     /// this batch is ever partially durable. The batch is on disk, with
-    /// every commit before it, once this returns.
-    pub fn commit_room_scoped_admission(
+    /// every commit before it, once this returns. Each newly inserted
+    /// operation also raises its author chain's tip (ADR 0055 plan slice P3,
+    /// [`Self::room_scoped_author_chain_tip`]) in the same transaction.
+    pub fn commit_room_scoped_admission<A: Borrow<AcceptedRoomAccountAuthority>>(
         &self,
         batch: &RoomScopedAdmissionBatch,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        authorities: &BTreeMap<(RoomId, AccountId), A>,
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         commit_room_scoped_admission_inner(
@@ -877,10 +962,10 @@ impl Store {
     /// That is safe because a relayed operation is never this device's only
     /// copy -- a peer sent it, and the peer's heads and digests bring it
     /// back, at the latest on the first round of the next session.
-    pub fn commit_room_scoped_relayed_admission(
+    pub fn commit_room_scoped_relayed_admission<A: Borrow<AcceptedRoomAccountAuthority>>(
         &self,
         batch: &RoomScopedAdmissionBatch,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+        authorities: &BTreeMap<(RoomId, AccountId), A>,
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
@@ -1014,6 +1099,29 @@ impl Store {
             revision,
             operations: Some(operations),
         })
+    }
+
+    /// Where `chain` ends: the greatest operation, by `author_seq` and then
+    /// by operation id, that an admission commit inserted into it, or `None`
+    /// when none has (ADR 0055 plan slice P3). One point read, however long
+    /// the chain. Like [`Self::room_scoped_admitted_since`], only an
+    /// admission commit maintains it, so an operation some other path put in
+    /// the durable table is never counted.
+    pub fn room_scoped_author_chain_tip(
+        &self,
+        chain: &RoomScopedAuthorChain,
+    ) -> Result<Option<RoomScopedAuthorChainTip>, RoomScopedAdmissionError> {
+        let key = author_chain_tip_key(chain);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)
+            .map_err(StoreError::from)?;
+        let tip = table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_author_chain_tip(value.value()))
+            .transpose()?;
+        Ok(tip)
     }
 
     /// The current key-grant sequence high-water mark for one exact
@@ -1276,10 +1384,10 @@ fn check_work_limit(
 /// method above never constructs any other variant, so this parameter has no
 /// observable effect outside this module's own unit tests, which call this
 /// function directly to select a fault. See [`AdmissionFault`].
-fn commit_room_scoped_admission_inner(
+fn commit_room_scoped_admission_inner<A: Borrow<AcceptedRoomAccountAuthority>>(
     store: &Store,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+    authorities: &BTreeMap<(RoomId, AccountId), A>,
     work_limit: u64,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
@@ -1308,18 +1416,20 @@ fn commit_room_scoped_admission_inner(
 /// fault-injectable core with [`AdmissionFault::None`], the same as the
 /// public [`Store::commit_room_scoped_admission`] entry point above; fault
 /// injection stays reachable only from this module's own unit tests.
-pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
+pub(crate) fn commit_room_scoped_admission_batch_in_transaction<
+    A: Borrow<AcceptedRoomAccountAuthority>,
+>(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+    authorities: &BTreeMap<(RoomId, AccountId), A>,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     commit_batch_in_transaction(write, batch, authorities, AdmissionFault::None)
 }
 
-fn commit_batch_in_transaction(
+fn commit_batch_in_transaction<A: Borrow<AcceptedRoomAccountAuthority>>(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+    authorities: &BTreeMap<(RoomId, AccountId), A>,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     let mut changed = false;
@@ -1337,6 +1447,10 @@ fn commit_batch_in_transaction(
     // Every newly inserted operation, for the admission log once the
     // batch's revision is known (ADR 0055 plan slice P2).
     let mut logged: Vec<(RoomScopeId, RoomOperationId)> = Vec::new();
+    // The greatest newly inserted operation of every author chain the batch
+    // extends, raised into the chain tips once the batch is in (ADR 0055
+    // plan slice P3).
+    let mut tips: BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip> = BTreeMap::new();
     let mut any_operation_committed = false;
 
     for operation in batch.operations.as_slice() {
@@ -1344,12 +1458,13 @@ fn commit_batch_in_transaction(
         if body.scope.room_id != batch.room_id {
             return Err(RoomScopedAdmissionError::WrongRoom);
         }
-        let authority = authorities
+        let authority: &AcceptedRoomAccountAuthority = authorities
             .get(&(batch.room_id, body.author_account_id))
             .ok_or(RoomScopedAdmissionError::MissingAuthority {
                 room_id: batch.room_id,
                 account_id: body.author_account_id,
-            })?;
+            })?
+            .borrow();
         let (scope_id, operation_id, encoded) =
             room_scoped_durable::verify_and_stage_operation_row(operation, authority)?;
 
@@ -1413,6 +1528,19 @@ fn commit_batch_in_transaction(
                 room_scoped_durable::direct_dependencies(operation),
             ));
             logged.push((scope_id, operation_id));
+            let chain = RoomScopedAuthorChain {
+                room_id: batch.room_id,
+                scope_id,
+                author_account_id: body.author_account_id,
+                author_device_id: body.author_device_id,
+                author_device_generation: body.author_device_generation,
+            };
+            let tip = RoomScopedAuthorChainTip {
+                author_seq: body.author_seq,
+                operation_id,
+            };
+            let greatest = tips.entry(chain).or_insert(tip);
+            *greatest = (*greatest).max(tip);
             changed = true;
             operation_outcomes.push(RoomScopedAdmissionItem::Inserted);
         } else {
@@ -1436,6 +1564,7 @@ fn commit_batch_in_transaction(
             heads: heads_vec,
         });
     }
+    raise_author_chain_tips_in_write(write, &tips)?;
 
     let mut object_outcomes = Vec::with_capacity(batch.objects.len());
     for object in batch.objects.as_slice() {
@@ -1617,6 +1746,37 @@ fn retire_batch_dependencies(
                 generation_id: *generation_id,
             });
         }
+    }
+    Ok(())
+}
+
+/// Raises each chain's stored tip to its entry in `tips` wherever that entry
+/// is greater, so a tip never goes down, whatever order its chain's
+/// operations are admitted in (ADR 0055 plan slice P3). One point read per
+/// chain the batch extends.
+fn raise_author_chain_tips_in_write(
+    write: &redb::WriteTransaction,
+    tips: &BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip>,
+) -> Result<(), RoomScopedAdmissionError> {
+    if tips.is_empty() {
+        return Ok(());
+    }
+    let mut table = write
+        .open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)
+        .map_err(StoreError::from)?;
+    for (chain, tip) in tips {
+        let key = author_chain_tip_key(chain);
+        let current = table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_author_chain_tip(value.value()))
+            .transpose()?;
+        if current.is_some_and(|current| current >= *tip) {
+            continue;
+        }
+        table
+            .insert(key.as_slice(), encode_author_chain_tip(*tip).as_slice())
+            .map_err(StoreError::from)?;
     }
     Ok(())
 }
@@ -2335,6 +2495,182 @@ mod tests {
             heads_cache[&quiet],
             BTreeSet::from([synthetic_operation_id(0)]),
             "a dependency retired in one scope must leave another scope's heads alone"
+        );
+    }
+
+    /// `account`'s author chain in `ROOM`'s scope-log scope.
+    fn scope_log_chain(account: &Account) -> RoomScopedAuthorChain {
+        RoomScopedAuthorChain {
+            room_id: ROOM,
+            scope_id: derive_room_scope_id(&scope_log_scope(ROOM)).unwrap(),
+            author_account_id: account.root.account_id(),
+            author_device_id: account.device.device_id(),
+            author_device_generation: account.device.generation(),
+        }
+    }
+
+    fn tip_of(operation: &SignedRoomScopedOperation) -> RoomScopedAuthorChainTip {
+        RoomScopedAuthorChainTip {
+            author_seq: operation.unsigned.id_body.author_seq,
+            operation_id: operation.unsigned.operation_id,
+        }
+    }
+
+    /// ADR 0055 plan slice P3: an author chain's tip follows every admission
+    /// commit -- ordinary, relayed and authored -- whatever order a batch
+    /// lists the chain in; re-admitting an older operation leaves it alone,
+    /// and it survives a reopen.
+    #[test]
+    fn author_chain_tip_follows_every_commit_path_and_survives_reopen() {
+        let (dir, store, account, authorities) = heads_fixture();
+        let chain = scope_log_chain(&account);
+        let operations = message_chain(&account, 5);
+        assert_eq!(store.room_scoped_author_chain_tip(&chain).unwrap(), None);
+
+        store
+            .commit_room_scoped_admission(
+                &batch_of(ROOM, vec![operations[0].clone()]),
+                &authorities,
+                64,
+            )
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[0]))
+        );
+
+        store
+            .commit_room_scoped_relayed_admission(
+                &batch_of(ROOM, vec![operations[1].clone()]),
+                &authorities,
+                64,
+            )
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[1]))
+        );
+
+        store
+            .commit_room_scoped_authored_admission(
+                &batch_of(ROOM, vec![operations[2].clone()]),
+                &authorities,
+                64,
+                &[],
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[2]))
+        );
+
+        let newest_first = vec![operations[4].clone(), operations[3].clone()];
+        store
+            .commit_room_scoped_admission(&batch_of(ROOM, newest_first), &authorities, 64)
+            .unwrap();
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[4]))
+        );
+
+        store
+            .commit_room_scoped_admission(
+                &batch_of(ROOM, vec![operations[1].clone()]),
+                &authorities,
+                64,
+            )
+            .unwrap();
+        let tip = store.room_scoped_author_chain_tip(&chain).unwrap();
+        assert_eq!(
+            tip,
+            Some(tip_of(&operations[4])),
+            "re-admitting an older operation must not lower the tip"
+        );
+
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        assert_eq!(
+            reopened.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[4]))
+        );
+    }
+
+    /// ADR 0055 plan slice P3: a tip is kept per chain -- the same device's
+    /// next generation, another device, account, scope or room each have
+    /// their own -- and never goes down: by `author_seq` first, then by
+    /// operation id among equal sequences.
+    #[test]
+    fn author_chain_tips_are_kept_per_chain_and_never_lowered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let chain = RoomScopedAuthorChain {
+            room_id: ROOM,
+            scope_id: RoomScopeId::from_bytes([1; 32]),
+            author_account_id: AccountId::from_bytes([2; 32]),
+            author_device_id: DeviceId::from_bytes([3; 32]),
+            author_device_generation: 1,
+        };
+        let others = [
+            RoomScopedAuthorChain {
+                author_device_generation: 2,
+                ..chain
+            },
+            RoomScopedAuthorChain {
+                author_device_id: DeviceId::from_bytes([4; 32]),
+                ..chain
+            },
+            RoomScopedAuthorChain {
+                author_account_id: AccountId::from_bytes([5; 32]),
+                ..chain
+            },
+            RoomScopedAuthorChain {
+                scope_id: RoomScopeId::from_bytes([6; 32]),
+                ..chain
+            },
+            RoomScopedAuthorChain {
+                room_id: RoomId::from_bytes([7; 32]),
+                ..chain
+            },
+        ];
+        let tip = |author_seq: u64, marker: u8| RoomScopedAuthorChainTip {
+            author_seq,
+            operation_id: RoomOperationId::from_bytes([marker; 32]),
+        };
+        let raise = |tips: BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip>| {
+            let write = store.database().begin_write().unwrap();
+            raise_author_chain_tips_in_write(&write, &tips).unwrap();
+            write.commit().unwrap();
+        };
+
+        raise(BTreeMap::from([(chain, tip(3, 9))]));
+        for other in &others {
+            let held = store.room_scoped_author_chain_tip(other).unwrap();
+            assert_eq!(held, None, "{other:?}");
+        }
+
+        raise(BTreeMap::from([(chain, tip(2, 200))]));
+        raise(BTreeMap::from([(chain, tip(3, 8))]));
+        let kept = store.room_scoped_author_chain_tip(&chain).unwrap();
+        assert_eq!(
+            kept,
+            Some(tip(3, 9)),
+            "a lower sequence, or an equal one under a lower id, must not lower the tip"
+        );
+
+        raise(BTreeMap::from([
+            (chain, tip(3, 10)),
+            (others[0], tip(1, 1)),
+        ]));
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip(3, 10))
+        );
+        let next_generation = store.room_scoped_author_chain_tip(&others[0]).unwrap();
+        assert_eq!(
+            next_generation,
+            Some(tip(1, 1)),
+            "a device's next generation starts its own chain"
         );
     }
 }

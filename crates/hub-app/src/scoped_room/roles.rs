@@ -402,7 +402,7 @@ impl ScopedRoomUseCases {
     fn role_author_state(
         &self,
         room_id: RoomId,
-    ) -> Result<(AcceptedRoomAccountAuthority, Arc<ScopedSpaceState>), ScopedRoomError> {
+    ) -> Result<(Arc<AcceptedRoomAccountAuthority>, Arc<ScopedSpaceState>), ScopedRoomError> {
         let author = self.local_account_authority(room_id)?;
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
@@ -416,7 +416,7 @@ impl ScopedRoomUseCases {
     fn author_role_operation(
         &self,
         device: &DeviceKeyBundle,
-        author: AcceptedRoomAccountAuthority,
+        author: Arc<AcceptedRoomAccountAuthority>,
         state: &ScopedSpaceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
@@ -448,7 +448,7 @@ impl ScopedRoomUseCases {
     fn author_role_grant(
         &self,
         device: &DeviceKeyBundle,
-        author: AcceptedRoomAccountAuthority,
+        author: Arc<AcceptedRoomAccountAuthority>,
         state: &ScopedSpaceState,
         control: &RoomScopedControlAction,
         subject_account_id: AccountId,
@@ -609,7 +609,7 @@ impl ScopedRoomUseCases {
     fn author_role_revocation(
         &self,
         device: &DeviceKeyBundle,
-        author: AcceptedRoomAccountAuthority,
+        author: Arc<AcceptedRoomAccountAuthority>,
         state: &ScopedSpaceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
@@ -657,7 +657,7 @@ impl ScopedRoomUseCases {
     fn author_role_removals(
         &self,
         device: &DeviceKeyBundle,
-        author: AcceptedRoomAccountAuthority,
+        author: Arc<AcceptedRoomAccountAuthority>,
         controls: &[RoomScopedControlAction],
         rotate: bool,
         now_ms: u64,

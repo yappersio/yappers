@@ -42,7 +42,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{ScopedRejectReason, ScopedSpaceState};
-use hub_store::Store;
+use hub_store::{RoomScopedAuthorChain, Store};
 
 use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
 use crate::HubApp;
@@ -226,15 +226,15 @@ pub(super) fn fetch_scope_operations(
 /// `hub_room::ScopedSpaceState::message_edit` -- back to the actual
 /// operation carrying its text), cheaper than [`fetch_state`]'s "fold every
 /// candidate scope" shape for a caller that does not need a fold at all,
-/// only one already-identified operation.
+/// only one already-identified operation. One durable point read (ADR 0055
+/// plan slice P3), never a copy of the scope's history.
 pub(super) fn find_scope_operation(
     store: &Store,
     scope: RoomScopeIdBody,
     operation_id: RoomOperationId,
 ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
-    Ok(fetch_scope_operations(store, scope)?
-        .into_iter()
-        .find(|operation| operation.unsigned.operation_id == operation_id))
+    let scope_id = derive_room_scope_id(&scope)?;
+    Ok(store.room_scoped_durable_operation(scope_id, operation_id)?)
 }
 
 /// Folds every admitted operation across `scopes` into one
@@ -465,7 +465,11 @@ pub(super) fn resolve_move_order_key(
 /// dependency check resolves a `previous_operation_id` reference (same
 /// scope, `author_seq + 1`) and how governance-scope fixtures in
 /// `hub-room`'s own tests restart this count at 1 in every new scope a
-/// device participates in.
+/// device participates in. Read from the store's author chain tips (ADR 0055
+/// plan slice P3, `hub_store::Store::room_scoped_author_chain_tip`): one
+/// point read, however much the device authored there, never a walk of the
+/// scope; of two admitted operations sharing the highest `author_seq`, the
+/// one with the greater id.
 pub(super) fn next_author_step(
     store: &Store,
     scope: RoomScopeIdBody,
@@ -473,25 +477,19 @@ pub(super) fn next_author_step(
     device_id: DeviceId,
     device_generation: u32,
 ) -> Result<(u64, Option<RoomOperationId>), ScopedRoomError> {
-    let operations = fetch_scope_operations(store, scope)?;
-    let last = operations
-        .iter()
-        .filter(|operation| {
-            let body = &operation.unsigned.id_body;
-            body.author_account_id == account_id
-                && body.author_device_id == device_id
-                && body.author_device_generation == device_generation
-        })
-        .max_by_key(|operation| operation.unsigned.id_body.author_seq);
-    Ok(match last {
-        Some(operation) => (
-            operation
-                .unsigned
-                .id_body
-                .author_seq
+    let chain = RoomScopedAuthorChain {
+        room_id: scope.room_id,
+        scope_id: derive_room_scope_id(&scope)?,
+        author_account_id: account_id,
+        author_device_id: device_id,
+        author_device_generation: device_generation,
+    };
+    Ok(match store.room_scoped_author_chain_tip(&chain)? {
+        Some(tip) => (
+            tip.author_seq
                 .checked_add(1)
                 .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
-            Some(operation.unsigned.operation_id),
+            Some(tip.operation_id),
         ),
         None => (1, None),
     })

@@ -109,7 +109,8 @@ pub(super) enum Phase {
     /// durable duplicate read.
     CandidateChecks,
     /// `admit_batch` resolving one author's accepted authority, once per
-    /// author per batch.
+    /// author per batch: since ADR 0055 plan slice P3 mostly a stamp read and
+    /// an authority-cache hit (`super::authority_cache`).
     ResolveAuthority,
     /// `admit_batch`'s step 3 as a whole: the scopes the candidates touch,
     /// their fold (`reduced_state_cache::fold_candidates`) and every
