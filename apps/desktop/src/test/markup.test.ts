@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  accessibleDescriptionOf,
   accessibleNameOf,
   byRole,
   countRole,
@@ -210,3 +211,81 @@ describe("names and descriptions follow accname order and skip hidden content", 
     expect(describedBy(html, "textbox", "Yok")).toBeUndefined();
   });
 });
+
+describe("implicit roles (HTML-AAM)", () => {
+  it.each([
+    ["<article>a</article>", "article", 1],
+    ["<main>a</main>", "main", 1],
+    ["<nav>a</nav>", "navigation", 1],
+    ["<aside>a</aside>", "complementary", 1],
+    ["<header>a</header>", "banner", 1],
+    ["<footer>a</footer>", "contentinfo", 1],
+    ["<article><header>a</header><footer>b</footer></article>", "banner", 0],
+    ["<section><footer>b</footer></section>", "contentinfo", 0],
+    ["<main><header>a</header></main>", "banner", 0],
+    ['<section aria-label="Members">a</section>', "region", 1],
+    ['<span id="t">Members</span><section aria-labelledby="t">a</section>', "region", 1],
+    ["<section>a</section>", "region", 0],
+    ["<ul><li>a</li><li>b</li></ul>", "list", 1],
+    ["<ol><li>a</li></ol>", "listitem", 1],
+    ['<img alt="Ada" src="a.png" />', "img", 1],
+    ['<img alt="" src="a.png" />', "img", 0],
+    ['<img alt="" src="a.png" />', "presentation", 1],
+  ] as const)("%s has %i x %s", (html, role, count) => {
+    expect(countRole(html, role)).toBe(count);
+  });
+
+  it("names an img by its alt and an article by its label", () => {
+    expect(byRole('<img alt="Ada Lovelace" src="a.png" />', "img", "Ada Lovelace")).not.toBeNull();
+    expect(byRole('<article aria-label="Ada, 10:42">Hello</article>', "article", "Ada, 10:42")).not.toBeNull();
+  });
+});
+
+describe("text alternatives of descendants (accname 2C, 2D, 2F)", () => {
+  it.each([
+    [
+      "a nested svg img's aria-label",
+      '<p aria-label="Row" aria-describedby="d">x</p><span id="d">Sent <svg role="img" aria-label="Delivered"></svg></span>',
+      "Sent Delivered",
+    ],
+    [
+      "a nested img's alt",
+      '<p aria-label="Row" aria-describedby="d">x</p><span id="d"><img alt="Relayed" src="r.png" /> 10:42</span>',
+      "Relayed 10:42",
+    ],
+    [
+      "the referenced node's own aria-label before its content",
+      '<p aria-label="Row" aria-describedby="d">x</p><span id="d" aria-label="Edited">ignored</span>',
+      "Edited",
+    ],
+    [
+      "nothing from an aria-hidden descendant, even with a label",
+      '<p aria-label="Row" aria-describedby="d">x</p><span id="d">10:42<svg aria-hidden="true" role="img" aria-label="Tick"></svg></span>',
+      "10:42",
+    ],
+    [
+      "each referenced node in order",
+      '<p aria-label="Row" aria-describedby="a b">x</p><span id="a">Ada</span><span id="b"><i role="img" aria-label="Pinned"></i></span>',
+      "Ada Pinned",
+    ],
+  ] as const)("a description includes %s", (_case, html, expected) => {
+    expect(describedByOf(html)).toBe(expected);
+  });
+
+  it("a name from content uses each descendant's own text alternative", () => {
+    const html = '<button>Send <svg role="img" aria-label="with a relay"></svg></button>';
+    expect(byRole(html, "button", "Send with a relay")).not.toBeNull();
+  });
+});
+
+/** The description of the first element carrying aria-describedby (the rows above have no implicit role). */
+function describedByOf(html: string): string | undefined {
+  const root = parseMarkup(html);
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.shift()!;
+    if (node.attrs["aria-describedby"] !== undefined) return accessibleDescriptionOf(node, root);
+    stack.push(...node.children);
+  }
+  return undefined;
+}

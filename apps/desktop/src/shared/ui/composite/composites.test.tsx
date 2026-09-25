@@ -237,7 +237,6 @@ describe("HubMessageGroup", () => {
         <HubMessageRow messageKey="m3" content={{ kind: "deleted", label: "Message deleted" }} own={false} time={{ label: "14:08", dateTime: "c" }} />
       </HubMessageGroup>,
     );
-    // markup.ts maps no implicit role for <article>, so the rows are found by their part.
     const root = parseMarkup(html);
     const rows: MarkupNode[] = [];
     const visit = (node: MarkupNode) => {
@@ -247,9 +246,13 @@ describe("HubMessageGroup", () => {
     visit(root);
     // The first row borrows the group's time; a continuation row uses its own.
     expect(rows.map((row) => accessibleNameOf(row, root))).toEqual(["Ada 14:05", "Ada 14:07", "Ada 14:08"]);
-    // The description is the content and the meta column (the browser adds the tick's name,
-    // "Delivered", which this helper does not compute for nested images).
-    expect(rows.map((row) => accessibleDescriptionOf(row, root))).toEqual(["First", "Second edited", "Message deleted"]);
+    // The description is the content and the meta column, including the tick's name, as the
+    // browser computes it.
+    expect(rows.map((row) => accessibleDescriptionOf(row, root))).toEqual([
+      "First",
+      "Second edited Delivered",
+      "Message deleted",
+    ]);
     // The tick keeps its own description.
     expect(describedBy(html, "img", "Delivered")).toBe("Delivered to a device of another person");
   });

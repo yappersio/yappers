@@ -179,9 +179,8 @@ const IMPLICIT_ROLES: Readonly<Record<string, string>> = {
   button: "button",
   h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading",
   ul: "list", ol: "list", li: "listitem",
-  nav: "navigation", main: "main", header: "banner", footer: "contentinfo",
+  article: "article", aside: "complementary", nav: "navigation", main: "main",
   table: "table", tr: "row", td: "cell", th: "columnheader",
-  img: "img",
   fieldset: "group",
   textarea: "textbox",
   hr: "separator",
@@ -189,46 +188,94 @@ const IMPLICIT_ROLES: Readonly<Record<string, string>> = {
   progress: "progressbar",
 };
 
-/** The element's implicit or explicit WAI-ARIA role, or `null` when it has none. */
+/** Elements that scope a `header` or `footer` (HTML-AAM): inside one, neither is a landmark. */
+const SECTIONING_TAGS = new Set(["article", "aside", "main", "nav", "section"]);
+
+function hasNameAttribute(node: MarkupNode): boolean {
+  return (node.attrs["aria-label"] ?? "").trim().length > 0 || (node.attrs["aria-labelledby"] ?? "").trim().length > 0;
+}
+
+function insideSectioning(node: MarkupNode): boolean {
+  for (let ancestor = node.parent; ancestor !== null; ancestor = ancestor.parent) {
+    if (SECTIONING_TAGS.has(ancestor.tag)) return true;
+  }
+  return false;
+}
+
+/**
+ * The element's implicit or explicit WAI-ARIA role (HTML-AAM), or `null`
+ * when it has none: `header` and `footer` are banner and contentinfo only
+ * outside sectioning content, `section` is a region only when it is named,
+ * and an `img` with an empty `alt` is presentational.
+ */
 export function roleOf(node: MarkupNode): string | null {
   const explicit = node.attrs.role;
   if (explicit !== undefined && explicit.length > 0) return explicit;
-  if (node.tag === "a") return node.attrs.href !== undefined ? "link" : null;
-  if (node.tag === "input") {
-    const type = (node.attrs.type ?? "text").toLowerCase();
-    if (type === "checkbox") return "checkbox";
-    if (type === "radio") return "radio";
-    if (type === "search") return "searchbox";
-    return "textbox";
+  switch (node.tag) {
+    case "a":
+      return node.attrs.href !== undefined ? "link" : null;
+    case "input": {
+      const type = (node.attrs.type ?? "text").toLowerCase();
+      if (type === "checkbox") return "checkbox";
+      if (type === "radio") return "radio";
+      if (type === "search") return "searchbox";
+      return "textbox";
+    }
+    case "header":
+      return insideSectioning(node) ? null : "banner";
+    case "footer":
+      return insideSectioning(node) ? null : "contentinfo";
+    case "section":
+      return hasNameAttribute(node) ? "region" : null;
+    case "img":
+      return node.attrs.alt === "" ? "presentation" : "img";
+    default:
+      return IMPLICIT_ROLES[node.tag] ?? null;
   }
-  return IMPLICIT_ROLES[node.tag] ?? null;
 }
 
 const LABELABLE_TAGS = new Set(["input", "textarea", "select"]);
 
+function isHidden(node: MarkupNode): boolean {
+  return node.attrs["aria-hidden"] === "true" || "hidden" in node.attrs;
+}
+
 /**
- * The text a name or description is built from (accname 1.2, step 2A):
- * descendants hidden from assistive technology (`aria-hidden="true"` or the
- * `hidden` attribute) contribute nothing. The node itself is always read,
- * so a hidden element referenced by `aria-labelledby` still names.
+ * A node's text alternative as accname 1.2 computes it for a node reached by
+ * reference or by recursion: its `aria-label` (step 2C), else an image's
+ * `alt` (2D), else its content (2F), where every descendant hidden from
+ * assistive technology contributes nothing (2A) and every other descendant
+ * contributes its own text alternative, so an `<svg role="img"
+ * aria-label="Delivered">` inside a description reads "Delivered". Text
+ * alternatives from attributes are set apart by spaces, as Chromium does.
+ * The node itself is read even when hidden, so a hidden element referenced
+ * by `aria-labelledby` still names.
  */
-function nameTextOf(node: MarkupNode): string {
+function textAlternativeOf(node: MarkupNode): string {
   if (node.tag === "#text") return node.text ?? "";
+  const label = (node.attrs["aria-label"] ?? "").trim();
+  if (label.length > 0) return ` ${label} `;
+  if (node.tag === "img" && node.attrs.alt !== undefined) return ` ${node.attrs.alt} `;
+  return contentTextOf(node);
+}
+
+/** The concatenated text alternatives of a node's visible children (accname 2F). */
+function contentTextOf(node: MarkupNode): string {
   let out = "";
   for (const child of node.children) {
-    if (child.tag !== "#text" && (child.attrs["aria-hidden"] === "true" || "hidden" in child.attrs)) continue;
-    out += nameTextOf(child);
+    if (child.tag !== "#text" && isHidden(child)) continue;
+    out += textAlternativeOf(child);
   }
   return out;
 }
 
-/** The whitespace-collapsed name text of every id in an id-reference list. */
+/** The whitespace-collapsed text alternative of every id in an id-reference list. */
 function referencedText(ids: string, root: MarkupNode): string {
   return ids
     .split(/\s+/u)
     .map((id) => {
       const target = id.length > 0 ? findById(root, id) : null;
-      return target !== null ? collapse(nameTextOf(target)) : "";
+      return target !== null ? collapse(textAlternativeOf(target)) : "";
     })
     .filter((text) => text.length > 0)
     .join(" ");
@@ -243,10 +290,10 @@ function associatedLabelText(node: MarkupNode, root: MarkupNode): string | undef
   const id = node.attrs.id;
   if (id !== undefined && id.length > 0) {
     const explicit = findFirst(root, (candidate) => candidate.tag === "label" && candidate.attrs.for === id);
-    if (explicit !== null) return collapse(nameTextOf(explicit));
+    if (explicit !== null) return collapse(contentTextOf(explicit));
   }
   for (let ancestor = node.parent; ancestor !== null; ancestor = ancestor.parent) {
-    if (ancestor.tag === "label") return collapse(nameTextOf(ancestor));
+    if (ancestor.tag === "label") return collapse(contentTextOf(ancestor));
   }
   return undefined;
 }
@@ -254,10 +301,12 @@ function associatedLabelText(node: MarkupNode, root: MarkupNode): string | undef
 /**
  * A pragmatic accessible name, in accname order: the text of every id in
  * `aria-labelledby`, else `aria-label`, else an associated `<label>`
- * (explicit `for`/`id`, or implicit wrapping), else the element's own
- * content. Content hidden from assistive technology never contributes.
- * Good enough for assertions on Hub's own markup, not a full accname-1.2
- * implementation (it does not, for example, skip a control's own value).
+ * (explicit `for`/`id`, or implicit wrapping), else an image's `alt`, else
+ * the element's own content. Content hidden from assistive technology never
+ * contributes; a descendant contributes its own text alternative (its
+ * `aria-label` or `alt` before its text). Good enough for assertions on
+ * Hub's own markup, not a full accname-1.2 implementation (it does not, for
+ * example, skip a control's own value).
  */
 export function accessibleNameOf(node: MarkupNode, root: MarkupNode): string | undefined {
   const labelledBy = node.attrs["aria-labelledby"];
@@ -271,11 +320,19 @@ export function accessibleNameOf(node: MarkupNode, root: MarkupNode): string | u
     const labelText = associatedLabelText(node, root);
     if (labelText !== undefined && labelText.length > 0) return labelText;
   }
-  const own = collapse(nameTextOf(node));
+  if (node.tag === "img" && node.attrs.alt !== undefined) {
+    const alt = collapse(node.attrs.alt);
+    return alt.length > 0 ? alt : undefined;
+  }
+  const own = collapse(contentTextOf(node));
   return own.length > 0 ? own : undefined;
 }
 
-/** The accessible description of a node: the text of every id in its `aria-describedby`, or `undefined`. */
+/**
+ * The accessible description of a node: the text alternative of every id in
+ * its `aria-describedby` (each referenced node's descendants contribute their
+ * own text alternatives, as for a name), or `undefined`.
+ */
 export function accessibleDescriptionOf(node: MarkupNode, root: MarkupNode): string | undefined {
   const describedBy = node.attrs["aria-describedby"];
   if (describedBy === undefined) return undefined;
