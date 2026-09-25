@@ -28,6 +28,7 @@ function message(byte: string, createdAtMs: number) {
     createdAtMs,
     edited: false,
     content: { kind: "deleted" as const },
+    delivery: null,
   };
 }
 

@@ -50,6 +50,7 @@ function minimalMessage(id: string) {
     createdAtMs: 1,
     edited: false,
     content: { kind: "deleted" as const },
+    delivery: null,
   };
 }
 

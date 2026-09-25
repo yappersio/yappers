@@ -27,6 +27,7 @@ const message = {
   createdAtMs: 1_737_000_000_000,
   edited: false,
   content: { kind: "deleted" as const },
+  delivery: null,
 };
 
 beforeEach(() => {

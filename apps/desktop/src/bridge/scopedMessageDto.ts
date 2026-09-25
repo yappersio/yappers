@@ -3,7 +3,8 @@
 // and `scoped_search_messages` -- mirroring `ScopedMessageDto`/
 // `ScopedMessageContentDto`/`ScopedMessageAttachmentDto`/
 // `ScopedAttachmentStateDto` in `src-tauri/src/state/scoped_spaces.rs`
-// exactly (ADR 0055 plan slice S7b2a).
+// exactly (ADR 0055 plan slice S7b2a), plus that same file's
+// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57).
 
 import {
   array,
@@ -50,6 +51,18 @@ export type ScopedMessageContent =
   | { kind: "deleted" }
   | { kind: "malformed" };
 
+/**
+ * `ScopedMessageDeliveryDto` (ADR 0055 plan slices M07e1 and M07e2, owner
+ * decision 57): the Space double tick. `null` (on `ScopedMessage.delivery`
+ * below) is a message another account authored; `"sent"` is the local
+ * account's own message once committed on this device; `"delivered"` is
+ * once a device of another account is known to hold it. Never a claim that
+ * it was read.
+ */
+export const SCOPED_MESSAGE_DELIVERIES = ["sent", "delivered"] as const;
+
+export type ScopedMessageDelivery = (typeof SCOPED_MESSAGE_DELIVERIES)[number];
+
 export interface ScopedMessage {
   messageId: string;
   createOperationId: string;
@@ -58,6 +71,7 @@ export interface ScopedMessage {
   createdAtMs: number;
   edited: boolean;
   content: ScopedMessageContent;
+  delivery: ScopedMessageDelivery | null;
 }
 
 function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -132,6 +146,14 @@ function parseScopedMessageContent(value: unknown): ScopedMessageContent {
   };
 }
 
+/** `assertClosedValue` widened to also accept `null` (`ScopedMessage.delivery` is not sent by every author). */
+function assertOptionalScopedMessageDelivery(
+  value: unknown,
+  field: string,
+): asserts value is ScopedMessageDelivery | null {
+  if (value !== null) assertClosedValue(value, SCOPED_MESSAGE_DELIVERIES, field);
+}
+
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   exactKeys(
@@ -144,6 +166,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "createdAtMs",
       "edited",
       "content",
+      "delivery",
     ],
     "Scoped message",
   );
@@ -154,6 +177,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertSafeCount(message.createdAtMs, "createdAtMs");
   assertBoolean(message.edited, "edited");
   const content = parseScopedMessageContent(message.content);
+  assertOptionalScopedMessageDelivery(message.delivery, "delivery");
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -162,6 +186,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     createdAtMs: message.createdAtMs,
     edited: message.edited,
     content,
+    delivery: message.delivery,
   };
 }
 

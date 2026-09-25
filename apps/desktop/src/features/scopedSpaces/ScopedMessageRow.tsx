@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from "lucide-react";
+import { Check, CheckCheck, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import type { ScopedMessage, ScopedMessageContent } from "../../bridge/scopedMessageDto";
@@ -10,7 +10,7 @@ import { deleteScopedMessageAction, editScopedMessageAction } from "./scopedSpac
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 
-/** One message row: author/timestamp/edited marker, a state-appropriate body for every `ScopedMessageContent` kind, received attachments with their own download/save actions, and edit/delete for the local account's own messages (ADR 0055 plan slice S7b2b, brief item 5; attachments and `readOnly` added in S7b2d, brief items 1 and 3). Edit/delete never touch the row's own displayed text directly -- both call the backend then let the channel view's refetched store data replace what is shown. `readOnly` (search results, S7b2d brief item 1) suppresses only the own-message edit/delete actions; attachment download/save stay available since they are not message mutation. */
+/** One message row: author/timestamp/edited marker, a state-appropriate body for every `ScopedMessageContent` kind, received attachments with their own download/save actions, and edit/delete for the local account's own messages (ADR 0055 plan slice S7b2b, brief item 5; attachments and `readOnly` added in S7b2d, brief items 1 and 3). Edit/delete never touch the row's own displayed text directly -- both call the backend then let the channel view's refetched store data replace what is shown. `readOnly` (search results, S7b2d brief item 1) suppresses only the own-message edit/delete actions; attachment download/save stay available since they are not message mutation. The meta line's delivery tick (ADR 0055 plan slice M07e2, owner decision 57) renders only when `message.delivery` is not `null` -- which the backend already limits to the local account's own messages -- one tick (`Check`) for sent, two (`CheckCheck`) for delivered; never a claim the message was read. */
 export function ScopedMessageRow({
   accountId,
   spaceId,
@@ -34,6 +34,12 @@ export function ScopedMessageRow({
 
   const isOwn = message.authorAccountId === accountId;
   const authorLabel = scopedAccountIdPrefix(message.authorAccountId);
+  const deliveryLabel =
+    message.delivery === null
+      ? null
+      : message.delivery === "delivered"
+        ? messages.scopedSpaces.messageDelivered
+        : messages.scopedSpaces.messageSent;
 
   function beginEdit() {
     setDraft(message.content.kind === "available" ? (message.content.text ?? "") : "");
@@ -81,6 +87,21 @@ export function ScopedMessageRow({
       <div className="scoped-message-meta">
         <strong className="scoped-message-author">{authorLabel}</strong>
         <time dateTime={new Date(message.createdAtMs).toISOString()}>{timestamp}</time>
+        {deliveryLabel !== null && (
+          <span
+            className="scoped-message-delivery"
+            role="img"
+            aria-label={deliveryLabel}
+            title={deliveryLabel}
+            data-delivered={message.delivery === "delivered" ? "true" : "false"}
+          >
+            {message.delivery === "delivered" ? (
+              <CheckCheck aria-hidden="true" size={13} />
+            ) : (
+              <Check aria-hidden="true" size={13} />
+            )}
+          </span>
+        )}
         {message.edited && (
           <span className="scoped-message-edited">{messages.scopedSpaces.editedMarker}</span>
         )}

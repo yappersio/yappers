@@ -8,7 +8,7 @@ const AUTHOR_ACCOUNT_ID = "3".repeat(64);
 const AUTHOR_DEVICE_ID = "4".repeat(64);
 const ATTACHMENT_ORIGIN_ID = "5".repeat(64);
 
-function baseMessage(content: unknown) {
+function baseMessage(content: unknown, delivery: unknown = null) {
   return {
     messageId: MESSAGE_ID,
     createOperationId: OPERATION_ID,
@@ -17,6 +17,7 @@ function baseMessage(content: unknown) {
     createdAtMs: 1_737_000_000_000,
     edited: false,
     content,
+    delivery,
   };
 }
 
@@ -33,6 +34,7 @@ describe("parseScopedMessage: available content", () => {
       createdAtMs: 1_737_000_000_000,
       edited: false,
       content: { kind: "available", text: "hello scoped", attachments: [] },
+      delivery: null,
     });
   });
 
@@ -144,6 +146,26 @@ describe("parseScopedMessage: marker content kinds", () => {
   it("rejects the camelCase-mismatched Rust variant name (wrong tag casing)", () => {
     expect(() => parseScopedMessage(baseMessage({ kind: "key_pending" }))).toThrow();
     expect(() => parseScopedMessage(baseMessage({ kind: "KeyPending" }))).toThrow();
+  });
+});
+
+describe("parseScopedMessage: delivery (ADR 0055 plan slice M07e2, owner decision 57)", () => {
+  it('accepts "sent", "delivered" and null', () => {
+    expect(parseScopedMessage(baseMessage({ kind: "deleted" }, "sent")).delivery).toBe("sent");
+    expect(parseScopedMessage(baseMessage({ kind: "deleted" }, "delivered")).delivery).toBe(
+      "delivered",
+    );
+    expect(parseScopedMessage(baseMessage({ kind: "deleted" }, null)).delivery).toBeNull();
+  });
+
+  it("rejects an unrecognised delivery value", () => {
+    expect(() => parseScopedMessage(baseMessage({ kind: "deleted" }, "read"))).toThrow();
+    expect(() => parseScopedMessage(baseMessage({ kind: "deleted" }, "Sent"))).toThrow();
+  });
+
+  it("rejects a message missing the delivery key", () => {
+    const { delivery: _delivery, ...withoutDelivery } = baseMessage({ kind: "deleted" }, "sent");
+    expect(() => parseScopedMessage(withoutDelivery)).toThrow();
   });
 });
 

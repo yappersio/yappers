@@ -21,6 +21,7 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
     createdAtMs: 1_700_000_000_000,
     edited: false,
     content: { kind: "available", text: "hello", attachments: [] },
+    delivery: null,
     ...overrides,
   };
 }
@@ -134,5 +135,28 @@ describe("ScopedMessageRow readOnly (search results, S7b2d brief item 1)", () =>
     });
     expect(html).toContain("Download");
     expect(html).not.toContain("Edit message");
+  });
+});
+
+describe("ScopedMessageRow delivery (ADR 0055 plan slice M07e2, owner decision 57)", () => {
+  it("renders one tick labelled Sent for a sent message", () => {
+    const html = render({ message: message({ delivery: "sent" }) });
+    expect(html).toContain('class="scoped-message-delivery"');
+    expect(html).toContain('data-delivered="false"');
+    expect(html).toContain('aria-label="Sent"');
+    expect(html).toContain('title="Sent"');
+  });
+
+  it("renders two ticks labelled Delivered for a delivered message", () => {
+    const html = render({ message: message({ delivery: "delivered" }) });
+    expect(html).toContain('class="scoped-message-delivery"');
+    expect(html).toContain('data-delivered="true"');
+    expect(html).toContain('aria-label="Delivered"');
+    expect(html).toContain('title="Delivered"');
+  });
+
+  it("renders no tick for another account's message (delivery: null)", () => {
+    const html = render({ message: message({ delivery: null }) });
+    expect(html).not.toContain("scoped-message-delivery");
   });
 });

@@ -81,6 +81,10 @@ export const scopedSpacesMessages = {
   loadingOlder: "Loading older messages…",
 
   editedMarker: "(edited)",
+  // The Space double tick (plan slice M07e2, owner decision 57): never a
+  // claim that the message was read.
+  messageSent: "Sent",
+  messageDelivered: "Delivered",
   deletedMessage: "Message deleted",
   keyPendingMessage: "Waiting for the decryption key…",
   contentPendingMessage: "Message content is still downloading…",

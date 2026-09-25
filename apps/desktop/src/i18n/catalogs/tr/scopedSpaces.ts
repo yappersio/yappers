@@ -59,6 +59,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   loadingOlder: "Daha eski mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
+  // Space'in çift tiki (plan dilimi M07e2, sahip kararı 57): mesajın
+  // okunduğu anlamına asla gelmez.
+  messageSent: "Gönderildi",
+  messageDelivered: "Teslim edildi",
   deletedMessage: "Mesaj silindi",
   keyPendingMessage: "Şifre çözme anahtarı bekleniyor…",
   contentPendingMessage: "Mesaj içeriği hâlâ indiriliyor…",

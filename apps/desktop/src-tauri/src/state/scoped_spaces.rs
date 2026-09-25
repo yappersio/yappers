@@ -10,8 +10,8 @@ use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedReadMarkerError,
-    ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
+    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError,
+    ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
 use hub_core::room_scoped_control::RoomChannelType;
@@ -227,6 +227,11 @@ struct ScopedSpaceMemberDto {
     role_ids: Vec<String>,
 }
 
+/// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
+/// owner decision 57): `null` for a message another account authored,
+/// `"sent"` for the local account's own message once committed on this
+/// device, `"delivered"` once a device of another account is known to hold
+/// it. Never a claim that it was read.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -237,6 +242,7 @@ pub(super) struct ScopedMessageDto {
     created_at_ms: u64,
     edited: bool,
     content: ScopedMessageContentDto,
+    delivery: Option<ScopedMessageDeliveryDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -274,6 +280,15 @@ enum ScopedAttachmentStateDto {
     NotDownloaded,
     Pending,
     Invalid,
+}
+
+/// ADR 0055 plan slice M07e2, owner decision 57: the wire form of
+/// [`ScopedMessageDelivery`] the message DTO's `delivery` field carries.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedMessageDeliveryDto {
+    Sent,
+    Delivered,
 }
 
 fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDto {
@@ -353,6 +368,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         created_at_ms: view.created_at_ms,
         edited: view.edited,
         content: scoped_message_content_dto(view.content),
+        delivery: view.delivery.map(scoped_message_delivery_dto),
     }
 }
 
@@ -393,6 +409,13 @@ const fn scoped_attachment_state_dto(state: ScopedAttachmentState) -> ScopedAtta
         ScopedAttachmentState::NotDownloaded => ScopedAttachmentStateDto::NotDownloaded,
         ScopedAttachmentState::Pending => ScopedAttachmentStateDto::Pending,
         ScopedAttachmentState::Invalid => ScopedAttachmentStateDto::Invalid,
+    }
+}
+
+const fn scoped_message_delivery_dto(delivery: ScopedMessageDelivery) -> ScopedMessageDeliveryDto {
+    match delivery {
+        ScopedMessageDelivery::Sent => ScopedMessageDeliveryDto::Sent,
+        ScopedMessageDelivery::Delivered => ScopedMessageDeliveryDto::Delivered,
     }
 }
 
@@ -1152,6 +1175,7 @@ mod tests {
             create_operation_id
         );
         assert_eq!(messages[0]["edited"], false);
+        assert_eq!(messages[0]["delivery"], "sent");
         assert_eq!(messages[0]["content"]["kind"], "available");
         assert_eq!(messages[0]["content"]["text"], "hello scoped");
         assert!(
@@ -1411,6 +1435,48 @@ mod tests {
             map_scoped_endpoint_hint_network_error(error),
             DesktopStateError::Scoped(ScopedErrorKind::NetworkUnavailable)
         ));
+    }
+
+    /// ADR 0055 plan slice M07e2, owner decision 57: `scoped_message_dto`
+    /// maps both `ScopedMessageDelivery` variants to their own wire string
+    /// and no delivery (another account's message) to `null`, directly --
+    /// without the async admission path
+    /// `space_channel_and_message_lifecycle` already exercises above for the
+    /// local account's own "sent" message.
+    #[test]
+    fn scoped_message_dto_maps_delivery_to_sent_delivered_or_null() {
+        use hub_core::ids::{DeviceId, RoomMessageId};
+
+        fn view_with_delivery(delivery: Option<ScopedMessageDelivery>) -> ScopedMessageView {
+            ScopedMessageView {
+                message_id: RoomMessageId::from_bytes([1; 32]),
+                create_operation_id: RoomOperationId::from_bytes([2; 32]),
+                author_account_id: AccountId::from_bytes([3; 32]),
+                author_device_id: DeviceId::from_bytes([4; 32]),
+                created_at_ms: 0,
+                content: ScopedMessageContent::Available {
+                    text: Some("hi".to_owned()),
+                    attachments: Vec::new(),
+                },
+                edited: false,
+                delivery,
+            }
+        }
+
+        let sent = serde_json::to_value(scoped_message_dto(view_with_delivery(Some(
+            ScopedMessageDelivery::Sent,
+        ))))
+        .unwrap();
+        assert_eq!(sent["delivery"], "sent");
+
+        let delivered = serde_json::to_value(scoped_message_dto(view_with_delivery(Some(
+            ScopedMessageDelivery::Delivered,
+        ))))
+        .unwrap();
+        assert_eq!(delivered["delivery"], "delivered");
+
+        let not_own = serde_json::to_value(scoped_message_dto(view_with_delivery(None))).unwrap();
+        assert!(not_own["delivery"].is_null());
     }
 
     #[tokio::test]
