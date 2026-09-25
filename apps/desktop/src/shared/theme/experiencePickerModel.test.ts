@@ -226,6 +226,16 @@ describe("applyPickerInput (input table)", () => {
     applyPickerInput(from, { kind: "card", experience: "relay" }, "settings");
     expect(from).toEqual(copy);
   });
+
+  it("the framed card activated again changes the choice only with day and night on and a dark day look", () => {
+    const pairing = choice(auto("sky-dark", "relay-dark"), "system");
+    expect(derivePickerView(pairing, false, { variant: "settings", dayNightLatched: true }).framed).toBe("sky");
+    expect(applyPickerInput(pairing, { kind: "card", experience: "sky" }, "settings", true)).toEqual(
+      choice(auto("sky-light", "relay-dark"), "system"),
+    );
+    const fixedLens = choice(fixed("lens-dark"), "dark");
+    expect(applyPickerInput(fixedLens, { kind: "card", experience: "lens" }, "settings")).toEqual(fixedLens);
+  });
 });
 
 const NO_TAGS: Record<ExperienceId, string[]> = {

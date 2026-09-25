@@ -15,16 +15,6 @@
   min-width: 0;
 }
 
-/* The group is named by the caller's heading (labelledBy); the legend stays for the fieldset. */
-[data-scope="experience-picker"] [data-scope="choice-cards"][data-part="label"] {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 /*
  * Settings grid (design-system 10.12.3): 240 x 150 previews in fixed tracks,
  * three columns when the stage is 1024 px or wider, two below. The stage is

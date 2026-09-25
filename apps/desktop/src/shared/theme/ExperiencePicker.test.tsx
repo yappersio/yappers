@@ -81,8 +81,11 @@ const DARK = "Always dark";
 describe("ExperiencePickerView", () => {
   it("renders six ChoiceCards in a group named by the caller, the framed one checked", () => {
     const html = view(LENS_LIGHT, "settings");
-    expect(byRole(html, "group", "Pick your experience")).not.toBeNull();
-    expect(html).toContain('<fieldset class="hub-choice-cards" data-scope="choice-cards" data-part="root"');
+    expect(html).toContain(
+      '<fieldset class="hub-choice-cards" data-scope="choice-cards" data-part="root" aria-labelledby="picker-title">',
+    );
+    expect(html).not.toContain("<legend");
+    expect(html.match(/aria-labelledby="picker-title"/g)).toHaveLength(1);
     expect(html.match(/data-scope="choice-cards" data-part="item"/g)).toHaveLength(6);
     expect(isChecked(html, `Aperture ${TWO}`)).toBe(true);
     expect(isChecked(html, `Open Sky ${TWO}`)).toBe(false);
@@ -144,20 +147,20 @@ describe("ExperiencePickerView", () => {
     );
   });
 
-  it("D7: both tags on one card join in the name and in the one tag slot", () => {
+  it("D7: both tags on one card follow the name as separate words, in the one tag slot", () => {
     const pairing: PickerChoice = {
       selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
       schemePreference: "system",
     };
     const html = view(pairing, "settings", { latched: true });
-    expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Day \u00b7 Night`);
+    expect(cardNames(html)[0]).toBe(`Open Sky ${TWO} Day Night`);
     expect(cardItem(html, "sky")).toMatch(
-      /data-part="item-tag"><span aria-hidden="true">Day \u00b7 Night<\/span><\/span>/,
+      /data-part="item-tag"><span [^>]*data-part="item-tag-text">Day<\/span><span [^>]*data-part="item-tag-text">Night<\/span><\/span>/,
     );
     expect(cardItem(html, "night")).toContain('data-part="item-tag"></span>');
   });
 
-  it("D14: a derived look keeps the experience name and translates its variant", () => {
+  it("D14: a derived look keeps the experience name in English and its variant in the UI language", () => {
     const pairing: PickerChoice = {
       selection: { kind: "auto", day: "lens-light", night: "sky-dark" },
       schemePreference: "light",
@@ -165,14 +168,16 @@ describe("ExperiencePickerView", () => {
     const html = view(pairing, "settings", { locale: "tr", latched: true });
     const night = byRole(html, "combobox", "Gece");
     expect(night).not.toBeNull();
+    // The name keeps lang="en" inside the trigger; the separator and the variant follow it.
+    expect(html).toMatch(/data-part="value"[^>]*><span lang="en">Open Sky<\/span> . Alacakaranl/);
     expect(textContent(night!)).toBe("Open Sky \u00b7 Alacakaranl\u0131k");
   });
 
   it("onboarding's D5 default: Day and Night tags and the pairing line", () => {
     const html = view(D5, "onboarding");
     expect(isChecked(html, `Open Sky ${TWO} Day`)).toBe(true);
-    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span aria-hidden="true">Day</);
-    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span aria-hidden="true">Night</);
+    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Day</);
+    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Night</);
     expect(html).toContain("Open Sky by day, Night Transit at night");
     expect(countRole(html, "switch")).toBe(0);
   });
@@ -213,8 +218,8 @@ describe("ExperiencePickerView", () => {
   it("renders in Turkish with untranslated experience names", () => {
     const html = view(D5, "onboarding", { locale: "tr" });
     expect(html).toContain('lang="en">Open Sky</span>');
-    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span aria-hidden="true">G\u00fcnd\u00fcz</);
-    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span aria-hidden="true">Gece</);
+    expect(cardItem(html, "sky")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">G\u00fcnd\u00fcz</);
+    expect(cardItem(html, "night")).toMatch(/data-part="item-tag"><span [^>]*data-part="item-tag-text">Gece</);
     expect(html).toContain("G\u00fcnd\u00fcz Open Sky, gece Night Transit");
     expect(html).toContain("A\u00e7\u0131k \u00b7 Koyu");
     expect(html).toContain("Hep koyu");

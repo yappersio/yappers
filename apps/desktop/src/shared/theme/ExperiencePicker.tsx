@@ -34,7 +34,6 @@ import { HubChoiceCards, type HubChoiceCardOption } from "../ui/primitive/HubCho
 import { HubSegmented } from "../ui/primitive/HubSegmented";
 import { HubSwitch } from "../ui/primitive/HubSwitch";
 import { HubTooltip } from "../ui/primitive/HubTooltip";
-import { HubVisuallyHidden } from "../ui/primitive/HubVisuallyHidden";
 import { MEDIA_QUERIES } from "./applyAppearance";
 import { useDecor } from "./decorSlots";
 import {
@@ -94,6 +93,19 @@ function LookSwatch({ look }: { look: LookId }) {
   );
 }
 
+/** A look's name: the experience name stays English (D4), a derived look's variant is translated (D14). */
+function LookName({ look }: { look: LookId }) {
+  const { messages } = useI18n();
+  const copy = messages.appearance;
+  const entry: { name: string; variant?: string } = copy.looks[look];
+  return (
+    <>
+      <span lang="en">{entry.name}</span>
+      {entry.variant === undefined ? null : `${copy.lookSeparator}${entry.variant}`}
+    </>
+  );
+}
+
 export interface ExperiencePickerViewProps {
   variant: PickerVariant;
   labelledBy: string;
@@ -126,6 +138,12 @@ export function ExperiencePickerView({
   const selectIds = { dayLook: `${id}-day`, nightLook: `${id}-night` } as const;
 
   const find = (selector: string) => rootRef.current?.querySelector<HTMLElement>(selector) ?? null;
+  const cardInput = (value: string) => {
+    const experience = experienceOf(value);
+    if (experience === null) return;
+    const input = find(`[data-part="item-input"][value="${experience}"]`);
+    onInput({ kind: "card", experience }, input?.closest<HTMLElement>(CARD_ITEM) ?? null);
+  };
 
   const row = view.schemeRow;
   const note =
@@ -145,28 +163,18 @@ export function ExperiencePickerView({
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {
     const look = view.previews[experience];
     const entry = copy.experiences[experience];
-    const tags = view.tags[experience].map((tag) => (tag === "day" ? copy.dayTag : copy.nightTag));
-    const tagText = tags.join(copy.lookSeparator);
     return {
       value: experience,
-      // D7: named by the name, the scheme tag and the tags, in that order.
+      // D7: named by the name and the scheme tag (the label), then the tags (`tagInName`).
       label: (
-        <>
-          <span data-part="heading">
-            <span data-part="name" data-type="author" data-truncate="" lang="en">
-              {entry.name}
-            </span>{" "}
-            <span data-part="scheme-tag" data-type="micro">
-              {isTwoScheme(experience) ? copy.schemeTagBoth : copy.schemeTagDarkOnly}
-            </span>
+        <span data-part="heading">
+          <span data-part="name" data-type="author" data-truncate="" lang="en">
+            {entry.name}
+          </span>{" "}
+          <span data-part="scheme-tag" data-type="micro">
+            {isTwoScheme(experience) ? copy.schemeTagBoth : copy.schemeTagDarkOnly}
           </span>
-          {tags.length > 0 ? (
-            <>
-              {" "}
-              <HubVisuallyHidden>{tagText}</HubVisuallyHidden>
-            </>
-          ) : null}
-        </>
+        </span>
       ),
       description: (
         <HubTooltip kind="truncation" content={entry.description}>
@@ -186,29 +194,25 @@ export function ExperiencePickerView({
           />
         </span>
       ),
-      // The name already carries the tags; the slot shows them.
-      tag: tags.length > 0 ? <span aria-hidden="true">{tagText}</span> : undefined,
+      tag: view.tags[experience].map((tag) => (tag === "day" ? copy.dayTag : copy.nightTag)),
       busy: busy === experience,
     };
   });
 
   return (
     <div ref={rootRef} data-scope="experience-picker" data-part="root" data-variant={variant}>
-      <div role="group" aria-labelledby={labelledBy} data-part="cards">
-        <HubChoiceCards
-          legend={copy.experienceGroupLabel}
-          options={cards}
-          value={view.framed}
-          // The picker's card schedule owns the debounce (design-system 10.12.3.1 rules 1 and 2).
-          debounceMs={0}
-          onValueChange={(value) => {
-            const experience = experienceOf(value);
-            if (experience === null) return;
-            const input = find(`[data-part="item-input"][value="${experience}"]`);
-            onInput({ kind: "card", experience }, input?.closest<HTMLElement>(CARD_ITEM) ?? null);
-          }}
-        />
-      </div>
+      <HubChoiceCards
+        legend={copy.experienceGroupLabel}
+        labelledBy={labelledBy}
+        tagInName
+        options={cards}
+        value={view.framed}
+        // The picker's card schedule owns the debounce (design-system 10.12.3.1 rules 1 and 2).
+        debounceMs={0}
+        onValueChange={cardInput}
+        // The framed card again: with day and night on, it resets the day look to the card's light look.
+        onActivate={cardInput}
+      />
 
       <div data-part="scheme-row" data-kind={row.kind}>
         <span id={schemeLabelId} data-part="scheme-label" data-type="section-label">
@@ -265,6 +269,7 @@ export function ExperiencePickerView({
                 const options: SelectOption[] = LOOK_IDS.map((look) => ({
                   value: look,
                   label: lookLabel(copy, look),
+                  labelNode: <LookName look={look} />,
                   leading: <LookSwatch look={look} />,
                 }));
                 const pairing = view.pairing;
@@ -518,6 +523,8 @@ export function ExperiencePicker({ variant, labelledBy, ref }: ExperiencePickerP
 
   const onInput = (input: PickerInput, trigger: HTMLElement | null) => {
     const next = applyPickerInput(choice, input, variant, latched);
+    // The framed card activated again changes the choice only in the day-and-night case.
+    if (input.kind === "card" && sameChoice(next, choice)) return;
     // The latch holds whenever day and night was on during this visit.
     if (input.kind === "dayNight") setLatched(input.on);
     else if (variant === "settings" && view.dayNight) setLatched(true);
