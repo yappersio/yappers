@@ -9,7 +9,15 @@ export const commonMessages: MessageCatalog["common"] = {
   cancel: "İptal",
   retry: "Tekrar dene",
   loading: "Yükleniyor",
+  clear: "Temizle",
+  noOptions: "Seçenek yok",
+  notifications: "Bildirimler",
+  toastCount: (count: number) => `\u00d7${count}`,
+  resizePanel: "Paneli yeniden boyutlandır",
   unknownPeer: "Bilinmeyen eş",
+  keys: {
+    ctrl: "Ctrl",
+  },
   textEditing: {
     menuLabel: "Metin düzenleme eylemleri",
     undo: "Geri al",
@@ -17,6 +25,22 @@ export const commonMessages: MessageCatalog["common"] = {
     copy: "Kopyala",
     paste: "Yapıştır",
     selectAll: "Tümünü seç",
+  },
+  dialog: {
+    discardTitle: "Değişiklikler atılsın mı?",
+    discardDescription: "Bu formdaki değişiklikleriniz kaydedilmedi.",
+    discard: "Değişiklikleri at",
+    keepEditing: "Düzenlemeye devam et",
+  },
+  confirm: {
+    invalidated: "Bu öğe artık yok.",
+  },
+  windowMenu: {
+    label: "Pencere",
+    restore: "Geri yükle",
+    minimize: "Simge durumuna küçült",
+    maximize: "Ekranı kapla",
+    close: "Kapat",
   },
   generation: (value: number) => `${value}. Nesil`,
   units: {

@@ -1,0 +1,333 @@
+// Dialog (design-system 7.4): the one modal dialog, replacing native
+// `<dialog>`, `ModalFrame` and the bespoke backdrops. It portals into the
+// modal root of its depth (1, or 2 over another dialog), where its floating
+// children stack above it; the layer stack makes everything below inert and
+// routes Escape. Escape and a backdrop press (down and up on the backdrop)
+// close it unless `dismissLocked`. Initial focus: `initialFocus`, then
+// `[data-autofocus]`, then the first form field, then (alert dialogs) the
+// least destructive action, then the content. The exiting frame is inert
+// and takes no keys or presses; once the exit has played, focus returns to
+// the opener, else `focusFallback`, else the route's fallback. The
+// feedback slot is reserved whenever `feedback` is given (even `null`);
+// toasts raised while this is the top live dialog land in it and move to the
+// toast deck when the dialog closes.
+
+import { FloatingPortal } from "@floating-ui/react";
+import { CircleCheck, Info, OctagonAlert, TriangleAlert, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+
+import { ModalLayerScope } from "./LayerProvider";
+import { layerStack, useLayer } from "./layerStack";
+import { adoptToast, registerModalFeedback, type ToastId } from "./toast";
+import type { ToastOptions } from "./toastQueue";
+import { playMorph, useOverlayPresence } from "./useHubFloating";
+import { resolveLayerRoot, useModalDepth } from "./useLayerRoot";
+
+export type DialogSize = "sm" | "md" | "lg" | "xl";
+
+export interface HubDialogProps {
+  open: boolean;
+  /** Asked to close (Escape, backdrop, close button); the owner sets `open`. */
+  onClose(): void;
+  title: ReactNode;
+  description?: ReactNode;
+  size?: DialogSize;
+  /** Async work in flight: Escape, the backdrop and the close button do nothing. */
+  dismissLocked?: boolean;
+  /** Where focus goes first (an element, or the close button); by default the order above. */
+  initialFocus?: RefObject<HTMLElement | null> | "close";
+  footer?: ReactNode;
+  /** The reserved status and error slot; pass `null` to reserve it empty. */
+  feedback?: ReactNode;
+  /** Grow out of an on-screen object (an avatar into a profile), M2. */
+  morphFrom?: HTMLElement | DOMRect | null;
+  /** The close button's accessible name ("Close", common catalog). */
+  closeLabel: string;
+  /** `alertdialog` for confirmations (described by `description`). */
+  role?: "dialog" | "alertdialog";
+  /** Where focus returns when the opener is gone. */
+  focusFallback?(): HTMLElement | null;
+  /** The title's id, for callers that name the dialog elsewhere too. */
+  titleId?: string;
+  /** Marks the content busy (`aria-busy`). */
+  busy?: boolean;
+  /** Extra hooks on the content element (`data-utility-*`, `data-*`). */
+  contentProps?: Record<`data-${string}`, string | undefined>;
+  children?: ReactNode;
+  /** `false`: a static specimen (galleries, markup tests), rendered in place, not modal. */
+  portal?: boolean;
+}
+
+interface RoutedNotice {
+  id: ToastId;
+  options: ToastOptions;
+}
+
+const FIELD = "input:not([disabled]):not([type='hidden']), textarea:not([disabled]), [role='combobox']:not([aria-disabled='true'])";
+
+function firstFocus(content: HTMLElement, role: "dialog" | "alertdialog"): HTMLElement {
+  return (
+    content.querySelector<HTMLElement>("[data-autofocus], [data-hub-initial-focus]") ??
+    content.querySelector<HTMLElement>(FIELD) ??
+    (role === "alertdialog" ? content.querySelector<HTMLElement>("[data-least-destructive]") : null) ??
+    content
+  );
+}
+
+const TONE_ICON = {
+  info: Info,
+  positive: CircleCheck,
+  warning: TriangleAlert,
+  danger: OctagonAlert,
+  progress: Info,
+} as const;
+
+export function HubDialog(props: HubDialogProps) {
+  const { open, portal = true } = props;
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLElement | null>(null);
+  const presence = useOverlayPresence(open && portal, frameRef);
+  if (!portal) return open ? <DialogSurface {...props} contentRef={contentRef} depth={0} status="open" /> : null;
+  if (!presence.mounted) return null;
+  return <PortaledDialog {...props} frameRef={frameRef} contentRef={contentRef} status={presence.status} />;
+}
+
+function PortaledDialog(
+  props: HubDialogProps & {
+    frameRef: RefObject<HTMLDivElement | null>;
+    contentRef: RefObject<HTMLElement | null>;
+    status: "initial" | "open" | "close";
+  },
+) {
+  const { onClose, dismissLocked = false, frameRef, contentRef, focusFallback, status } = props;
+  const closing = status === "close";
+  const outer = useModalDepth();
+  // The depth is fixed for one opening: one above the enclosing dialog or the stack's top modal.
+  const [depth] = useState<1 | 2>(() => (Math.max(outer, layerStack.modalDepth()) >= 1 ? 2 : 1));
+  const lockedRef = useRef(dismissLocked);
+  lockedRef.current = dismissLocked;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const focusFallbackRef = useRef(focusFallback);
+  focusFallbackRef.current = focusFallback;
+
+  // Registered until the exit has played, so a waiting experience switch
+  // starts only after it (design-system 2.10); while the exit plays the entry
+  // is `closing`: keys, presses and inertness pass to the layer below, and
+  // the inert frame drops focus, so a repeated key reaches nothing. Focus
+  // returns once the exit has played.
+  useLayer(true, {
+    kind: "dialog",
+    modal: true,
+    closing,
+    element: () => frameRef.current,
+    locked: () => lockedRef.current,
+    onDismiss: () => {
+      if (!lockedRef.current) onCloseRef.current();
+    },
+    returnFocus: true,
+    focusFallback: () => focusFallbackRef.current?.() ?? null,
+  });
+
+  // React attaches refs child first, so when the frame attaches the content
+  // exists: the stack re-reads the modal element (inertness), the morph plays
+  // and initial focus moves (one opening). Tab stays inside through the
+  // stack's trap.
+  const opened = useRef(false);
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const attachFrame = useCallback(
+    (frame: HTMLDivElement | null) => {
+      frameRef.current = frame;
+      layerStack.refresh();
+      const content = contentRef.current;
+      if (frame === null || content === null || opened.current) return;
+      opened.current = true;
+      const { morphFrom, initialFocus, role } = propsRef.current;
+      if (morphFrom !== null && morphFrom !== undefined) {
+        playMorph(content, morphFrom instanceof HTMLElement ? morphFrom.getBoundingClientRect() : morphFrom);
+      }
+      const requested =
+        initialFocus === "close"
+          ? content.querySelector<HTMLElement>('[data-scope="dialog"][data-part="close"]')
+          : (initialFocus?.current ?? null);
+      (requested ?? firstFocus(content, role ?? "dialog")).focus({ preventScroll: true });
+    },
+    [contentRef, frameRef],
+  );
+
+  const root = resolveLayerRoot({ modalDepth: 0, roots: null }, depth === 2 ? "modal-2" : "modal-1");
+  return (
+    <FloatingPortal root={root} preserveTabOrder={false}>
+      <ModalLayerScope depth={depth}>
+        <div ref={attachFrame} data-scope="dialog" data-part="root" data-depth={depth} inert={closing || undefined}>
+          <div data-scope="dialog" data-part="backdrop" data-status={status} data-depth={depth} aria-hidden="true" />
+          <DialogSurface {...props} depth={depth} />
+        </div>
+      </ModalLayerScope>
+    </FloatingPortal>
+  );
+}
+
+function DialogSurface({
+  onClose,
+  title,
+  description,
+  size = "md",
+  dismissLocked = false,
+  footer,
+  feedback,
+  closeLabel,
+  role = "dialog",
+  titleId,
+  busy = false,
+  contentProps,
+  children,
+  contentRef,
+  depth,
+  status,
+  portal = true,
+}: HubDialogProps & {
+  contentRef: RefObject<HTMLElement | null>;
+  depth: 0 | 1 | 2;
+  status: "initial" | "open" | "close";
+}) {
+  const generatedId = useId();
+  const headingId = titleId ?? `${generatedId}-title`;
+  const descriptionId = `${generatedId}-description`;
+  const pressStartedOnBackdrop = useRef(false);
+  const [routed, setRoutedState] = useState<readonly RoutedNotice[]>([]);
+  const routedRef = useRef<readonly RoutedNotice[]>([]);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const staticSpecimen = !portal;
+  const closing = status === "close";
+
+  function setRouted(next: (current: readonly RoutedNotice[]) => readonly RoutedNotice[]) {
+    routedRef.current = next(routedRef.current);
+    setRoutedState(routedRef.current);
+  }
+
+  // Toasts raised while this is the top live dialog go to its feedback slot.
+  useEffect(() => {
+    if (staticSpecimen || feedback === undefined) return;
+    return registerModalFeedback({
+      isLive: () => statusRef.current !== "close",
+      show: (id, options) => setRouted((current) => [...current.filter((notice) => notice.id !== id), { id, options }]),
+      update: (id, patch) =>
+        setRouted((current) =>
+          current.map((notice) => (notice.id === id ? { id, options: { ...notice.options, ...patch } } : notice)),
+        ),
+      dismiss: (id) => setRouted((current) => current.filter((notice) => notice.id !== id)),
+    });
+  }, [feedback === undefined, staticSpecimen]);
+
+  // A closing dialog hands every notice still in its slot to the toast deck,
+  // so "toast, then close" and "close, then toast" both reach the user.
+  useLayoutEffect(() => {
+    if (!closing || routedRef.current.length === 0) return;
+    for (const notice of routedRef.current) adoptToast(notice.id, notice.options);
+    setRouted(() => []);
+  }, [closing, routed]);
+
+  return (
+    <div
+      data-scope="dialog"
+      data-part="positioner"
+      data-depth={depth}
+      data-static={staticSpecimen ? "" : undefined}
+      onPointerDown={(event) => {
+        pressStartedOnBackdrop.current = false;
+        if (event.target !== event.currentTarget) return;
+        // Focus stays where it is (a press on the scrim never drops it to body).
+        event.preventDefault();
+        // A press the stack already used (it closed a select or a menu open
+        // over the dialog) is not a backdrop press.
+        pressStartedOnBackdrop.current = !layerStack.consumedPress(event.nativeEvent);
+      }}
+      onPointerUp={(event) => {
+        const onBackdrop = pressStartedOnBackdrop.current && event.target === event.currentTarget;
+        pressStartedOnBackdrop.current = false;
+        if (onBackdrop && !dismissLocked && !staticSpecimen && !closing) onClose();
+      }}
+    >
+      <section
+        ref={contentRef}
+        role={role}
+        aria-modal={staticSpecimen ? undefined : true}
+        aria-labelledby={headingId}
+        aria-describedby={description === undefined ? undefined : descriptionId}
+        aria-busy={busy || undefined}
+        tabIndex={-1}
+        data-scope="dialog"
+        data-part="content"
+        data-size={size}
+        data-role={role}
+        data-state="open"
+        data-status={status}
+        data-busy={busy ? "" : undefined}
+        {...contentProps}
+      >
+        <header data-scope="dialog" data-part="header">
+          <div data-scope="dialog" data-part="heading">
+            <h2 id={headingId} data-scope="dialog" data-part="title">
+              {title}
+            </h2>
+            {description !== undefined && (
+              <div id={descriptionId} data-scope="dialog" data-part="description">
+                {description}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label={closeLabel}
+            aria-disabled={dismissLocked || undefined}
+            data-scope="dialog"
+            data-part="close"
+            data-disabled={dismissLocked ? "" : undefined}
+            onClick={() => {
+              if (!dismissLocked && !staticSpecimen && !closing) onClose();
+            }}
+          >
+            <X aria-hidden="true" size={18} />
+          </button>
+        </header>
+        <div data-scope="dialog" data-part="body">
+          {children}
+        </div>
+        {feedback !== undefined && (
+          <div data-scope="dialog" data-part="feedback" role="status" aria-live="polite">
+            {feedback}
+            {routed.map(({ id, options }) => {
+              const Icon = TONE_ICON[options.tone];
+              return (
+                <p key={id} data-scope="dialog" data-part="feedback-notice" data-tone={options.tone}>
+                  <Icon aria-hidden="true" size={16} />
+                  <span>
+                    <strong>{options.title}</strong>
+                    {options.description !== undefined && <span> {options.description}</span>}
+                  </span>
+                </p>
+              );
+            })}
+          </div>
+        )}
+        {footer !== undefined && (
+          <footer data-scope="dialog" data-part="footer">
+            {footer}
+          </footer>
+        )}
+      </section>
+    </div>
+  );
+}

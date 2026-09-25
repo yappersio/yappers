@@ -1,4 +1,3 @@
-import { AlertIcon, CloseIcon, SuccessIcon } from "../ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -11,6 +10,7 @@ import {
   feedbackSemanticKey,
   type FeedbackNotice,
   type FeedbackSemanticKey,
+  type FeedbackTone,
 } from "../../features/feedback/feedbackModel";
 import { canonicalFeedbackResolved } from "../../features/feedback/feedbackResolution";
 import {
@@ -18,8 +18,22 @@ import {
   useFeedbackStore,
 } from "../../state/utility/feedbackStore";
 import { useSnapshotCoordinator } from "../../app/bootstrap/SnapshotOwner";
-import { HubButton } from "../ui/primitive/HubButton";
+import { toast, type ToastId, type ToastOptions, type ToastTone } from "../ui/overlay/toast";
+import { announceMessage } from "../ui/primitive/liveAnnouncer";
 
+const TOAST_TONE: Record<FeedbackTone, ToastTone> = {
+  success: "positive",
+  degraded: "warning",
+  danger: "danger",
+};
+
+/**
+ * The renderer of `feedbackStore` notices (design-system 7.6): every visible
+ * notice is one persistent toast (the store owns expiry and canonical
+ * resolution, unchanged), deduped by its semantic key; closing the toast
+ * dismisses the notice, and a notice that leaves the store takes its toast
+ * with it. The store's polite announcement goes to the app's live region.
+ */
 export function FeedbackHost() {
   const { messages } = useI18n();
   const notices = useFeedbackStore((state) => state.notices);
@@ -134,68 +148,57 @@ export function FeedbackHost() {
     }
   }
 
-  return (
-    <div
-      id="feedback-host"
-      className="feedback-host"
-    >
-      <div
-        className="hub-visually-hidden"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-announcement-id={announcement?.id}
-      >
-        {visibleAnnouncement === null ? null : (
-          <span key={announcement?.id}>{visibleAnnouncement}</span>
-        )}
-      </div>
-      {visibleNotices.map((notice) => {
-        const semanticKey = feedbackSemanticKey(notice);
-        const retrying = retryingKeys.has(semanticKey);
-        return (
-          <article
-            key={semanticKey}
-            className={`feedback-ribbon feedback-${notice.tone}`}
-            data-feedback-owner={feedbackOwnerKey(notice.owner)}
-            data-feedback-placement={notice.placement}
-          >
-            {notice.tone === "success" ? (
-              <SuccessIcon aria-hidden="true" size={18} />
-            ) : (
-              <AlertIcon aria-hidden="true" size={18} />
-            )}
-            <div>
-              <strong>{noticeMessage(notice, messages.feedback)}</strong>
-              {notice.code !== null && (
-                <code>{messages.feedback.diagnosticCode(notice.code)}</code>
-              )}
-            </div>
-            {notice.retry?.kind === "refresh-snapshot" && (
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="compact"
-                busy={retrying}
-                disabled={retrying}
-                onClick={() => void retry(notice)}
-              >
-                {messages.common.retry}
-              </HubButton>
-            )}
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => dismiss(notice)}
-              aria-label={messages.feedback.close}
-            >
-              <CloseIcon aria-hidden="true" size={16} />
-            </button>
-          </article>
-        );
-      })}
-    </div>
+  const toasts = useRef(new Map<FeedbackSemanticKey, ToastId>());
+  const optionsFor = (notice: FeedbackNotice): ToastOptions => {
+    const semanticKey = feedbackSemanticKey(notice);
+    const retrying = retryingKeys.has(semanticKey);
+    return {
+      tone: retrying ? "progress" : TOAST_TONE[notice.tone],
+      title: noticeMessage(notice, messages.feedback),
+      description: notice.code === null ? undefined : messages.feedback.diagnosticCode(notice.code),
+      action:
+        notice.retry?.kind === "refresh-snapshot" && !retrying
+          ? { label: messages.common.retry, onAction: () => void retry(notice) }
+          : undefined,
+      duration: "persistent",
+      dedupeKey: semanticKey,
+      owner: feedbackOwnerKey(notice.owner),
+      onDismiss: () => dismiss(notice),
+    };
+  };
+
+  // Notices in, toasts out: show new ones, update changed ones, dismiss gone ones.
+  useEffect(() => {
+    const live = new Set<FeedbackSemanticKey>();
+    for (const notice of visibleNotices) {
+      const key = feedbackSemanticKey(notice);
+      live.add(key);
+      const existing = toasts.current.get(key);
+      if (existing === undefined) toasts.current.set(key, toast.show(optionsFor(notice)));
+      else toast.update(existing, optionsFor(notice));
+    }
+    for (const [key, id] of toasts.current) {
+      if (live.has(key)) continue;
+      toasts.current.delete(key);
+      toast.dismiss(id);
+    }
+  });
+
+  useEffect(
+    () => () => {
+      for (const id of toasts.current.values()) toast.dismiss(id);
+      toasts.current.clear();
+    },
+    [],
   );
+
+  // The store's announcement goes to the app's one live region.
+  useEffect(() => {
+    if (visibleAnnouncement === null || announcement === null) return;
+    announceMessage(visibleAnnouncement, { dedupeKey: `feedback-${announcement.id}` });
+  }, [announcement, visibleAnnouncement]);
+
+  return null;
 }
 
 function noticeMessage(

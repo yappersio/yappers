@@ -1,6 +1,33 @@
+// Menu and ContextMenu (design-system 6.26, APG menu and menu button). The
+// existing item contract stays (`id`, `label`, `icon`, `disabled`,
+// `onSelect`, where a returned promise keeps the menu open with the item
+// busy until it settles, generation-guarded); groups, checkbox and radio
+// items, submenus, descriptions, shortcuts and a danger tone are added.
+//
+// Built on floating-ui: each menu tree is one `FloatingTree`, submenus open
+// on hover through a safe polygon and on Right, Enter or Space. Rows keep
+// real focus (roving), disabled rows stay focusable with `aria-disabled`, Up
+// and Down wrap, typeahead is locale-aware. Every level registers with the
+// layer stack: Escape closes the deepest level and returns focus to its
+// opener, an outside press closes the levels it is outside of, Tab closes
+// the tree. A context menu opens at the pointer (nothing highlighted) or, on
+// Shift+F10 and the ContextMenu key, at the focused element's rectangle with
+// its first row highlighted.
+
 import {
-  cloneElement,
-  isValidElement,
+  FloatingNode,
+  FloatingPortal,
+  FloatingTree,
+  safePolygon,
+  useFloatingNodeId,
+  useHover,
+  useInteractions,
+  useMergeRefs,
+} from "@floating-ui/react";
+import { Check, ChevronRight, Circle, LoaderCircle } from "lucide-react";
+import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -12,57 +39,55 @@ import {
   type MouseEventHandler,
   type ReactElement,
   type ReactNode,
-  type RefObject,
+  type Ref,
+  cloneElement,
+  isValidElement,
 } from "react";
 
-import { GlassSurface } from "../material/Surfaces";
+import { useLayer, type LayerHandle } from "../overlay/layerStack";
+import { EMPTY_TYPEAHEAD, type Typeahead } from "../overlay/selectModel";
+import { useHubFloating, type FloatingKind, type HubFloating } from "../overlay/useHubFloating";
+import { useLayerRoot } from "../overlay/useLayerRoot";
 import { HubButton, HubIconButton } from "./HubButton";
-import { HubPortal } from "./HubPortal";
-import {
-  edgeEnabledMenuIndex,
-  nextEnabledMenuIndex,
-} from "./menuModel";
+import { HubKbd } from "./HubKbd";
 import { targetDefersToDesktopContextMenu } from "./desktopContextMenuModel";
-import { useDismissibleLayer } from "./useDismissibleLayer";
+import {
+  ariaKeyShortcuts,
+  menuHasIcons,
+  menuKey,
+  menuNavItems,
+  type HubMenuCheckboxItem,
+  type HubMenuEntry,
+  type HubMenuItem,
+  type HubMenuRadioGroup,
+  type HubMenuSubmenu,
+} from "./menuModel";
 
-export interface HubMenuItem {
-  id: string;
-  label: string;
-  icon?: ReactNode;
-  disabled?: boolean;
-  onSelect(): void | Promise<void>;
-}
+export type {
+  HubMenuCheckboxItem,
+  HubMenuEntry,
+  HubMenuGroup,
+  HubMenuItem,
+  HubMenuRadioGroup,
+  HubMenuSeparator,
+  HubMenuSubmenu,
+} from "./menuModel";
+
+/** Hover time before a submenu opens (logic timer). */
+export const SUBMENU_OPEN_DELAY_MS = 75;
 
 export interface ContextMenuPosition {
   x: number;
   y: number;
 }
 
-export interface ContextMenuSize {
-  width: number;
-  height: number;
-}
-
-export interface ContextMenuViewport {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-export interface MenuAnchorRect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
 export interface HubMenuTriggerProps {
-  ref: RefObject<HTMLButtonElement | null>;
+  ref: Ref<HTMLButtonElement>;
   type: "button";
   "aria-haspopup": "menu";
   "aria-expanded": boolean;
   "aria-controls": string | undefined;
+  "data-state": "open" | "closed";
   onClick: MouseEventHandler<HTMLButtonElement>;
   onKeyDown: KeyboardEventHandler<HTMLButtonElement>;
 }
@@ -75,9 +100,7 @@ export type HubMenuTrigger =
     }
   | {
       kind: "custom";
-      render(
-        props: HubMenuTriggerProps,
-      ): ReactElement<HubMenuTriggerProps, "button">;
+      render(props: HubMenuTriggerProps): ReactElement<HubMenuTriggerProps, "button">;
     };
 
 export interface HubContextMenuTargetProps {
@@ -89,127 +112,563 @@ export interface HubContextMenuTargetProps {
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
 }
 
-export function clampContextMenuPosition(
-  position: ContextMenuPosition,
-  menu: ContextMenuSize,
-  viewport: ContextMenuViewport,
-  gutter: number,
-): ContextMenuPosition {
-  const safeGutter = Number.isFinite(gutter) && gutter >= 0 ? gutter : 0;
-  const left = viewport.left + safeGutter;
-  const top = viewport.top + safeGutter;
-  const right = viewport.left + viewport.width - safeGutter;
-  const bottom = viewport.top + viewport.height - safeGutter;
-  return {
-    x: Math.min(Math.max(position.x, left), Math.max(left, right - menu.width)),
-    y: Math.min(Math.max(position.y, top), Math.max(top, bottom - menu.height)),
-  };
+/** Where a level puts focus when it opens. */
+type InitialFocus = "first" | "last" | "content";
+
+interface MenuTree {
+  /** Closes every level; `focusOpener` returns focus to the root's opener. */
+  closeAll(focusOpener: boolean): void;
+  restoreFocusOnAction: boolean;
+  /** A generation guard for async `onSelect`: bumped when the tree closes. */
+  generation: { current: number };
 }
 
-export function clampMenuAnchorPosition(
-  anchor: MenuAnchorRect,
-  menu: ContextMenuSize,
-  viewport: ContextMenuViewport,
-  gutter: number,
-): ContextMenuPosition {
-  const safeGutter = Number.isFinite(gutter) && gutter >= 0 ? gutter : 0;
-  const viewportTop = viewport.top + safeGutter;
-  const viewportBottom = viewport.top + viewport.height - safeGutter;
-  const below = anchor.bottom + safeGutter;
-  const above = anchor.top - safeGutter - menu.height;
-  const spaceBelow = viewportBottom - below;
-  const spaceAbove = anchor.top - safeGutter - viewportTop;
-  return clampContextMenuPosition(
-    {
-      x: anchor.right - menu.width,
-      y: spaceBelow >= menu.height || spaceBelow >= spaceAbove ? below : above,
-    },
-    menu,
-    viewport,
-    safeGutter,
+interface MenuLevelContextValue {
+  tree: MenuTree;
+  parent: { current: LayerHandle | null };
+}
+
+const MenuLevelContext = createContext<MenuLevelContextValue | null>(null);
+
+function collator(): Intl.Collator {
+  return new Intl.Collator(document.documentElement.lang || undefined, { sensitivity: "base" });
+}
+
+function rowsOf(content: HTMLElement | null): HTMLElement[] {
+  if (content === null) return [];
+  return [...content.querySelectorAll<HTMLElement>("[data-menu-row]")].filter(
+    (row) => row.closest('[data-part="content"]') === content,
   );
 }
 
-export function HubMenu({
-  label,
-  items,
-  trigger: triggerKind,
-}: {
+// ---------------------------------------------------------------------------
+// One level: positioner, content and rows.
+
+interface MenuLevelProps {
+  id: string;
   label: string;
-  items: readonly HubMenuItem[];
-  trigger?: HubMenuTrigger;
-}) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const menuId = useId();
-  const triggerProps: HubMenuTriggerProps = {
-    ref: trigger,
-    type: "button",
-    "aria-haspopup": "menu",
-    "aria-expanded": open,
-    "aria-controls": open ? menuId : undefined,
-    onClick: () => {
-      trigger.current?.focus({ preventScroll: true });
-      setOpen((value) => !value);
-    },
-    onKeyDown: (event) => {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      setOpen(true);
-    },
-  };
+  entries: readonly HubMenuEntry[];
+  kind: FloatingKind;
+  floating: HubFloating | null;
+  initialFocus: InitialFocus;
+  submenu: boolean;
+  /** Closes this level only (a submenu), focusing its trigger. */
+  onCloseLevel(): void;
+  getFloatingProps?(): Record<string, unknown>;
+}
 
-  const triggerElement =
-    triggerKind === undefined ? (
-      <HubButton variant="quiet" {...triggerProps}>
-        {label}
-      </HubButton>
-    ) : triggerKind.kind === "icon" ? (
-      <HubIconButton
-        {...triggerProps}
-        label={label}
-        size={triggerKind.size}
+function MenuLevel({
+  id,
+  label,
+  entries,
+  kind,
+  floating,
+  initialFocus,
+  submenu,
+  onCloseLevel,
+  getFloatingProps,
+}: MenuLevelProps) {
+  const level = useContext(MenuLevelContext);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const typeahead = useRef<Typeahead>(EMPTY_TYPEAHEAD);
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const rows = menuNavItems(entries);
+  const staticSpecimen = floating === null;
+  const status = floating?.status ?? "open";
+
+  // Initial focus on the first frame the level shows (after positioning). A
+  // submenu opened by hover leaves focus on its trigger: focus moves in when
+  // the pointer reaches a row, or on Right.
+  useLayoutEffect(() => {
+    if (staticSpecimen || status !== "initial" || floating?.isPositioned !== true) return;
+    if (submenu && initialFocus === "content") return;
+    const content = contentRef.current;
+    const levelRows = rowsOf(content);
+    const target =
+      initialFocus === "first" ? levelRows[0] : initialFocus === "last" ? levelRows.at(-1) : content;
+    (target ?? content)?.focus({ preventScroll: true });
+  }, [floating?.isPositioned, initialFocus, staticSpecimen, status, submenu]);
+
+  function focusRow(index: number) {
+    rowsOf(contentRef.current)[index]?.focus({ preventScroll: true });
+  }
+
+  function currentIndex(): number {
+    return rowsOf(contentRef.current).findIndex((row) => row === document.activeElement);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (staticSpecimen || level === null) return;
+    // Keys belong to the deepest level that holds focus.
+    if ((event.target as HTMLElement).closest('[data-scope="menu"][data-part="content"]') !== event.currentTarget) {
+      return;
+    }
+    const index = currentIndex();
+    const active = document.activeElement as HTMLElement | null;
+    const result = menuKey(rows, event, index, {
+      submenu,
+      onSubmenuTrigger: active?.dataset.part === "submenu-trigger",
+      typeahead: typeahead.current,
+      now: performance.now(),
+      collator: collator(),
+    });
+    typeahead.current = result.typeahead;
+    switch (result.action.type) {
+      case "focus":
+        event.preventDefault();
+        focusRow(result.action.index);
+        return;
+      case "open-submenu":
+        event.preventDefault();
+        active?.dispatchEvent(new CustomEvent("hub-menu-open-submenu"));
+        return;
+      case "close-submenu":
+        event.preventDefault();
+        onCloseLevel();
+        return;
+      case "close-all":
+        level.tree.closeAll(true);
+        return;
+      case "none":
+        return;
+    }
+  }
+
+  function activate(key: string, run: () => void | Promise<void>) {
+    if (level === null || busyKey !== null) return;
+    const tree = level.tree;
+    const result = run();
+    if (result === undefined) {
+      tree.closeAll(tree.restoreFocusOnAction);
+      return;
+    }
+    const generation = tree.generation.current;
+    setBusyKey(key);
+    const settle = () => {
+      if (tree.generation.current !== generation) return;
+      setBusyKey(null);
+      tree.closeAll(tree.restoreFocusOnAction);
+    };
+    void result.then(settle, settle);
+  }
+
+  const icons = menuHasIcons(entries);
+  const rowProps = (key: string, disabled: boolean) => ({
+    id: `${id}-row-${key}`,
+    tabIndex: -1,
+    "data-menu-row": "",
+    "data-scope": "menu",
+    "aria-disabled": disabled || busyKey !== null || undefined,
+    "data-disabled": disabled ? "" : undefined,
+    "data-highlighted": highlighted === key ? "" : undefined,
+    onFocus: () => setHighlighted(key),
+    onBlur: () => setHighlighted((current) => (current === key ? null : current)),
+    onPointerMove: (event: { currentTarget: HTMLElement; pointerType: string }) => {
+      if (!staticSpecimen && event.pointerType === "mouse" && document.activeElement !== event.currentTarget) {
+        event.currentTarget.focus({ preventScroll: true });
+      }
+    },
+  });
+
+  function renderEntry(entry: HubMenuEntry): ReactNode {
+    switch (entry.kind) {
+      case "separator":
+        return <div key={entry.id} role="separator" data-scope="menu" data-part="separator" />;
+      case "group":
+        return (
+          <div
+            key={entry.id}
+            role="group"
+            aria-labelledby={entry.label === undefined ? undefined : `${id}-group-${entry.id}`}
+            data-scope="menu"
+            data-part="group"
+          >
+            {entry.label !== undefined && (
+              <div id={`${id}-group-${entry.id}`} data-scope="menu" data-part="group-label">
+                {entry.label}
+              </div>
+            )}
+            {entry.items.map(renderEntry)}
+          </div>
+        );
+      case "radio-group":
+        return renderRadioGroup(entry);
+      case "checkbox":
+        return renderCheckbox(entry);
+      case "submenu":
+        return (
+          <SubmenuRow
+            key={entry.id}
+            entry={entry}
+            levelId={id}
+            icons={icons}
+            rowProps={rowProps(entry.id, entry.disabled === true)}
+          />
+        );
+      default:
+        return renderItem(entry);
+    }
+  }
+
+  function renderItem(item: HubMenuItem) {
+    const disabled = item.disabled === true;
+    const busy = busyKey === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        role="menuitem"
+        {...rowProps(item.id, disabled)}
+        data-part="item"
+        data-tone={item.tone === "danger" ? "danger" : undefined}
+        data-busy={busy ? "" : undefined}
+        aria-busy={busy || undefined}
+        aria-keyshortcuts={item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut)}
+        onClick={() => {
+          if (!disabled) activate(item.id, item.onSelect);
+        }}
       >
-        {triggerKind.icon}
-      </HubIconButton>
-    ) : (
-      requiredCustomTrigger(triggerKind.render(triggerProps), triggerProps)
+        <RowBody icon={item.icon} icons={icons} label={item.label} description={item.description} shortcut={item.shortcut}>
+          {busy && <LoaderCircle aria-hidden="true" size={16} data-scope="menu" data-part="item-spinner" />}
+        </RowBody>
+      </button>
     );
+  }
 
-  return (
-    <span
-      className="hub-menu-anchor"
-      onPointerDownCapture={(event) => {
-        if (open && trigger.current?.contains(event.target as Node)) {
-          event.stopPropagation();
+  function renderCheckbox(item: HubMenuCheckboxItem) {
+    const disabled = item.disabled === true;
+    const toggle = (keepOpen: boolean) => {
+      if (disabled || busyKey !== null) return;
+      item.onCheckedChange(!item.checked);
+      if (!keepOpen) level?.tree.closeAll(level.tree.restoreFocusOnAction);
+    };
+    return (
+      <button
+        key={item.id}
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={item.checked}
+        {...rowProps(item.id, disabled)}
+        data-part="checkbox-item"
+        data-state={item.checked ? "checked" : "unchecked"}
+        aria-keyshortcuts={item.keyShortcuts ?? ariaKeyShortcuts(item.shortcut)}
+        onKeyDown={(event) => {
+          if (event.key !== " ") return;
+          event.preventDefault();
+          toggle(true);
+        }}
+        onClick={() => toggle(false)}
+      >
+        <RowBody icon={item.icon} icons={icons} label={item.label} shortcut={item.shortcut}>
+          {item.checked && <Check aria-hidden="true" size={16} />}
+        </RowBody>
+      </button>
+    );
+  }
+
+  function renderRadioGroup(group: HubMenuRadioGroup) {
+    return (
+      <div key={group.id} role="group" aria-label={group.label} data-scope="menu" data-part="radio-group">
+        {group.items.map((item) => {
+          const key = `${group.id}:${item.value}`;
+          const disabled = item.disabled === true;
+          const checked = item.value === group.value;
+          const choose = (keepOpen: boolean) => {
+            if (disabled || busyKey !== null) return;
+            if (!checked) group.onValueChange(item.value);
+            if (!keepOpen) level?.tree.closeAll(level.tree.restoreFocusOnAction);
+          };
+          return (
+            <button
+              key={key}
+              type="button"
+              role="menuitemradio"
+              aria-checked={checked}
+              {...rowProps(key, disabled)}
+              data-part="radio-item"
+              data-state={checked ? "checked" : "unchecked"}
+              onKeyDown={(event) => {
+                if (event.key !== " ") return;
+                event.preventDefault();
+                choose(true);
+              }}
+              onClick={() => choose(false)}
+            >
+              <RowBody icons={icons} label={item.label} description={item.description}>
+                {checked && <Circle aria-hidden="true" size={8} data-scope="menu" data-part="radio-dot" />}
+              </RowBody>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const content = (
+    <div
+      ref={contentRef}
+      id={id}
+      role="menu"
+      aria-label={label}
+      aria-orientation="vertical"
+      aria-busy={busyKey !== null || undefined}
+      tabIndex={-1}
+      data-scope="menu"
+      data-part="content"
+      data-kind={kind}
+      data-state="open"
+      data-status={status}
+      data-side={floating?.side ?? "bottom"}
+      data-align={floating?.align ?? "start"}
+      data-icons={icons ? "" : undefined}
+      onKeyDown={onKeyDown}
+      onPointerLeave={(event) => {
+        if (staticSpecimen || event.pointerType !== "mouse") return;
+        const content = contentRef.current;
+        if (content !== null && content.contains(document.activeElement) && document.activeElement !== content) {
+          const active = document.activeElement as HTMLElement;
+          if (active.getAttribute("aria-expanded") !== "true") content.focus({ preventScroll: true });
         }
       }}
+      {...getFloatingProps?.()}
     >
-      {triggerElement}
-      {open && (
-        triggerKind === undefined ? (
-          <MenuLayer
-            id={menuId}
-            label={label}
-            layerRef={menu}
-            items={items}
-            onClose={() => setOpen(false)}
-          />
-        ) : (
-          <PortaledMenuLayer
-            id={menuId}
-            label={label}
-            layerRef={menu}
-            items={items}
-            anchorRef={trigger}
-            restoreFocusOnAction={false}
-            onClose={() => setOpen(false)}
-          />
-        )
-      )}
-    </span>
+      {/* Rows scroll inside the viewport, so the surface (a Relay chamfer) never scrolls away. */}
+      <div data-scope="menu" data-part="viewport">
+        {entries.map(renderEntry)}
+      </div>
+    </div>
   );
+
+  return (
+    <div
+      {...(floating === null
+        ? { "data-side": "bottom" as const, "data-align": "start" as const, "data-positioned": "" }
+        : floating.positionerProps)}
+      data-scope="menu"
+      data-part="positioner"
+      data-static={staticSpecimen ? "" : undefined}
+    >
+      {content}
+    </div>
+  );
+}
+
+function RowBody({
+  icon,
+  icons,
+  label,
+  description,
+  shortcut,
+  children,
+}: {
+  icon?: ReactNode;
+  icons: boolean;
+  label: string;
+  description?: string;
+  shortcut?: readonly string[];
+  children?: ReactNode;
+}) {
+  return (
+    <>
+      {icons && (
+        <span data-scope="menu" data-part="item-icon" aria-hidden="true">
+          {icon}
+        </span>
+      )}
+      <span data-scope="menu" data-part="item-text">
+        <span data-scope="menu" data-part="item-label">
+          {label}
+        </span>
+        {description !== undefined && (
+          <span data-scope="menu" data-part="item-description">
+            {description}
+          </span>
+        )}
+      </span>
+      {shortcut !== undefined && shortcut.length > 0 && (
+        <span data-scope="menu" data-part="item-shortcut" aria-hidden="true">
+          <HubKbd keys={shortcut} />
+        </span>
+      )}
+      <span data-scope="menu" data-part="item-indicator" aria-hidden="true">
+        {children}
+      </span>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Submenus.
+
+function SubmenuRow({
+  entry,
+  levelId,
+  icons,
+  rowProps,
+}: {
+  entry: HubMenuSubmenu;
+  levelId: string;
+  icons: boolean;
+  rowProps: Record<string, unknown>;
+}) {
+  const level = useContext(MenuLevelContext);
+  const [open, setOpen] = useState(false);
+  const [initialFocus, setInitialFocus] = useState<InitialFocus>("content");
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const nodeId = useFloatingNodeId();
+  const disabled = entry.disabled === true;
+  const root = useLayerRoot("floating");
+  const floating = useHubFloating("submenu", {
+    open,
+    onOpenChange: (next) => setOpen(next && !disabled),
+    nodeId,
+  });
+  const hover = useHover(floating.context, {
+    enabled: !disabled,
+    handleClose: safePolygon({ blockPointerEvents: false }),
+    delay: { open: SUBMENU_OPEN_DELAY_MS },
+  });
+  const { getReferenceProps, getFloatingProps } = useInteractions([hover]);
+  const handle = useLayer(open, {
+    kind: "menu",
+    parent: level?.parent.current ?? null,
+    element: () => floating.refs.floating.current,
+    inside: (target) => triggerRef.current?.contains(target) ?? false,
+    onDismiss: () => setOpen(false),
+    opener: triggerRef.current,
+    returnFocus: () => floating.refs.floating.current?.contains(document.activeElement) ?? false,
+    focusFallback: () => triggerRef.current,
+  });
+
+  // Right, Enter and Space open the submenu with its first row focused.
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (trigger === null) return;
+    const openFromKeyboard = () => {
+      if (disabled) return;
+      setInitialFocus("first");
+      setOpen(true);
+    };
+    trigger.addEventListener("hub-menu-open-submenu", openFromKeyboard);
+    return () => trigger.removeEventListener("hub-menu-open-submenu", openFromKeyboard);
+  }, [disabled]);
+
+  const mergedRef = useMergeRefs<HTMLButtonElement>([triggerRef, floating.refs.setReference]);
+  const id = `${levelId}-sub-${entry.id}`;
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        {...getReferenceProps({
+          ...rowProps,
+          onPointerEnter: () => setInitialFocus("content"),
+        })}
+        ref={mergedRef}
+        data-part="submenu-trigger"
+        data-state={open ? "open" : "closed"}
+        onClick={() => {
+          if (disabled) return;
+          setInitialFocus("first");
+          setOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          if (disabled) return;
+          setInitialFocus("first");
+          setOpen(true);
+        }}
+      >
+        <RowBody icon={entry.icon} icons={icons} label={entry.label}>
+          <ChevronRight aria-hidden="true" size={16} data-scope="menu" data-part="submenu-indicator" />
+        </RowBody>
+      </button>
+      {floating.mounted && level !== null && (
+        <FloatingNode id={nodeId}>
+          <FloatingPortal root={root}>
+            <MenuLevelContext.Provider value={{ tree: level.tree, parent: handle }}>
+              <MenuLevel
+                id={id}
+                label={entry.label}
+                entries={entry.items}
+                kind="submenu"
+                floating={floating}
+                initialFocus={initialFocus}
+                submenu
+                onCloseLevel={() => {
+                  setOpen(false);
+                  triggerRef.current?.focus({ preventScroll: true });
+                }}
+                getFloatingProps={getFloatingProps}
+              />
+            </MenuLevelContext.Provider>
+          </FloatingPortal>
+        </FloatingNode>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Roots.
+
+interface RootOptions {
+  kind: "menu" | "context-menu";
+  open: boolean;
+  setOpen(open: boolean): void;
+  restoreFocusOnAction: boolean;
+  trigger: { current: HTMLElement | null };
+  focusFallback?(): HTMLElement | null;
+  nodeId?: string;
+}
+
+/** The root level's floating, layer and tree wiring, shared by the menu button and the context menu. */
+function useMenuRoot({ kind, open, setOpen, restoreFocusOnAction, trigger, focusFallback, nodeId }: RootOptions) {
+  const returnOnClose = useRef(false);
+  const generation = useRef(0);
+  const floating = useHubFloating(kind, {
+    open,
+    onOpenChange: (next) => {
+      if (!next) returnOnClose.current = false;
+      setOpen(next);
+    },
+    nodeId,
+    // A context menu is positioned at a point; its target is what scrolls.
+    scrollAnchor: trigger,
+  });
+  const handle = useLayer(open, {
+    kind,
+    element: () => floating.refs.floating.current,
+    inside: (target) => trigger.current?.contains(target) ?? false,
+    onDismiss: (reason) => {
+      returnOnClose.current = reason === "escape";
+      setOpen(false);
+    },
+    opener: trigger.current,
+    returnFocus: () => returnOnClose.current,
+    focusFallback: () => focusFallback?.() ?? trigger.current,
+  });
+
+  useEffect(() => {
+    if (!open) generation.current += 1;
+  }, [open]);
+
+  const tree: MenuTree = {
+    closeAll(focusOpener) {
+      generation.current += 1;
+      returnOnClose.current = focusOpener;
+      setOpen(false);
+      if (focusOpener) trigger.current?.focus({ preventScroll: true });
+    },
+    restoreFocusOnAction,
+    generation,
+  };
+  return { floating, handle, tree };
 }
 
 function requiredCustomTrigger(
@@ -222,6 +681,137 @@ function requiredCustomTrigger(
   return cloneElement(element, props);
 }
 
+/** A menu button: the trigger and its menu. */
+export function HubMenu({
+  label,
+  items,
+  trigger: triggerKind,
+  portal = true,
+  defaultOpen = false,
+}: {
+  label: string;
+  items: readonly HubMenuEntry[];
+  trigger?: HubMenuTrigger;
+  /** `false`: a static specimen (galleries, markup tests), rendered in place; with `defaultOpen`, open. */
+  portal?: boolean;
+  defaultOpen?: boolean;
+}) {
+  return (
+    <FloatingTree>
+      <MenuButton label={label} items={items} trigger={triggerKind} portal={portal} defaultOpen={defaultOpen} />
+    </FloatingTree>
+  );
+}
+
+function MenuButton({
+  label,
+  items,
+  trigger: triggerKind,
+  portal,
+  defaultOpen,
+}: {
+  label: string;
+  items: readonly HubMenuEntry[];
+  trigger?: HubMenuTrigger;
+  portal: boolean;
+  defaultOpen: boolean;
+}) {
+  const staticSpecimen = !portal;
+  const [open, setOpen] = useState(staticSpecimen && defaultOpen);
+  const [initialFocus, setInitialFocus] = useState<InitialFocus>("content");
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const menuId = useId();
+  const nodeId = useFloatingNodeId();
+  const root = useLayerRoot("floating");
+  const { floating, handle, tree } = useMenuRoot({
+    kind: "menu",
+    open: open && !staticSpecimen,
+    setOpen,
+    // A menu behind an icon or custom trigger usually opens something else: focus stays with it.
+    restoreFocusOnAction: triggerKind === undefined,
+    trigger,
+    nodeId,
+  });
+  const triggerRef = useMergeRefs<HTMLButtonElement>([trigger, floating.refs.setReference]);
+
+  function openWith(focus: InitialFocus) {
+    setInitialFocus(focus);
+    setOpen(true);
+  }
+
+  const triggerProps: HubMenuTriggerProps = {
+    ref: triggerRef,
+    type: "button",
+    "aria-haspopup": "menu",
+    "aria-expanded": open,
+    "aria-controls": open ? menuId : undefined,
+    "data-state": open ? "open" : "closed",
+    onClick: (event) => {
+      if (staticSpecimen) return;
+      if (open) {
+        setOpen(false);
+        return;
+      }
+      openWith(event.detail === 0 ? "first" : "content");
+    },
+    onKeyDown: (event) => {
+      if (staticSpecimen) return;
+      if (event.key === "Enter" || event.key === " " || event.key === "ArrowDown") {
+        event.preventDefault();
+        openWith("first");
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        openWith("last");
+      }
+    },
+  };
+
+  const triggerElement =
+    triggerKind === undefined ? (
+      <HubButton variant="quiet" {...triggerProps}>
+        {label}
+      </HubButton>
+    ) : triggerKind.kind === "icon" ? (
+      <HubIconButton {...triggerProps} label={label} size={triggerKind.size}>
+        {triggerKind.icon}
+      </HubIconButton>
+    ) : (
+      requiredCustomTrigger(triggerKind.render(triggerProps), triggerProps)
+    );
+
+  const level = (
+    <MenuLevelContext.Provider value={{ tree, parent: handle }}>
+      <MenuLevel
+        id={menuId}
+        label={label}
+        entries={items}
+        kind="menu"
+        floating={staticSpecimen ? null : floating}
+        initialFocus={initialFocus}
+        submenu={false}
+        onCloseLevel={() => tree.closeAll(true)}
+      />
+    </MenuLevelContext.Provider>
+  );
+
+  return (
+    <>
+      {triggerElement}
+      {staticSpecimen
+        ? open && level
+        : floating.mounted && (
+            <FloatingNode id={nodeId}>
+              <FloatingPortal root={root}>{level}</FloatingPortal>
+            </FloatingNode>
+          )}
+    </>
+  );
+}
+
+const CONTEXT_FOCUSABLE =
+  'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+/** A context menu for one target: right-click, Shift+F10 or the ContextMenu key. */
 export function HubContextMenu({
   label,
   items,
@@ -231,64 +821,57 @@ export function HubContextMenu({
   disabled = false,
 }: {
   label: string;
-  items: readonly HubMenuItem[];
+  items: readonly HubMenuEntry[];
   children?: ReactNode;
   renderTarget?(props: HubContextMenuTargetProps): ReactNode;
   focusFallback?(): HTMLElement | null;
   disabled?: boolean;
 }) {
-  const [position, setPosition] = useState<ContextMenuPosition | null>(null);
-  const menu = useRef<HTMLDivElement>(null);
+  const [session, setSession] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(
+    null,
+  );
   const menuId = useId();
+  const target = useRef<HTMLElement | null>(null);
 
-  function openAt(x: number, y: number) {
-    if (disabled) return;
-    setPosition({ x, y });
-  }
+  useLayoutEffect(() => {
+    if (disabled && session !== null) setSession(null);
+  }, [disabled, session]);
 
   function handleContextMenu(event: MouseEvent<HTMLElement>) {
-    if (disabled) return;
-    if (targetDefersToDesktopContextMenu(event.target)) return;
+    if (disabled || targetDefersToDesktopContextMenu(event.target)) return;
     event.preventDefault();
     const eventTarget =
-      event.target instanceof Element
-        ? event.target.closest<HTMLElement>(
-            'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-          )
-        : null;
+      event.target instanceof Element ? event.target.closest<HTMLElement>(CONTEXT_FOCUSABLE) : null;
     const fallback = focusFallback?.() ?? null;
     const focusTarget =
       eventTarget !== null && event.currentTarget.contains(eventTarget)
         ? eventTarget
         : fallback !== null && event.currentTarget.contains(fallback)
           ? fallback
-        : event.currentTarget;
+          : event.currentTarget;
     focusTarget.focus({ preventScroll: true });
-    openAt(event.clientX, event.clientY);
+    target.current = focusTarget;
+    setSession({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }
 
   function handleTargetKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (disabled) return;
-    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
-      return;
-    }
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (targetDefersToDesktopContextMenu(event.target)) return;
     event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    openAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    const anchor = event.target instanceof HTMLElement ? event.target : event.currentTarget;
+    target.current = anchor;
+    const rect = anchor.getBoundingClientRect();
+    setSession({ position: { x: rect.left, y: rect.bottom }, anchor });
   }
-
-  useLayoutEffect(() => {
-    if (disabled && position !== null) setPosition(null);
-  }, [disabled, position]);
 
   const targetProps: HubContextMenuTargetProps = disabled
     ? { "aria-label": label }
     : {
         "aria-label": label,
         "aria-haspopup": "menu",
-        "aria-expanded": position !== null,
-        "aria-controls": position === null ? undefined : menuId,
+        "aria-expanded": session !== null,
+        "aria-controls": session === null ? undefined : menuId,
         onContextMenu: handleContextMenu,
         onKeyDown: handleTargetKeyDown,
       };
@@ -296,290 +879,132 @@ export function HubContextMenu({
   return (
     <>
       {renderTarget === undefined ? (
-        <div
-          className="hub-context-target"
-          {...targetProps}
-          tabIndex={0}
-        >
+        <div data-scope="context-menu" data-part="target" className="hub-context-target" {...targetProps} tabIndex={0}>
           {children}
         </div>
       ) : (
         renderTarget(targetProps)
       )}
-      {!disabled && position !== null && (
-        <PortaledMenuLayer
+      {!disabled && session !== null && (
+        <HubContextMenuLayer
           id={menuId}
           label={label}
-          layerRef={menu}
           items={items}
-          position={position}
-          onClose={() => setPosition(null)}
+          position={session.position}
+          anchor={session.anchor}
+          focusFallback={focusFallback}
+          onClose={() => setSession(null)}
         />
       )}
     </>
   );
 }
 
-interface MenuLayerProps {
-  id: string;
-  label: string;
-  items: readonly HubMenuItem[];
-  position?: { x: number; y: number };
-  anchorRef?: RefObject<HTMLButtonElement | null>;
-  restoreFocusOnAction?: boolean;
-  layerRef: RefObject<HTMLDivElement | null>;
-  onClose(): void;
-}
-
-function PortaledMenuLayer(props: MenuLayerProps) {
-  return (
-    <HubPortal>
-      <MenuLayer {...props} />
-    </HubPortal>
-  );
-}
-
-function MenuLayer({
+/**
+ * An open context menu at a viewport point (pointer opens, nothing
+ * highlighted) or at an element (`anchor`: keyboard opens, first row
+ * highlighted). Unmount it to close; `onClose` asks the owner to.
+ */
+export function HubContextMenuLayer({
   id,
   label,
   items,
   position,
-  anchorRef,
-  restoreFocusOnAction = true,
-  layerRef,
+  anchor = null,
+  focusFallback,
   onClose,
-}: MenuLayerProps) {
-  const [resolvedPosition, setResolvedPosition] = useState(position);
-  const [pending, setPending] = useState(false);
-  const actionGeneration = useRef(0);
-  const restoreFocus = useRef(true);
-
-  useEffect(
-    () => () => {
-      actionGeneration.current += 1;
-    },
-    [],
-  );
-
-  useDismissibleLayer({
-    container: layerRef,
-    onDismiss: (reason) => {
-      restoreFocus.current = reason === "escape";
-      onClose();
-    },
-    restoreFocus,
-  });
-
-  useLayoutEffect(() => {
-    const buttons = [
-      ...(layerRef.current?.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitem"]',
-      ) ?? []),
-    ];
-    const active = document.activeElement;
-    if (buttons.some((button) => button === active && !button.disabled)) return;
-    const first = edgeEnabledMenuIndex(items, "first");
-    if (first >= 0) buttons[first]?.focus();
-  }, [items, layerRef]);
-
-  useLayoutEffect(() => {
-    if (position === undefined && anchorRef === undefined) return;
-    const element = layerRef.current;
-    if (element === null) return;
-    const viewport = window.visualViewport;
-    let frame: number | null = null;
-
-    const measure = () => {
-      const rect = element.getBoundingClientRect();
-      const rootZoom = contextMenuRootZoom();
-      const menuSize =
-        anchorRef === undefined
-          ? { width: rect.width, height: rect.height }
-          : { width: rect.width / rootZoom, height: rect.height / rootZoom };
-      const viewportBounds = visualViewportBounds(rootZoom);
-      const gutter = contextMenuViewportGutter(element);
-      const anchor = anchorRef?.current?.getBoundingClientRect();
-      const next =
-        anchor === undefined
-          ? clampContextMenuPosition(
-              position!,
-              menuSize,
-              viewportBounds,
-              gutter,
-            )
-          : clampMenuAnchorPosition(
-              {
-                left: anchor.left / rootZoom,
-                top: anchor.top / rootZoom,
-                right: anchor.right / rootZoom,
-                bottom: anchor.bottom / rootZoom,
-              },
-              menuSize,
-              viewportBounds,
-              gutter,
-            );
-      setResolvedPosition((current) =>
-        current?.x === next.x && current.y === next.y ? current : next,
-      );
-    };
-    const scheduleMeasure = () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        measure();
-      });
-    };
-
-    measure();
-    window.addEventListener("resize", scheduleMeasure);
-    window.addEventListener("scroll", scheduleMeasure, true);
-    viewport?.addEventListener("resize", scheduleMeasure);
-    viewport?.addEventListener("scroll", scheduleMeasure);
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(scheduleMeasure);
-    observer?.observe(element);
-    if (anchorRef?.current !== null && anchorRef?.current !== undefined) {
-      observer?.observe(anchorRef.current);
-    }
-    return () => {
-      window.removeEventListener("resize", scheduleMeasure);
-      window.removeEventListener("scroll", scheduleMeasure, true);
-      viewport?.removeEventListener("resize", scheduleMeasure);
-      viewport?.removeEventListener("scroll", scheduleMeasure);
-      observer?.disconnect();
-      if (frame !== null) window.cancelAnimationFrame(frame);
-    };
-  }, [anchorRef, layerRef, position]);
-
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const buttons = [
-      ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-    ];
-    const current = buttons.findIndex((button) => button === document.activeElement);
-    let next = -1;
-    if (event.key === "ArrowDown") {
-      next = nextEnabledMenuIndex(items, current, 1);
-    } else if (event.key === "ArrowUp") {
-      next = nextEnabledMenuIndex(items, current, -1);
-    } else if (event.key === "Home") {
-      next = edgeEnabledMenuIndex(items, "first");
-    } else if (event.key === "End") {
-      next = edgeEnabledMenuIndex(items, "last");
-    } else if (event.key === "Tab") {
-      restoreFocus.current = false;
-      onClose();
-      return;
-    } else {
-      return;
-    }
-    event.preventDefault();
-    buttons[next]?.focus();
-  }
-
+}: {
+  id?: string;
+  label: string;
+  items: readonly HubMenuEntry[];
+  position: ContextMenuPosition;
+  anchor?: HTMLElement | null;
+  focusFallback?(): HTMLElement | null;
+  onClose(): void;
+}) {
   return (
-    <GlassSurface
-      surfaceRef={layerRef}
-      id={id}
-      material="floating"
-      className={
-        anchorRef !== undefined
-          ? "hub-menu hub-anchored-menu"
-          : position === undefined
-            ? "hub-menu"
-            : "hub-menu hub-context-menu"
-      }
-      role="menu"
-      aria-label={label}
-      aria-busy={pending || undefined}
-      style={
-        position === undefined && anchorRef === undefined
-          ? undefined
-          : {
-              left: (resolvedPosition ?? position)?.x ?? 0,
-              top: (resolvedPosition ?? position)?.y ?? 0,
-            }
-      }
-      onKeyDown={handleKeyDown}
-    >
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="menuitem"
-          disabled={pending || item.disabled}
-          onClick={() => {
-            restoreFocus.current = restoreFocusOnAction;
-            const result = item.onSelect();
-            if (result === undefined) {
-              onClose();
-              return;
-            }
-            const generation = actionGeneration.current + 1;
-            actionGeneration.current = generation;
-            setPending(true);
-            const settle = () => {
-              if (actionGeneration.current === generation) onClose();
-            };
-            void result.then(settle, settle);
-          }}
-        >
-          {item.icon}
-          <span>{item.label}</span>
-        </button>
-      ))}
-    </GlassSurface>
+    <FloatingTree>
+      <ContextMenuRoot
+        id={id}
+        label={label}
+        items={items}
+        position={position}
+        anchor={anchor}
+        focusFallback={focusFallback}
+        onClose={onClose}
+      />
+    </FloatingTree>
   );
 }
 
-export function HubContextMenuLayer({
+function ContextMenuRoot({
+  id,
   label,
   items,
   position,
+  anchor,
+  focusFallback,
   onClose,
 }: {
+  id?: string;
   label: string;
-  items: readonly HubMenuItem[];
+  items: readonly HubMenuEntry[];
   position: ContextMenuPosition;
+  anchor: HTMLElement | null;
+  focusFallback?(): HTMLElement | null;
   onClose(): void;
 }) {
-  const menu = useRef<HTMLDivElement>(null);
-  const menuId = useId();
+  const generatedId = useId();
+  const menuId = id ?? generatedId;
+  const nodeId = useFloatingNodeId();
+  const opener = useRef<HTMLElement | null>(null);
+  const [open, setOpenState] = useState(true);
+  const root = useLayerRoot("floating");
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const { floating, handle, tree } = useMenuRoot({
+    kind: "context-menu",
+    open,
+    setOpen: setOpenState,
+    restoreFocusOnAction: true,
+    trigger: opener,
+    focusFallback,
+    nodeId,
+  });
+
+  // The owner unmounts the layer once its exit has played.
+  useEffect(() => {
+    if (!open && !floating.mounted) onCloseRef.current();
+  }, [floating.mounted, open]);
+
+  useLayoutEffect(() => {
+    opener.current = anchor ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    floating.refs.setPositionReference(
+      anchor ?? {
+        getBoundingClientRect: () => new DOMRect(position.x, position.y, 0, 0),
+      },
+    );
+  }, [anchor, floating.refs, position.x, position.y]);
+
   return (
-    <HubPortal>
-      <MenuLayer
-        id={menuId}
-        label={label}
-        layerRef={menu}
-        items={items}
-        position={position}
-        onClose={onClose}
-      />
-    </HubPortal>
+    floating.mounted && (
+      <FloatingNode id={nodeId}>
+        <FloatingPortal root={root}>
+          <MenuLevelContext.Provider value={{ tree, parent: handle }}>
+            <MenuLevel
+              id={menuId}
+              label={label}
+              entries={items}
+              kind="context-menu"
+              floating={floating}
+              initialFocus={anchor === null ? "content" : "first"}
+              submenu={false}
+              onCloseLevel={() => tree.closeAll(true)}
+            />
+          </MenuLevelContext.Provider>
+        </FloatingPortal>
+      </FloatingNode>
+    )
   );
-}
-
-function visualViewportBounds(scale = 1): ContextMenuViewport {
-  const viewport = window.visualViewport;
-  return {
-    left: (viewport?.offsetLeft ?? 0) / scale,
-    top: (viewport?.offsetTop ?? 0) / scale,
-    width: (viewport?.width ?? window.innerWidth) / scale,
-    height: (viewport?.height ?? window.innerHeight) / scale,
-  };
-}
-
-function contextMenuRootZoom(): number {
-  const value = Number.parseFloat(getComputedStyle(document.documentElement).zoom);
-  return Number.isFinite(value) && value > 0 ? value : 1;
-}
-
-function contextMenuViewportGutter(element: HTMLElement): number {
-  const value = Number.parseFloat(
-    getComputedStyle(element).getPropertyValue(
-      "--hub-context-menu-viewport-gutter",
-    ),
-  );
-  return Number.isFinite(value) && value >= 0 ? value : 0;
 }

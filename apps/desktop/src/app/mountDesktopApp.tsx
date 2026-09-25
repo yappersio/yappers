@@ -4,37 +4,48 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
+import { installBrowserGuard } from "../shared/ui/overlay/browserGuard";
+import { LayerProvider } from "../shared/ui/overlay/LayerProvider";
+import { createLayerRoots } from "../shared/ui/overlay/useLayerRoot";
 import { App } from "./App";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
 import { DesktopContextMenuOwner } from "./DesktopContextMenuOwner";
 
 let desktopRoot: Root | null = null;
-let contextMenuOwner: {
-  container: Document;
-  listener: (event: MouseEvent) => void;
-} | null = null;
+/** Undoes everything the mount installed on the window and document. */
+let uninstall: (() => void) | null = null;
 
 export function mountDesktopApp(container: HTMLElement): void {
   if (desktopRoot !== null) {
     throw new Error("Desktop app is already mounted");
   }
+  // The browser-surface guard comes before every other listener (design-system 6.2).
+  const removeGuard = installBrowserGuard(window, { production: import.meta.env.PROD });
+  // The layer roots exist before the first render (design-system 7.1).
+  const roots = createLayerRoots(document);
   const preference = readLocalePreference();
   const systemLanguages = navigator.languages ?? [navigator.language];
   document.documentElement.lang = resolveLocalePreference(preference, systemLanguages);
-  const listener = (event: MouseEvent) => {
+  // The native context menu is suppressed app-wide; Hub's own menus replace it.
+  const suppressNativeMenu = (event: MouseEvent) => {
     event.preventDefault();
   };
-  document.addEventListener("contextmenu", listener, { capture: true });
-  contextMenuOwner = { container: document, listener };
+  document.addEventListener("contextmenu", suppressNativeMenu, { capture: true });
+  uninstall = () => {
+    document.removeEventListener("contextmenu", suppressNativeMenu, { capture: true });
+    removeGuard();
+  };
   desktopRoot = createRoot(container);
   desktopRoot.render(
     <StrictMode>
       <I18nProvider initialPreference={preference} systemLanguages={systemLanguages}>
         <HubMotionProvider>
-          <SnapshotOwner>
-            <App />
-          </SnapshotOwner>
-          <DesktopContextMenuOwner root={document} />
+          <LayerProvider roots={roots}>
+            <SnapshotOwner>
+              <App />
+            </SnapshotOwner>
+            <DesktopContextMenuOwner root={document} />
+          </LayerProvider>
         </HubMotionProvider>
       </I18nProvider>
     </StrictMode>,
@@ -43,13 +54,7 @@ export function mountDesktopApp(container: HTMLElement): void {
 
 export function unmountDesktopApp(): void {
   desktopRoot?.unmount();
-  if (contextMenuOwner !== null) {
-    contextMenuOwner.container.removeEventListener(
-      "contextmenu",
-      contextMenuOwner.listener,
-      { capture: true },
-    );
-    contextMenuOwner = null;
-  }
+  uninstall?.();
+  uninstall = null;
   desktopRoot = null;
 }

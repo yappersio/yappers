@@ -1,4 +1,191 @@
 /*
  * P1C overlay skins: one block per experience, nested under .hub-exp-<id> (design-system 2.5);
  * imported into hub.skins by styles/imports/p1c.css.
+ *
+ * The component dialects of design-system 4.7 for menus, listboxes,
+ * tooltips, popovers, dialogs, sheets, toasts and the Tier B thumb: token
+ * overrides first, part rules only where a token cannot say it. Chamfers
+ * (Relay) and pixel frames (Pixel City) are drawn on pseudo-elements so the
+ * element box is never clipped.
  */
+
+/* Open Sky: cream paper, generous radii, sky-tinted shadows, a top rim. */
+.hub-exp-sky {
+  --hub-floating-radius: var(--hub-radius-lg);
+  --hub-floating-shadow: var(--hub-rim), var(--hub-shadow-float);
+  --hub-dialog-radius: var(--hub-radius-panel);
+  --hub-dialog-shadow: var(--hub-rim), var(--hub-shadow-dialog);
+  --hub-tooltip-radius: var(--hub-radius-md);
+  --hub-toast-radius: var(--hub-radius-lg);
+  --hub-toast-bg: var(--hub-surface-overlay);
+  --hub-sheet-radius: var(--hub-radius-panel);
+  --hub-row-radius: var(--hub-radius-sm);
+  --hub-close-radius: var(--hub-radius-pill);
+}
+
+/* Night Transit: ink panels with a hairline, the neon highlight bar and a neon title rule. */
+.hub-exp-night {
+  --hub-floating-radius: var(--hub-radius-lg);
+  --hub-floating-edge: var(--hub-line-default);
+  --hub-floating-shadow: var(--hub-rim), var(--hub-shadow-float);
+  --hub-dialog-radius: var(--hub-radius-panel);
+  --hub-dialog-edge: var(--hub-line-default);
+  --hub-dialog-shadow: var(--hub-rim), var(--hub-shadow-dialog);
+  --hub-tooltip-radius: var(--hub-radius-sm);
+  --hub-toast-edge: var(--hub-line-default);
+  --hub-sheet-edge: var(--hub-line-default);
+  --hub-row-radius: var(--hub-radius-xs);
+  --hub-row-bar: 3px;
+
+  [data-scope="dialog"][data-part="title"]::after {
+    content: "";
+    display: block;
+    width: var(--hub-space-8);
+    height: 2px;
+    margin-top: var(--hub-space-2);
+    background: var(--hub-accent);
+    box-shadow: var(--hub-glow-accent);
+  }
+}
+
+/* Aperture: white sheets, precise radii, ink tooltips, 7 px listbox rows. */
+.hub-exp-lens {
+  --hub-floating-radius: var(--hub-radius-lg);
+  --hub-dialog-radius: var(--hub-radius-xl);
+  --hub-tooltip-radius: calc(var(--hub-radius-sm) - 1px);
+  --hub-toast-radius: var(--hub-radius-lg);
+  --hub-sheet-radius: var(--hub-radius-xl);
+  --hub-row-radius: calc(var(--hub-radius-sm) - 1px);
+  --hub-close-radius: var(--hub-radius-sm);
+}
+
+/* Horizon: glass cards with a specular rim and the largest radii. */
+.hub-exp-horizon {
+  --hub-floating-radius: var(--hub-radius-lg);
+  --hub-floating-edge: var(--hub-line-default);
+  --hub-floating-shadow: var(--hub-rim), var(--hub-shadow-float);
+  --hub-dialog-radius: var(--hub-radius-xl);
+  --hub-dialog-edge: var(--hub-line-default);
+  --hub-dialog-shadow: var(--hub-rim), var(--hub-shadow-dialog);
+  --hub-tooltip-radius: var(--hub-radius-md);
+  --hub-toast-radius: var(--hub-radius-xl);
+  --hub-toast-edge: var(--hub-line-default);
+  --hub-sheet-radius: var(--hub-radius-xl);
+  --hub-sheet-edge: var(--hub-line-default);
+  --hub-row-radius: var(--hub-radius-md);
+  --hub-close-radius: var(--hub-radius-pill);
+}
+
+/*
+ * Pixel City: framed white panels with hard shadows and no radius; frames,
+ * shelves and bars are whole `--hub-px` units so they stay crisp at 125 and
+ * 175 %.
+ */
+.hub-exp-pixel {
+  --hub-row-bar: calc(var(--hub-px) * 2);
+  --hub-floating-shadow:
+    0 0 0 var(--hub-px) var(--hub-text-primary),
+    calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
+  --hub-dialog-shadow:
+    0 0 0 var(--hub-px) var(--hub-text-primary),
+    calc(var(--hub-px) * 3) calc(var(--hub-px) * 3) 0 var(--hub-px) var(--hub-line-strong);
+  --hub-tooltip-edge: 0 0 0 var(--hub-px) var(--hub-text-primary);
+
+  [data-scope="toast"][data-part="root"],
+  [data-scope="sheet"][data-part="content"][data-presentation="overlay"] {
+    box-shadow:
+      0 0 0 var(--hub-px) var(--hub-text-primary),
+      0 calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
+  }
+
+  [data-scope="select"][data-part="trigger"],
+  [data-scope="combobox"][data-part="input"] {
+    border-width: var(--hub-px);
+  }
+
+  /* The dithered header band of a dialog. */
+  [data-scope="dialog"][data-part="header"] {
+    border-bottom: var(--hub-px) solid var(--hub-line-default);
+    margin-bottom: var(--hub-space-3);
+  }
+
+  [data-scope="scroll-area"][data-part="thumb"] {
+    border-radius: var(--hub-radius-xs);
+  }
+
+  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="tooltip"], [data-scope="popover"], [data-scope="dialog"], [data-scope="toast"])[data-part="content"],
+  [data-scope="toast"][data-part="root"] {
+    transition-timing-function: var(--hub-motion-quantize-enter);
+  }
+}
+
+/*
+ * Relay: black chamfered panels (the edge drawn on ::before, the surface on
+ * ::after, both clipped; the element box never is), a lime bar on the
+ * highlighted row, Fira caps in tooltips and the shortcut column, and a
+ * hazard edge on warning toasts.
+ */
+.hub-exp-relay {
+  --hub-row-bar: 3px;
+  --hub-tooltip-edge: 0 0 0 var(--hub-line-width) var(--hub-line-default);
+
+  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"],
+  [data-scope="dialog"][data-part="content"],
+  [data-scope="toast"][data-part="root"] {
+    --_cut: var(--hub-cut-m);
+    --_edge: var(--hub-line-strong);
+    isolation: isolate;
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-scope="dialog"][data-part="content"] {
+    --_cut: var(--hub-cut-l);
+  }
+
+  [data-scope="toast"][data-tone="warning"] {
+    --_edge: var(--hub-warning);
+  }
+
+  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"]::before,
+  [data-scope="dialog"][data-part="content"]::before,
+  [data-scope="toast"][data-part="root"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-behind);
+    background: var(--_edge);
+    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    pointer-events: none;
+  }
+
+  :is([data-scope="menu"], [data-scope="select"], [data-scope="combobox"], [data-scope="popover"], [data-scope="hover-card"])[data-part="content"]::after,
+  [data-scope="dialog"][data-part="content"]::after,
+  [data-scope="toast"][data-part="root"]::after {
+    content: "";
+    position: absolute;
+    inset: var(--hub-line-width);
+    z-index: var(--hub-layer-local-behind);
+    background: var(--hub-surface-overlay);
+    clip-path: polygon(0 0, calc(100% - var(--_cut) + 0.41px) 0, 100% calc(var(--_cut) - 0.41px), 100% 100%, 0 100%);
+    pointer-events: none;
+  }
+
+  [data-scope="tooltip"][data-part="content"],
+  [data-scope="menu"][data-part="item-shortcut"],
+  [data-scope="toast"][data-part="count"] {
+    font-family: var(--hub-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="dialog"][data-part="title"] {
+    font-family: var(--hub-font-label);
+    text-transform: uppercase;
+  }
+
+  [data-scope="scroll-area"][data-part="thumb"] {
+    border-radius: var(--hub-radius-xs);
+  }
+}

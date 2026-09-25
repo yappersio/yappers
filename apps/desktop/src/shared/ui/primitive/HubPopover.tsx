@@ -1,24 +1,19 @@
-import {
-  FloatingFocusManager,
-  FloatingPortal,
-  autoUpdate,
-  flip,
-  offset,
-  platform,
-  shift,
-  useClick,
-  useDismiss,
-  useFloating,
-  useInteractions,
-  useMergeRefs,
-  useRole,
-  type OpenChangeReason,
-  type Platform,
-  type Rect,
-} from "@floating-ui/react";
+// Popover (design-system 6.25): a local non-modal dialog anchored to one
+// trigger button. Keeps the existing contract: `pending` sets `aria-busy`;
+// `dismissLocked` blocks dismissal during async work without trapping
+// focus; initial focus goes to `[data-autofocus]` (or the older
+// `[data-hub-initial-focus]`), then the first focusable, then the content;
+// the portal preserves the React tree's Tab order. Enter or Space on the
+// trigger toggles, Down moves into the content, Escape (through the layer
+// stack) closes and returns focus to the trigger. `morphFrom` grows the
+// surface out of its trigger (M2).
+
+import { FloatingFocusManager, FloatingPortal, useMergeRefs } from "@floating-ui/react";
+import { X } from "lucide-react";
 import {
   cloneElement,
   isValidElement,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -29,7 +24,9 @@ import {
   type Ref,
 } from "react";
 
-import { GlassSurface } from "../material/Surfaces";
+import { useLayer } from "../overlay/layerStack";
+import { playMorph, useHubFloating } from "../overlay/useHubFloating";
+import { useLayerRoot } from "../overlay/useLayerRoot";
 
 export interface HubPopoverTriggerProps {
   ref: Ref<HTMLButtonElement>;
@@ -38,6 +35,7 @@ export interface HubPopoverTriggerProps {
   "aria-haspopup": "dialog";
   "aria-expanded": boolean;
   "aria-controls": string | undefined;
+  "data-state": "open" | "closed";
   onClick: MouseEventHandler<HTMLButtonElement>;
   onKeyDown: KeyboardEventHandler<HTMLButtonElement>;
 }
@@ -51,16 +49,20 @@ export interface HubPopoverContentProps {
 }
 
 export interface HubPopoverTrigger {
-  render(
-    props: HubPopoverTriggerProps,
-  ): ReactElement<HubPopoverTriggerProps, "button">;
+  render(props: HubPopoverTriggerProps): ReactElement<HubPopoverTriggerProps, "button">;
 }
 
-/**
- * Local non-modal dialog. Floating UI owns viewport positioning and logical
- * React-tree Tab order across the portal. `pending` reports work;
- * `dismissLocked` prevents dismissal without trapping focus.
- */
+const FOCUSABLE =
+  "button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])";
+
+function initialFocusTarget(container: HTMLElement): HTMLElement {
+  return (
+    container.querySelector<HTMLElement>("[data-autofocus], [data-hub-initial-focus]") ??
+    container.querySelector<HTMLElement>(FOCUSABLE) ??
+    container
+  );
+}
+
 export function HubPopover({
   label,
   trigger: triggerDefinition,
@@ -69,6 +71,14 @@ export function HubPopover({
   pending = false,
   dismissLocked = false,
   onOpenChange,
+  title,
+  description,
+  footer,
+  closeLabel,
+  size = "md",
+  morphFrom = false,
+  portal = true,
+  defaultOpen = false,
 }: {
   label: string;
   trigger: HubPopoverTrigger;
@@ -77,122 +87,175 @@ export function HubPopover({
   pending?: boolean;
   dismissLocked?: boolean;
   onOpenChange?(open: boolean): void;
+  /** With a title, the popover draws its header (title, description, close button). */
+  title?: string;
+  description?: string;
+  footer?: ReactNode;
+  /** The header's close button label; the button shows only with a title. */
+  closeLabel?: string;
+  /** Inline size: sm 240, md 320, lg 400. */
+  size?: "sm" | "md" | "lg";
+  /** Grow the surface out of its trigger (M2), for a control that becomes this popover. */
+  morphFrom?: boolean;
+  /** `false`: a static specimen (galleries, markup tests), rendered in place; with `defaultOpen`, open. */
+  portal?: boolean;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const [focusTriggerRequest, setFocusTriggerRequest] = useState(0);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const appliedFocusTriggerRequest = useRef(0);
+  const staticSpecimen = !portal;
+  const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const returnToTrigger = useRef(false);
   const dismissLockedRef = useRef(dismissLocked);
   dismissLockedRef.current = dismissLocked;
+  const root = useLayerRoot("floating");
+  const titleId = useId();
 
-  const { context, floatingStyles, isPositioned, refs } = useFloating({
-    open,
-    onOpenChange(nextOpen, _event, reason) {
-      if (nextOpen === open || (open && !nextOpen && dismissLockedRef.current))
-        return;
-      if (!nextOpen && shouldReturnFocus(reason)) {
-        setFocusTriggerRequest((request) => request + 1);
-      }
-      setOpen(nextOpen);
-      onOpenChange?.(nextOpen);
-    },
-    placement: "bottom-end",
-    strategy: "fixed",
-    transform: false,
-    platform: hubPopoverPlatform,
-    whileElementsMounted: autoUpdate,
-    middleware: [offset(8), flip({ padding: 8 }), shift({ padding: 8 })],
-  });
-  const click = useClick(context, {
-    enabled: !disabled && (!open || !dismissLocked),
-  });
-  const dismiss = useDismiss(context, {
-    enabled: !dismissLocked,
-  });
-  const role = useRole(context, { role: "dialog" });
-  const { getFloatingProps, getReferenceProps } = useInteractions([
-    click,
-    dismiss,
-    role,
-  ]);
-  const triggerRef = useMergeRefs([trigger, refs.setReference]);
-
-  useLayoutEffect(() => {
-    if (!disabled || !open) return;
-    setOpen(false);
-    onOpenChange?.(false);
-  }, [disabled, onOpenChange, open]);
-  useLayoutEffect(() => {
-    if (open || appliedFocusTriggerRequest.current === focusTriggerRequest)
-      return;
-    appliedFocusTriggerRequest.current = focusTriggerRequest;
-    trigger.current?.focus({ preventScroll: true });
-  }, [focusTriggerRequest, open]);
-
-  function requestClose({ focus = "preserve" }: HubPopoverCloseOptions = {}) {
-    if (!open || dismissLockedRef.current) return;
-    if (focus === "trigger") {
-      setFocusTriggerRequest((request) => request + 1);
-    }
-    setOpen(false);
-    onOpenChange?.(false);
+  function setOpen(next: boolean, focus: "trigger" | "preserve" = "preserve") {
+    if (next === open) return;
+    if (!next && dismissLockedRef.current) return;
+    returnToTrigger.current = !next && focus === "trigger";
+    setOpenState(next);
+    onOpenChange?.(next);
   }
 
-  const referenceProps = getReferenceProps({
+  const floating = useHubFloating("popover", {
+    open: open && !staticSpecimen,
+    onOpenChange: (next, _event, reason) =>
+      setOpen(next, reason === "escape-key" || reason === "click" ? "trigger" : "preserve"),
+  });
+
+  useLayer(open && !staticSpecimen, {
+    kind: "popover",
+    element: () => floating.refs.floating.current,
+    inside: (target) => trigger.current?.contains(target) ?? false,
+    locked: () => dismissLockedRef.current,
+    onDismiss: (reason) => setOpen(false, reason === "escape" ? "trigger" : "preserve"),
+    opener: trigger.current,
+    returnFocus: () => returnToTrigger.current,
+    focusFallback: () => trigger.current,
+  });
+
+  useLayoutEffect(() => {
+    if (disabled && open) setOpen(false);
+  });
+
+  // Initial focus and the morph, once positioned (the first frame the surface shows).
+  useLayoutEffect(() => {
+    if (!open || staticSpecimen || floating.status !== "initial" || !floating.isPositioned) return;
+    const content = floating.refs.floating.current?.querySelector<HTMLElement>('[data-part="content"]');
+    if (content === null || content === undefined) return;
+    if (morphFrom && trigger.current !== null) playMorph(content, trigger.current.getBoundingClientRect());
+    initialFocusTarget(content).focus({ preventScroll: true });
+  }, [floating.isPositioned, floating.refs.floating, floating.status, morphFrom, open, staticSpecimen]);
+
+  function close({ focus = "preserve" }: HubPopoverCloseOptions = {}) {
+    setOpen(false, focus);
+  }
+
+  const triggerRef = useMergeRefs<HTMLButtonElement>([trigger, floating.refs.setReference]);
+  const triggerProps: HubPopoverTriggerProps = {
+    ref: triggerRef,
     type: "button",
     disabled,
     "aria-haspopup": "dialog",
     "aria-expanded": open,
-    "aria-controls": open ? context.floatingId : undefined,
-    onKeyDown(event) {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      if (open) focusPopover(refs.floating.current);
-      else {
-        setOpen(true);
-        onOpenChange?.(true);
-      }
+    "aria-controls": open ? `${titleId}-content` : undefined,
+    "data-state": open ? "open" : "closed",
+    onClick: () => {
+      if (disabled || staticSpecimen) return;
+      setOpen(!open, "trigger");
     },
-  }) as Omit<HubPopoverTriggerProps, "ref">;
-  const triggerProps: HubPopoverTriggerProps = {
-    ...referenceProps,
-    ref: triggerRef,
+    onKeyDown: (event) => {
+      if (event.key !== "ArrowDown" || disabled || staticSpecimen) return;
+      event.preventDefault();
+      const content = floating.refs.floating.current?.querySelector<HTMLElement>('[data-part="content"]');
+      if (open && content !== null && content !== undefined) initialFocusTarget(content).focus();
+      else setOpen(true);
+    },
   };
 
+  const surface = (
+    <div
+      {...(staticSpecimen
+        ? { "data-side": "bottom" as const, "data-align": "end" as const, "data-positioned": "" }
+        : floating.positionerProps)}
+      data-scope="popover"
+      data-part="positioner"
+      data-static={staticSpecimen ? "" : undefined}
+    >
+      <section
+        id={`${titleId}-content`}
+        role="dialog"
+        aria-label={title === undefined ? label : undefined}
+        aria-labelledby={title === undefined ? undefined : titleId}
+        aria-busy={pending || undefined}
+        data-scope="popover"
+        data-part="content"
+        data-size={size}
+        data-state="open"
+        data-status={staticSpecimen ? "open" : floating.status}
+        data-side={staticSpecimen ? "bottom" : floating.side}
+        data-busy={pending ? "" : undefined}
+        tabIndex={-1}
+      >
+        {title !== undefined && (
+          <header data-scope="popover" data-part="header">
+            <div data-scope="popover" data-part="heading">
+              <h2 id={titleId} data-scope="popover" data-part="title">
+                {title}
+              </h2>
+              {description !== undefined && (
+                <p data-scope="popover" data-part="description">
+                  {description}
+                </p>
+              )}
+            </div>
+            {closeLabel !== undefined && (
+              <button
+                type="button"
+                aria-label={closeLabel}
+                data-scope="popover"
+                data-part="close"
+                disabled={dismissLocked}
+                onClick={() => close({ focus: "trigger" })}
+              >
+                <X aria-hidden="true" size={16} />
+              </button>
+            )}
+          </header>
+        )}
+        <div data-scope="popover" data-part="body">
+          {renderContent({ close })}
+        </div>
+        {footer !== undefined && (
+          <footer data-scope="popover" data-part="footer">
+            {footer}
+          </footer>
+        )}
+      </section>
+    </div>
+  );
+
   return (
-    <span className="hub-popover-anchor">
-      {requiredPopoverTrigger(
-        triggerDefinition.render(triggerProps),
-        triggerProps,
-      )}
-      {open && (
-        <FloatingPortal preserveTabOrder>
-          <FloatingFocusManager
-            context={context}
-            disabled={!isPositioned}
-            modal={false}
-            returnFocus={false}
-            closeOnFocusOut={!dismissLocked}
-          >
-            <GlassSurface
-              as="section"
-              surfaceRef={refs.setFloating}
-              id={context.floatingId}
-              material="floating"
-              className="hub-popover"
-              aria-label={label}
-              aria-busy={pending || undefined}
-              data-positioned={isPositioned}
-              tabIndex={-1}
-              style={floatingStyles}
-              {...getFloatingProps()}
-            >
-              {renderContent({ close: requestClose })}
-            </GlassSurface>
-          </FloatingFocusManager>
-        </FloatingPortal>
-      )}
-    </span>
+    <>
+      {requiredPopoverTrigger(triggerDefinition.render(triggerProps), triggerProps)}
+      {staticSpecimen
+        ? open && surface
+        : floating.mounted && (
+            <FloatingPortal root={root} preserveTabOrder>
+              <FloatingFocusManager
+                context={floating.context}
+                disabled={!floating.isPositioned}
+                modal={false}
+                initialFocus={-1}
+                returnFocus={false}
+                closeOnFocusOut={!dismissLocked}
+              >
+                {surface}
+              </FloatingFocusManager>
+            </FloatingPortal>
+          )}
+    </>
   );
 }
 
@@ -204,57 +267,4 @@ function requiredPopoverTrigger(
     throw new Error("HubPopover trigger must render one button");
   }
   return cloneElement(element, props);
-}
-
-function shouldReturnFocus(reason: OpenChangeReason | undefined) {
-  return (
-    reason === "escape-key" ||
-    reason === "click" ||
-    reason === "reference-press"
-  );
-}
-
-function focusPopover(container: HTMLElement | null) {
-  if (container === null) return;
-  (
-    container.querySelector<HTMLElement>("[data-hub-initial-focus]") ??
-    container.querySelector<HTMLElement>(
-      "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])",
-    ) ??
-    container
-  ).focus({ preventScroll: true });
-}
-
-const hubPopoverPlatform: Platform = {
-  ...platform,
-  async getElementRects(args) {
-    const rects = await platform.getElementRects.call(this, args);
-    return {
-      reference: scaleRect(rects.reference, popoverRootZoom()),
-      floating: rects.floating,
-    };
-  },
-  async getClippingRect(args) {
-    return scaleRect(
-      await platform.getClippingRect.call(this, args),
-      popoverRootZoom(),
-    );
-  },
-};
-
-function scaleRect(rect: Rect, scale: number): Rect {
-  if (scale === 1) return rect;
-  return {
-    x: rect.x / scale,
-    y: rect.y / scale,
-    width: rect.width / scale,
-    height: rect.height / scale,
-  };
-}
-
-function popoverRootZoom() {
-  const zoom = Number.parseFloat(
-    getComputedStyle(document.documentElement).zoom,
-  );
-  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
 }

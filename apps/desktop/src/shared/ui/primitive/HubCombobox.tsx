@@ -1,3 +1,14 @@
+// Combobox (design-system 6.17): an editable, filtering input with
+// suggestions. The existing API is kept; its strings are props only (no
+// built-in English): without `useCustomLabel` the custom row shows the typed
+// text, without `clearValueLabel` no clear row is offered, and without
+// `optionCountLabel` nothing is announced. DOM focus stays in the input; the
+// list portals into the floating layer and is registered with the layer
+// stack (Escape and outside presses close it and restore the draft).
+// Filtering is locale-aware and diacritic-insensitive, and the matched run is
+// marked (`item-match`).
+
+import { FloatingPortal } from "@floating-ui/react";
 import { Check, ChevronDown } from "lucide-react";
 import {
   forwardRef,
@@ -7,7 +18,12 @@ import {
   useRef,
   useState,
   type InputHTMLAttributes,
+  type ReactNode,
 } from "react";
+
+import { useLayer } from "../overlay/layerStack";
+import { useHubFloating } from "../overlay/useHubFloating";
+import { useLayerRoot } from "../overlay/useLayerRoot";
 
 type HubComboboxProps = Omit<
   InputHTMLAttributes<HTMLInputElement>,
@@ -22,11 +38,11 @@ type HubComboboxProps = Omit<
   clearValueLabel?: string;
   useCustomLabel?(value: string): string;
   optionCountLabel?(count: number): string;
-  onDraftChange?(
-    value: string,
-    reason: "input" | "restore" | "select",
-  ): void;
+  onDraftChange?(value: string, reason: "input" | "restore" | "select"): void;
   onValueChange?(value: string): void;
+  /** `false`: a static specimen (galleries, markup tests): the list renders in place; with `defaultOpen`, open. */
+  portal?: boolean;
+  defaultOpen?: boolean;
 };
 
 interface ComboboxOption {
@@ -34,207 +50,283 @@ interface ComboboxOption {
   value: string;
   label: string;
   group: "suggested" | "custom";
+  /** The matched run in `label`, as [start, end). */
+  match: readonly [number, number] | null;
 }
 
-export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(
-  function HubCombobox(
-    {
-      options,
-      className,
-      id,
-      value,
-      defaultValue,
-      triggerLabel,
-      suggestedLabel = "Suggested",
-      customLabel = "Custom",
-      clearValueLabel = "Clear status",
-      useCustomLabel = (custom) => `Use "${custom}"`,
-      optionCountLabel = (count) => `${count} options available`,
-      disabled,
-      onBlur,
-      onDraftChange,
-      onFocus,
-      onKeyDown,
-      onValueChange,
-      ...props
+/**
+ * Folds text for matching: decomposed, marks stripped, lower-cased, dotless
+ * i as i, so "\u0130stanbul" matches "istanbul". Returns the folded text and, per
+ * folded character, the index of the original character it came from.
+ */
+export function foldForMatch(text: string): { folded: string; source: number[] } {
+  let folded = "";
+  const source: number[] = [];
+  [...text].forEach((character, index) => {
+    const base = character
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .replace(/\u0131/g, "i");
+    for (const part of base) {
+      folded += part;
+      source.push(index);
+    }
+  });
+  return { folded, source };
+}
+
+/** The [start, end) run of `label` that `query` matches, in original characters; null when none. */
+export function matchRange(label: string, query: string): readonly [number, number] | null {
+  const needle = foldForMatch(query.trim()).folded;
+  if (needle === "") return null;
+  const { folded, source } = foldForMatch(label);
+  const at = folded.indexOf(needle);
+  if (at === -1) return null;
+  const start = source[at] ?? 0;
+  const end = (source[at + needle.length - 1] ?? start) + 1;
+  return [start, end];
+}
+
+function MatchedText({ label, match }: { label: string; match: readonly [number, number] | null }) {
+  if (match === null) return <>{label}</>;
+  const characters = [...label];
+  return (
+    <>
+      {characters.slice(0, match[0]).join("")}
+      <mark data-scope="combobox" data-part="item-match">
+        {characters.slice(match[0], match[1]).join("")}
+      </mark>
+      {characters.slice(match[1]).join("")}
+    </>
+  );
+}
+
+export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(function HubCombobox(
+  {
+    options,
+    className,
+    id,
+    value,
+    defaultValue,
+    triggerLabel,
+    suggestedLabel,
+    customLabel,
+    clearValueLabel,
+    useCustomLabel,
+    optionCountLabel,
+    disabled,
+    onBlur,
+    onDraftChange,
+    onFocus,
+    onKeyDown,
+    onValueChange,
+    portal = true,
+    defaultOpen = false,
+    ...props
+  },
+  forwardedRef,
+) {
+  const staticSpecimen = !portal;
+  const generatedId = useId();
+  const inputId = id ?? `${generatedId}-input`;
+  const listId = `${generatedId}-listbox`;
+  const announcementId = `${generatedId}-announcement`;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const root = useLayerRoot("floating");
+  const [open, setOpen] = useState(staticSpecimen && defaultOpen);
+  const [uncontrolledValue, setUncontrolledValue] = useState(String(defaultValue ?? ""));
+  const committedValue = value === undefined ? uncontrolledValue : String(value ?? "");
+  const [draftValue, setDraftValue] = useState(committedValue);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const entries = useMemo<ComboboxOption[]>(() => {
+    const query = draftValue.trim();
+    const suggestions = options
+      .map((option) => ({ option, match: matchRange(option, query) }))
+      .filter(({ match }) => query === "" || match !== null);
+    const result: ComboboxOption[] = suggestions.map(({ option, match }, index) => ({
+      id: `suggested-${index}`,
+      value: option,
+      label: option,
+      group: "suggested",
+      match,
+    }));
+    const foldedQuery = foldForMatch(query).folded;
+    if (query.length > 0 && !options.some((option) => foldForMatch(option).folded === foldedQuery)) {
+      result.push({
+        id: "custom",
+        value: query,
+        label: useCustomLabel === undefined ? query : useCustomLabel(query),
+        group: "custom",
+        match: null,
+      });
+    } else if (query.length === 0 && committedValue.trim().length > 0 && clearValueLabel !== undefined) {
+      result.push({ id: "clear", value: "", label: clearValueLabel, group: "custom", match: null });
+    }
+    return result;
+  }, [clearValueLabel, committedValue, draftValue, options, useCustomLabel]);
+  const listShown = open && entries.length > 0;
+
+  const floating = useHubFloating("combobox", {
+    open: listShown && !staticSpecimen,
+    onOpenChange: (next) => {
+      if (!next) cancelDraft();
     },
-    forwardedRef,
-  ) {
-    const generatedId = useId();
-    const inputId = id ?? `${generatedId}-input`;
-    const listId = `${generatedId}-listbox`;
-    const announcementId = `${generatedId}-announcement`;
-    const rootRef = useRef<HTMLDivElement>(null);
-    const inputRef = useRef<HTMLInputElement>(null);
-    const [open, setOpen] = useState(false);
-    const [uncontrolledValue, setUncontrolledValue] = useState(
-      String(defaultValue ?? ""),
-    );
-    const committedValue =
-      value === undefined ? uncontrolledValue : String(value ?? "");
-    const [draftValue, setDraftValue] = useState(committedValue);
-    const [activeIndex, setActiveIndex] = useState(0);
-    const normalizedQuery = draftValue.trim().toLocaleLowerCase();
-    const entries = useMemo<ComboboxOption[]>(() => {
-      const suggestions =
-        normalizedQuery.length === 0
-          ? [...options]
-          : options.filter((option) =>
-              option.toLocaleLowerCase().includes(normalizedQuery),
-            );
-      const custom = draftValue.trim();
-      const result: ComboboxOption[] = suggestions.map((option, index) => ({
-        id: `suggested-${index}`,
-        value: option,
-        label: option,
-        group: "suggested",
-      }));
-      if (
-        custom.length > 0 &&
-        !options.some(
-          (option) =>
-            option.toLocaleLowerCase() === custom.toLocaleLowerCase(),
-        )
-      ) {
-        result.push({
-          id: "custom",
-          value: custom,
-          label: useCustomLabel(custom),
-          group: "custom",
-        });
-      } else if (custom.length === 0 && committedValue.trim().length > 0) {
-        result.push({
-          id: "clear",
-          value: "",
-          label: clearValueLabel,
-          group: "custom",
-        });
-      }
-      return result;
-    }, [
-      clearValueLabel,
-      committedValue,
-      draftValue,
-      normalizedQuery,
-      options,
-      useCustomLabel,
-    ]);
+  });
 
-    useEffect(() => {
-      if (!open) setDraftValue(committedValue);
-    }, [committedValue, open]);
+  useLayer(listShown && !staticSpecimen, {
+    kind: "combobox",
+    element: () => floating.refs.floating.current,
+    inside: (target) => rootRef.current?.contains(target) ?? false,
+    onDismiss: () => cancelDraft(),
+    opener: inputRef.current,
+  });
 
-    useEffect(() => {
-      if (!open) return;
-      const closeOutside = (event: PointerEvent) => {
-        if (
-          event.target instanceof Node &&
-          !rootRef.current?.contains(event.target)
-        ) {
-          cancelDraft();
-        }
-      };
-      document.addEventListener("pointerdown", closeOutside);
-      return () => document.removeEventListener("pointerdown", closeOutside);
-    }, [committedValue, open]);
+  useEffect(() => {
+    if (!open) setDraftValue(committedValue);
+  }, [committedValue, open]);
 
-    useEffect(() => {
-      setActiveIndex((index) =>
-        Math.min(index, Math.max(entries.length - 1, 0)),
-      );
-    }, [entries.length]);
+  useEffect(() => {
+    setActiveIndex((index) => Math.min(index, Math.max(entries.length - 1, 0)));
+  }, [entries.length]);
 
-    function updateDraft(
-      next: string,
-      reason: "input" | "restore" | "select",
-    ) {
-      setDraftValue(next);
-      onDraftChange?.(next, reason);
+  function updateDraft(next: string, reason: "input" | "restore" | "select") {
+    setDraftValue(next);
+    onDraftChange?.(next, reason);
+  }
+
+  function openList(highlight = true) {
+    if (!open) {
+      setActiveIndex(highlight ? 0 : -1);
+      setOpen(true);
     }
+  }
 
-    function openList() {
-      if (!open) {
-        setActiveIndex(0);
-        setOpen(true);
-      }
-    }
+  function cancelDraft() {
+    updateDraft(committedValue, "restore");
+    setOpen(false);
+  }
 
-    function cancelDraft() {
-      updateDraft(committedValue, "restore");
-      setOpen(false);
-    }
+  function select(option: ComboboxOption) {
+    if (value === undefined) setUncontrolledValue(option.value);
+    updateDraft(option.value, "select");
+    onValueChange?.(option.value);
+    setOpen(false);
+    inputRef.current?.focus({ preventScroll: true });
+  }
 
-    function select(option: ComboboxOption) {
-      if (value === undefined) setUncontrolledValue(option.value);
-      updateDraft(option.value, "select");
-      onValueChange?.(option.value);
-      setOpen(false);
-      inputRef.current?.focus({ preventScroll: true });
-    }
-
-    function option(option: ComboboxOption, index: number) {
-      return (
-        <button
-          id={`${listId}-option-${index}`}
-          key={option.id}
-          className="hub-combobox-option"
-          type="button"
-          role="option"
-          aria-selected={
-            option.value.toLocaleLowerCase() ===
-            committedValue.trim().toLocaleLowerCase()
-          }
-          data-active={activeIndex === index || undefined}
-          data-option-kind={option.group}
-          onPointerMove={() => setActiveIndex(index)}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => select(option)}
-        >
-          <span>{option.label}</span>
-          <Check aria-hidden="true" size={15} />
-        </button>
-      );
-    }
-
-    const suggested = entries.filter((entry) => entry.group === "suggested");
-    const custom = entries.filter((entry) => entry.group === "custom");
-
+  function optionRow(option: ComboboxOption, index: number): ReactNode {
+    const selected = foldForMatch(option.value).folded === foldForMatch(committedValue.trim()).folded;
     return (
       <div
-        ref={rootRef}
-        className={["hub-combobox-root", className]
-          .filter(Boolean)
-          .join(" ")}
+        id={`${listId}-option-${index}`}
+        key={option.id}
+        role="option"
+        aria-selected={selected}
+        data-scope="combobox"
+        data-part={option.group === "custom" ? "create-item" : "item"}
+        data-value={option.value}
+        data-highlighted={activeIndex === index ? "" : undefined}
+        data-selected={selected ? "" : undefined}
+        onPointerMove={() => {
+          if (activeIndex !== index) setActiveIndex(index);
+        }}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => select(option)}
       >
+        <span data-scope="combobox" data-part="item-text" data-truncate="">
+          <MatchedText label={option.label} match={option.match} />
+        </span>
+        <span data-scope="combobox" data-part="item-indicator" aria-hidden="true">
+          {selected && <Check size={16} />}
+        </span>
+      </div>
+    );
+  }
+
+  const suggested = entries.filter((entry) => entry.group === "suggested");
+  const custom = entries.filter((entry) => entry.group === "custom");
+  const group = (label: string | undefined, rows: ComboboxOption[], key: string) =>
+    rows.length === 0 ? null : (
+      <div
+        key={key}
+        role="group"
+        aria-label={label}
+        data-scope="combobox"
+        data-part="group"
+      >
+        {label !== undefined && (
+          <span data-scope="combobox" data-part="group-label" aria-hidden="true">
+            {label}
+          </span>
+        )}
+        {rows.map((entry) => optionRow(entry, entries.indexOf(entry)))}
+      </div>
+    );
+
+  const list = (
+    <div
+      {...(staticSpecimen
+        ? { "data-side": "bottom" as const, "data-align": "start" as const, "data-positioned": "" }
+        : floating.positionerProps)}
+      data-scope="combobox"
+      data-part="positioner"
+      data-static={staticSpecimen ? "" : undefined}
+    >
+      <div
+        id={listId}
+        role="listbox"
+        aria-describedby={announcementId}
+        data-scope="combobox"
+        data-part="content"
+        data-state="open"
+        data-status={staticSpecimen ? "open" : floating.status}
+        data-side={staticSpecimen ? "bottom" : floating.side}
+        data-align={staticSpecimen ? "start" : floating.align}
+      >
+        <div data-scope="combobox" data-part="viewport">
+          {group(suggestedLabel, suggested, "suggested")}
+          {group(customLabel, custom, "custom")}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      data-scope="combobox"
+      data-part="root"
+      data-state={listShown ? "open" : "closed"}
+      data-disabled={disabled ? "" : undefined}
+      className={className}
+    >
+      <div data-scope="combobox" data-part="control">
         <input
           {...props}
           ref={(element) => {
             inputRef.current = element;
-            if (typeof forwardedRef === "function") {
-              forwardedRef(element);
-            } else if (forwardedRef !== null) {
-              forwardedRef.current = element;
-            }
+            floating.refs.setReference(element);
+            if (typeof forwardedRef === "function") forwardedRef(element);
+            else if (forwardedRef !== null) forwardedRef.current = element;
           }}
           id={inputId}
           value={draftValue}
           disabled={disabled}
           role="combobox"
+          autoComplete="off"
+          spellCheck={false}
           aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls={listId}
-          aria-activedescendant={
-            open && entries.length > 0
-              ? `${listId}-option-${activeIndex}`
-              : undefined
-          }
-          className="hub-combobox"
+          aria-expanded={listShown}
+          aria-controls={listShown ? listId : undefined}
+          aria-activedescendant={listShown && activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined}
+          data-scope="combobox"
+          data-part="input"
           onBlur={(event) => {
             onBlur?.(event);
-            window.requestAnimationFrame(() => {
-              if (!rootRef.current?.contains(document.activeElement)) {
-                cancelDraft();
-              }
+            requestAnimationFrame(() => {
+              if (!rootRef.current?.contains(document.activeElement)) cancelDraft();
             });
           }}
           onChange={(event) => {
@@ -247,49 +339,55 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(
             onFocus?.(event);
           }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
+            if (event.nativeEvent.isComposing) {
+              onKeyDown?.(event);
+              return;
+            }
+            if (event.key === "ArrowDown" && event.altKey) {
               event.preventDefault();
-              openList();
-              setActiveIndex((index) =>
-                Math.min(index + 1, entries.length - 1),
-              );
+              openList(false);
+            } else if (event.key === "ArrowUp" && event.altKey) {
+              event.preventDefault();
+              setOpen(false);
+            } else if (event.key === "ArrowDown") {
+              // A closed list opens on its first option; Home and End stay the caret's.
+              event.preventDefault();
+              if (!listShown) {
+                openList();
+                setActiveIndex(0);
+              } else {
+                setActiveIndex((index) => Math.min(index + 1, entries.length - 1));
+              }
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
-              openList();
-              setActiveIndex((index) => Math.max(index - 1, 0));
-            } else if (event.key === "Home" && open) {
-              event.preventDefault();
-              setActiveIndex(0);
-            } else if (event.key === "End" && open) {
-              event.preventDefault();
-              setActiveIndex(Math.max(entries.length - 1, 0));
-            } else if (
-              event.key === "Enter" &&
-              open &&
-              entries[activeIndex] !== undefined
-            ) {
+              if (!listShown) {
+                openList();
+                setActiveIndex(0);
+              } else {
+                setActiveIndex((index) => Math.max(index - 1, 0));
+              }
+            } else if (event.key === "Enter" && listShown && entries[activeIndex] !== undefined) {
               event.preventDefault();
               select(entries[activeIndex]);
-            } else if (event.key === "Escape" && open) {
-              event.preventDefault();
+            } else if (event.key === "Tab" && listShown) {
               cancelDraft();
             }
             onKeyDown?.(event);
           }}
         />
         <button
-          className="hub-combobox-trigger"
           type="button"
           tabIndex={-1}
           aria-label={triggerLabel}
-          aria-expanded={open}
-          aria-controls={listId}
+          aria-expanded={listShown}
+          aria-controls={listShown ? listId : undefined}
           disabled={disabled}
+          data-scope="combobox"
+          data-part="trigger"
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => {
-            if (open) {
-              cancelDraft();
-            } else {
+            if (open) cancelDraft();
+            else {
               openList();
               inputRef.current?.focus({ preventScroll: true });
             }
@@ -297,47 +395,11 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(
         >
           <ChevronDown aria-hidden="true" size={16} />
         </button>
-        <span
-          id={announcementId}
-          className="hub-visually-hidden"
-          aria-live="polite"
-        >
-          {open ? optionCountLabel(entries.length) : ""}
-        </span>
-        {open && entries.length > 0 && (
-          <div
-            className="hub-combobox-popup"
-            id={listId}
-            role="listbox"
-            aria-describedby={announcementId}
-          >
-            {suggested.length > 0 && (
-              <div
-                className="hub-combobox-group"
-                role="group"
-                aria-label={suggestedLabel}
-              >
-                <span className="hub-combobox-group-label" aria-hidden="true">
-                  {suggestedLabel}
-                </span>
-                {suggested.map((entry) => option(entry, entries.indexOf(entry)))}
-              </div>
-            )}
-            {custom.length > 0 && (
-              <div
-                className="hub-combobox-group"
-                role="group"
-                aria-label={customLabel}
-              >
-                <span className="hub-combobox-group-label" aria-hidden="true">
-                  {customLabel}
-                </span>
-                {custom.map((entry) => option(entry, entries.indexOf(entry)))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
-    );
-  },
-);
+      <span id={announcementId} data-scope="combobox" data-part="status" aria-live="polite">
+        {open && optionCountLabel !== undefined ? optionCountLabel(entries.length) : ""}
+      </span>
+      {staticSpecimen ? listShown && list : floating.mounted && <FloatingPortal root={root}>{list}</FloatingPortal>}
+    </div>
+  );
+});

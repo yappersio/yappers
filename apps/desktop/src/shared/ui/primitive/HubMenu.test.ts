@@ -1,68 +1,73 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import {
-  clampContextMenuPosition,
-  clampMenuAnchorPosition,
-} from "./HubMenu";
+import { HubMenu, type HubMenuEntry } from "./HubMenu";
 
-describe("context menu viewport placement", () => {
-  const viewport = { left: 0, top: 0, width: 320, height: 240 };
-  const menu = { width: 160, height: 120 };
+const entries: HubMenuEntry[] = [
+  {
+    kind: "group",
+    id: "edit",
+    label: "Edit",
+    items: [
+      { id: "copy", label: "Copy link", shortcut: ["Ctrl", "C"], onSelect: () => undefined },
+      { id: "rename", label: "Rename", description: "Only on this device", onSelect: () => undefined },
+    ],
+  },
+  { kind: "checkbox", id: "pin", label: "Pinned", checked: true, onCheckedChange: () => undefined },
+  {
+    kind: "radio-group",
+    id: "density",
+    label: "Density",
+    value: "compact",
+    items: [
+      { value: "comfortable", label: "Comfortable" },
+      { value: "compact", label: "Compact" },
+    ],
+    onValueChange: () => undefined,
+  },
+  { kind: "submenu", id: "move", label: "Move to", items: [] },
+  { kind: "separator", id: "danger-zone" },
+  { id: "delete", label: "Delete", tone: "danger", disabled: true, onSelect: () => undefined },
+];
 
-  it("keeps a menu inside the semantic viewport gutter", () => {
-    expect(clampContextMenuPosition({ x: 300, y: 220 }, menu, viewport, 8)).toEqual({
-      x: 152,
-      y: 112,
-    });
-    expect(clampContextMenuPosition({ x: -20, y: -20 }, menu, viewport, 8)).toEqual({
-      x: 8,
-      y: 8,
-    });
+function render(open: boolean) {
+  return renderToStaticMarkup(
+    createElement(HubMenu, { label: "Channel actions", items: entries, portal: false, defaultOpen: open }),
+  );
+}
+
+describe("HubMenu markup", () => {
+  it("renders the menu button closed", () => {
+    const html = render(false);
+    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('role="menu"');
   });
 
-  it("uses visual viewport offsets and pins oversized menus to its gutter", () => {
-    expect(
-      clampContextMenuPosition(
-        { x: 1_000, y: 1_000 },
-        { width: 500, height: 500 },
-        { left: 40, top: 60, width: 320, height: 240 },
-        8,
-      ),
-    ).toEqual({ x: 48, y: 68 });
-  });
-});
-
-describe("menu trigger anchor placement", () => {
-  const viewport = { left: 0, top: 0, width: 320, height: 240 };
-  const menu = { width: 160, height: 120 };
-
-  it("right-aligns below a trigger when the menu fits", () => {
-    expect(
-      clampMenuAnchorPosition(
-        { left: 240, top: 20, right: 280, bottom: 56 },
-        menu,
-        viewport,
-        8,
-      ),
-    ).toEqual({ x: 120, y: 64 });
+  it("renders every entry kind with its role, state and anatomy part", () => {
+    const html = render(true);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('role="menu"');
+    expect(html).toContain('aria-label="Channel actions"');
+    expect(html).toMatch(/role="group"[^>]*data-part="group"/);
+    expect(html).toContain('data-part="group-label"');
+    expect(html).toMatch(/role="menuitemcheckbox" aria-checked="true"/);
+    expect(html).toContain('data-part="checkbox-item"');
+    expect(html).toMatch(/role="menuitemradio" aria-checked="false"/);
+    expect(html).toMatch(/role="menuitemradio" aria-checked="true"/);
+    expect(html).toContain('data-part="radio-group"');
+    expect(html).toMatch(/aria-haspopup="menu" aria-expanded="false"[^>]*data-part="submenu-trigger"/);
+    expect(html).toContain('role="separator"');
+    expect(html).toContain('aria-keyshortcuts="Control+C"');
+    expect(html).toContain('data-part="viewport"');
+    expect(html).toContain('data-part="item-shortcut"');
+    expect(html).toContain('data-part="item-description"');
   });
 
-  it("flips above and clamps against offset viewport edges", () => {
-    expect(
-      clampMenuAnchorPosition(
-        { left: 240, top: 200, right: 280, bottom: 232 },
-        menu,
-        viewport,
-        8,
-      ),
-    ).toEqual({ x: 120, y: 72 });
-    expect(
-      clampMenuAnchorPosition(
-        { left: 40, top: 70, right: 60, bottom: 90 },
-        { width: 500, height: 500 },
-        { left: 40, top: 60, width: 320, height: 240 },
-        8,
-      ),
-    ).toEqual({ x: 48, y: 68 });
+  it("keeps disabled rows focusable and marks the danger tone", () => {
+    const html = render(true);
+    expect(html).toMatch(/aria-disabled="true"[^>]*data-disabled=""[^>]*data-part="item" data-tone="danger"/);
+    expect(html).not.toMatch(/role="menuitem"[^>]* disabled=""/);
   });
 });

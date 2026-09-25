@@ -19,6 +19,8 @@ import {
 interface EditorMenuSession {
   generation: number;
   position: ContextMenuPosition;
+  /** The field a keyboard open (Shift+F10, ContextMenu key) anchors to; null for a pointer open. */
+  anchor: HTMLElement | null;
   snapshot: DesktopTextEditorSnapshot;
   capabilities: {
     readClipboard: boolean;
@@ -27,6 +29,12 @@ interface EditorMenuSession {
   };
 }
 
+/**
+ * The text-editing context menu for every input, text area and editable
+ * region (design-system 6.26): Undo, Cut, Copy, Paste and Select all, at the
+ * pointer or, from the keyboard, at the field. Each open captures the field's
+ * state; an action applies only while that capture is still current.
+ */
 export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement }) {
   const { messages } = useI18n();
   const [session, setSession] = useState<EditorMenuSession | null>(null);
@@ -48,6 +56,7 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
     function open(
       target: EventTarget | null,
       position: ContextMenuPosition,
+      anchor: HTMLElement | null,
     ) {
       const element =
         target instanceof Element
@@ -64,6 +73,7 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       setSession({
         generation: nextGeneration,
         position,
+        anchor,
         snapshot,
         capabilities: clipboardCapabilities(snapshot),
       });
@@ -71,7 +81,7 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
 
     function handleContextMenu(event: Event) {
       if (!(event instanceof MouseEvent)) return;
-      open(event.target, { x: event.clientX, y: event.clientY });
+      open(event.target, { x: event.clientX, y: event.clientY }, null);
     }
 
     function handleKeyDown(event: Event) {
@@ -89,10 +99,7 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
         return;
       }
       const rect = target.getBoundingClientRect();
-      open(target, {
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      });
+      open(target, { x: rect.left, y: rect.bottom }, target);
     }
 
     root.addEventListener("contextmenu", handleContextMenu, { capture: true });
@@ -120,6 +127,8 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       {
         id: "undo",
         label: messages.common.textEditing.undo,
+        shortcut: [messages.common.keys.ctrl, "Z"],
+        keyShortcuts: "Control+Z",
         disabled: !available.undo,
         onSelect: () => {
           if (!isCurrent()) return;
@@ -130,6 +139,8 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       {
         id: "cut",
         label: messages.common.textEditing.cut,
+        shortcut: [messages.common.keys.ctrl, "X"],
+        keyShortcuts: "Control+X",
         disabled: !available.cut,
         onSelect: async () => {
           if (clipboard?.writeText === undefined || !isCurrent()) return;
@@ -145,6 +156,8 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       {
         id: "copy",
         label: messages.common.textEditing.copy,
+        shortcut: [messages.common.keys.ctrl, "C"],
+        keyShortcuts: "Control+C",
         disabled: !available.copy,
         onSelect: async () => {
           if (clipboard?.writeText === undefined || !isCurrent()) return;
@@ -158,6 +171,8 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       {
         id: "paste",
         label: messages.common.textEditing.paste,
+        shortcut: [messages.common.keys.ctrl, "V"],
+        keyShortcuts: "Control+V",
         disabled: !available.paste,
         onSelect: async () => {
           if (clipboard?.readText === undefined) return;
@@ -176,13 +191,15 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       {
         id: "select-all",
         label: messages.common.textEditing.selectAll,
+        shortcut: [messages.common.keys.ctrl, "A"],
+        keyShortcuts: "Control+A",
         disabled: !available["select-all"],
         onSelect: () => {
           if (isCurrent()) selectSnapshotText(session.snapshot);
         },
       },
     ];
-  }, [messages.common.textEditing, root, session]);
+  }, [messages.common.keys.ctrl, messages.common.textEditing, root, session]);
 
   if (session === null) return null;
   return (
@@ -190,6 +207,7 @@ export function DesktopContextMenuOwner({ root }: { root: Document | HTMLElement
       label={messages.common.textEditing.menuLabel}
       items={items}
       position={session.position}
+      anchor={session.anchor}
       onClose={() => closeSession(session.generation)}
     />
   );

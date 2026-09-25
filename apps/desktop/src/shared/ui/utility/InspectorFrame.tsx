@@ -1,10 +1,6 @@
 import type { ReactNode } from "react";
 
-import {
-  UtilityFrame,
-  type UtilityFrameEdge,
-  type UtilityFrameSize,
-} from "./UtilityFrame";
+import { UtilityFrame, type UtilityFrameEdge, type UtilityFrameSize } from "./UtilityFrame";
 
 interface InspectorFrameProps {
   id?: string;
@@ -18,6 +14,11 @@ interface InspectorFrameProps {
   footer?: ReactNode;
 }
 
+/**
+ * An inspector's frame: a `HubSheet` through `UtilityFrame`, docked in the
+ * context column or an overlay sheet by the host's presentation. Deprecated:
+ * new code uses `HubSheet`; P1C-z deletes this once no feature imports it.
+ */
 export function InspectorFrame({
   id,
   kind,
@@ -38,7 +39,6 @@ export function InspectorFrame({
       edge={edge}
       size={size}
       className={className}
-      role="complementary"
       aria-labelledby={labelledBy}
       header={header}
       footer={footer}

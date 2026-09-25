@@ -7,7 +7,15 @@ export const commonMessages = {
   cancel: "Cancel",
   retry: "Retry",
   loading: "Loading",
+  clear: "Clear",
+  noOptions: "No options",
+  notifications: "Notifications",
+  toastCount: (count: number) => `\u00d7${count}`,
+  resizePanel: "Resize panel",
   unknownPeer: "Unknown peer",
+  keys: {
+    ctrl: "Ctrl",
+  },
   textEditing: {
     menuLabel: "Text editing actions",
     undo: "Undo",
@@ -15,6 +23,22 @@ export const commonMessages = {
     copy: "Copy",
     paste: "Paste",
     selectAll: "Select all",
+  },
+  dialog: {
+    discardTitle: "Discard changes?",
+    discardDescription: "Your changes to this form have not been saved.",
+    discard: "Discard changes",
+    keepEditing: "Keep editing",
+  },
+  confirm: {
+    invalidated: "That item no longer exists.",
+  },
+  windowMenu: {
+    label: "Window",
+    restore: "Restore",
+    minimize: "Minimise",
+    maximize: "Maximise",
+    close: "Close",
   },
   generation: (value: number) => `Generation ${value}`,
   units: {

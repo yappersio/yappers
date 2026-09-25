@@ -1,37 +1,39 @@
 import { useEffect } from "react";
 
-import {
-  useUtilityStore,
-  utilityStore,
-  type FocusOrigin,
-} from "../../state/utility/utilityStore";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useUtilityStore, type FocusOrigin } from "../../state/utility/utilityStore";
+import { ConfirmHost } from "../ui/overlay/ConfirmHost";
+import { ToastHost } from "../ui/overlay/ToastHost";
 import { FeedbackHost } from "./FeedbackHost";
 import { FloatingHost } from "./FloatingHost";
 import { InspectorHost } from "./InspectorHost";
 import { ModalHost } from "./ModalHost";
 
+/** A confirmation's target goes stale in the canonical snapshot or the Space queries. */
+function subscribeInvalidation(listener: () => void): () => void {
+  const stopCanonical = canonicalStore.subscribe(listener);
+  const stopSpaces = scopedSpaceQueryStore.subscribe(listener);
+  return () => {
+    stopCanonical();
+    stopSpaces();
+  };
+}
+
+/**
+ * The Utility Layer: inspector, floating help, modal, confirmation and toast
+ * hosts. Escape reaches its surfaces through the layer stack (design-system
+ * 7.2) and the stack owns inertness while a modal is open (7.1); this only
+ * returns focus to the recorded origin when a utility closes.
+ */
 export function UtilityLayer() {
   const focusReturn = useUtilityStore((state) => state.focusReturn);
   const focusReturnTarget = useUtilityStore(
     (state) => state.focusReturnTarget,
   );
-  const modalOpen = useUtilityStore((state) => state.modal.status === "open");
   const clearFocusReturn = useUtilityStore(
     (state) => state.clearFocusReturn,
   );
-
-  useEffect(() => {
-    function dismissUtility(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      if (utilityStore.getState().command.status === "open") return;
-      const outcome = utilityStore.getState().dismissTop();
-      if (outcome.status === "none") return;
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    window.addEventListener("keydown", dismissUtility, true);
-    return () => window.removeEventListener("keydown", dismissUtility, true);
-  }, []);
 
   useEffect(() => {
     if (focusReturn === null) return;
@@ -43,30 +45,14 @@ export function UtilityLayer() {
     return () => window.clearTimeout(timeout);
   }, [clearFocusReturn, focusReturn, focusReturnTarget]);
 
-  useEffect(() => {
-    if (!modalOpen) return;
-    const targets = [
-      ...document.querySelectorAll<HTMLElement>(
-        ".product-topbar, .hub-dock, .product-view",
-      ),
-    ];
-    const previous = targets.map((target) => target.inert);
-    targets.forEach((target) => {
-      target.inert = true;
-    });
-    return () => {
-      targets.forEach((target, index) => {
-        target.inert = previous[index] ?? false;
-      });
-    };
-  }, [modalOpen]);
-
   return (
     <>
       <InspectorHost />
       <FloatingHost />
       <ModalHost />
+      <ConfirmHost subscribeInvalidation={subscribeInvalidation} />
       <FeedbackHost />
+      <ToastHost />
     </>
   );
 }

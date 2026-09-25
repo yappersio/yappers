@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { HubSheet, SheetHostContext } from "../overlay/HubSheet";
 import { InspectorFrame } from "./InspectorFrame";
 import { UtilityFrame } from "./UtilityFrame";
 
@@ -26,6 +27,43 @@ describe("UtilityFrame", () => {
     expect(markup).toContain('data-utility-slot="header"');
     expect(markup).toContain('data-utility-slot="body"');
     expect(markup).toContain('data-utility-slot="footer"');
+    expect(markup).toContain('data-scope="sheet" data-part="frame"');
+    expect(markup).toContain('data-presentation="docked"');
+  });
+
+  it("takes the hosting sheet's presentation and draws no sheet of its own", () => {
+    const markup = renderToStaticMarkup(
+      <SheetHostContext.Provider value={{ presentation: "overlay" }}>
+        <UtilityFrame kind="device-detail" presentation="rail" edge="right" size="standard">
+          Body
+        </UtilityFrame>
+      </SheetHostContext.Provider>,
+    );
+
+    expect(markup).toContain('data-presentation="overlay"');
+    expect(markup).not.toContain('data-part="content"');
+  });
+});
+
+describe("HubSheet", () => {
+  it("carries the utility hooks the Utility Layer's inspector host puts on it", () => {
+    const markup = renderToStaticMarkup(
+      <HubSheet
+        presentation="docked"
+        open
+        onClose={() => undefined}
+        header={null}
+        labelledBy="device-inspector-title"
+        contentProps={{ "data-utility-kind": "device-detail", "data-utility-session": "4" }}
+      >
+        Inspector
+      </HubSheet>,
+    );
+
+    expect(markup).toMatch(/role="complementary" aria-labelledby="device-inspector-title"/);
+    expect(markup).toContain('data-utility-kind="device-detail"');
+    expect(markup).toContain('data-utility-session="4"');
+    expect(markup).not.toContain('data-part="header"');
   });
 });
 

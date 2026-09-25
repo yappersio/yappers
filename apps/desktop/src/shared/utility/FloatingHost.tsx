@@ -1,61 +1,90 @@
-import { CloseIcon } from "../ui/icons/HubIcons";
-import { useRef } from "react";
+import { FloatingPortal } from "@floating-ui/react";
+import { X } from "lucide-react";
+import { useLayoutEffect } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { GlassSurface } from "../ui/material/Surfaces";
-import { HubIconButton } from "../ui/primitive/HubButton";
-import { HubPortal } from "../ui/primitive/HubPortal";
-import { useDismissibleLayer } from "../ui/primitive/useDismissibleLayer";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { useLayer } from "../ui/overlay/layerStack";
+import { useHubFloating } from "../ui/overlay/useHubFloating";
+import { useLayerRoot } from "../ui/overlay/useLayerRoot";
 
+/**
+ * The Utility Layer's floating slot: the inspector's help, a non-modal
+ * popover anchored to its trigger (`data-focus-origin`), registered with the
+ * layer stack (Escape and outside presses close it; focus returns through
+ * the utility store's focus-return origin).
+ */
 export function FloatingHost() {
   const floating = useUtilityStore((state) => state.floating);
   const closeFloating = useUtilityStore((state) => state.closeFloating);
-  const container = useRef<HTMLElement>(null);
   const { messages } = useI18n();
-
-  useDismissibleLayer({
-    container,
-    onDismiss: () => {
-      if (floating.status === "open") {
-        closeFloating(floating.sessionId);
-      }
+  const open = floating.status === "open";
+  const root = useLayerRoot("floating");
+  const position = useHubFloating("popover", {
+    open,
+    onOpenChange: (next) => {
+      if (!next && floating.status === "open") closeFloating(floating.sessionId);
     },
-    disabled: floating.status === "closed",
-    dismissOnEscape: false,
-    restoreFocus: false,
+    placement: "bottom-end",
   });
 
-  if (floating.status === "closed") return null;
+  useLayer(open, {
+    kind: "popover",
+    element: () => position.refs.floating.current,
+    inside: (target) => position.refs.domReference.current?.contains(target) ?? false,
+    onDismiss: () => {
+      if (floating.status === "open") closeFloating(floating.sessionId);
+    },
+  });
+
+  useLayoutEffect(() => {
+    if (floating.status !== "open") return;
+    position.refs.setReference(
+      document.querySelector<HTMLElement>(`[data-focus-origin="${floating.descriptor.origin}"]`),
+    );
+  }, [floating, position.refs]);
+
+  if (floating.status === "closed" || !position.mounted) return null;
   const copy =
     floating.descriptor.target.inspectorKind === "network-activity"
       ? messages.app.activityInspectorHelp
       : messages.devices.detailHelp;
 
   return (
-    <HubPortal>
-      <GlassSurface
-        as="section"
-        surfaceRef={container}
-        material="floating"
-        className="utility-child-popover"
-        role="dialog"
-        aria-labelledby="utility-help-title"
-      >
-        <div className="dialog-title-row">
-          <h2 id="utility-help-title">{messages.app.utilityHelp}</h2>
-          <HubIconButton
-            size="compact"
-            type="button"
-            onClick={() => void closeFloating(floating.sessionId)}
-            label={messages.app.closeUtilityHelp}
-            autoFocus
-          >
-            <CloseIcon aria-hidden="true" size={18} />
-          </HubIconButton>
-        </div>
-        <p>{copy}</p>
-      </GlassSurface>
-    </HubPortal>
+    <FloatingPortal root={root}>
+      <div {...position.positionerProps} data-scope="popover" data-part="positioner">
+        <section
+          role="dialog"
+          aria-labelledby="utility-help-title"
+          data-scope="popover"
+          data-part="content"
+          data-size="md"
+          data-state="open"
+          data-status={position.status}
+          data-side={position.side}
+        >
+          <header data-scope="popover" data-part="header">
+            <div data-scope="popover" data-part="heading">
+              <h2 id="utility-help-title" data-scope="popover" data-part="title">
+                {messages.app.utilityHelp}
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label={messages.app.closeUtilityHelp}
+              data-scope="popover"
+              data-part="close"
+              autoFocus
+              onClick={() => void closeFloating(floating.sessionId)}
+            >
+              <X aria-hidden="true" size={16} />
+            </button>
+          </header>
+          <div data-scope="popover" data-part="body">
+            <p>{copy}</p>
+          </div>
+        </section>
+      </div>
+    </FloatingPortal>
   );
 }
