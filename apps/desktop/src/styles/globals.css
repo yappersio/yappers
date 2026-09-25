@@ -52,32 +52,3 @@ h5,
 h6 {
   line-height: var(--hub-type-heading-line);
 }
-
-:where(
-  a,
-  button,
-  input,
-  select,
-  textarea,
-  summary,
-  [tabindex]
-):focus-visible {
-  outline: none;
-  filter: drop-shadow(0 0 2px var(--hub-border-focus));
-}
-
-@media (forced-colors: active) {
-  :where(
-    a,
-    button,
-    input,
-    select,
-    textarea,
-    summary,
-    [tabindex]
-  ):focus-visible {
-    outline: 2px solid Highlight;
-    filter: none;
-    forced-color-adjust: auto;
-  }
-}
