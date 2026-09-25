@@ -95,7 +95,7 @@
 
 .scoped-voice-avatar[data-speaking="true"] {
   border-color: var(--hub-state-success);
-  box-shadow: 0 0 0 2px var(--hub-state-success);
+  box-shadow: var(--hub-depth-success-ring);
 }
 
 .scoped-voice-participant-name {

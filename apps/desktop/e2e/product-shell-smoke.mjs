@@ -7,7 +7,11 @@ import { deflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
 import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
 import { runVisualSystemAudit } from "./visual-system-audit.mjs";
-import { installTauriMock, mockState } from "./product-shell-mock.mjs";
+import {
+  assertShellListeners,
+  installTauriMock,
+  mockState,
+} from "./product-shell-mock.mjs";
 import {
   captureRouteGateEvidence,
   navigateProductRouter,
@@ -91,7 +95,10 @@ try {
       startupOrder.indexOf("listen") < startupOrder.indexOf("get_app_snapshot"),
     `state listener must register before initial snapshot fetch: ${startupOrder.join(", ")}`,
   );
-  assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
+  assertShellListeners(
+    await page.evaluate(() => window.__HUB_TEST__.listenerEventNames()),
+    "people route after startup",
+  );
   await assertLayout(page, "desktop");
   await page.screenshot({ path: path.join(artifacts, "people-1280.png") });
   await page.screenshot({
@@ -7317,7 +7324,10 @@ async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {
   await errorPage.evaluate(() => window.__HUB_TEST__.allowStartup());
   await errorPage.getByRole("button", { name: "Retry" }).click();
   await errorPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  assert.equal(await errorPage.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
+  assertShellListeners(
+    await errorPage.evaluate(() => window.__HUB_TEST__.listenerEventNames()),
+    "home route after startup-error retry",
+  );
   await errorContext.close();
 
   const recoveryState = mockState();
