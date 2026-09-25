@@ -1,0 +1,190 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { RelaySettingInput, RelaySettings } from "../../bridge/relaySettingsBridge";
+import {
+  applyRelayDraft,
+  checkRelayUrl,
+  checkRelayUrls,
+  latestRelayStatus,
+  relayApplyError,
+  relayHost,
+  relayStatusLine,
+  toRelayDraft,
+  type RelayUrlCheck,
+} from "./relaySettingsModel";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const INVALID: RelayUrlCheck = { ok: false, error: "invalid" };
+const SCHEME: RelayUrlCheck = { ok: false, error: "scheme" };
+const TOO_LONG: RelayUrlCheck = { ok: false, error: "too_long" };
+
+function accepted(url: string): RelayUrlCheck {
+  return { ok: true, url };
+}
+
+/**
+ * The same table as `custom_relay_urls_follow_the_shared_rules` in
+ * `crates/hub-net/src/relays/tests.rs`; change both together.
+ */
+const SHARED_CASES: [string, RelayUrlCheck][] = [
+  ["https://relay.example.org", accepted("https://relay.example.org/")],
+  ["  https://relay.example.org/  ", accepted("https://relay.example.org/")],
+  ["https://RELAY.Example.org:8443/", accepted("https://relay.example.org:8443/")],
+  ["https://relay.example.org:443", accepted("https://relay.example.org/")],
+  ["https://203.0.113.9", accepted("https://203.0.113.9/")],
+  ["http://localhost:3340", accepted("http://localhost:3340/")],
+  ["http://127.0.0.1:3340", accepted("http://127.0.0.1:3340/")],
+  ["http://[::1]:3340", accepted("http://[::1]:3340/")],
+  ["", INVALID],
+  ["   ", INVALID],
+  ["relay.example.org", INVALID],
+  ["https://", INVALID],
+  ["https://user:secret@relay.example.org", INVALID],
+  ["https://relay.example.org/?token=1", INVALID],
+  ["https://relay.example.org/#top", INVALID],
+  ["https://relay.example.org/relay", INVALID],
+  ["http://relay.example.org", SCHEME],
+  ["http://192.0.2.7:3340", SCHEME],
+  ["ftp://relay.example.org", SCHEME],
+  ["wss://relay.example.org", SCHEME],
+  // Nine 60-character labels: a valid host whose URL is over 512 bytes.
+  [`https://${`${"a".repeat(60)}.`.repeat(9)}org`, TOO_LONG],
+];
+
+const SETTINGS: RelaySettings = {
+  choice: "custom",
+  urls: ["https://relay.example.org/"],
+  status: { kind: "custom", home: "https://relay.example.org/", seq: 1 },
+  applies: true,
+};
+
+describe("checkRelayUrl", () => {
+  it.each(SHARED_CASES)("reads %j as the backend does", (text, expected) => {
+    expect(checkRelayUrl(text)).toEqual(expected);
+  });
+
+  it("refuses an empty query or fragment, as the backend does", () => {
+    expect(checkRelayUrl("https://relay.example.org/?")).toEqual(INVALID);
+    expect(checkRelayUrl("https://relay.example.org/#")).toEqual(INVALID);
+  });
+});
+
+describe("checkRelayUrls", () => {
+  it("takes one to three distinct relays", () => {
+    expect(checkRelayUrls([])).toEqual({ ok: false, error: "empty", entry: null });
+    expect(
+      checkRelayUrls([
+        "https://a.example.org",
+        "https://b.example.org",
+        "https://c.example.org",
+        "https://d.example.org",
+      ]),
+    ).toEqual({ ok: false, error: "too_many", entry: null });
+    expect(
+      checkRelayUrls(["https://a.example.org", "https://b.example.org", "https://c.example.org"]),
+    ).toEqual({
+      ok: true,
+      urls: ["https://a.example.org/", "https://b.example.org/", "https://c.example.org/"],
+    });
+    expect(checkRelayUrls(["https://a.example.org", "https://A.example.org:443/"])).toEqual({
+      ok: false,
+      error: "duplicate",
+      entry: 1,
+    });
+    expect(checkRelayUrls(["https://a.example.org", "http://relay.example.org"])).toEqual({
+      ok: false,
+      error: "scheme",
+      entry: 1,
+    });
+  });
+});
+
+describe("relayStatusLine", () => {
+  it("says what the relays do", () => {
+    expect(relayStatusLine({ kind: "custom", home: "https://relay.example.org:8443/", seq: 1 }, true)).toEqual({
+      kind: "custom",
+      host: "relay.example.org:8443",
+    });
+    expect(relayStatusLine({ kind: "custom_connecting", home: null, seq: 1 }, true)).toEqual({
+      kind: "connecting",
+    });
+    expect(relayStatusLine({ kind: "fallback_connecting", home: null, seq: 1 }, true)).toEqual({
+      kind: "fallback_connecting",
+    });
+    expect(
+      relayStatusLine({ kind: "fallen_back", home: "https://default.example.org/", seq: 1 }, true),
+    ).toEqual({ kind: "fallen_back" });
+    expect(relayStatusLine({ kind: "default", home: null, seq: 1 }, true)).toEqual({ kind: "default" });
+    expect(relayStatusLine({ kind: "off", home: null, seq: 1 }, true)).toEqual({ kind: "off" });
+    expect(relayStatusLine({ kind: "off", home: null, seq: 1 }, false)).toEqual({ kind: "local_only" });
+    expect(relayHost("https://relay.example.org/")).toBe("relay.example.org");
+  });
+});
+
+describe("latestRelayStatus", () => {
+  it("keeps the status with the highest seq, whichever arrives last", () => {
+    const connecting = { kind: "custom_connecting", home: null, seq: 7 } as const;
+    const connected = { kind: "custom", home: "https://relay.example.org/", seq: 8 } as const;
+    expect(latestRelayStatus(null, connecting)).toBe(connecting);
+    // The event for the newer status came before a save's older answer.
+    expect(latestRelayStatus(connected, connecting)).toBe(connected);
+    expect(latestRelayStatus(connecting, connected)).toBe(connected);
+    expect(latestRelayStatus(connected, { ...connected })).toBe(connected);
+  });
+});
+
+describe("applyRelayDraft", () => {
+  it("never sends a draft that breaks the rules", async () => {
+    const apply = vi.fn<(input: RelaySettingInput) => Promise<RelaySettings>>();
+    const draft = toRelayDraft(SETTINGS);
+    const broken = {
+      ...draft,
+      fields: [draft.fields[0]!, { id: 5, text: "http://relay.example.net", revision: 0, test: { kind: "idle" as const } }],
+    };
+    await expect(applyRelayDraft(broken, apply)).resolves.toEqual({
+      kind: "rejected",
+      error: { kind: "field", entry: 1, error: "scheme" },
+    });
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("sends the canonical URLs, or the default choice alone", async () => {
+    const apply = vi.fn<(input: RelaySettingInput) => Promise<RelaySettings>>();
+    apply.mockResolvedValue(SETTINGS);
+    const draft = toRelayDraft({ ...SETTINGS, urls: [" https://Relay.example.org "] });
+    await expect(applyRelayDraft(draft, apply)).resolves.toEqual({
+      kind: "applied",
+      settings: SETTINGS,
+    });
+    expect(apply).toHaveBeenLastCalledWith({
+      choice: "custom",
+      urls: ["https://relay.example.org/"],
+    });
+    await applyRelayDraft({ ...draft, choice: "default" }, apply);
+    expect(apply).toHaveBeenLastCalledWith({ choice: "default" });
+  });
+
+  it("places a backend refusal at its field, the list or the section", async () => {
+    const draft = toRelayDraft(SETTINGS);
+    const refusing = (rejection: unknown) => () => Promise.reject(rejection);
+    await expect(
+      applyRelayDraft(draft, refusing({ code: "relay_url_too_long", entry: 0 })),
+    ).resolves.toEqual({ kind: "rejected", error: { kind: "field", entry: 0, error: "too_long" } });
+    expect(relayApplyError({ code: "relay_urls_too_many" })).toEqual({
+      kind: "list",
+      error: "too_many",
+    });
+    expect(relayApplyError({ code: "relay_settings_unavailable" })).toEqual({
+      kind: "refused",
+      code: "relay_settings_unavailable",
+    });
+    // A field code without its entry has no field to go to.
+    expect(relayApplyError({ code: "relay_url_invalid" })).toEqual({
+      kind: "refused",
+      code: "relay_url_invalid",
+    });
+  });
+});

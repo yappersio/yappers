@@ -19,6 +19,10 @@ import {
 } from "../../state/utility/feedbackStore";
 import { useSnapshotCoordinator } from "../../app/bootstrap/SnapshotOwner";
 import { HubButton } from "../ui/primitive/HubButton";
+import {
+  RelayStatusToast,
+  type RelayAnnouncement,
+} from "../../app/shell/RelayStatusToast";
 
 export function FeedbackHost() {
   const { messages } = useI18n();
@@ -37,6 +41,8 @@ export function FeedbackHost() {
   const [retryingKeys, setRetryingKeys] = useState<
     ReadonlySet<FeedbackSemanticKey>
   >(() => new Set());
+  const [relayAnnouncement, setRelayAnnouncement] =
+    useState<RelayAnnouncement | null>(null);
   const snapshot = useCanonicalStore((state) =>
     state.loadState.kind === "ready"
       ? state.loadState.snapshot
@@ -149,7 +155,16 @@ export function FeedbackHost() {
         {visibleAnnouncement === null ? null : (
           <span key={announcement?.id}>{visibleAnnouncement}</span>
         )}
+        {relayAnnouncement === null ? null : (
+          <span key={`relay-${relayAnnouncement.id}`}>
+            {relayAnnouncement.text}
+          </span>
+        )}
       </div>
+      {/* Plan slice N1: the relay notices take the column's top row, so the
+          ribbons below never move and nothing overlaps; this host's one
+          live region above announces them. */}
+      <RelayStatusToast onAnnounce={setRelayAnnouncement} />
       {visibleNotices.map((notice) => {
         const semanticKey = feedbackSemanticKey(notice);
         const retrying = retryingKeys.has(semanticKey);

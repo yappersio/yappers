@@ -97,9 +97,14 @@ async fn local_endpoint_rebind_retries_past_a_lingering_endpoint_clone() {
         drop(lingering);
     });
 
-    let rebound = bind_local_endpoint(secret, EndpointMode::LocalOnly, Some(port))
-        .await
-        .expect("bounded retry should recover once the lingering clone drops");
+    let rebound = bind_local_endpoint(
+        secret,
+        EndpointMode::LocalOnly,
+        &RelayChoice::Default,
+        Some(port),
+    )
+    .await
+    .expect("bounded retry should recover once the lingering clone drops");
     assert!(rebound.addr().ip_addrs().any(|address| {
         matches!(
             address,
@@ -120,6 +125,7 @@ async fn local_endpoint_rebind_fails_typed_when_the_port_stays_occupied() {
     let error = bind_local_endpoint(
         IrohSecretKey::from_bytes(&[0x9b; 32]),
         EndpointMode::LocalOnly,
+        &RelayChoice::Default,
         Some(port),
     )
     .await
@@ -176,7 +182,7 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
     let restarted = app
         .unlock_local_device_password(&password, 2)
         .unwrap()
-        .bind_account_runtime(&app, EndpointMode::LocalOnly)
+        .bind_account_runtime(&app, EndpointMode::LocalOnly, &RelayChoice::Default)
         .await
         .unwrap();
     assert!(restarted.endpoint().addr().ip_addrs().any(|address| {

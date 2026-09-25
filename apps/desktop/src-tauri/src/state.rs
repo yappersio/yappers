@@ -23,7 +23,7 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, VaultError};
 use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
-use hub_net::{EndpointMode, FilesystemBlobStore};
+use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
 use hub_store::{LocalIdentity, StoreError, VaultAccessError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
@@ -31,7 +31,8 @@ use zeroize::Zeroizing;
 
 use crate::network::{
     DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError,
-    DesktopNetworkDiagnosticSnapshot, DesktopPairingNetworkError,
+    DesktopNetworkDiagnosticSnapshot, DesktopNetworkRestartError, DesktopNetworkShutdownError,
+    DesktopPairingNetworkError,
 };
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
@@ -80,6 +81,10 @@ mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
 mod profile;
+mod relay_settings;
+use relay_settings::DesktopRelaySettings;
+pub(crate) use relay_settings::RelayStatusDto;
+pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
 mod scoped_attachments;
 mod scoped_channel_access;
 mod scoped_moderation;
@@ -183,6 +188,10 @@ pub struct DesktopState {
     /// The account's mailbox choice (plan slice M07i; see
     /// `state/mailbox_settings.rs`).
     mailbox_settings: DesktopMailboxSettings,
+    /// The relay choice (plan slice N1; see `state/relay_settings.rs`).
+    relay_settings: DesktopRelaySettings,
+    /// What the account endpoint's relays do, for this whole process.
+    relay_status: RelayStatusPublisher,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +571,9 @@ pub enum DesktopStateError {
     /// rotation's grace ends (plan slice M07i).
     MailboxRotationInGrace,
     MailboxSettingsUnavailable,
+    /// A custom relay list breaks the relay URL rules (plan slice N1).
+    RelayUrlsInvalid(hub_net::CustomRelaysError),
+    RelaySettingsUnavailable,
     Scoped(ScopedErrorKind),
 }
 
@@ -906,6 +918,7 @@ impl DesktopState {
                 .map_or(EndpointMode::Public, DesktopNetworkConfig::mode),
             None,
         );
+        let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         Ok(Self {
             app,
             session_id,
@@ -965,6 +978,8 @@ impl DesktopState {
             shutting_down: AtomicBool::new(false),
             voice,
             mailbox_settings,
+            relay_settings,
+            relay_status: RelayStatusPublisher::default(),
         })
     }
 
@@ -1137,6 +1152,8 @@ impl DesktopState {
                 embedded.mode,
                 mailbox,
                 adopted,
+                self.relay_settings.choice(),
+                self.relay_status.clone(),
             ));
         }
         let status = if network.is_running() {
@@ -1215,6 +1232,12 @@ impl DesktopState {
         &self,
     ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
         self.app.subscribe_state_invalidations()
+    }
+
+    /// Every change of what the account endpoint's relays do (plan slice N1).
+    #[must_use]
+    pub(crate) fn subscribe_relay_status(&self) -> tokio::sync::watch::Receiver<RelayStatusUpdate> {
+        self.relay_status.subscribe()
     }
 
     #[must_use]
@@ -2473,6 +2496,38 @@ impl DesktopState {
             return None;
         }
         self.commit_network_condition(&mut current, next)
+    }
+
+    /// Restarts a running network so a changed setting applies (plan slices
+    /// M07i and N1: the mailbox and relay choices apply at a start only), the
+    /// network state following it as through any start; `true` once it runs
+    /// again.
+    async fn restart_network_for_settings(
+        &self,
+        network: &mut DesktopNetwork,
+        generation: u64,
+    ) -> bool {
+        if network.is_running() {
+            self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::healthy(NetworkStatus::Starting),
+            );
+        }
+        let condition = match network.restart(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
+            Ok(false) => return false,
+            Err(
+                DesktopNetworkRestartError::Start(error)
+                | DesktopNetworkRestartError::Shutdown(DesktopNetworkShutdownError::Supervisor(
+                    error,
+                )),
+            ) => NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class())),
+            Err(DesktopNetworkRestartError::Shutdown(_)) => {
+                NetworkCondition::failed(DesktopNetworkFailure::NetworkShutdown)
+            }
+        };
+        self.set_network_condition_for_generation(generation, condition);
+        condition.status == NetworkStatus::Ready
     }
 
     fn commit_network_condition(

@@ -5,6 +5,7 @@ mod invalidation;
 mod mailbox_commands;
 mod network;
 mod projection;
+mod relay_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
 mod scoped_commands;
@@ -74,6 +75,7 @@ pub fn run() {
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
             scoped_voice_commands::spawn_events(app.handle().clone());
+            relay_commands::spawn_events(app.handle().clone());
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
@@ -174,7 +176,10 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
             mailbox_commands::mailbox_settings,
-            mailbox_commands::set_mailbox_settings
+            mailbox_commands::set_mailbox_settings,
+            relay_commands::relay_settings,
+            relay_commands::set_relay_settings,
+            relay_commands::test_relay
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -570,5 +575,43 @@ mod tests {
             .expect("Tauri setup closure is present");
         assert!(setup.contains("app.path().resource_dir()"));
         assert!(setup.contains("resource_dir.as_deref()"));
+    }
+
+    /// Plan slice N1: the relay settings commands, registered beside the
+    /// others, and the task sending the relay status event started with the
+    /// state invalidations'.
+    #[test]
+    fn run_registers_every_relay_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "relay_commands::relay_settings",
+            "relay_commands::set_relay_settings",
+            "relay_commands::test_relay",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let relay_events = setup
+            .find("relay_commands::spawn_events(app.handle().clone());")
+            .expect("the relay status task is spawned during setup");
+        assert!(
+            invalidations < relay_events,
+            "the relay status task starts beside the state invalidations'"
+        );
     }
 }

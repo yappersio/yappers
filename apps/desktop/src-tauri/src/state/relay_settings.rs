@@ -1,0 +1,518 @@
+//! The relay choice (plan slice N1, ADR 0055 decision 60): the build's default
+//! relays, or one to three relays the user runs, with the default relays as an
+//! automatic fallback while those are down.
+//!
+//! ## The choice
+//!
+//! `relay-settings.json` in the data directory holds this machine's choice:
+//! `{ "choice": "default" }`, the default, or `{ "choice": "custom", "urls":
+//! [...] }` with URLs `hub_net::CustomRelays::parse` accepts, stored in their
+//! canonical form. A missing file is the default; one that does not read,
+//! parse or pass those rules is logged and the default, never fatal.
+//!
+//! ## Applying it
+//!
+//! Every full network start binds the account endpoint on the choice. A
+//! changed choice restarts a running network with it; an unchanged one
+//! restarts nothing. The local-only network uses no relays, so the choice
+//! applies once a public one starts. A device being paired or recovering its
+//! account, and the embedded mailbox, keep the default relays.
+//!
+//! ## Status and tests
+//!
+//! [`RelaySettingsResponse`] carries what the relays do now, and the
+//! `relay-status-changed` event (`relay_commands.rs`) follows every change.
+//! `test_relay` probes one URL from a throwaway endpoint.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError, atomic::Ordering},
+    time::Duration,
+};
+
+use hub_net::{
+    CustomRelays, CustomRelaysError, EndpointMode, RelayChoice, RelayProbeError, RelayRouteStatus,
+    RelayStatusUpdate, probe_relay,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{DesktopState, DesktopStateError};
+
+/// Where the choice persists, in the data directory.
+const RELAY_SETTINGS_FILE: &str = "relay-settings.json";
+
+/// How long `test_relay` waits for a relay to connect.
+const RELAY_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// This machine's relay choice, as `relay-settings.json` holds it and as
+/// `set_relay_settings` takes it: `{ "choice": "default" }` or
+/// `{ "choice": "custom", "urls": [...] }`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "choice", rename_all = "snake_case")]
+pub enum RelaySetting {
+    #[default]
+    Default,
+    Custom {
+        urls: Vec<String>,
+    },
+}
+
+impl RelaySetting {
+    /// The choice this setting names, its URLs checked.
+    fn resolve(self) -> Result<RelayChoice, CustomRelaysError> {
+        match self {
+            Self::Default => Ok(RelayChoice::Default),
+            Self::Custom { urls } => CustomRelays::parse(&urls).map(RelayChoice::Custom),
+        }
+    }
+
+    /// `choice` as the file holds it, with canonical URLs.
+    fn of(choice: &RelayChoice) -> Self {
+        match choice {
+            RelayChoice::Default => Self::Default,
+            RelayChoice::Custom(custom) => Self::Custom {
+                urls: relay_urls(custom),
+            },
+        }
+    }
+}
+
+fn relay_urls(custom: &CustomRelays) -> Vec<String> {
+    custom.urls().iter().map(ToString::to_string).collect()
+}
+
+/// `next` when it differs from `current`: an unchanged choice is neither
+/// saved nor applied again.
+fn changed_choice(current: &RelayChoice, next: RelayChoice) -> Option<RelayChoice> {
+    (*current != next).then_some(next)
+}
+
+/// This machine's relay choice (see the module doc), held by
+/// [`DesktopState`].
+pub(super) struct DesktopRelaySettings {
+    path: PathBuf,
+    choice: Mutex<RelayChoice>,
+}
+
+impl DesktopRelaySettings {
+    /// The choice read back from `data_dir`.
+    pub(super) fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join(RELAY_SETTINGS_FILE);
+        let choice = match read_setting(&path).map(|setting| setting.map(RelaySetting::resolve)) {
+            Ok(None) => RelayChoice::Default,
+            Ok(Some(Ok(choice))) => choice,
+            Ok(Some(Err(error))) => {
+                eprintln!("Hub desktop relay settings refused, defaults used: {error}");
+                RelayChoice::Default
+            }
+            Err(error) => {
+                eprintln!("Hub desktop relay settings unreadable, defaults used: {error}");
+                RelayChoice::Default
+            }
+        };
+        Self {
+            path,
+            choice: Mutex::new(choice),
+        }
+    }
+
+    pub(super) fn choice(&self) -> RelayChoice {
+        self.choice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Persists `choice` and makes it current.
+    fn save(&self, choice: RelayChoice) -> Result<(), DesktopStateError> {
+        write_setting(&self.path, &RelaySetting::of(&choice))
+            .map_err(|_| DesktopStateError::RelaySettingsUnavailable)?;
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
+        Ok(())
+    }
+}
+
+impl DesktopState {
+    /// The relay choice and what the relays do now (see the module doc).
+    pub async fn relay_settings(&self) -> Result<RelaySettingsResponse, DesktopStateError> {
+        let mode = self.network.lock().await.endpoint_mode();
+        Ok(RelaySettingsResponse::new(
+            &self.relay_settings.choice(),
+            &self.relay_status.current(),
+            mode != EndpointMode::LocalOnly,
+        ))
+    }
+
+    /// Persists `setting` and applies it (see the module doc): refused with
+    /// [`DesktopStateError::RelayUrlsInvalid`], before anything changes, when
+    /// a custom URL breaks the rules. A running public network restarts with
+    /// a changed choice, keeping the network state the frontend reads current
+    /// through the restart.
+    pub async fn set_relay_settings(
+        &self,
+        setting: RelaySetting,
+    ) -> Result<RelaySettingsResponse, DesktopStateError> {
+        let choice = setting
+            .resolve()
+            .map_err(DesktopStateError::RelayUrlsInvalid)?;
+        let generation = {
+            let _operation = self.operations.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(DesktopStateError::RelaySettingsUnavailable);
+            }
+            self.network_generation_value.load(Ordering::Acquire)
+        };
+        let restarted = {
+            let _transition = self.network_owner_transition.lock().await;
+            let mut network = self.network.lock().await;
+            match changed_choice(&self.relay_settings.choice(), choice) {
+                None => false,
+                Some(choice) => {
+                    if self.shutting_down.load(Ordering::Acquire) {
+                        return Err(DesktopStateError::RelaySettingsUnavailable);
+                    }
+                    self.relay_settings.save(choice.clone())?;
+                    network.set_relay_choice(choice);
+                    // The local-only network uses no relays; the choice
+                    // applies once a public one starts.
+                    network.endpoint_mode() != EndpointMode::LocalOnly
+                        && self
+                            .restart_network_for_settings(&mut network, generation)
+                            .await
+                }
+            }
+        };
+        if restarted {
+            // Published again as after any start.
+            let _ = self.prepare_friend_invite_if_network_running().await;
+        }
+        self.relay_settings().await
+    }
+
+    /// Probes `url` alone (see the module doc); a URL that breaks the rules
+    /// binds nothing.
+    pub async fn test_relay(&self, url: String) -> RelayTestResponse {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return RelayTestResponse::failed("unavailable");
+        }
+        let Some(url) = CustomRelays::parse(&[url])
+            .ok()
+            .and_then(|relays| relays.urls().first().cloned())
+        else {
+            return RelayTestResponse::failed("invalid_url");
+        };
+        match probe_relay(&url, RELAY_TEST_TIMEOUT).await {
+            Ok(connect_time) => RelayTestResponse::connected(connect_time),
+            Err(error @ RelayProbeError::Unreachable { .. }) => {
+                eprintln!("Hub desktop relay test: {url} is unreachable: {error}");
+                RelayTestResponse::failed("unreachable")
+            }
+            Err(error @ RelayProbeError::Bind(_)) => {
+                eprintln!("Hub desktop relay test of {url} could not start: {error}");
+                RelayTestResponse::failed("unavailable")
+            }
+        }
+    }
+}
+
+fn read_setting(path: &Path) -> Result<Option<RelaySetting>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// Writes `setting` to `path` through a temporary file, so a crash never
+/// leaves half a file.
+fn write_setting(path: &Path, setting: &RelaySetting) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(setting).map_err(std::io::Error::other)?;
+    let staged = path.with_extension("json.tmp");
+    std::fs::write(&staged, bytes)?;
+    std::fs::rename(&staged, path)
+}
+
+// -- DTOs --
+
+/// What the account endpoint's relays do: `kind` is `off`, `default`,
+/// `custom_connecting`, `custom`, `fallback_connecting` or `fallen_back`;
+/// `home`, the connected home relay's URL, is set for `custom` and
+/// `fallen_back` only. `seq` grows with every change in this process, so the
+/// frontend keeps the status with the highest whichever way it came (the
+/// settings, a save's answer or the event).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RelayStatusDto {
+    kind: &'static str,
+    home: Option<String>,
+    seq: u64,
+}
+
+impl From<&RelayStatusUpdate> for RelayStatusDto {
+    fn from(update: &RelayStatusUpdate) -> Self {
+        let (kind, home) = match &update.status {
+            RelayRouteStatus::Off => ("off", None),
+            RelayRouteStatus::Default => ("default", None),
+            RelayRouteStatus::CustomConnecting => ("custom_connecting", None),
+            RelayRouteStatus::Custom { home } => ("custom", Some(home.to_string())),
+            RelayRouteStatus::FallbackConnecting => ("fallback_connecting", None),
+            RelayRouteStatus::FallenBack { home } => ("fallen_back", Some(home.to_string())),
+        };
+        Self {
+            kind,
+            home,
+            seq: update.seq,
+        }
+    }
+}
+
+/// The relay settings (see the module doc).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelaySettingsResponse {
+    /// `default` or `custom`.
+    choice: &'static str,
+    /// The custom relays, canonical, while they are the choice.
+    urls: Vec<String>,
+    status: RelayStatusDto,
+    /// `false` on the local-only network, which uses no relays.
+    applies: bool,
+}
+
+impl RelaySettingsResponse {
+    fn new(choice: &RelayChoice, status: &RelayStatusUpdate, applies: bool) -> Self {
+        let (choice, urls) = match choice {
+            RelayChoice::Default => ("default", Vec::new()),
+            RelayChoice::Custom(custom) => ("custom", relay_urls(custom)),
+        };
+        Self {
+            choice,
+            urls,
+            status: status.into(),
+            applies,
+        }
+    }
+}
+
+/// One relay test: `ok` with the time connecting to the relay took, a
+/// throwaway endpoint's bind and net report included, or an `error` of
+/// `invalid_url`, `unreachable` or `unavailable`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayTestResponse {
+    ok: bool,
+    connect_ms: Option<u64>,
+    error: Option<&'static str>,
+}
+
+impl RelayTestResponse {
+    fn connected(connect_time: Duration) -> Self {
+        Self {
+            ok: true,
+            connect_ms: Some(u64::try_from(connect_time.as_millis()).unwrap_or(u64::MAX)),
+            error: None,
+        }
+    }
+
+    const fn failed(error: &'static str) -> Self {
+        Self {
+            ok: false,
+            connect_ms: None,
+            error: Some(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn custom(urls: &[&str]) -> RelaySetting {
+        RelaySetting::Custom {
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_missing_settings_file_is_the_default_choice() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = DesktopRelaySettings::open(directory.path());
+        assert_eq!(settings.choice(), RelayChoice::Default);
+        assert!(!directory.path().join(RELAY_SETTINGS_FILE).exists());
+    }
+
+    #[test]
+    fn a_saved_choice_reads_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(RELAY_SETTINGS_FILE);
+        let settings = DesktopRelaySettings::open(directory.path());
+        let chosen = custom(&["https://Relay.Example.org", "http://localhost:3340"])
+            .resolve()
+            .unwrap();
+        settings.save(chosen.clone()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"choice":"custom","urls":["https://relay.example.org/","http://localhost:3340/"]}"#
+        );
+        assert_eq!(
+            DesktopRelaySettings::open(directory.path()).choice(),
+            chosen
+        );
+
+        settings.save(RelayChoice::Default).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"choice":"default"}"#
+        );
+        assert_eq!(
+            DesktopRelaySettings::open(directory.path()).choice(),
+            RelayChoice::Default
+        );
+        assert!(!directory.path().join("relay-settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn an_invalid_settings_file_is_the_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(RELAY_SETTINGS_FILE);
+        for contents in [
+            b"not json".to_vec(),
+            br#"{"choice":"elsewhere"}"#.to_vec(),
+            br#"{"choice":"custom"}"#.to_vec(),
+            br#"{"choice":"custom","urls":[]}"#.to_vec(),
+            br#"{"choice":"custom","urls":["http://relay.example.org"]}"#.to_vec(),
+            br#"{"choice":"custom","urls":["https://a.example.org","https://a.example.org/"]}"#
+                .to_vec(),
+        ] {
+            std::fs::write(&path, &contents).unwrap();
+            assert_eq!(
+                DesktopRelaySettings::open(directory.path()).choice(),
+                RelayChoice::Default,
+                "{}",
+                String::from_utf8_lossy(&contents)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unchanged_choice_is_not_applied_again() {
+        let first = custom(&["https://relay.example.org"]).resolve().unwrap();
+        let same = custom(&[" https://RELAY.example.org:443/ "])
+            .resolve()
+            .unwrap();
+        let other = custom(&["https://other.example.org"]).resolve().unwrap();
+        assert_eq!(changed_choice(&first, same), None);
+        assert_eq!(changed_choice(&first, other.clone()), Some(other));
+        assert_eq!(
+            changed_choice(&first, RelayChoice::Default),
+            Some(RelayChoice::Default)
+        );
+        assert_eq!(
+            changed_choice(&RelayChoice::Default, RelayChoice::Default),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn setting_the_same_relays_again_saves_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let path = state.app.store().data_dir().join(RELAY_SETTINGS_FILE);
+
+        let settings = state
+            .set_relay_settings(custom(&["https://relay.example.org"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::json!({
+                "choice": "custom",
+                "urls": ["https://relay.example.org/"],
+                "status": { "kind": "off", "home": null, "seq": 0 },
+                "applies": true,
+            })
+        );
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+        state
+            .set_relay_settings(custom(&["https://RELAY.example.org/"]))
+            .await
+            .unwrap();
+        assert!(!path.exists());
+
+        let refused = state
+            .set_relay_settings(custom(&[
+                "https://relay.example.org",
+                "ftp://x.example.org",
+            ]))
+            .await;
+        assert!(matches!(
+            refused,
+            Err(DesktopStateError::RelayUrlsInvalid(
+                CustomRelaysError::Scheme { index: 1 }
+            ))
+        ));
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_url_is_refused_before_any_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        for url in ["relay.example.org", "http://relay.example.org", ""] {
+            assert_eq!(
+                serde_json::to_value(state.test_relay(url.to_owned()).await).unwrap(),
+                serde_json::json!({ "ok": false, "connectMs": null, "error": "invalid_url" })
+            );
+        }
+    }
+
+    #[test]
+    fn every_relay_status_has_its_code() {
+        let home = CustomRelays::parse(&["https://relay.example.org"])
+            .unwrap()
+            .urls()[0]
+            .clone();
+        let cases = [
+            (RelayRouteStatus::Off, "off", None),
+            (RelayRouteStatus::Default, "default", None),
+            (
+                RelayRouteStatus::CustomConnecting,
+                "custom_connecting",
+                None,
+            ),
+            (
+                RelayRouteStatus::Custom { home: home.clone() },
+                "custom",
+                Some("https://relay.example.org/"),
+            ),
+            (
+                RelayRouteStatus::FallbackConnecting,
+                "fallback_connecting",
+                None,
+            ),
+            (
+                RelayRouteStatus::FallenBack { home },
+                "fallen_back",
+                Some("https://relay.example.org/"),
+            ),
+        ];
+        for (seq, (status, kind, home)) in (1..).zip(cases) {
+            let update = RelayStatusUpdate {
+                seq,
+                choice: RelayChoice::Default,
+                status,
+            };
+            assert_eq!(
+                serde_json::to_value(RelayStatusDto::from(&update)).unwrap(),
+                serde_json::json!({ "kind": kind, "home": home, "seq": seq })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(RelayTestResponse::connected(Duration::from_millis(284))).unwrap(),
+            serde_json::json!({ "ok": true, "connectMs": 284, "error": null })
+        );
+    }
+}

@@ -19,7 +19,7 @@ use hub_crypto::{
     AccountMnemonic, DeviceVaultSession, EntropyError, OsEntropy, RootVaultSession, UnlockThrottle,
     VaultError, VaultPassword, VaultRecord, VaultRecordKind,
 };
-use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey};
+use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey, RelayChoice};
 use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
 
 use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError};
@@ -70,27 +70,33 @@ impl UnlockedLocalDevice {
         Arc::new(device)
     }
 
+    /// Binds on the default relays, as every endpoint but the account
+    /// runtime's does (plan slice N1).
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
-        self.bind_with_local_port(mode, None).await
+        self.bind_with_local_port(mode, &RelayChoice::Default, None)
+            .await
     }
 
+    /// Binds the account runtime's endpoint on `relays` (plan slice N1).
     pub(crate) async fn bind_account_runtime(
         self,
         app: &HubApp,
         mode: EndpointMode,
+        relays: &RelayChoice,
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let local_port = app.local_restart_port(self.identity, mode)?;
-        self.bind_with_local_port(mode, local_port).await
+        self.bind_with_local_port(mode, relays, local_port).await
     }
 
     async fn bind_with_local_port(
         self,
         mode: EndpointMode,
+        relays: &RelayChoice,
         local_port: Option<NonZeroU16>,
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let (device, endpoint_secret) = self.vault.into_parts();
         let secret = iroh_secret(&endpoint_secret);
-        let endpoint = bind_local_endpoint(secret, mode, local_port).await?;
+        let endpoint = bind_local_endpoint(secret, mode, relays, local_port).await?;
         let actual = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         if actual != self.identity.iroh_endpoint_id() {
             endpoint.close().await;
@@ -111,6 +117,7 @@ impl UnlockedLocalDevice {
 async fn bind_local_endpoint(
     secret: IrohSecretKey,
     mode: EndpointMode,
+    relays: &RelayChoice,
     local_port: Option<NonZeroU16>,
 ) -> Result<IrohEndpoint, LocalDeviceBindError> {
     let attempts = if local_port.is_some() {
@@ -119,7 +126,7 @@ async fn bind_local_endpoint(
         1
     };
     for attempt in 0..attempts {
-        let mut config = EndpointConfig::new(secret.clone(), mode);
+        let mut config = EndpointConfig::new(secret.clone(), mode).relays(relays.clone());
         if let Some(port) = local_port {
             config = config.local_port(port);
         }

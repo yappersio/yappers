@@ -1,0 +1,419 @@
+//! Custom relays with automatic fallback (plan slice N1, ADR 0055 decision
+//! 60).
+//!
+//! A device uses either the build's default relays or one to three relays its
+//! user runs ([`RelayChoice`]). The choice replaces only the relay transport:
+//! N0 address lookup stays, and iroh dials a peer's home relay whether or not
+//! that relay is in this device's own relay map, so devices on different
+//! relays still reach each other.
+//!
+//! With custom relays, [`spawn_relay_fallback`] follows the endpoint's home
+//! relay: while no custom relay is connected, the default relays take the
+//! custom ones' place in the endpoint's relay map, and the custom relays come
+//! back once one answers a probe (see the `fallback` module doc for the
+//! rules). Every phase is reported as a [`RelayRouteStatus`] through a
+//! [`RelayStatusPublisher`], numbered so a reader keeps the newest.
+//! [`probe_relay`] checks one relay from a throwaway endpoint.
+//!
+//! Only the account runtime's endpoint takes the choice. The endpoints other
+//! flows bind for themselves keep the default relays: a device being paired
+//! or recovering its account (short, attended flows) and the embedded
+//! mailbox (a separate service). Approving a pairing or serving a recovering
+//! device runs on the account endpoint and dials the other side's relay
+//! whatever relays it uses itself.
+
+mod fallback;
+
+use std::{net::IpAddr, time::Duration};
+
+use hub_core::limits::RELAY_URL_BYTES;
+use iroh::{
+    Endpoint, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher,
+    endpoint::{BindError, Builder, PortmapperConfig, presets},
+};
+use n0_future::{FuturesUnordered, StreamExt};
+use tokio::{sync::watch, time::Instant};
+
+pub use fallback::{RelayFallbackTask, spawn_relay_fallback};
+
+/// The most custom relays one device names.
+pub const MAX_CUSTOM_RELAYS: usize = 3;
+
+/// The longest entry parsed at all; its canonical URL must then fit
+/// [`RELAY_URL_BYTES`].
+const MAX_RELAY_URL_INPUT_BYTES: usize = 4 * RELAY_URL_BYTES;
+
+/// One to [`MAX_CUSTOM_RELAYS`] distinct relay URLs a user runs, each checked
+/// by [`CustomRelays::parse`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomRelays {
+    urls: Vec<RelayUrl>,
+}
+
+impl CustomRelays {
+    /// Parses user text, one entry per relay. Each entry is trimmed and must
+    /// be an `https` URL, or `http` for `localhost` or a loopback address
+    /// (a local `iroh-relay --dev`), with a host, an optional port, no user
+    /// info, query or fragment, and an empty or `/` path; its canonical form
+    /// must fit [`RELAY_URL_BYTES`] and differ from every earlier entry's.
+    pub fn parse<S: AsRef<str>>(entries: &[S]) -> Result<Self, CustomRelaysError> {
+        if entries.is_empty() {
+            return Err(CustomRelaysError::Empty);
+        }
+        if entries.len() > MAX_CUSTOM_RELAYS {
+            return Err(CustomRelaysError::TooMany);
+        }
+        let mut urls = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let url = parse_relay_url(entry.as_ref(), index)?;
+            if urls.contains(&url) {
+                return Err(CustomRelaysError::Duplicate { index });
+            }
+            urls.push(url);
+        }
+        Ok(Self { urls })
+    }
+
+    /// The relays in the order the user gave them, canonical.
+    #[must_use]
+    pub fn urls(&self) -> &[RelayUrl] {
+        &self.urls
+    }
+
+    #[must_use]
+    pub fn contains(&self, url: &RelayUrl) -> bool {
+        self.urls.contains(url)
+    }
+
+    /// The relays with the configs an endpoint bound on them uses: the
+    /// default QUIC address discovery port for each.
+    pub(crate) fn relay_map(&self) -> RelayMap {
+        self.urls.iter().cloned().collect()
+    }
+}
+
+fn parse_relay_url(entry: &str, index: usize) -> Result<RelayUrl, CustomRelaysError> {
+    let text = entry.trim();
+    if text.len() > MAX_RELAY_URL_INPUT_BYTES {
+        return Err(CustomRelaysError::TooLong { index });
+    }
+    let url = text
+        .parse::<RelayUrl>()
+        .map_err(|_| CustomRelaysError::Invalid { index })?;
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(&url) => {}
+        _ => return Err(CustomRelaysError::Scheme { index }),
+    }
+    let malformed = url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/";
+    if malformed {
+        return Err(CustomRelaysError::Invalid { index });
+    }
+    if url.as_str().len() > RELAY_URL_BYTES {
+        return Err(CustomRelaysError::TooLong { index });
+    }
+    Ok(url)
+}
+
+/// `localhost`, or an IPv4 or IPv6 loopback address.
+fn is_loopback_host(url: &RelayUrl) -> bool {
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback()),
+        None => false,
+    }
+}
+
+/// Why [`CustomRelays::parse`] refused a list; `index` names the entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CustomRelaysError {
+    #[error("at least one relay URL is required")]
+    Empty,
+    #[error("at most {MAX_CUSTOM_RELAYS} relay URLs are allowed")]
+    TooMany,
+    #[error("relay URL {index} is not a relay address")]
+    Invalid { index: usize },
+    #[error("relay URL {index} must use https, or http on this computer only")]
+    Scheme { index: usize },
+    #[error("relay URL {index} is longer than {RELAY_URL_BYTES} bytes")]
+    TooLong { index: usize },
+    #[error("relay URL {index} repeats an earlier one")]
+    Duplicate { index: usize },
+}
+
+impl CustomRelaysError {
+    /// The refused entry's position, for an error about one entry.
+    #[must_use]
+    pub const fn index(self) -> Option<usize> {
+        match self {
+            Self::Empty | Self::TooMany => None,
+            Self::Invalid { index }
+            | Self::Scheme { index }
+            | Self::TooLong { index }
+            | Self::Duplicate { index } => Some(index),
+        }
+    }
+}
+
+/// Which relays a device's account endpoint uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RelayChoice {
+    /// The build's default relays ([`default_relay_map`]).
+    #[default]
+    Default,
+    /// The user's own relays, with the default ones as a fallback.
+    Custom(CustomRelays),
+}
+
+impl RelayChoice {
+    /// The relay mode an endpoint binds with, `None` to keep its preset's.
+    pub(crate) fn relay_mode(&self) -> Option<RelayMode> {
+        match self {
+            Self::Default => None,
+            Self::Custom(custom) => Some(RelayMode::Custom(custom.relay_map())),
+        }
+    }
+}
+
+/// The build's default relays: n0's production relays today. The one place
+/// that defines them, so an operator-bundled list can replace it.
+#[must_use]
+pub fn default_relay_map() -> RelayMap {
+    RelayMode::Default.relay_map()
+}
+
+/// What the account endpoint's relays are doing, for the settings and the
+/// fallback notices.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RelayRouteStatus {
+    /// No public network runs.
+    #[default]
+    Off,
+    /// The default relays are the choice.
+    Default,
+    /// Waiting for a custom relay to become the connected home relay.
+    CustomConnecting,
+    /// A custom relay is the connected home relay.
+    Custom { home: RelayUrl },
+    /// No custom relay answered for the grace: the default relays took their
+    /// place and no default relay is connected yet, or a probe decides
+    /// whether the custom relays are really down.
+    FallbackConnecting,
+    /// The custom relays are down; `home` is the connected home relay, or
+    /// the last one while none is.
+    FallenBack { home: RelayUrl },
+}
+
+/// One published [`RelayRouteStatus`]: `seq` grows with every change a
+/// publisher makes, so a reader that gets statuses over several paths keeps
+/// the one with the highest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayStatusUpdate {
+    pub seq: u64,
+    /// The relay choice of the runtime that published the status, so a
+    /// reader never charges an old runtime's status to a newer choice.
+    pub choice: RelayChoice,
+    pub status: RelayRouteStatus,
+}
+
+/// A cheap handle on the one relay status of a process, which lives across
+/// network restarts. It starts at `Off` with `seq` 0.
+#[derive(Clone, Debug)]
+pub struct RelayStatusPublisher {
+    sender: watch::Sender<RelayStatusUpdate>,
+}
+
+impl Default for RelayStatusPublisher {
+    fn default() -> Self {
+        Self {
+            sender: watch::Sender::new(RelayStatusUpdate::default()),
+        }
+    }
+}
+
+impl RelayStatusPublisher {
+    /// Makes `status`, published by a runtime on the `choice` relays,
+    /// current under the next `seq`; `false`, with nothing sent, when both
+    /// already were.
+    pub fn publish(&self, choice: &RelayChoice, status: RelayRouteStatus) -> bool {
+        self.sender.send_if_modified(|current| {
+            if current.status == status && current.choice == *choice {
+                false
+            } else {
+                current.seq += 1;
+                current.choice = choice.clone();
+                current.status = status;
+                true
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn current(&self) -> RelayStatusUpdate {
+        self.sender.borrow().clone()
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<RelayStatusUpdate> {
+        self.sender.subscribe()
+    }
+}
+
+/// The fallback monitor's timings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelayFallbackTimings {
+    /// How long no custom relay may be the connected home relay before the
+    /// default relays are added.
+    pub grace: Duration,
+    /// How long one probe of the custom relays waits for an answer.
+    pub probe_timeout: Duration,
+    /// The first wait between probes once the default relays took the
+    /// custom ones' place.
+    pub probe_initial: Duration,
+    /// The longest wait between probes; each failed probe doubles the wait
+    /// up to it.
+    pub probe_max: Duration,
+    /// How long a custom relay must stay connected before the wait between
+    /// probes starts over at `probe_initial`.
+    pub stable_reset: Duration,
+}
+
+impl Default for RelayFallbackTimings {
+    fn default() -> Self {
+        Self {
+            grace: Duration::from_secs(20),
+            probe_timeout: Duration::from_secs(10),
+            probe_initial: Duration::from_secs(30),
+            probe_max: Duration::from_secs(5 * 60),
+            stable_reset: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+/// How the endpoints bound here verify relay certificates: always with the
+/// platform's roots, except for the self-signed local relays tests run.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RelayTls {
+    #[cfg(test)]
+    insecure: bool,
+}
+
+impl RelayTls {
+    /// The platform's roots, the only choice outside tests.
+    pub(crate) const PLATFORM: Self = Self {
+        #[cfg(test)]
+        insecure: false,
+    };
+
+    #[cfg(test)]
+    pub(crate) const fn insecure_for_tests() -> Self {
+        Self { insecure: true }
+    }
+
+    pub(crate) fn apply(self, builder: Builder) -> Builder {
+        #[cfg(test)]
+        if self.insecure {
+            return builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
+        }
+        builder
+    }
+}
+
+/// Checks that `url` answers: binds a throwaway endpoint with a fresh key
+/// that publishes nothing and uses `url` alone, over no IP transport, and
+/// waits until the relay is its connected home relay. Answers the time to
+/// connect, bind and net report included, so never a bare round trip. The
+/// endpoint is closed in the background on every path, a timeout and a
+/// dropped call included.
+pub async fn probe_relay(url: &RelayUrl, timeout: Duration) -> Result<Duration, RelayProbeError> {
+    probe_relay_with(url.clone(), timeout, RelayTls::PLATFORM).await
+}
+
+/// Probes every relay in `urls` at once; `true` as soon as one answers.
+pub(crate) async fn probe_any(urls: Vec<RelayUrl>, timeout: Duration, tls: RelayTls) -> bool {
+    let mut probes = urls
+        .into_iter()
+        .map(|url| probe_relay_with(url, timeout, tls))
+        .collect::<FuturesUnordered<_>>();
+    while let Some(answer) = probes.next().await {
+        if answer.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+async fn probe_relay_with(
+    url: RelayUrl,
+    timeout: Duration,
+    tls: RelayTls,
+) -> Result<Duration, RelayProbeError> {
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let builder = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .relay_mode(RelayMode::custom([url]))
+        .clear_ip_transports()
+        .portmapper_config(PortmapperConfig::Disabled);
+    let endpoint = match tokio::time::timeout_at(deadline, tls.apply(builder).bind()).await {
+        Ok(bound) => ProbeEndpoint(Some(bound.map_err(RelayProbeError::Bind)?)),
+        Err(_) => return Err(RelayProbeError::Unreachable { last_error: None }),
+    };
+    let probe = endpoint.get();
+    match tokio::time::timeout_at(deadline, probe.online()).await {
+        Ok(()) => Ok(started.elapsed()),
+        Err(_) => Err(RelayProbeError::Unreachable {
+            last_error: probe
+                .home_relay_status()
+                .get()
+                .iter()
+                .find_map(|status| status.last_error().map(ToString::to_string)),
+        }),
+    }
+}
+
+/// Closes a probe endpoint when dropped, without waiting for the close.
+struct ProbeEndpoint(Option<Endpoint>);
+
+impl ProbeEndpoint {
+    fn get(&self) -> &Endpoint {
+        self.0
+            .as_ref()
+            .expect("a probe endpoint is held until dropped")
+    }
+}
+
+impl Drop for ProbeEndpoint {
+    fn drop(&mut self) {
+        if let Some(endpoint) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelayProbeError {
+    /// The relay did not become the probe's connected home relay in time.
+    /// `last_error` is the relay connection's last error, for logs only.
+    #[error(
+        "the relay did not answer in time: {}",
+        .last_error.as_deref().unwrap_or("no connection error was reported")
+    )]
+    Unreachable { last_error: Option<String> },
+    #[error("the probe endpoint could not bind: {0}")]
+    Bind(#[source] BindError),
+}
+
+#[cfg(test)]
+mod tests;

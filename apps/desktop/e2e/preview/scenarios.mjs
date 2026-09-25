@@ -1,7 +1,7 @@
 // Preview scenarios: each names a variant of the fixtures (`?scenario=`) and
 // builds the "world" every preview backend reads -- the app snapshot, the
 // direct-message histories and activity for the existing commands, and the
-// scoped Spaces, voice and mailbox state for the scoped backend.
+// scoped Spaces, voice, mailbox and relay state for the scoped backend.
 
 import {
   DIRECT_MESSAGES,
@@ -134,6 +134,16 @@ function mailboxFor({ offline, onboarding }) {
   };
 }
 
+/** The relay settings: the default relays, in use unless the network is down. */
+function relaysFor({ offline, onboarding }) {
+  return {
+    choice: "default",
+    urls: [],
+    status: { kind: offline || onboarding ? "off" : "default", home: null, seq: 1 },
+    applies: true,
+  };
+}
+
 function directMessagesFor(empty) {
   if (empty) return {};
   return Object.fromEntries(
@@ -199,5 +209,6 @@ export function buildPreviewWorld(scenario, options = {}) {
     joinableSpace: BOOK_CLUB,
     voice,
     mailbox: mailboxFor({ offline, onboarding }),
+    relays: relaysFor({ offline, onboarding }),
   };
 }

@@ -269,6 +269,7 @@ async fn spawn_real_iroh_owner(mailbox_marker: u8) -> RealIrohOwner {
         with_timeout(AccountProtocolServer::start_with_mailbox_route_and_content(
             Arc::clone(&app),
             EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
             &mailbox_route,
             &content,
         ))

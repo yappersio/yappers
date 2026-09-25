@@ -15,7 +15,7 @@ use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
-    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, ScopedLink,
+    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RelayChoice, ScopedLink,
     live_audio::LiveAudioProtocolHandler,
     voice_link::{IrohVoiceLinkAcceptHandler, IrohVoiceLinkDialer},
 };
@@ -35,6 +35,10 @@ use crate::{
 };
 
 /// Owns one unlocked account device endpoint and its configured inbound account ALPNs.
+///
+/// Only the account network runtime binds it on a custom [`RelayChoice`]
+/// (plan slice N1); every other start uses the default relays, as the
+/// endpoints a device being paired or recovering its account binds do.
 pub struct AccountProtocolServer {
     identity: LocalIdentity,
     authority_manifest_id: ManifestId,
@@ -58,7 +62,11 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, None, None).await?.0)
+        Ok(
+            Self::start_inner(app, mode, &RelayChoice::Default, None, None)
+                .await?
+                .0,
+        )
     }
 
     pub async fn start_with_mailbox_route(
@@ -66,22 +74,36 @@ impl AccountProtocolServer {
         mode: EndpointMode,
         mailbox: &DefaultMailboxRoute,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, Some(mailbox), None).await?.0)
+        Self::start_with_mailbox_route_and_relays(app, mode, &RelayChoice::Default, mailbox).await
+    }
+
+    pub(crate) async fn start_with_mailbox_route_and_relays(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+        mailbox: &DefaultMailboxRoute,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Ok(Self::start_inner(app, mode, relays, Some(mailbox), None)
+            .await?
+            .0)
     }
 
     pub(crate) async fn start_with_mailbox_route_and_content(
         app: Arc<HubApp>,
         mode: EndpointMode,
+        relays: &RelayChoice,
         mailbox: &DefaultMailboxRoute,
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        let (server, runtime) = Self::start_inner(app, mode, Some(mailbox), Some(content)).await?;
+        let (server, runtime) =
+            Self::start_inner(app, mode, relays, Some(mailbox), Some(content)).await?;
         Ok((server, runtime.expect("content runtime requested")))
     }
 
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
+        relays: &RelayChoice,
         mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
@@ -105,7 +127,7 @@ impl AccountProtocolServer {
             None
         };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
-        let node = unlocked.bind_account_runtime(&app, mode).await?;
+        let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
         macro_rules! try_with_node_shutdown {
             ($result:expr) => {
                 match $result {

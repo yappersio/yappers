@@ -39,7 +39,7 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    sync::{Mutex, PoisonError, atomic::Ordering},
 };
 
 use hub_app::{AccountMailboxAdoption, AccountNetworkSupervisor, DefaultMailboxRoute};
@@ -48,14 +48,9 @@ use hub_mailbox::MailboxRouteFile;
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
 
-use crate::network::{
-    DesktopAdoptedMailbox, DesktopNetworkRestartError, DesktopNetworkShutdownError,
-};
+use crate::network::DesktopAdoptedMailbox;
 
-use super::{
-    DesktopNetworkFailure, DesktopState, DesktopStateError, NetworkCondition, NetworkStatus,
-    encode_id, now_ms,
-};
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Names the operator's mailbox route file, before the bundled one.
 pub(super) const HUB_OPERATOR_MAILBOX_ENV: &str = "HUB_OPERATOR_MAILBOX";
@@ -333,7 +328,7 @@ impl DesktopState {
                 Some(embedded) if mode != EndpointMode::LocalOnly => {
                     network
                         .set_adopted_mailbox(Some(self.mailbox_settings.chosen_adoption(embedded)));
-                    self.restart_network_for_mailbox(&mut network, generation)
+                    self.restart_network_for_settings(&mut network, generation)
                         .await
                 }
                 _ => false,
@@ -345,37 +340,6 @@ impl DesktopState {
             let _ = self.prepare_friend_invite_if_network_running().await;
         }
         self.mailbox_settings().await
-    }
-
-    /// Restarts a running network so the account's HubCard adopts the
-    /// changed mailbox, the network state following it as through any
-    /// start; `true` once it runs again.
-    async fn restart_network_for_mailbox(
-        &self,
-        network: &mut crate::network::DesktopNetwork,
-        generation: u64,
-    ) -> bool {
-        if network.is_running() {
-            self.set_network_condition_for_generation(
-                generation,
-                NetworkCondition::healthy(NetworkStatus::Starting),
-            );
-        }
-        let condition = match network.restart(Arc::clone(&self.app)).await {
-            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
-            Ok(false) => return false,
-            Err(
-                DesktopNetworkRestartError::Start(error)
-                | DesktopNetworkRestartError::Shutdown(DesktopNetworkShutdownError::Supervisor(
-                    error,
-                )),
-            ) => NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class())),
-            Err(DesktopNetworkRestartError::Shutdown(_)) => {
-                NetworkCondition::failed(DesktopNetworkFailure::NetworkShutdown)
-            }
-        };
-        self.set_network_condition_for_generation(generation, condition);
-        condition.status == NetworkStatus::Ready
     }
 
     /// The mailbox the account's HubCard names now and, while its rotation

@@ -1,8 +1,9 @@
 // The scoped preview backend: every scoped, voice, channel access, roles,
-// moderation, join and invite, categories, search, attachments and mailbox
-// command the frontend's bridges call (`src/bridge/scoped*Bridge.ts`,
-// `mailboxSettingsBridge.ts`, `globalShortcutBridge.ts` and the attachment
-// selection wrappers in `backend.ts`), over in-memory state that mutations
+// moderation, join and invite, categories, search, attachments, mailbox and
+// relay command the frontend's bridges call (`src/bridge/scoped*Bridge.ts`,
+// `mailboxSettingsBridge.ts`, `relaySettingsBridge.ts`,
+// `globalShortcutBridge.ts` and the attachment selection wrappers in
+// `backend.ts`), over in-memory state that mutations
 // really change, with the events the frontend listens to. It is what
 // `installTauriMock` (../product-shell-mock.mjs) falls through to for a
 // command it does not know itself.
@@ -12,6 +13,7 @@
 // closed codes. The scenario's `failures` fail named reads before they run.
 
 import { mailboxHandlers } from "./mailbox-backend.mjs";
+import { relayHandlers } from "./relay-backend.mjs";
 import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
@@ -32,6 +34,7 @@ export function createScopedBackend(world, host) {
     ...governanceHandlers(context),
     ...voice.commands,
     ...mailboxHandlers(context),
+    ...relayHandlers(context),
   };
 
   return {

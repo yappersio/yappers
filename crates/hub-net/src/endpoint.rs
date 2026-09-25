@@ -12,10 +12,12 @@ use hub_core::{
 };
 
 use iroh::{
-    Endpoint, SecretKey,
+    Endpoint, RelayMode, SecretKey,
     address_lookup::AddrFilter,
-    endpoint::{BindError, QuicTransportConfig, VarInt, presets},
+    endpoint::{BindError, Builder, QuicTransportConfig, VarInt, presets},
 };
+
+use crate::relays::{RelayChoice, RelayTls};
 
 const TRANSPORT_MAX_BIDI_STREAMS: u32 = 8;
 const TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -27,7 +29,8 @@ const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 pub enum EndpointMode {
     /// N0 DNS discovery and public relay assistance for normal clients.
     Public,
-    /// N0 public relays only, for transport measurement and diagnostics.
+    /// Relays only, N0's unless custom ones are chosen, for transport
+    /// measurement and diagnostics.
     RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
@@ -38,6 +41,8 @@ pub struct EndpointConfig {
     secret_key: SecretKey,
     mode: EndpointMode,
     local_port: Option<NonZeroU16>,
+    relays: RelayChoice,
+    tls: RelayTls,
 }
 
 impl std::fmt::Debug for EndpointConfig {
@@ -47,6 +52,7 @@ impl std::fmt::Debug for EndpointConfig {
             .field("endpoint_id", &self.secret_key.public())
             .field("mode", &self.mode)
             .field("local_port", &self.local_port)
+            .field("relays", &self.relays)
             .finish()
     }
 }
@@ -58,6 +64,8 @@ impl EndpointConfig {
             secret_key,
             mode,
             local_port: None,
+            relays: RelayChoice::Default,
+            tls: RelayTls::PLATFORM,
         }
     }
 
@@ -68,43 +76,67 @@ impl EndpointConfig {
         self
     }
 
+    /// Chooses the relays [`EndpointMode::Public`] and [`EndpointMode::RelayOnly`]
+    /// use (plan slice N1); [`EndpointMode::LocalOnly`] uses none whatever the
+    /// choice. N0 address lookup stays with custom relays.
+    #[must_use]
+    pub fn relays(mut self, relays: RelayChoice) -> Self {
+        self.relays = relays;
+        self
+    }
+
+    /// Trusts the self-signed certificates of the local test relays.
+    #[cfg(test)]
+    pub(crate) fn insecure_test_relays(mut self) -> Self {
+        self.tls = RelayTls::insecure_for_tests();
+        self
+    }
+
     #[must_use]
     pub fn endpoint_id(&self) -> iroh::EndpointId {
         self.secret_key.public()
     }
 
+    /// The relay mode the bind replaces its preset's with, if any.
+    fn relay_mode(&self) -> Option<RelayMode> {
+        match self.mode {
+            EndpointMode::Public | EndpointMode::RelayOnly => self.relays.relay_mode(),
+            EndpointMode::LocalOnly => None,
+        }
+    }
+
     /// Binds without silently replacing the caller-owned stable endpoint key.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
-        match self.mode {
-            EndpointMode::Public => {
-                Endpoint::builder(presets::N0)
-                    .secret_key(self.secret_key)
-                    .transport_config(hub_transport_config())
-                    .bind()
-                    .await
-            }
-            EndpointMode::RelayOnly => {
-                Endpoint::builder(presets::N0)
-                    .secret_key(self.secret_key)
-                    .transport_config(hub_transport_config())
-                    .addr_filter(AddrFilter::relay_only())
-                    .clear_ip_transports()
-                    .bind()
-                    .await
-            }
-            EndpointMode::LocalOnly => {
-                let builder = Endpoint::builder(presets::Minimal)
-                    .secret_key(self.secret_key)
-                    .transport_config(hub_transport_config())
-                    .clear_ip_transports()
-                    .bind_addr((
-                        Ipv4Addr::LOCALHOST,
-                        self.local_port.map_or(0, NonZeroU16::get),
-                    ))
-                    .expect("the static loopback bind address is valid");
-                builder.bind().await
-            }
-        }
+        let relay_mode = self.relay_mode();
+        let builder = match self.mode {
+            EndpointMode::Public => Endpoint::builder(presets::N0)
+                .secret_key(self.secret_key)
+                .transport_config(hub_transport_config()),
+            EndpointMode::RelayOnly => Endpoint::builder(presets::N0)
+                .secret_key(self.secret_key)
+                .transport_config(hub_transport_config())
+                .addr_filter(AddrFilter::relay_only())
+                .clear_ip_transports(),
+            EndpointMode::LocalOnly => Endpoint::builder(presets::Minimal)
+                .secret_key(self.secret_key)
+                .transport_config(hub_transport_config())
+                .clear_ip_transports()
+                .bind_addr((
+                    Ipv4Addr::LOCALHOST,
+                    self.local_port.map_or(0, NonZeroU16::get),
+                ))
+                .expect("the static loopback bind address is valid"),
+        };
+        with_relay_mode(self.tls.apply(builder), relay_mode)
+            .bind()
+            .await
+    }
+}
+
+fn with_relay_mode(builder: Builder, relay_mode: Option<RelayMode>) -> Builder {
+    match relay_mode {
+        Some(relay_mode) => builder.relay_mode(relay_mode),
+        None => builder,
     }
 }
 
@@ -204,7 +236,78 @@ fn hub_transport_config() -> QuicTransportConfig {
 
 #[cfg(test)]
 mod tests {
+    use iroh::Watcher;
+
     use super::*;
+    use crate::relays::CustomRelays;
+
+    fn custom_choice(url: &str) -> RelayChoice {
+        RelayChoice::Custom(CustomRelays::parse(&[url]).unwrap())
+    }
+
+    #[test]
+    fn only_public_and_relay_only_endpoints_take_custom_relays() {
+        let custom = custom_choice("https://relay.example.org");
+        let config = |mode| {
+            EndpointConfig::new(SecretKey::from_bytes(&[0x43; 32]), mode).relays(custom.clone())
+        };
+        assert_eq!(config(EndpointMode::LocalOnly).relay_mode(), None);
+        assert_eq!(
+            config(EndpointMode::Public).relay_mode(),
+            custom.relay_mode()
+        );
+        assert_eq!(
+            config(EndpointMode::RelayOnly).relay_mode(),
+            custom.relay_mode()
+        );
+        assert_eq!(
+            EndpointConfig::new(SecretKey::from_bytes(&[0x43; 32]), EndpointMode::Public)
+                .relay_mode(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn local_only_endpoint_binds_without_relays_whatever_the_choice() {
+        let endpoint =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x44; 32]), EndpointMode::LocalOnly)
+                .relays(custom_choice("https://relay.example.org"))
+                .bind()
+                .await
+                .unwrap();
+        assert!(endpoint.addr().ip_addrs().any(|address| {
+            matches!(address, SocketAddr::V4(address) if address.ip().is_loopback())
+        }));
+        assert_eq!(endpoint.addr().relay_urls().count(), 0);
+        assert!(endpoint.home_relay_status().get().is_empty());
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_custom_relay_choice_becomes_the_home_relay() {
+        let (_map, url, server) = iroh::test_utils::run_relay_server()
+            .await
+            .expect("start a local test relay");
+        let endpoint =
+            EndpointConfig::new(SecretKey::from_bytes(&[0x45; 32]), EndpointMode::RelayOnly)
+                .relays(custom_choice(url.as_str()))
+                .insecure_test_relays()
+                .bind()
+                .await
+                .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), endpoint.online())
+            .await
+            .expect("the custom relay becomes the home relay in time");
+        assert!(
+            endpoint
+                .home_relay_status()
+                .get()
+                .iter()
+                .any(|status| status.url() == &url && status.is_connected())
+        );
+        endpoint.close().await;
+        server.shutdown().await.expect("stop the test relay");
+    }
 
     #[tokio::test]
     async fn local_only_endpoint_rebinds_same_port_after_shutdown() {

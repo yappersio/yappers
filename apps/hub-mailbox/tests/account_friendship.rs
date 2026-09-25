@@ -237,7 +237,7 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
             Arc::clone(&app_a),
             EndpointMode::LocalOnly,
             route.clone(),
-            friendship_config,
+            friendship_config.clone(),
         )
         .await
         .unwrap();
@@ -388,7 +388,7 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
             Arc::clone(&app_b),
             EndpointMode::LocalOnly,
             route.clone(),
-            runtime_config,
+            runtime_config.clone(),
         )
         .await
         .unwrap();

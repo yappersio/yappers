@@ -19,7 +19,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, RoomId},
     pairing::PairingQrPayload,
 };
-use hub_net::EndpointMode;
+use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
 use hub_store::LocalIdentity;
 
 mod scoped;
@@ -97,6 +97,10 @@ pub struct DesktopNetworkConfig {
     /// The mailbox the card adopts (plan slice M07i); `None` keeps the one
     /// the card names, as on the local-only network.
     adopted: Option<DesktopAdoptedMailbox>,
+    /// The relays the account endpoint uses (plan slice N1).
+    relays: RelayChoice,
+    /// The process's relay status, which every account runtime reports to.
+    relay_status: Option<RelayStatusPublisher>,
 }
 
 /// The mailbox the account's HubCard adopts at every network start (plan
@@ -114,11 +118,15 @@ impl DesktopNetworkConfig {
         mode: EndpointMode,
         mailbox: DefaultMailboxRoute,
         adopted: Option<DesktopAdoptedMailbox>,
+        relays: RelayChoice,
+        relay_status: RelayStatusPublisher,
     ) -> Self {
         Self {
             mode,
             mailbox,
             adopted,
+            relays,
+            relay_status: Some(relay_status),
         }
     }
 
@@ -128,6 +136,8 @@ impl DesktopNetworkConfig {
             mode: EndpointMode::LocalOnly,
             mailbox,
             adopted: None,
+            relays: RelayChoice::Default,
+            relay_status: None,
         }
     }
 
@@ -433,6 +443,16 @@ impl DesktopNetwork {
     pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DesktopAdoptedMailbox>) {
         if let Some(config) = self.config.as_mut() {
             config.adopted = adopted;
+        }
+    }
+
+    /// Replaces the relays the account endpoint uses (plan slice N1). Read
+    /// only when a full network starts, so it applies at the next start;
+    /// [`Self::restart`] applies it to a running one. Nothing for an
+    /// unconfigured network.
+    pub(crate) fn set_relay_choice(&mut self, relays: RelayChoice) {
+        if let Some(config) = self.config.as_mut() {
+            config.relays = relays;
         }
     }
 
@@ -748,6 +768,8 @@ impl DesktopNetwork {
                             config.mailbox.clone(),
                             AccountNetworkRuntimeConfig {
                                 hosted_mailbox: adopted.hosted,
+                                relays: config.relays.clone(),
+                                relay_status: config.relay_status.clone(),
                                 ..AccountNetworkRuntimeConfig::default()
                             },
                             content,
@@ -759,7 +781,11 @@ impl DesktopNetwork {
                             app,
                             config.mode,
                             config.mailbox.clone(),
-                            AccountNetworkRuntimeConfig::default(),
+                            AccountNetworkRuntimeConfig {
+                                relays: config.relays.clone(),
+                                relay_status: config.relay_status.clone(),
+                                ..AccountNetworkRuntimeConfig::default()
+                            },
                             content,
                         ))
                         .await
@@ -1005,8 +1031,8 @@ impl DesktopNetwork {
     }
 
     /// Stops a running full network and starts it again from the current
-    /// configuration (plan slice M07i: a changed mailbox applies at a start
-    /// only). The full owner's shutdown completes before the start begins,
+    /// configuration (plan slices M07i and N1: a changed mailbox or relay
+    /// choice applies at a start only). The full owner's shutdown completes before the start begins,
     /// so two account runtimes never run at once, and both are traced like
     /// any other shutdown and start. `Ok(false)`, with nothing touched,
     /// without a full owner.

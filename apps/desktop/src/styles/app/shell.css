@@ -525,3 +525,50 @@
   margin: 0 auto;
   padding: var(--hub-space-5) var(--hub-space-6);
 }
+
+/* Relay fallback and recovery notices (plan slice N1): the top row of the
+   feedback host's fixed column (utility-activity-sidebar.css), so a notice
+   never covers a feedback ribbon, and the ribbons below never move. */
+.relay-status-toast-region {
+  min-width: 0;
+  display: grid;
+}
+
+.relay-status-toast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-material-floating-fill);
+  box-shadow: var(--hub-depth-raised);
+  color: var(--hub-text-primary);
+  pointer-events: auto;
+  animation: relay-status-toast-settle var(--hub-motion-utility) var(--hub-ease-settle);
+}
+
+.relay-status-toast[data-notice="fell_back"] {
+  border-color: var(--hub-state-warning);
+}
+
+.relay-status-toast[data-notice="fell_back"] > svg {
+  color: var(--hub-state-warning);
+}
+
+.relay-status-toast[data-notice="recovered"] > svg {
+  color: var(--hub-accent-primary);
+}
+
+.relay-status-toast p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes relay-status-toast-settle {
+  from {
+    opacity: 0;
+    transform: translateY(var(--hub-space-2));
+  }
+}

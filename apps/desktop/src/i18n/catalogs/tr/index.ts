@@ -8,6 +8,7 @@ import { feedbackMessages } from "./feedback";
 import { homeMessages } from "./home";
 import { mailboxMessages } from "./mailbox";
 import { messagesMessages } from "./messages";
+import { networkMessages } from "./network";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
@@ -31,6 +32,7 @@ export const trCatalog: MessageCatalog = {
   scopedSpaces: scopedSpacesMessages,
   voice: voiceMessages,
   mailbox: mailboxMessages,
+  network: networkMessages,
   activity: activityMessages,
   settings: settingsMessages,
   profile: profileMessages,

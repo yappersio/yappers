@@ -19,6 +19,12 @@ import {
 } from "../bridge/backend";
 import { getMailboxSettings, setMailboxSettings } from "../bridge/mailboxSettingsBridge";
 import {
+  getRelaySettings,
+  RELAY_STATUS_CHANGED_EVENT,
+  setRelaySettings,
+  testRelay,
+} from "../bridge/relaySettingsBridge";
+import {
   scopedExportAttachment,
   scopedFetchAttachment,
   scopedSendAttachments,
@@ -516,6 +522,47 @@ describe("preview scoped backend writes", () => {
     expect(custom).toMatchObject({ choice: "custom", customRoute: route, effective: "custom" });
     const operator = await setMailboxSettings({ choice: "operator" });
     expect(operator).toMatchObject({ choice: "operator", effective: "operator" });
+  });
+
+  it("switches the relay choice, tests a relay and reports the status", async () => {
+    const { emitted, runScheduled } = installScenario("default");
+    expect(await getRelaySettings()).toEqual({
+      choice: "default",
+      urls: [],
+      status: { kind: "default", home: null, seq: 1 },
+      applies: true,
+    });
+    await expect(testRelay("https://relay.example.org")).resolves.toEqual({
+      ok: true,
+      connectMs: 284,
+      error: null,
+    });
+    await expect(testRelay("relay.example.org")).resolves.toMatchObject({ error: "invalid_url" });
+    await expect(
+      setRelaySettings({ choice: "custom", urls: ["https://a.example.org", "ftp://b.example.org"] }),
+    ).rejects.toEqual({ code: "relay_url_invalid", entry: 1 });
+    const custom = await setRelaySettings({ choice: "custom", urls: ["https://Relay.example.org"] });
+    expect(custom).toMatchObject({
+      choice: "custom",
+      urls: ["https://relay.example.org/"],
+      status: { kind: "custom_connecting", home: null, seq: 2 },
+    });
+    runScheduled();
+    expect((await getRelaySettings()).status).toEqual({
+      kind: "custom",
+      home: "https://relay.example.org/",
+      seq: 3,
+    });
+    expect(
+      emitted
+        .filter((entry) => entry.event === RELAY_STATUS_CHANGED_EVENT)
+        .map((entry) => (entry.payload as { status: { kind: string } }).status.kind),
+    ).toEqual(["custom_connecting", "custom"]);
+    expect(await setRelaySettings({ choice: "default" })).toMatchObject({
+      choice: "default",
+      urls: [],
+      status: { kind: "default", home: null, seq: 4 },
+    });
   });
 });
 
