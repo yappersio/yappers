@@ -407,9 +407,11 @@ const TRANSITIONS = {
     },
     async run(page) {
       const peopleHeading = page.getByRole("heading", { name: "People", exact: true });
-      await page.getByRole("link", { name: "People", exact: true }).click();
+      // The system nav's links carry their badge in the name, e.g.
+      // "People, 1 pending request".
+      await page.getByRole("link", { name: /^People(,|$)/ }).click();
       await peopleHeading.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
-      await page.getByRole("link", { name: "Home", exact: true }).click();
+      await page.getByRole("link", { name: /^Home(,|$)/ }).click();
       await peopleHeading.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
     },
   },
