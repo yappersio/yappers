@@ -10,9 +10,9 @@ use tauri::State;
 use crate::commands::CommandError;
 use crate::state::{
     DesktopState, ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse,
-    ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedJoinLinkResponse,
-    ScopedJoinPolicyResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
+    ScopedDenyJoinRequestResponse, ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse,
+    ScopedJoinLinkResponse, ScopedJoinPolicyResponse, ScopedMessageSearchResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedRedeemJoinLinkResponse,
     ScopedSpaceAvatarImageResponse,
 };
 
@@ -150,6 +150,29 @@ pub async fn scoped_set_join_policy(
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
         .scoped_set_join_policy(space_id, policy)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_history_policy(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedHistoryPolicyResponse, CommandError> {
+    state
+        .scoped_history_policy(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_history_policy(
+    space_id: String,
+    policy: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_history_policy(space_id, policy)
         .await
         .map_err(Into::into)
 }

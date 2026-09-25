@@ -311,6 +311,7 @@ export const scopedSpacesMessages = {
   addAccess: "Add",
   addingAccess: "Adding…",
   addAccessNoneLeft: "Everyone who could be added already has access.",
+  addAccessHistoryLabel: "Can see earlier messages",
 
   inviteHeading: "Invite someone",
   // Friend picker (MVP plan section 2.4, brief item 3): the default
@@ -368,6 +369,12 @@ export const scopedSpacesMessages = {
   joinLinkCreate: "Create join link",
   joinLinkCreating: "Creating join link…",
   joinLinkUnavailable: "Set the policy to allow links before creating one.",
+
+  // New member history policy (S35d, owner decision 55).
+  historyPolicyHeading: "Message history",
+  historyPolicyLoading: "Loading history setting…",
+  historyPolicyLabel: "New members see earlier messages",
+  historyPolicyHint: "Off, new members see only messages sent after they join or are added.",
 
   joinRequestsHeading: "Pending requests",
   joinRequestsLoading: "Loading requests…",

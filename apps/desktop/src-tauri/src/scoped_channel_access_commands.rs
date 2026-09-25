@@ -29,10 +29,11 @@ pub async fn scoped_grant_channel_access(
     channel_id: String,
     grantee: ScopedChannelGranteeInput,
     mode: String,
+    history: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_grant_channel_access(space_id, channel_id, grantee, mode)
+        .scoped_grant_channel_access(space_id, channel_id, grantee, mode, history)
         .await
         .map_err(Into::into)
 }

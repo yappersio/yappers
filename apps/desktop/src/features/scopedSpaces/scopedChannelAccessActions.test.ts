@@ -68,6 +68,7 @@ describe("grantScopedChannelAccessAction", () => {
       CHANNEL_ID,
       { kind: "everyone" },
       "read_only",
+      null,
     );
 
     expect(result).toEqual({ ok: true });
@@ -76,6 +77,7 @@ describe("grantScopedChannelAccessAction", () => {
       CHANNEL_ID,
       { kind: "everyone" },
       "read_only",
+      null,
     );
     expect(store.getState().entries[scopedChannelAccessKey(SPACE_ID, CHANNEL_ID)]).toMatchObject({
       kind: "channelAccess",
@@ -88,6 +90,28 @@ describe("grantScopedChannelAccessAction", () => {
     });
   });
 
+  it("passes an explicit history choice through to the bridge", async () => {
+    vi.mocked(scopedGrantChannelAccess).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+
+    await grantScopedChannelAccessAction(
+      store,
+      SPACE_ID,
+      CHANNEL_ID,
+      { kind: "role", roleId: "d".repeat(64) },
+      "read_write",
+      "from_grant",
+    );
+
+    expect(scopedGrantChannelAccess).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      { kind: "role", roleId: "d".repeat(64) },
+      "read_write",
+      "from_grant",
+    );
+  });
+
   it("surfaces the bridge's own error code and writes nothing", async () => {
     vi.mocked(scopedGrantChannelAccess).mockRejectedValue({ code: "scoped_rejected" });
     const store = createScopedSpaceQueryStore();
@@ -98,6 +122,7 @@ describe("grantScopedChannelAccessAction", () => {
       CHANNEL_ID,
       { kind: "role", roleId: "d".repeat(64) },
       "read_write",
+      null,
     );
 
     expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });

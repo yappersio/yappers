@@ -17,7 +17,7 @@
 //! (current) member is `scoped_not_member`; and an account that does not
 //! read the channel is `scoped_no_channel_access`.
 //!
-//! # Grantees and modes on the bridge
+//! # Grantees, modes and history on the bridge
 //!
 //! A grantee crosses as `{kind: "member", accountId, membershipOperationId}`
 //! -- the member's current membership incarnation, as its member row states
@@ -29,19 +29,23 @@
 //! read-write grants to the chosen writers). A private or announcement
 //! choice naming everyone is `scoped_invalid_input`; one naming the creator
 //! is `scoped_rejected`, since the creator's own read-write grant is always
-//! authored first and a grantee is granted once.
+//! authored first and a grantee is granted once. A grant also takes an
+//! explicit `history` -- `"all_retained"`, `"from_grant"`, or absent for the
+//! Space's own history policy (ADR 0055 plan slice S35d, owner decision 55;
+//! `state/scoped_space_settings.rs`'s own `parse_history_policy_wire_string`,
+//! shared rather than duplicated here).
 //!
-//! Every write keeps `scoped_roles.rs`'s own order -- ids, grantee and mode
-//! parsed first, the device unlocked with no lock held, the binding checked
-//! under `self.operations` -- and reads the clock only after that, under the
-//! lock its commit runs under.
+//! Every write keeps `scoped_roles.rs`'s own order -- ids, grantee, mode and
+//! history parsed first, the device unlocked with no lock held, the binding
+//! checked under `self.operations` -- and reads the clock only after that,
+//! under the lock its commit runs under.
 
 use hub_app::ScopedRoomError;
 use hub_core::room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode};
 use hub_crypto::DeviceKeyBundle;
 use serde::{Deserialize, Serialize};
 
-use super::scoped_space_settings::ScopedOperationResponse;
+use super::scoped_space_settings::{ScopedOperationResponse, parse_history_policy_wire_string};
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
     parse_scoped_channel_id, parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input,
@@ -257,22 +261,31 @@ impl DesktopState {
 
     /// Needs `manage_channels` and access to the channel; a grantee a live
     /// grant already names there is refused whatever its mode, since a mode
-    /// changes by revoking the grant and granting again. Answers the grant's
-    /// own operation id (ADR 0055 plan slice S36c).
+    /// changes by revoking the grant and granting again. `history` is one of
+    /// `"all_retained"`/`"from_grant"`, or `None` for the Space's own history
+    /// policy (ADR 0055 plan slice S35d, owner decision 55). Answers the
+    /// grant's own operation id (ADR 0055 plan slice S36c).
     pub async fn scoped_grant_channel_access(
         &self,
         space_id: String,
         channel_id: String,
         grantee: ScopedChannelGranteeInput,
         mode: String,
+        history: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let grantee = parse_scoped_channel_grantee(&grantee)?;
         let mode = parse_scoped_channel_mode(&mode)?;
+        let history = history
+            .as_deref()
+            .map(parse_history_policy_wire_string)
+            .transpose()?;
         let scoped = self.app.scoped_rooms();
         self.scoped_channel_access_write(|device, now| {
-            scoped.grant_channel_access(device, room_id, channel_id, grantee, mode, now)
+            scoped.grant_channel_access_with_history(
+                device, room_id, channel_id, grantee, mode, history, now,
+            )
         })
         .await
         .map(ScopedOperationResponse::new)
@@ -669,6 +682,7 @@ mod tests {
                     channel_id.clone(),
                     role(),
                     "read_only".to_owned(),
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -680,6 +694,7 @@ mod tests {
                     channel_id.clone(),
                     ScopedChannelGranteeInput::Everyone,
                     "read_write".to_owned(),
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -709,6 +724,7 @@ mod tests {
                     channel_id.clone(),
                     role(),
                     "read_write".to_owned(),
+                    None,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -777,6 +793,7 @@ mod tests {
                     channel_id.clone(),
                     ScopedChannelGranteeInput::Everyone,
                     "read_only".to_owned(),
+                    None,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -827,6 +844,7 @@ mod tests {
                     channel_id,
                     ScopedChannelGranteeInput::Everyone,
                     "read_write".to_owned(),
+                    None,
                 )
                 .await,
             ScopedErrorKind::NoChannelAccess,
@@ -864,6 +882,7 @@ mod tests {
                         channel_id.clone(),
                         stale,
                         "read_write".to_owned(),
+                        None,
                     )
                     .await,
                 ScopedErrorKind::NotMember,
@@ -876,6 +895,7 @@ mod tests {
                     channel_id.clone(),
                     unknown_role(),
                     "read_only".to_owned(),
+                    None,
                 )
                 .await,
             ScopedErrorKind::NotFound,
@@ -973,6 +993,21 @@ mod tests {
                         channel_id.clone(),
                         ScopedChannelGranteeInput::Everyone,
                         mode.to_owned(),
+                        None,
+                    )
+                    .await,
+                ScopedErrorKind::InvalidInput,
+            );
+        }
+        for history in ["retained", "ALL_RETAINED", "fromGrant", ""] {
+            assert_refused(
+                state
+                    .scoped_grant_channel_access(
+                        space_id.clone(),
+                        channel_id.clone(),
+                        ScopedChannelGranteeInput::Everyone,
+                        "read_write".to_owned(),
+                        Some(history.to_owned()),
                     )
                     .await,
                 ScopedErrorKind::InvalidInput,
@@ -998,6 +1033,7 @@ mod tests {
                         channel_id.clone(),
                         grantee,
                         "read_write".to_owned(),
+                        None,
                     )
                     .await,
                 ScopedErrorKind::InvalidInput,
@@ -1036,5 +1072,57 @@ mod tests {
         // Nothing was granted or created.
         assert_eq!(grants_of(&state, &space_id, &channel_id).await.len(), 2);
         assert_eq!(channel_count(&state, &space_id).await, 1);
+    }
+
+    /// ADR 0055 plan slice S35d, owner decision 55: a grant may state its own
+    /// history explicitly, overriding the Space's own policy, or leave it out
+    /// to read the Space's policy instead. Either way the grant succeeds and
+    /// lists like any other.
+    #[tokio::test]
+    async fn a_grant_may_state_its_own_history_or_take_the_space_policy() {
+        let (_directory, owner) = ready_state().await;
+        let space_id = owned_space(&owner).await;
+        let channel_id = create_channel(&owner, &space_id, "staff", private_to(Vec::new())).await;
+        let role_id = define_role(&owner, &space_id, "Readers", &[]).await;
+
+        let explicit_grant_id = operation_id_of(
+            owner
+                .scoped_grant_channel_access(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    ScopedChannelGranteeInput::Role {
+                        role_id: role_id.clone(),
+                    },
+                    "read_only".to_owned(),
+                    Some("from_grant".to_owned()),
+                )
+                .await
+                .unwrap(),
+        );
+        let implicit_grant_id = operation_id_of(
+            owner
+                .scoped_grant_channel_access(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    ScopedChannelGranteeInput::Everyone,
+                    "read_write".to_owned(),
+                    None,
+                )
+                .await
+                .unwrap(),
+        );
+
+        let grants = grants_of(&owner, &space_id, &channel_id).await;
+        assert_eq!(grants.len(), 3);
+        assert!(
+            grants
+                .iter()
+                .any(|grant| grant["grantId"] == explicit_grant_id.as_str())
+        );
+        assert!(
+            grants
+                .iter()
+                .any(|grant| grant["grantId"] == implicit_grant_id.as_str())
+        );
     }
 }

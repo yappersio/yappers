@@ -33,6 +33,7 @@ use hub_app::{
 use hub_core::{
     ids::{RoomCategoryId, RoomOperationId},
     limits::ROOM_AVATAR_ENCODED_BYTES,
+    room_permissions::RoomHistoryEntitlement,
     room_scoped_control::RoomScopedJoinPolicy,
 };
 use serde::Serialize;
@@ -129,6 +130,13 @@ pub struct ScopedFetchSpaceAvatarResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedJoinPolicyResponse {
+    policy: String,
+}
+
+/// ADR 0055 plan slice S35d, owner decision 55.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedHistoryPolicyResponse {
     policy: String,
 }
 
@@ -269,6 +277,33 @@ fn parse_join_policy_wire_string(value: &str) -> Result<RoomScopedJoinPolicy, De
         "invite_only" => Ok(RoomScopedJoinPolicy::INVITE_ONLY),
         "approval" => Ok(RoomScopedJoinPolicy::APPROVAL),
         "open" => Ok(RoomScopedJoinPolicy::OPEN),
+        _ => Err(scoped_invalid_input()),
+    }
+}
+
+/// `RoomHistoryEntitlement` decodes from the wire only through its own two
+/// named consts (`RoomHistoryEntitlement::from_code` rejects anything else
+/// at `Deserialize`), the same closed-type shape `join_policy_wire_string`
+/// gives the join policy (ADR 0055 plan slice S35d).
+fn history_policy_wire_string(history: RoomHistoryEntitlement) -> &'static str {
+    if history == RoomHistoryEntitlement::ALL_RETAINED {
+        "all_retained"
+    } else if history == RoomHistoryEntitlement::FROM_GRANT {
+        "from_grant"
+    } else {
+        unreachable!("closed history entitlement")
+    }
+}
+
+/// `pub(super)`: also parses a channel grant's own explicit history choice
+/// (`scoped_channel_access.rs`'s `scoped_grant_channel_access`, ADR 0055 plan
+/// slice S35d), which shares this same closed wire vocabulary.
+pub(super) fn parse_history_policy_wire_string(
+    value: &str,
+) -> Result<RoomHistoryEntitlement, DesktopStateError> {
+    match value {
+        "all_retained" => Ok(RoomHistoryEntitlement::ALL_RETAINED),
+        "from_grant" => Ok(RoomHistoryEntitlement::FROM_GRANT),
         _ => Err(scoped_invalid_input()),
     }
 }
@@ -826,6 +861,58 @@ impl DesktopState {
         })
     }
 
+    /// The history a member joining this Space now reads (ADR 0055 plan
+    /// slice S35d, owner decision 55); needs membership, like the join
+    /// policy.
+    pub async fn scoped_history_policy(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedHistoryPolicyResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let policy = self
+            .app
+            .scoped_rooms()
+            .history_policy(room_id)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedHistoryPolicyResponse {
+            policy: history_policy_wire_string(policy).to_owned(),
+        })
+    }
+
+    /// `policy` is one of `"all_retained"`/`"from_grant"`; anything else is
+    /// `scoped_invalid_input` before any operation is authored. Needs
+    /// `manage_space` (ADR 0055 plan slice S35d, owner decision 55).
+    pub async fn scoped_set_history_policy(
+        &self,
+        space_id: String,
+        policy: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let policy = parse_history_policy_wire_string(&policy)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().set_history_policy(
+            device.signing_device(),
+            room_id,
+            policy,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
     /// Creates a scoped-room approval join link over the network, naming
     /// this device's own running endpoint (ADR 0055 plan slice S7b1b).
     /// Never holds `self.operations` across the network call, matching
@@ -1149,6 +1236,42 @@ mod tests {
         assert!(matches!(
             state
                 .scoped_set_join_policy(space_id, "not-a-policy".to_owned())
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+    }
+
+    /// ADR 0055 plan slice S35d: the Space's history policy defaults to
+    /// `all_retained`, round-trips through `scoped_set_history_policy`, and
+    /// rejects an unknown value the same way the join policy does.
+    #[tokio::test]
+    async fn history_policy_round_trips_and_rejects_an_unknown_value() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("History Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let policy = state.scoped_history_policy(space_id.clone()).await.unwrap();
+        let policy = serde_json::to_value(policy).unwrap();
+        assert_eq!(policy["policy"], "all_retained");
+
+        let set = state
+            .scoped_set_history_policy(space_id.clone(), "from_grant".to_owned())
+            .await
+            .unwrap();
+        let set = serde_json::to_value(set).unwrap();
+        assert_eq!(set["operationId"].as_str().unwrap().len(), 64);
+
+        let policy = state.scoped_history_policy(space_id.clone()).await.unwrap();
+        let policy = serde_json::to_value(policy).unwrap();
+        assert_eq!(policy["policy"], "from_grant");
+
+        assert!(matches!(
+            state
+                .scoped_set_history_policy(space_id, "not-a-policy".to_owned())
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));

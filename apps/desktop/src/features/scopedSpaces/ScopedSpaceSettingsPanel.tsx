@@ -13,6 +13,7 @@ import { SolidSurface } from "../../shared/ui/material/Surfaces";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
+import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
 import { ScopedRolesSection } from "./ScopedRolesSection";
@@ -30,7 +31,10 @@ import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
  * the Roles section for an account holding `manage_roles` -- the owner, an
  * Admin, or a member one of whose roles carries it -- which is also what
  * opens this panel to anyone but the owner; the owner's own sections stay
- * the owner's.
+ * the owner's. ADR 0055 plan slice S35d (owner decision 55) adds the history
+ * policy toggle for the owner or a `manage_space` holder -- rendered
+ * unconditionally here since `ScopedHistoryPolicyControls` itself decides
+ * whether that account may see it.
  */
 export function ScopedSpaceSettingsPanel({
   spaceId,
@@ -101,6 +105,8 @@ export function ScopedSpaceSettingsPanel({
           </section>
         </>
       )}
+
+      <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />
 
       {canManageRoles && (
         <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />

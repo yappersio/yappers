@@ -142,7 +142,11 @@ export function ScopedSpacesRoute({
   const permissions = activeSpace?.permissions ?? NO_PERMISSIONS;
   const canManageRoles = permissions.includes("manage_roles");
   const canManageChannels = canManageScopedChannels(permissions);
-  const settingsSpace = activeSpace !== null && (isOwner || canManageRoles) ? activeSpace : null;
+  // The owner's sections, the Roles section (`manage_roles`) and the history
+  // policy (`manage_space`, plan slice S35d) are what the settings panel
+  // offers; an account holding none of them has nothing there to open.
+  const canOpenSettings = isOwner || canManageRoles || permissions.includes("manage_space");
+  const settingsSpace = activeSpace !== null && canOpenSettings ? activeSpace : null;
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : [];
   const activeChannel = channels.find((channel) => channel.channelId === activeChannelId) ?? null;

@@ -155,6 +155,14 @@ describe("ScopedChannelAccessSection", () => {
     expect(html).toContain('<option value="read_write" selected="">Read and write</option>');
     expect(html).toContain('<option value="read_only">Read only</option>');
     expect(html).toContain(">Add<");
+    // The history choice (ADR 0055 plan slice S35d, owner decision 55):
+    // shown while no grantee is picked yet, checked by default -- the
+    // Space's own history policy is read once the form mounts, and this
+    // static render only ever reaches the state before that read settles
+    // (see `ScopedHistoryPolicyControls.test.tsx`'s own note on this
+    // project's vitest tier having no jsdom/effect execution).
+    expect(html).toContain("Can see earlier messages");
+    expect(html).toContain('checked=""');
   });
 
   it("says when everyone who could be added already has access", () => {

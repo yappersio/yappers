@@ -291,6 +291,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   addAccess: "Ekle",
   addingAccess: "Ekleniyor…",
   addAccessNoneLeft: "Eklenebilecek herkesin zaten erişimi var.",
+  addAccessHistoryLabel: "Önceki mesajları görebilir",
 
   inviteHeading: "Birini davet et",
   // Friend picker (MVP plan section 2.4, brief item 3): the default
@@ -350,6 +351,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   joinLinkCreating: "Katılım bağlantısı oluşturuluyor…",
   joinLinkUnavailable:
     "Bağlantı oluşturmadan önce ilkeyi bağlantılara izin verecek şekilde ayarla.",
+
+  // Yeni üyeler için geçmiş ilkesi (S35d, sahip kararı 55).
+  historyPolicyHeading: "Mesaj geçmişi",
+  historyPolicyLoading: "Geçmiş ayarı yükleniyor…",
+  historyPolicyLabel: "Yeni üyeler önceki mesajları görsün",
+  historyPolicyHint:
+    "Kapalıyken yeni üyeler yalnızca katıldıktan veya eklendikten sonra gönderilen mesajları görür.",
 
   joinRequestsHeading: "Bekleyen istekler",
   joinRequestsLoading: "İstekler yükleniyor…",

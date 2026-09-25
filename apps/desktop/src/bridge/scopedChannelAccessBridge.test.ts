@@ -7,6 +7,7 @@ import {
   scopedRevokeChannelAccess,
   type ScopedChannelGrantee,
   type ScopedChannelMode,
+  type ScopedHistoryPolicy,
 } from "./scopedChannelAccessBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -90,15 +91,31 @@ describe("scopedGrantChannelAccess", () => {
     ["everyone", { kind: "everyone" }, "read_only"],
   ] as const)("grants %s and answers the grant's own id", async (_label, grantee, mode) => {
     vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
-    const response = await scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, grantee, mode);
+    const response = await scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, grantee, mode, null);
     expect(invoke).toHaveBeenCalledWith("scoped_grant_channel_access", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       grantee,
       mode,
+      history: null,
     });
     expect(response).toEqual({ operationId: OPERATION_ID });
   });
+
+  it.each(["all_retained", "from_grant"] as const)(
+    "sends an explicit history choice %s",
+    async (history) => {
+      vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+      await scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, ROLE, "read_only", history);
+      expect(invoke).toHaveBeenCalledWith("scoped_grant_channel_access", {
+        spaceId: SPACE_ID,
+        channelId: CHANNEL_ID,
+        grantee: ROLE,
+        mode: "read_only",
+        history,
+      });
+    },
+  );
 
   it("sends only a grantee's own keys", async () => {
     vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
@@ -108,30 +125,41 @@ describe("scopedGrantChannelAccess", () => {
         CHANNEL_ID,
         { ...ROLE, name: "Writers" } as unknown as ScopedChannelGrantee,
         "read_write",
+        null,
       ),
     ).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["a bad spaceId", "short", CHANNEL_ID, MEMBER, "read_write"],
-    ["a bad channelId", SPACE_ID, "short", MEMBER, "read_write"],
+    ["a bad spaceId", "short", CHANNEL_ID, MEMBER, "read_write", null],
+    ["a bad channelId", SPACE_ID, "short", MEMBER, "read_write", null],
     [
       "a member grantee with a bad account id",
       SPACE_ID,
       CHANNEL_ID,
       { ...MEMBER, accountId: "A".repeat(64) },
       "read_write",
+      null,
     ],
-    ["a role grantee with a bad id", SPACE_ID, CHANNEL_ID, { kind: "role", roleId: "" }, "read_write"],
-    ["an unknown mode", SPACE_ID, CHANNEL_ID, ROLE, "admin"],
-  ])("refuses %s before invoking", async (_label, spaceId, channelId, grantee, mode) => {
+    [
+      "a role grantee with a bad id",
+      SPACE_ID,
+      CHANNEL_ID,
+      { kind: "role", roleId: "" },
+      "read_write",
+      null,
+    ],
+    ["an unknown mode", SPACE_ID, CHANNEL_ID, ROLE, "admin", null],
+    ["an unknown history", SPACE_ID, CHANNEL_ID, ROLE, "read_write", "forever"],
+  ])("refuses %s before invoking", async (_label, spaceId, channelId, grantee, mode, history) => {
     await expect(
       scopedGrantChannelAccess(
         spaceId,
         channelId,
         grantee as ScopedChannelGrantee,
         mode as ScopedChannelMode,
+        history as ScopedHistoryPolicy | null,
       ),
     ).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
@@ -140,14 +168,14 @@ describe("scopedGrantChannelAccess", () => {
   it("rejects a malformed response", async () => {
     vi.mocked(invoke).mockResolvedValue({ operationId: "short" });
     await expect(
-      scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, ROLE, "read_only"),
+      scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, ROLE, "read_only", null),
     ).rejects.toThrow();
   });
 
   it("passes a backend refusal through untouched", async () => {
     vi.mocked(invoke).mockRejectedValue({ code: "scoped_rejected" });
     await expect(
-      scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, ROLE, "read_only"),
+      scopedGrantChannelAccess(SPACE_ID, CHANNEL_ID, ROLE, "read_only", null),
     ).rejects.toEqual({ code: "scoped_rejected" });
   });
 });

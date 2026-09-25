@@ -9,7 +9,11 @@
 // A grantee crosses as `ScopedChannelGrantee` -- a member under its current
 // membership incarnation, a role, or everyone -- and a mode as
 // `ScopedChannelMode`, both checked before anything is invoked and read back
-// strictly. Every refusal is one of the closed `ScopedErrorCode`s:
+// strictly. A grant also takes an explicit `history`
+// (`ScopedHistoryPolicy`, ADR 0055 plan slice S35d, owner decision 55) or
+// `null` for the Space's own history policy (`scopedHistoryBridge.ts`'s own
+// module, this file's sibling for that Space-wide setting). Every refusal is
+// one of the closed `ScopedErrorCode`s:
 // `scoped_rejected` for one the Space's rules decide (no `manage_channels`, a
 // grantee a live grant already names, whatever its mode), `scoped_not_found`
 // for a grant that is not there to revoke or a role that does not stand,
@@ -23,6 +27,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { SCOPED_HISTORY_POLICIES, type ScopedHistoryPolicy } from "./scopedHistoryBridge";
 import {
   array,
   assertClosedValue,
@@ -37,6 +42,8 @@ import {
   type ScopedChannelMode,
   type ScopedOperationResponse,
 } from "./scopedValidation";
+
+export { SCOPED_HISTORY_POLICIES, type ScopedHistoryPolicy };
 
 export {
   SCOPED_CHANNEL_MODES,
@@ -87,22 +94,30 @@ export async function scopedChannelAccess(
   );
 }
 
-/** Needs `manage_channels` and access to the channel; answers the grant's own id. A mode changes by revoking a grant and granting again. */
+/**
+ * Needs `manage_channels` and access to the channel; answers the grant's own
+ * id. A mode or history changes by revoking a grant and granting again.
+ * `history` is the grant's own explicit choice, or `null` to read the
+ * Space's own history policy (ADR 0055 plan slice S35d, owner decision 55).
+ */
 export async function scopedGrantChannelAccess(
   spaceId: string,
   channelId: string,
   grantee: ScopedChannelGrantee,
   mode: ScopedChannelMode,
+  history: ScopedHistoryPolicy | null,
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   const granteeArgument = scopedChannelGranteeArgument(grantee, "grantee");
   assertClosedValue(mode, SCOPED_CHANNEL_MODES, "mode");
+  if (history !== null) assertClosedValue(history, SCOPED_HISTORY_POLICIES, "history");
   return invoke<unknown>("scoped_grant_channel_access", {
     spaceId,
     channelId,
     grantee: granteeArgument,
     mode,
+    history,
   }).then(parseScopedOperationResponse);
 }
 

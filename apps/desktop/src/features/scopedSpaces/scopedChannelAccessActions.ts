@@ -16,6 +16,7 @@ import {
   scopedRevokeChannelAccess,
   type ScopedChannelGrantee,
   type ScopedChannelMode,
+  type ScopedHistoryPolicy,
 } from "../../bridge/scopedChannelAccessBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 
@@ -29,9 +30,10 @@ export async function grantScopedChannelAccessAction(
   channelId: string,
   grantee: ScopedChannelGrantee,
   mode: ScopedChannelMode,
+  history: ScopedHistoryPolicy | null,
 ): Promise<ScopedActionResult> {
   try {
-    await scopedGrantChannelAccess(spaceId, channelId, grantee, mode);
+    await scopedGrantChannelAccess(spaceId, channelId, grantee, mode, history);
     await Promise.all([
       fetchScopedChannelAccess(store, spaceId, channelId),
       fetchScopedSpaceChannels(store, spaceId),
