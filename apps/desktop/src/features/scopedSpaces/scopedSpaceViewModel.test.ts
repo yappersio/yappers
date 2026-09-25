@@ -18,6 +18,7 @@ function channel(
     channelId,
     name: overrides.name ?? channelId,
     mode: "read_write" as const,
+    channelType: "text" as const,
     isPrivate: false,
     unreadCount: overrides.unreadCount ?? 0,
     categoryId,

@@ -8,7 +8,7 @@ use tauri::State;
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice,
+    DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
     ScopedMessageSentResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
@@ -46,12 +46,18 @@ pub async fn scoped_create_channel(
     space_id: String,
     name: String,
     access: ScopedChannelAccessChoice,
+    channel_type: ScopedChannelType,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedCreateChannelResponse, CommandError> {
-    state
-        .scoped_create_channel(space_id, name, access)
-        .await
-        .map_err(Into::into)
+    match channel_type {
+        ScopedChannelType::Text => state.scoped_create_channel(space_id, name, access).await,
+        ScopedChannelType::Voice => {
+            state
+                .scoped_create_voice_channel(space_id, name, access)
+                .await
+        }
+    }
+    .map_err(Into::into)
 }
 
 #[tauri::command]

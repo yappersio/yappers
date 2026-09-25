@@ -1200,7 +1200,9 @@ mod tests {
                 "core:event:allow-unlisten",
                 "core:window:allow-close",
                 "core:window:allow-is-visible",
-                "deep-link:allow-get-current"
+                "deep-link:allow-get-current",
+                "global-shortcut:allow-register",
+                "global-shortcut:allow-unregister"
             ])
         );
     }

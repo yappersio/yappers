@@ -145,6 +145,7 @@ describe("fetchScopedSpaceChannels", () => {
       channelId: "b".repeat(64),
       name: "general",
       mode: "read_write" as const,
+      channelType: "text" as const,
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,

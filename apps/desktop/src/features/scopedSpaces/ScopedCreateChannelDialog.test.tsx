@@ -129,7 +129,7 @@ describe("ScopedChannelAccessFields", () => {
 });
 
 describe("ScopedCreateChannelDialog", () => {
-  it("asks for a name and the access choice, open by default", () => {
+  it("asks for a name, the channel type and the access choice, text and open by default", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>
@@ -145,6 +145,13 @@ describe("ScopedCreateChannelDialog", () => {
     expect(html).toContain("<dialog");
     expect(html).toContain("Create a channel");
     expect(html).toContain("Channel name");
+    // Plan slice V9: text or voice, text by default.
+    expect(html).toContain("Channel type");
+    expect(html).toMatch(/<input(?=[^>]*value="text")(?=[^>]*checked="")[^>]*>/);
+    expect(html).toMatch(/<input(?=[^>]*value="voice")[^>]*>/);
+    expect(html).not.toMatch(/<input(?=[^>]*value="voice")(?=[^>]*checked="")[^>]*>/);
+    expect(html).toContain("Voice channel");
+    expect(html).toContain("Talk together live. No messages.");
     expect(html).toMatch(/<input(?=[^>]*value="open")(?=[^>]*checked="")[^>]*>/);
     expect(html).toContain("Private channel");
     expect(html).toContain("Announcement channel");

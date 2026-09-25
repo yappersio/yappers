@@ -15,6 +15,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionDesktop: "Masaüstü davranışı",
   sectionDevices: "Cihazlar ve yetki",
   sectionAbout: "Hakkında ve tanılama",
+  sectionVoice: "Ses",
   scopeAccount: "Hesap",
   scopeDevice: "Bu cihaz",
   scopeContribution: "Katkı ilkesi",
@@ -105,6 +106,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   devicesDescription:
     "Cihaz nesilleri ve kök yönetici kullanılabilirliği geçerli hesap projeksiyonundan gelir.",
   manageDevices: "Cihazları yönet",
+  voiceTitle: "Ses",
+  voiceDescription:
+    "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   aboutTitle: "Hakkında ve tanılama",
   aboutDescription:
     "Yalnızca yerel projeksiyon bilgileri. Bu değerler bir sürüm veya sağlık iddiası değildir.",

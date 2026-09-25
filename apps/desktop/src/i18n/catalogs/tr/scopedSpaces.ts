@@ -381,6 +381,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   moveChannelDown: "Kanalı aşağı taşı",
   moveChannelToCategory: "Kategoriye taşı",
 
+  // Text and voice channels (plan slice V9, owner decision 43).
+  channelTypeLegend: "Kanal türü",
+  channelTypeLabel: (type: "text" | "voice"): string =>
+    type === "text" ? "Metin kanalı" : "Ses kanalı",
+  channelTypeDescription: (type: "text" | "voice"): string =>
+    type === "text" ? "Mesajlar, dosyalar ve arama." : "Birlikte canlı konuş. Mesaj yok.",
+
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
@@ -399,6 +406,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Ağ şu anda kullanılamıyor.";
       case "scoped_storage_unavailable":
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
+      case "scoped_audio_unavailable":
+        return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "scoped_avatar_invalid_type":

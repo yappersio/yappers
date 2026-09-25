@@ -1,0 +1,201 @@
+// Voice command orchestration (plan slice V9): every voice control the UI
+// offers -- join (moving from another channel), leave, mute and deafen,
+// device selection and its retry after a media error, push-to-talk on or
+// off and its key -- plus the reads the voice owner runs on start and on
+// each `scoped-voice-changed` event.
+//
+// One command runs at a time (`pending`): a second one while it runs is
+// ignored, as the controls are disabled meanwhile. A command's answer is the
+// full voice state, applied through the request-generation guard in
+// `scopedVoiceStore.ts`; its typed refusal stays in the store for the panel
+// to show until the next command. Nothing lands for an account that is no
+// longer the active one. After a join, a leave or a flag change, the
+// affected channels' cached participants are refreshed at once rather than
+// waiting for the channel's own invalidation.
+
+import {
+  scopedVoiceDevices,
+  scopedVoiceJoin,
+  scopedVoiceLeave,
+  scopedVoiceSelectDevices,
+  scopedVoiceSetFlags,
+  scopedVoiceSetPushToTalk,
+  scopedVoiceSetTransmit,
+  scopedVoiceSpeakers,
+  scopedVoiceState,
+  type ScopedVoiceState,
+} from "../../bridge/scopedVoiceBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+
+import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import {
+  writeScopedVoiceShortcutPreference,
+  type ScopedVoiceShortcutPreference,
+} from "./scopedVoiceKeyBinding";
+import { scopedVoiceToggledFlags } from "./scopedVoiceModel";
+import { refreshCachedScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
+import {
+  nextScopedVoiceGeneration,
+  type ScopedVoiceCommand,
+  type ScopedVoiceStore,
+} from "./scopedVoiceStore";
+
+/** Runs one state-returning command; `true` once its state landed. */
+async function runScopedVoiceCommand(
+  store: ScopedVoiceStore,
+  command: ScopedVoiceCommand,
+  call: () => Promise<ScopedVoiceState>,
+  joiningChannelId: string | null = null,
+): Promise<boolean> {
+  const session = store.getState();
+  if (session.pending !== null || session.accountId === null) return false;
+  const accountId = session.accountId;
+  session.begin(command, joiningChannelId);
+  const generation = nextScopedVoiceGeneration();
+  try {
+    const voice = await call();
+    if (store.getState().accountId !== accountId) return false;
+    store.getState().applyVoice(generation, voice);
+    store.getState().finish(null);
+    return true;
+  } catch (error) {
+    if (store.getState().accountId !== accountId) return false;
+    store.getState().finish(commandErrorCode(error));
+    return false;
+  }
+}
+
+/** Joins a voice channel, moving there from the one the device is in; nothing when it is already there. */
+export async function joinScopedVoiceChannel(
+  store: ScopedVoiceStore,
+  queryStore: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<void> {
+  const previous = store.getState().voice?.channel ?? null;
+  if (previous?.spaceId === spaceId && previous.channelId === channelId) return;
+  const joined = await runScopedVoiceCommand(
+    store,
+    "join",
+    () => scopedVoiceJoin(spaceId, channelId),
+    channelId,
+  );
+  if (!joined) return;
+  refreshCachedScopedVoiceParticipants(queryStore, spaceId, channelId);
+  if (previous !== null) {
+    refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
+  }
+}
+
+export async function leaveScopedVoiceChannel(
+  store: ScopedVoiceStore,
+  queryStore: ScopedSpaceQueryStore,
+): Promise<void> {
+  const previous = store.getState().voice?.channel ?? null;
+  const left = await runScopedVoiceCommand(store, "leave", scopedVoiceLeave);
+  if (left && previous !== null) {
+    refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
+  }
+}
+
+/** Toggles mute or deafen the way `scopedVoiceToggledFlags` describes; nothing outside a voice channel. */
+export async function toggleScopedVoiceFlag(
+  store: ScopedVoiceStore,
+  queryStore: ScopedSpaceQueryStore,
+  control: "mute" | "deafen",
+): Promise<void> {
+  const session = store.getState();
+  const channel = session.voice?.channel ?? null;
+  if (channel === null || session.pending !== null) return;
+  const next = scopedVoiceToggledFlags(control, channel, session.mutedBeforeDeafen);
+  if (control === "deafen" && !channel.deafened) session.setMutedBeforeDeafen(channel.muted);
+  const changed = await runScopedVoiceCommand(store, "flags", () =>
+    scopedVoiceSetFlags(next.muted, next.deafened),
+  );
+  if (changed) refreshCachedScopedVoiceParticipants(queryStore, channel.spaceId, channel.channelId);
+}
+
+export async function loadScopedVoiceDevices(store: ScopedVoiceStore): Promise<void> {
+  const accountId = store.getState().accountId;
+  store.getState().setDevices("loading", null, null);
+  try {
+    const devices = await scopedVoiceDevices();
+    if (store.getState().accountId !== accountId) return;
+    store.getState().setDevices("ready", devices, null);
+  } catch (error) {
+    if (store.getState().accountId !== accountId) return;
+    store.getState().setDevices("error", null, commandErrorCode(error));
+  }
+}
+
+/** Selects the devices, `null` following the system default; in a voice channel they open at once. */
+export async function selectScopedVoiceDevices(
+  store: ScopedVoiceStore,
+  inputDeviceId: string | null,
+  outputDeviceId: string | null,
+): Promise<void> {
+  const selected = await runScopedVoiceCommand(store, "devices", () =>
+    scopedVoiceSelectDevices(inputDeviceId, outputDeviceId),
+  );
+  const devices = store.getState().devices;
+  if (!selected || devices === null) return;
+  store.getState().setDevices(
+    "ready",
+    { ...devices, selectedInputDeviceId: inputDeviceId, selectedOutputDeviceId: outputDeviceId },
+    null,
+  );
+}
+
+/** Opens the selected devices once more after a media error: selecting them again retries. */
+export async function retryScopedVoiceMedia(store: ScopedVoiceStore): Promise<void> {
+  const voice = store.getState().voice;
+  if (voice === null) return;
+  await selectScopedVoiceDevices(store, voice.inputDeviceId, voice.outputDeviceId);
+}
+
+export async function setScopedVoicePushToTalk(
+  store: ScopedVoiceStore,
+  enabled: boolean,
+): Promise<void> {
+  await runScopedVoiceCommand(store, "pushToTalk", () => scopedVoiceSetPushToTalk(enabled));
+}
+
+/** Keeps the push-to-talk key and global choice for this session and persists them for this machine. */
+export function setScopedVoiceShortcut(
+  store: ScopedVoiceStore,
+  shortcut: ScopedVoiceShortcutPreference,
+  write: (shortcut: ScopedVoiceShortcutPreference) => void = writeScopedVoiceShortcutPreference,
+): void {
+  store.getState().setShortcut(shortcut);
+  write(shortcut);
+}
+
+/** Holds or closes the push-to-talk gate; local and fire-and-forget, a refusal changes nothing to show. */
+export function sendScopedVoiceTransmit(held: boolean): void {
+  void scopedVoiceSetTransmit(held).catch(() => {});
+}
+
+/** Reads the local voice state again, as a `scoped-voice-changed` `state` event asks. */
+export async function refreshScopedVoiceState(store: ScopedVoiceStore): Promise<void> {
+  const accountId = store.getState().accountId;
+  const generation = nextScopedVoiceGeneration();
+  try {
+    const voice = await scopedVoiceState();
+    if (store.getState().accountId !== accountId) return;
+    store.getState().applyVoice(generation, voice);
+  } catch {
+    // The state stays as last read; the next change event reads it again.
+  }
+}
+
+/** The speaking set as it stands now, before the first `scoped-voice-speaking` event. */
+export async function refreshScopedVoiceSpeakers(store: ScopedVoiceStore): Promise<void> {
+  const accountId = store.getState().accountId;
+  try {
+    const speakers = await scopedVoiceSpeakers();
+    if (store.getState().accountId !== accountId) return;
+    store.getState().setSpeakers(speakers);
+  } catch {
+    // Nobody is shown speaking until the next speaking event.
+  }
+}

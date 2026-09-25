@@ -141,6 +141,7 @@ describe("markScopedChannelRead", () => {
     channelId: CHANNEL_ID,
     name: "general",
     mode: "read_write" as const,
+    channelType: "text" as const,
     isPrivate: false,
     unreadCount: 3,
     categoryId: null,

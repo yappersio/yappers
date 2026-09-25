@@ -6,6 +6,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { HubDock } from "../../features/dock/HubDock";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
+import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -81,6 +82,9 @@ function ReadyDesktopShell({
   const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
   const locationAccountId = readProductLocationAccount(location.state);
   const spaceList = useScopedSpaceListOwner(account.accountId);
+  // Space voice and its push-to-talk key outlive the Spaces route (plan
+  // slice V9): a voice session keeps running on every route.
+  useScopedVoiceOwner(account.accountId);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);

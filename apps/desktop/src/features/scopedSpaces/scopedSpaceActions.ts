@@ -14,6 +14,7 @@ import {
   scopedCreateChannel,
   scopedCreateSpace,
   type ScopedChannelAccessChoice,
+  type ScopedChannelType,
 } from "../../bridge/scopedSpacesBridge";
 import {
   scopedDeleteMessage,
@@ -50,9 +51,10 @@ export async function createScopedChannelAction(
   spaceId: string,
   name: string,
   access: ScopedChannelAccessChoice,
+  channelType: ScopedChannelType,
 ): Promise<{ ok: true; channelId: string } | { ok: false; errorCode: string }> {
   try {
-    const response = await scopedCreateChannel(spaceId, name, access);
+    const response = await scopedCreateChannel(spaceId, name, access, channelType);
     await fetchScopedSpaceChannels(store, spaceId);
     return { ok: true, channelId: response.channelId };
   } catch (error) {

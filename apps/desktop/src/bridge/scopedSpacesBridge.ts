@@ -20,6 +20,10 @@
 // new channel is created with an access choice -- open, private to chosen
 // members and roles, or an announcement channel everyone reads and chosen
 // members and roles write (see `state/scoped_channel_access.rs`'s own doc).
+//
+// Plan slice V9: a channel is text or voice (ADR 0055 owner decision 43),
+// named at its creation for good and stated by every channel summary; a
+// voice channel carries no messages.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -80,11 +84,16 @@ export interface ScopedChannelSummary {
   name: string;
   /** How the local account may use the channel: `read_only` refuses its sends. */
   mode: ScopedChannelMode;
+  channelType: ScopedChannelType;
   /** Whether no live grant to everyone stands in the channel, so only its access list, the owner and the Admins read it. */
   isPrivate: boolean;
   unreadCount: number;
   categoryId: string | null;
 }
+
+/** What a channel carries: messages, or live voice. */
+export const SCOPED_CHANNEL_TYPES = ["text", "voice"] as const;
+export type ScopedChannelType = (typeof SCOPED_CHANNEL_TYPES)[number];
 
 export interface ScopedCategorySummary {
   categoryId: string;
@@ -210,12 +219,17 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
   exactKeys(
     channel,
-    ["channelId", "name", "mode", "isPrivate", "unreadCount", "categoryId"],
+    ["channelId", "name", "mode", "channelType", "isPrivate", "unreadCount", "categoryId"],
     "Scoped channel summary",
   );
   assertScopedId(channel.channelId, "channelId");
   assertNonEmptyString(channel.name, "Scoped channel summary name");
   assertClosedValue(channel.mode, SCOPED_CHANNEL_MODES, "Scoped channel summary mode");
+  assertClosedValue(
+    channel.channelType,
+    SCOPED_CHANNEL_TYPES,
+    "Scoped channel summary channelType",
+  );
   assertBoolean(channel.isPrivate, "Scoped channel summary isPrivate");
   assertSafeCount(channel.unreadCount, "Scoped channel summary unreadCount", U32_MAX);
   assertOptionalScopedId(channel.categoryId, "categoryId");
@@ -223,6 +237,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     channelId: channel.channelId,
     name: channel.name,
     mode: channel.mode,
+    channelType: channel.channelType,
     isPrivate: channel.isPrivate,
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
@@ -337,12 +352,17 @@ export async function scopedCreateChannel(
   spaceId: string,
   name: string,
   access: ScopedChannelAccessChoice,
+  channelType: ScopedChannelType,
 ): Promise<ScopedCreateChannelResponse> {
   assertScopedId(spaceId, "spaceId");
+  assertClosedValue(channelType, SCOPED_CHANNEL_TYPES, "channelType");
   const accessArgument = scopedChannelAccessArgument(access);
-  return invoke<unknown>("scoped_create_channel", { spaceId, name, access: accessArgument }).then(
-    parseScopedCreateChannelResponse,
-  );
+  return invoke<unknown>("scoped_create_channel", {
+    spaceId,
+    name,
+    access: accessArgument,
+    channelType,
+  }).then(parseScopedCreateChannelResponse);
 }
 
 export async function scopedSpaceMembers(spaceId: string): Promise<ScopedSpaceMembersResponse> {

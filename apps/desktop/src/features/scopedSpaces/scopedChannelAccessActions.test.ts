@@ -42,6 +42,7 @@ const CHANNEL = {
   channelId: CHANNEL_ID,
   name: "news",
   mode: "read_write" as const,
+  channelType: "text" as const,
   isPrivate: false,
   unreadCount: 0,
   categoryId: null,

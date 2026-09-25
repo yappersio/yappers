@@ -1,0 +1,142 @@
+// This device's Space voice session as the UI shows it (plan slice V9): the
+// local voice state the backend last answered, who speaks in its channel,
+// the audio devices, the one voice command in flight and its typed refusal,
+// and push-to-talk's key and global-shortcut standing. Channel participants
+// are not here: they are per-channel query data in `scopedSpaceQueryStore`
+// (`scopedVoiceParticipantsQuery.ts`), refreshed by invalidation.
+//
+// `scopedVoiceActions.ts` is the only writer besides
+// `useScopedVoiceOwner.ts`, which activates it per account and feeds it the
+// voice events. Every response carrying a full voice state is stamped with a
+// request generation before it is awaited, and lands only when no newer one
+// already has, so a slow command's answer never overwrites a newer event's.
+
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
+
+import type {
+  ScopedVoiceDevicesResponse,
+  ScopedVoiceSpeakers,
+  ScopedVoiceState,
+} from "../../bridge/scopedVoiceBridge";
+
+import {
+  DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
+  type ScopedVoiceShortcutPreference,
+} from "./scopedVoiceKeyBinding";
+import type { ScopedVoiceGlobalShortcutStatus } from "./scopedVoicePushToTalk";
+
+export type ScopedVoiceCommand = "join" | "leave" | "flags" | "devices" | "pushToTalk";
+
+export type ScopedVoiceDevicesStatus = "idle" | "loading" | "ready" | "error";
+
+export const NO_SCOPED_VOICE_SPEAKERS: ScopedVoiceSpeakers = {
+  spaceId: null,
+  channelId: null,
+  speakers: [],
+};
+
+export interface ScopedVoiceSessionState {
+  accountId: string | null;
+  /** `null` until the first read answers. */
+  voice: ScopedVoiceState | null;
+  /** The newest generation whose voice state has landed. */
+  appliedGeneration: number;
+  speakers: ScopedVoiceSpeakers;
+  devices: ScopedVoiceDevicesResponse | null;
+  devicesStatus: ScopedVoiceDevicesStatus;
+  devicesErrorCode: string | null;
+  /** The command in flight; the voice controls wait while one runs. */
+  pending: ScopedVoiceCommand | null;
+  /** The channel a join is moving to while it runs. */
+  joiningChannelId: string | null;
+  /** The last command's typed refusal, until the next command starts. */
+  errorCode: string | null;
+  /** Whether the device was muted when it deafened, which undeafening restores. */
+  mutedBeforeDeafen: boolean;
+  shortcut: ScopedVoiceShortcutPreference;
+  globalShortcutStatus: ScopedVoiceGlobalShortcutStatus;
+  /** Resets the session for `accountId`, keeping the machine's shortcut preference. */
+  activateAccount(accountId: string, shortcut: ScopedVoiceShortcutPreference): void;
+  applyVoice(generation: number, voice: ScopedVoiceState): void;
+  setSpeakers(speakers: ScopedVoiceSpeakers): void;
+  setDevices(
+    status: ScopedVoiceDevicesStatus,
+    devices: ScopedVoiceDevicesResponse | null,
+    errorCode: string | null,
+  ): void;
+  begin(command: ScopedVoiceCommand, joiningChannelId?: string | null): void;
+  finish(errorCode: string | null): void;
+  setMutedBeforeDeafen(muted: boolean): void;
+  setShortcut(shortcut: ScopedVoiceShortcutPreference): void;
+  setGlobalShortcutStatus(status: ScopedVoiceGlobalShortcutStatus): void;
+}
+
+export type ScopedVoiceStore = StoreApi<ScopedVoiceSessionState>;
+
+let voiceGenerationCounter = 0;
+
+/** One process-wide counter: generations only need to be unique and increasing. */
+export function nextScopedVoiceGeneration(): number {
+  voiceGenerationCounter += 1;
+  return voiceGenerationCounter;
+}
+
+export function createScopedVoiceStore(): ScopedVoiceStore {
+  return createStore<ScopedVoiceSessionState>()((set) => ({
+    accountId: null,
+    voice: null,
+    appliedGeneration: 0,
+    speakers: NO_SCOPED_VOICE_SPEAKERS,
+    devices: null,
+    devicesStatus: "idle",
+    devicesErrorCode: null,
+    pending: null,
+    joiningChannelId: null,
+    errorCode: null,
+    mutedBeforeDeafen: false,
+    shortcut: DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
+    globalShortcutStatus: "inactive",
+    activateAccount: (accountId, shortcut) =>
+      set({
+        accountId,
+        voice: null,
+        appliedGeneration: 0,
+        speakers: NO_SCOPED_VOICE_SPEAKERS,
+        devices: null,
+        devicesStatus: "idle",
+        devicesErrorCode: null,
+        pending: null,
+        joiningChannelId: null,
+        errorCode: null,
+        mutedBeforeDeafen: false,
+        shortcut,
+        globalShortcutStatus: "inactive",
+      }),
+    applyVoice: (generation, voice) =>
+      set((state) =>
+        generation > state.appliedGeneration ? { voice, appliedGeneration: generation } : state,
+      ),
+    setSpeakers: (speakers) => set({ speakers }),
+    setDevices: (devicesStatus, devices, devicesErrorCode) =>
+      set((state) => ({
+        devicesStatus,
+        devices: devices ?? state.devices,
+        devicesErrorCode,
+      })),
+    begin: (pending, joiningChannelId = null) =>
+      set({ pending, joiningChannelId, errorCode: null }),
+    finish: (errorCode) => set({ pending: null, joiningChannelId: null, errorCode }),
+    setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
+    setShortcut: (shortcut) => set({ shortcut }),
+    setGlobalShortcutStatus: (globalShortcutStatus) => set({ globalShortcutStatus }),
+  }));
+}
+
+export const scopedVoiceStore = createScopedVoiceStore();
+
+export function useScopedVoiceStore<Selected>(
+  selector: (state: ScopedVoiceSessionState) => Selected,
+): Selected {
+  return useStore(scopedVoiceStore, selector);
+}

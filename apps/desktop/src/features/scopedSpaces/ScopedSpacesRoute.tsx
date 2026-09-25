@@ -13,6 +13,7 @@ import { ScopedChannelView } from "./ScopedChannelView";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedSpaceRail } from "./ScopedSpaceRail";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { ScopedVoicePanelContainer } from "./ScopedVoicePanel";
 import { canManageScopedChannels } from "./scopedChannelAccessModel";
 import { resolveScopedRouteSelection } from "./scopedRouteSelection";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
@@ -36,6 +37,8 @@ import {
   scopedRolesKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { useScopedVoiceStore } from "./scopedVoiceStore";
+import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
 import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
 
 type ScopedSidePanel = "members" | "settings" | "channel" | null;
@@ -73,6 +76,12 @@ const NO_PERMISSIONS: readonly ScopedPermission[] = [];
  * members and roles to name the grantees -- from the channel view, as a third
  * side panel keyed by channel; and a channel the local account reads only
  * shows its composer disabled.
+ *
+ * Plan slice V9: voice channels list among the text channels with their
+ * participants (`useScopedSidebarVoice`), and a click joins one without
+ * leaving the open text channel; a voice channel reached by its route shows
+ * a prompt, never a timeline. While this device is in a voice channel, the
+ * voice panel sits at the bottom left, under the rail and the sidebar.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -120,6 +129,8 @@ export function ScopedSpacesRoute({
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : [];
   const activeChannel = channels.find((channel) => channel.channelId === activeChannelId) ?? null;
+  const sidebarVoice = useScopedSidebarVoice(accountId, activeSpaceId, channels, contacts);
+  const voiceConnected = useScopedVoiceStore((state) => (state.voice?.channel ?? null) !== null);
 
   // The Members/Space settings side panel (ADR 0055 plan slice S7b2c, brief
   // items 1 and 3-5): a route-owned toggle, retargeted or closed -- never
@@ -218,6 +229,7 @@ export function ScopedSpacesRoute({
           ? "true"
           : "false"
       }
+      data-voice-panel-visible={voiceConnected ? "true" : "false"}
     >
       <ScopedSpaceRail
         accountId={accountId}
@@ -236,10 +248,13 @@ export function ScopedSpacesRoute({
           activeSidePanel={sidePanel}
           onOpenMembers={() => setSidePanel((current) => (current === "members" ? null : "members"))}
           onOpenSettings={() => setSidePanel((current) => (current === "settings" ? null : "settings"))}
+          voice={sidebarVoice}
         />
       )}
       <section className="scoped-spaces-main" aria-label={messages.scopedSpaces.mainLabel}>
-        {activeSpaceId !== null && activeChannelId !== null ? (
+        {activeChannel?.channelType === "voice" ? (
+          <p className="scoped-spaces-prompt">{messages.voice.voiceChannelPrompt}</p>
+        ) : activeSpaceId !== null && activeChannelId !== null ? (
           <ScopedChannelView
             accountId={accountId}
             spaceId={activeSpaceId}
@@ -305,6 +320,7 @@ export function ScopedSpacesRoute({
           onClose={() => setSidePanel(null)}
         />
       )}
+      <ScopedVoicePanelContainer accountId={accountId} spaces={spaces} />
     </div>
   );
 }

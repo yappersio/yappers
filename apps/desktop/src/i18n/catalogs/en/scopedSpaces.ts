@@ -399,6 +399,13 @@ export const scopedSpacesMessages = {
   moveChannelDown: "Move channel down",
   moveChannelToCategory: "Move to category",
 
+  // Text and voice channels (plan slice V9, owner decision 43).
+  channelTypeLegend: "Channel type",
+  channelTypeLabel: (type: "text" | "voice"): string =>
+    type === "text" ? "Text channel" : "Voice channel",
+  channelTypeDescription: (type: "text" | "voice"): string =>
+    type === "text" ? "Messages, files and search." : "Talk together live. No messages.",
+
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
@@ -417,6 +424,8 @@ export const scopedSpacesMessages = {
         return "The network is unavailable right now.";
       case "scoped_storage_unavailable":
         return "Local storage is unavailable on this device right now.";
+      case "scoped_audio_unavailable":
+        return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       case "scoped_avatar_invalid_type":

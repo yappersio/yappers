@@ -24,4 +24,5 @@
 @import "./features/messages-appearance.css";
 @import "./features/messages-conversation.css";
 @import "./features/scoped-spaces.css";
+@import "./features/scoped-voice.css";
 @import "./app/command.css";

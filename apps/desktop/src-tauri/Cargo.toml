@@ -38,6 +38,7 @@ zeroize.workspace = true
 blake3.workspace = true
 tauri-plugin-deep-link = "=2.4.9"
 tauri-plugin-dialog = "=2.7.2"
+tauri-plugin-global-shortcut = "=2.3.2"
 tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

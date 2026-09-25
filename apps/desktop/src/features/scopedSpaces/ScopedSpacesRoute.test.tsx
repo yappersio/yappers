@@ -19,12 +19,23 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedChannelSidebar, type ScopedSidebarVoice } from "./ScopedChannelSidebar";
 import { ScopedSpaceRail } from "./ScopedSpaceRail";
 import { ScopedSpacesRoute } from "./ScopedSpacesRoute";
 import type { ScopedQueryEntry, ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
+
+/** A Space whose sidebar shows no voice activity. */
+const NO_VOICE: ScopedSidebarVoice = {
+  participants: {},
+  connectedChannelId: null,
+  joiningChannelId: null,
+  busy: false,
+  speaking: new Set(),
+  participantName: (participant) => participant.accountId.slice(0, 12),
+  onJoin: () => {},
+};
 
 function renderRouteAt(path: string) {
   return renderToStaticMarkup(
@@ -165,6 +176,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         channelId: "ch-loose",
         name: "off-topic",
         mode: "read_write",
+        channelType: "text",
         isPrivate: false,
         unreadCount: 5,
         categoryId: null,
@@ -173,6 +185,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         channelId: "ch-in-cat",
         name: "announcements",
         mode: "read_only",
+        channelType: "text",
         isPrivate: false,
         unreadCount: 150,
         categoryId: "cat-1",
@@ -181,6 +194,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         channelId: "ch-private",
         name: "admins",
         mode: "read_write",
+        channelType: "text",
         isPrivate: true,
         unreadCount: 0,
         categoryId: null,
@@ -202,6 +216,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel={null}
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            voice={NO_VOICE}
           />
         </I18nProvider>
       </MemoryRouter>,
@@ -245,6 +260,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel={null}
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            voice={NO_VOICE}
           />
         </I18nProvider>
       </MemoryRouter>,
@@ -272,6 +288,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             activeSidePanel="settings"
             onOpenMembers={() => {}}
             onOpenSettings={() => {}}
+            voice={NO_VOICE}
           />
         </I18nProvider>
       </MemoryRouter>,

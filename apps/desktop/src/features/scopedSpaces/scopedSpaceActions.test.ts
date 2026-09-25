@@ -237,6 +237,7 @@ describe("createScopedChannelAction", () => {
           channelId: CHANNEL_ID,
           name: "general",
           mode: "read_write",
+          channelType: "voice",
           isPrivate: false,
           unreadCount: 0,
           categoryId: null,
@@ -246,10 +247,16 @@ describe("createScopedChannelAction", () => {
     });
     const store = createScopedSpaceQueryStore();
 
-    const result = await createScopedChannelAction(store, SPACE_ID, "general", { kind: "open" });
+    const result = await createScopedChannelAction(
+      store,
+      SPACE_ID,
+      "general",
+      { kind: "open" },
+      "voice",
+    );
 
     expect(result).toEqual({ ok: true, channelId: CHANNEL_ID });
-    expect(scopedCreateChannel).toHaveBeenCalledWith(SPACE_ID, "general", { kind: "open" });
+    expect(scopedCreateChannel).toHaveBeenCalledWith(SPACE_ID, "general", { kind: "open" }, "voice");
     const entry = store.getState().entries[scopedChannelsKey(SPACE_ID)];
     expect(entry?.kind === "channels" ? entry.channels[0]?.channelId : null).toBe(CHANNEL_ID);
   });

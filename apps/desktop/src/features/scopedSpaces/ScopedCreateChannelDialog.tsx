@@ -1,3 +1,4 @@
+import { Hash, Volume2 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 
@@ -6,6 +7,7 @@ import {
   productLocationState,
 } from "../../app/router/routeDescriptors";
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
+import { SCOPED_CHANNEL_TYPES, type ScopedChannelType } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -33,6 +35,10 @@ const NO_GRANTEES: readonly ScopedChannelGrantee[] = [];
  * route moves to the new channel, only once the backend confirms the
  * creation; a typed refusal shows in place. Escape does nothing while the
  * creation runs.
+ *
+ * Plan slice V9: the channel is text or voice, a choice made here for good.
+ * A new voice channel is not opened -- it has no timeline -- and appears in
+ * the sidebar, where one click joins it.
  */
 export function ScopedCreateChannelDialog({
   accountId,
@@ -50,6 +56,7 @@ export function ScopedCreateChannelDialog({
   const idPrefix = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState("");
+  const [channelType, setChannelType] = useState<ScopedChannelType>("text");
   const [kind, setKind] = useState<ScopedChannelAccessKind>("open");
   const [chosen, setChosen] = useState<readonly ScopedChannelGrantee[]>(NO_GRANTEES);
   const [busy, setBusy] = useState(false);
@@ -84,6 +91,7 @@ export function ScopedCreateChannelDialog({
     if (dialog === null) return;
     function handleClose() {
       setName("");
+      setChannelType("text");
       setKind("open");
       setChosen(NO_GRANTEES);
       setBusy(false);
@@ -119,6 +127,7 @@ export function ScopedCreateChannelDialog({
       spaceId,
       trimmed,
       scopedChannelAccessChoice(kind, kind === "open" ? NO_GRANTEES : chosen),
+      channelType,
     );
     setBusy(false);
     if (!result.ok) {
@@ -126,6 +135,7 @@ export function ScopedCreateChannelDialog({
       return;
     }
     dialogRef.current?.close();
+    if (channelType === "voice") return;
     void navigate(buildSpaceChannelRoute(spaceId, result.channelId), {
       state: productLocationState(accountId),
     });
@@ -152,6 +162,35 @@ export function ScopedCreateChannelDialog({
             onChange={(event) => setName(event.target.value)}
           />
         </HubField>
+        <fieldset className="scoped-channel-access-kinds" disabled={busy}>
+          <legend>{text.channelTypeLegend}</legend>
+          {SCOPED_CHANNEL_TYPES.map((candidate) => (
+            <label key={candidate} className="scoped-channel-access-kind">
+              <input
+                type="radio"
+                name={`${idPrefix}-type`}
+                value={candidate}
+                checked={channelType === candidate}
+                aria-describedby={`${idPrefix}-${candidate}-hint`}
+                onChange={() => setChannelType(candidate)}
+              />
+              <span className="scoped-channel-access-kind-label">
+                {candidate === "text" ? (
+                  <Hash aria-hidden="true" size={14} />
+                ) : (
+                  <Volume2 aria-hidden="true" size={14} />
+                )}
+                {text.channelTypeLabel(candidate)}
+              </span>
+              <span
+                id={`${idPrefix}-${candidate}-hint`}
+                className="scoped-channel-access-kind-hint"
+              >
+                {text.channelTypeDescription(candidate)}
+              </span>
+            </label>
+          ))}
+        </fieldset>
         <ScopedChannelAccessFields
           kind={kind}
           chosen={chosen}

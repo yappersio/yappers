@@ -14,6 +14,7 @@ export const settingsMessages = {
   sectionDesktop: "Desktop behavior",
   sectionDevices: "Devices & authority",
   sectionAbout: "About & diagnostics",
+  sectionVoice: "Voice & audio",
   scopeAccount: "Account",
   scopeDevice: "This device",
   scopeContribution: "Contribution policy",
@@ -105,6 +106,9 @@ export const settingsMessages = {
   devicesDescription:
     "Device generations and root-admin availability come from the current account projection.",
   manageDevices: "Manage devices",
+  voiceTitle: "Voice & audio",
+  voiceDescription:
+    "The microphone and speaker Space voice uses, and how you talk. Kept on this device only.",
   aboutTitle: "About & diagnostics",
   aboutDescription:
     "Local projection facts only. These values are not a release or health claim.",

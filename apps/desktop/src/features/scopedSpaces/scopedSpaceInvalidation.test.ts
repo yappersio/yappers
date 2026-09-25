@@ -13,6 +13,7 @@ import {
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
+import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
 import {
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
@@ -21,6 +22,7 @@ import {
   scopedMembersKey,
   scopedModerationKey,
   scopedRolesKey,
+  scopedVoiceParticipantsKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -36,6 +38,9 @@ vi.mock("./scopedSpaceQueries", () => ({
 }));
 vi.mock("./scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
+}));
+vi.mock("./scopedVoiceParticipantsQuery", () => ({
+  fetchScopedVoiceParticipants: vi.fn(),
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -98,6 +103,15 @@ const readyChannelAccess: ScopedQueryEntry = {
   requestGeneration: 1,
   errorCode: null,
 };
+const readyVoiceParticipants: ScopedQueryEntry = {
+  kind: "voiceParticipants",
+  spaceId: SPACE_ID,
+  channelId: CHANNEL_ID,
+  status: "ready",
+  participants: [],
+  requestGeneration: 1,
+  errorCode: null,
+};
 const readyMessages: ScopedQueryEntry = {
   kind: "messages",
   spaceId: SPACE_ID,
@@ -118,6 +132,7 @@ beforeEach(() => {
   vi.mocked(fetchScopedSpaceRoles).mockReset();
   vi.mocked(fetchScopedChannelAccess).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
+  vi.mocked(fetchScopedVoiceParticipants).mockReset();
 });
 
 describe("applyScopedInvalidation: per-scope refetch, cached entries only", () => {
@@ -215,6 +230,24 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedChannelAccess).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
+  // Plan slice V9: a device joining, leaving or changing its flags in a
+  // voice channel publishes that channel's scope.
+  it("spaceChannel refetches that voice channel's participants only when cached", () => {
+    const store = createScopedSpaceQueryStore();
+    const scope: InvalidationScope = { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID };
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedVoiceParticipants).not.toHaveBeenCalled();
+
+    store
+      .getState()
+      .replace(scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID), readyVoiceParticipants);
+    applyScopedInvalidation(store, [{ kind: "space", spaceId: SPACE_ID }]);
+    expect(fetchScopedVoiceParticipants).not.toHaveBeenCalled();
+
+    applyScopedInvalidation(store, [scope]);
+    expect(fetchScopedVoiceParticipants).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
   it("ignores scope kinds this store caches no data for", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);
@@ -233,6 +266,7 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
     expect(fetchScopedChannelAccess).not.toHaveBeenCalled();
     expect(loadScopedChannelMessages).not.toHaveBeenCalled();
+    expect(fetchScopedVoiceParticipants).not.toHaveBeenCalled();
   });
 });
 
@@ -247,6 +281,9 @@ describe("applyScopedInvalidation: full refresh", () => {
     store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
     store.getState().replace(scopedChannelAccessKey(SPACE_ID, CHANNEL_ID), readyChannelAccess);
     store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store
+      .getState()
+      .replace(scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID), readyVoiceParticipants);
 
     applyScopedInvalidation(store, [], true);
 
@@ -258,6 +295,7 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(fetchScopedSpaceRoles).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedChannelAccess).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+    expect(fetchScopedVoiceParticipants).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
   it("does nothing when nothing is cached", () => {

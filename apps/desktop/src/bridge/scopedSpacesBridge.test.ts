@@ -132,6 +132,7 @@ describe("scopedSpaceChannels", () => {
     channelId: CHANNEL_ID,
     name: "general",
     mode: "read_only",
+    channelType: "text",
     isPrivate: true,
     unreadCount: 2,
     categoryId: CATEGORY_ID,
@@ -161,6 +162,7 @@ describe("scopedSpaceChannels", () => {
   it.each([
     ["extra channel key", { channels: [{ ...channel, extra: true }], categories: [] }],
     ["unknown mode", { channels: [{ ...channel, mode: "write_only" }], categories: [] }],
+    ["unknown channel type", { channels: [{ ...channel, channelType: "video" }], categories: [] }],
     ["non-boolean isPrivate", { channels: [{ ...channel, isPrivate: "yes" }], categories: [] }],
     ["unread count not an integer", { channels: [{ ...channel, unreadCount: 1.5 }], categories: [] }],
     ["extra category key", { channels: [], categories: [{ ...category, extra: true }] }],
@@ -180,35 +182,59 @@ describe("scopedCreateChannel", () => {
   const role = { kind: "role" as const, roleId: ROLE_ID };
 
   it("pre-validates spaceId and passes name and an open channel's access through", async () => {
-    await expect(scopedCreateChannel("bad", "general", { kind: "open" })).rejects.toThrow(
+    await expect(scopedCreateChannel("bad", "general", { kind: "open" }, "text")).rejects.toThrow(
       "spaceId is invalid",
     );
     expect(invoke).not.toHaveBeenCalled();
 
     vi.mocked(invoke).mockResolvedValue({ channelId: CHANNEL_ID });
-    const response = await scopedCreateChannel(SPACE_ID, "general", { kind: "open" });
+    const response = await scopedCreateChannel(SPACE_ID, "general", { kind: "open" }, "text");
     expect(invoke).toHaveBeenCalledWith("scoped_create_channel", {
       spaceId: SPACE_ID,
       name: "general",
       access: { kind: "open" },
+      channelType: "text",
     });
     expect(response).toEqual({ channelId: CHANNEL_ID });
   });
 
   it("sends a private channel's grantees and an announcement channel's writers", async () => {
     vi.mocked(invoke).mockResolvedValue({ channelId: CHANNEL_ID });
-    await scopedCreateChannel(SPACE_ID, "staff", { kind: "private", grantees: [member, role] });
+    await scopedCreateChannel(
+      SPACE_ID,
+      "staff",
+      { kind: "private", grantees: [member, role] },
+      "text",
+    );
     expect(invoke).toHaveBeenLastCalledWith("scoped_create_channel", {
       spaceId: SPACE_ID,
       name: "staff",
       access: { kind: "private", grantees: [member, role] },
+      channelType: "text",
     });
-    await scopedCreateChannel(SPACE_ID, "news", { kind: "announcement", writers: [role] });
+    await scopedCreateChannel(SPACE_ID, "news", { kind: "announcement", writers: [role] }, "text");
     expect(invoke).toHaveBeenLastCalledWith("scoped_create_channel", {
       spaceId: SPACE_ID,
       name: "news",
       access: { kind: "announcement", writers: [role] },
+      channelType: "text",
     });
+  });
+
+  it("sends a voice channel's type and refuses an unknown one before invoking", async () => {
+    vi.mocked(invoke).mockResolvedValue({ channelId: CHANNEL_ID });
+    await scopedCreateChannel(SPACE_ID, "lounge", { kind: "open" }, "voice");
+    expect(invoke).toHaveBeenLastCalledWith("scoped_create_channel", {
+      spaceId: SPACE_ID,
+      name: "lounge",
+      access: { kind: "open" },
+      channelType: "voice",
+    });
+    vi.mocked(invoke).mockClear();
+    await expect(
+      scopedCreateChannel(SPACE_ID, "bad", { kind: "open" }, "video" as unknown as "voice"),
+    ).rejects.toThrow("channelType is invalid");
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -219,7 +245,7 @@ describe("scopedCreateChannel", () => {
     ["an unknown access kind", { kind: "secret" }],
   ])("refuses %s before invoking", async (_label, access) => {
     await expect(
-      scopedCreateChannel(SPACE_ID, "bad", access as unknown as ScopedChannelAccessChoice),
+      scopedCreateChannel(SPACE_ID, "bad", access as unknown as ScopedChannelAccessChoice, "text"),
     ).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });

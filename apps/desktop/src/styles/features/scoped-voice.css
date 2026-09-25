@@ -1,0 +1,329 @@
+/* Space voice (plan slice V9): voice channels and their participants in the
+   channel sidebar, the voice panel at the bottom left of the Spaces view,
+   and the voice settings shared by the panel's popover and the settings
+   page. */
+
+/* A voice channel is a button, not a link: it joins rather than opens. */
+.scoped-voice-channel-link {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.scoped-voice-channel-link:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.scoped-voice-channel-link[data-connected="true"] {
+  background: var(--hub-surface-interactive-strong, var(--hub-surface-interactive));
+  color: var(--hub-text-primary);
+}
+
+.scoped-voice-channel-link[aria-busy="true"] {
+  color: var(--hub-text-quiet);
+}
+
+.scoped-channel-sidebar .scoped-voice-participants {
+  padding-inline-start: var(--hub-space-6);
+  gap: 0;
+}
+
+.scoped-voice-participant {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-1) var(--hub-space-2);
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+  line-height: var(--hub-type-caption-line);
+}
+
+.scoped-voice-participant[data-speaking="true"] {
+  color: var(--hub-text-primary);
+}
+
+/* The speaking ring: green around the avatar while the device speaks. The
+   row also says "Speaking" to assistive technology, never colour alone. */
+.scoped-voice-avatar {
+  width: var(--hub-space-6);
+  height: var(--hub-space-6);
+  font-size: var(--hub-type-caption-size);
+  transition: box-shadow var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.scoped-voice-avatar[data-speaking="true"] {
+  border-color: var(--hub-state-success);
+  box-shadow: 0 0 0 2px var(--hub-state-success);
+}
+
+.scoped-voice-participant-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scoped-voice-flag {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--hub-state-danger);
+}
+
+.scoped-voice-link-warning {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-state-warning-strong);
+  cursor: help;
+}
+
+.scoped-voice-link-warning:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 1px;
+}
+
+/* A link still connecting or reconnecting: a quiet dot, nothing alarming. */
+.scoped-voice-link-pending {
+  flex-shrink: 0;
+  width: var(--hub-space-2);
+  height: var(--hub-space-2);
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-text-quiet);
+}
+
+/* The panel spans the rail and the sidebar under them; every other pane
+   keeps the full height. */
+.scoped-spaces-route[data-voice-panel-visible="true"] {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.scoped-spaces-route[data-voice-panel-visible="true"] > * {
+  grid-row: 1 / -1;
+}
+
+.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-space-rail,
+.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-channel-sidebar {
+  grid-row: 1;
+}
+
+.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-voice-panel {
+  grid-row: 2;
+  grid-column: 1 / span 2;
+}
+
+.scoped-spaces-route[data-voice-panel-visible="true"][data-sidebar-visible="false"]
+  > .scoped-voice-panel {
+  grid-column: 1;
+}
+
+.scoped-voice-panel {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border-top: 1px solid var(--hub-border-quiet);
+  border-right: 1px solid var(--hub-border-quiet);
+  background: var(--hub-surface-sticky);
+}
+
+.scoped-voice-panel-status {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.scoped-voice-panel-status p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scoped-voice-panel-state {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  font-family: var(--hub-font-heading);
+  font-size: var(--hub-type-control-size);
+  color: var(--hub-state-success);
+}
+
+.scoped-voice-panel-state[data-state="joining"] {
+  color: var(--hub-state-pending);
+}
+
+.scoped-voice-panel-state[data-state="no_audio"] {
+  color: var(--hub-state-warning);
+}
+
+.scoped-voice-panel-place,
+.scoped-voice-panel-ptt {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+  line-height: var(--hub-type-caption-line);
+}
+
+.scoped-voice-panel-ptt[data-transmitting="true"] {
+  color: var(--hub-state-success);
+}
+
+.scoped-voice-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.scoped-voice-panel-controls .hub-icon-button[aria-pressed="true"] {
+  color: var(--hub-state-danger);
+  border-color: var(--hub-state-danger);
+}
+
+.scoped-voice-panel-controls .scoped-voice-leave {
+  margin-inline-start: auto;
+  color: var(--hub-state-danger);
+}
+
+.scoped-voice-panel-notice,
+.scoped-voice-panel-error {
+  margin: 0;
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-danger-muted);
+  color: var(--hub-state-danger-text);
+  font-size: var(--hub-type-caption-size);
+  line-height: var(--hub-type-caption-line);
+}
+
+.scoped-voice-panel-notice p {
+  margin: 0;
+}
+
+/* The voice settings: the device selects, the input mode and the key. */
+.scoped-voice-settings {
+  min-width: min(100%, 280px);
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.scoped-voice-setting {
+  display: grid;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.scoped-voice-setting select {
+  min-height: var(--hub-control-compact);
+  padding-inline: var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-content);
+  color: var(--hub-text-primary);
+  font: inherit;
+  font-size: var(--hub-type-control-size);
+}
+
+.scoped-voice-input-mode {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.scoped-voice-input-mode legend {
+  margin-bottom: var(--hub-space-1);
+  padding: 0;
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.scoped-voice-input-mode label,
+.scoped-voice-global {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-primary);
+  font-size: var(--hub-type-control-size);
+}
+
+.scoped-voice-key {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.scoped-voice-key-record {
+  justify-self: start;
+}
+
+.scoped-voice-key-record[data-recording="true"] {
+  border-color: var(--hub-border-focus);
+}
+
+.scoped-voice-settings-note,
+.scoped-voice-settings-error {
+  margin: 0;
+  font-size: var(--hub-type-caption-size);
+  line-height: var(--hub-type-caption-line);
+}
+
+.scoped-voice-settings-note {
+  color: var(--hub-text-quiet);
+}
+
+.scoped-voice-settings-error {
+  color: var(--hub-state-danger);
+}
+
+.scoped-create-channel-dialog .scoped-channel-access-kind-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scoped-voice-avatar {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .scoped-voice-avatar[data-speaking="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+@media (max-width: 900px) {
+  /* One column: the panel follows the panes and stays in view at the bottom. */
+  .scoped-spaces-route[data-voice-panel-visible="true"] > *,
+  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-space-rail,
+  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-channel-sidebar,
+  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-voice-panel,
+  .scoped-spaces-route[data-voice-panel-visible="true"][data-sidebar-visible="false"]
+    > .scoped-voice-panel {
+    grid-row: auto;
+    grid-column: auto;
+  }
+
+  .scoped-spaces-route[data-voice-panel-visible="true"] {
+    grid-template-rows: none;
+  }
+
+  .scoped-voice-panel {
+    position: sticky;
+    bottom: 0;
+    border-right: none;
+  }
+}

@@ -14,7 +14,8 @@ use hub_app::{
     ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
-use serde::Serialize;
+use hub_core::room_scoped_control::RoomChannelType;
+use serde::{Deserialize, Serialize};
 
 use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
@@ -179,15 +180,28 @@ struct ScopedSpaceAvatarSummaryDto {
     available: bool,
 }
 
+/// What a channel carries, by its stable wire name (plan milestone M12, ADR
+/// 0055 owner decision 43): messages, or live voice. Its creation names it
+/// for good.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopedChannelType {
+    Text,
+    Voice,
+}
+
 /// Only a channel the local account reads is listed; `mode` is how it may
 /// use it and `is_private` whether no live grant to everyone stands there
 /// (ADR 0055 plan slice S36c; see `scoped_channel_access.rs`'s own doc).
+/// `channel_type` tells a voice channel, which carries no messages, from a
+/// text one (plan slice V9).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedChannelSummaryDto {
     channel_id: String,
     name: String,
     mode: ScopedChannelModeDto,
+    channel_type: ScopedChannelType,
     is_private: bool,
     unread_count: u32,
     category_id: Option<String>,
@@ -283,11 +297,25 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
     }
 }
 
+/// `RoomChannelType` decodes only through its own two named consts
+/// (`hub_core::room_scoped_control`'s `closed_kind!` macro), as
+/// `scoped_channel_mode_dto` states for the access mode.
+fn scoped_channel_type(channel_type: RoomChannelType) -> ScopedChannelType {
+    if channel_type == RoomChannelType::TEXT {
+        ScopedChannelType::Text
+    } else if channel_type == RoomChannelType::VOICE {
+        ScopedChannelType::Voice
+    } else {
+        unreachable!("closed channel type")
+    }
+}
+
 fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSummaryDto {
     ScopedChannelSummaryDto {
         channel_id: encode_id(summary.channel_id.as_bytes()),
         name: summary.name.as_str().to_owned(),
         mode: scoped_channel_mode_dto(summary.mode),
+        channel_type: scoped_channel_type(summary.channel_type),
         is_private: summary.is_private,
         unread_count: summary.unread_count,
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
@@ -675,17 +703,42 @@ impl DesktopState {
         })
     }
 
-    /// Creates the channel with the access list `access` states -- open,
-    /// private or announcement, beside the creator's own read-write grant --
-    /// and opens this device's writer lane so it can post at once (ADR 0055
-    /// plan slices S7b1a and S36c; see `scoped_channel_access.rs`'s own doc).
-    /// Keeps `scoped_roles.rs`'s order: input parsed first, the clock read
-    /// under the lock the commit runs under.
+    /// Creates the text channel with the access list `access` states --
+    /// open, private or announcement, beside the creator's own read-write
+    /// grant -- and opens this device's writer lane so it can post at once
+    /// (ADR 0055 plan slices S7b1a and S36c; see `scoped_channel_access.rs`'s
+    /// own doc).
     pub async fn scoped_create_channel(
         &self,
         space_id: String,
         name: String,
         access: ScopedChannelAccessChoice,
+    ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
+        self.create_scoped_channel(space_id, name, access, ScopedChannelType::Text)
+            .await
+    }
+
+    /// Creates the voice channel with the access list `access` states, by
+    /// the same rule as [`Self::scoped_create_channel`] (plan slice V9). A
+    /// voice channel carries no messages, so no writer lane is opened.
+    pub async fn scoped_create_voice_channel(
+        &self,
+        space_id: String,
+        name: String,
+        access: ScopedChannelAccessChoice,
+    ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
+        self.create_scoped_channel(space_id, name, access, ScopedChannelType::Voice)
+            .await
+    }
+
+    /// Keeps `scoped_roles.rs`'s order: input parsed first, the clock read
+    /// under the lock the commit runs under.
+    async fn create_scoped_channel(
+        &self,
+        space_id: String,
+        name: String,
+        access: ScopedChannelAccessChoice,
+        channel_type: ScopedChannelType,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let access = parse_scoped_channel_access_choice(&access)?;
@@ -700,15 +753,18 @@ impl DesktopState {
         let clock = now_ms();
         let result = clock.map(|now| -> Result<RoomChannelId, ScopedRoomError> {
             let scoped = self.app.scoped_rooms();
-            let channel_id = scoped.create_channel_with_access(
-                device.signing_device(),
-                room_id,
-                &name,
-                &access,
-                now,
-            )?;
-            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)?;
-            Ok(channel_id)
+            let signing = device.signing_device();
+            match channel_type {
+                ScopedChannelType::Text => {
+                    let channel_id =
+                        scoped.create_channel_with_access(signing, room_id, &name, &access, now)?;
+                    scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+                    Ok(channel_id)
+                }
+                ScopedChannelType::Voice => {
+                    scoped.create_voice_channel(signing, room_id, &name, &access, now)
+                }
+            }
         });
         device.lock();
         let channel_id = result?.map_err(map_scoped_room_error)?;
@@ -1065,6 +1121,7 @@ mod tests {
         assert_eq!(channel_list[0]["channelId"].as_str().unwrap(), channel_id);
         assert_eq!(channel_list[0]["name"], "general");
         assert_eq!(channel_list[0]["mode"], "read_write");
+        assert_eq!(channel_list[0]["channelType"], "text");
         assert_eq!(channel_list[0]["isPrivate"], false);
         assert_eq!(channel_list[0]["unreadCount"], 0);
         assert!(channel_list[0]["categoryId"].is_null());
@@ -1172,6 +1229,44 @@ mod tests {
         assert_eq!(member_list.len(), 1);
         assert_eq!(member_list[0]["isOwner"], true);
         assert_eq!(member_list[0]["isLocal"], true);
+    }
+
+    /// Plan slice V9: a voice channel is created through its own command and
+    /// listed with its `channelType`, so the sidebar can tell it from a text
+    /// channel.
+    #[tokio::test]
+    async fn a_voice_channel_is_created_and_listed_as_voice() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Voice Space".to_owned())
+            .await
+            .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let lounge = state
+            .scoped_create_voice_channel(
+                space_id.clone(),
+                "lounge".to_owned(),
+                ScopedChannelAccessChoice::Open,
+            )
+            .await
+            .unwrap();
+        let lounge = serde_json::to_value(lounge).unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        let channel_list = channels["channels"].as_array().unwrap();
+        assert_eq!(channel_list.len(), 1);
+        assert_eq!(channel_list[0]["channelId"].as_str().unwrap(), lounge);
+        assert_eq!(channel_list[0]["name"], "lounge");
+        assert_eq!(channel_list[0]["channelType"], "voice");
+        assert_eq!(channel_list[0]["isPrivate"], false);
     }
 
     /// ADR 0055 plan slice S17b: over a running local-only network, the

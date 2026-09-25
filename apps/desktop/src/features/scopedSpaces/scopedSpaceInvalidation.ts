@@ -27,6 +27,7 @@ import {
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
+import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
 import {
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
@@ -35,6 +36,7 @@ import {
   scopedMembersKey,
   scopedModerationKey,
   scopedRolesKey,
+  scopedVoiceParticipantsKey,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -64,6 +66,9 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
     case "channelAccess":
       void fetchScopedChannelAccess(store, entry.spaceId, entry.channelId);
       return;
+    case "voiceParticipants":
+      void fetchScopedVoiceParticipants(store, entry.spaceId, entry.channelId);
+      return;
     case "messages":
       void loadScopedChannelMessages(store, entry.spaceId, entry.channelId);
   }
@@ -86,8 +91,10 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * `hub_app::scoped_room::join_request` -- every `StateInvalidationScope`
  * variant a membership, channel/category or join-request change can produce
  * folds to `InvalidationScope::Space`). `spaceChannel {spaceId, channelId}`
- * refetches that channel's message page and (ADR 0055 plan slice S36c) its
- * access list: a grant or revocation publishes the channel's own scope.
+ * refetches that channel's message page, (ADR 0055 plan slice S36c) its
+ * access list -- a grant or revocation publishes the channel's own scope --
+ * and (plan slice V9) a voice channel's participants: a device joining,
+ * leaving or changing its mute or deafen publishes the channel's scope too.
  */
 export function applyScopedInvalidation(
   store: ScopedSpaceQueryStore,
@@ -115,6 +122,7 @@ export function applyScopedInvalidation(
       case "spaceChannel":
         refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));
         refetchCachedEntry(store, scopedChannelAccessKey(scope.spaceId, scope.channelId));
+        refetchCachedEntry(store, scopedVoiceParticipantsKey(scope.spaceId, scope.channelId));
         break;
       default:
         break;

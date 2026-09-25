@@ -16,6 +16,7 @@ import {
   SettingsNavigator,
 } from "./SettingsNavigator";
 import { SettingsProfileSection } from "./SettingsProfileSection";
+import { SettingsVoiceSection } from "./SettingsVoiceSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
 
@@ -95,6 +96,7 @@ export function SettingsRoute({
           {activeSection === "contribution" && (
             <ContentContributionSection />
           )}
+          {activeSection === "voice" && <SettingsVoiceSection />}
           {activeSection === "desktop" && (
             <InfoSection
               title={messages.settings.desktopTitle}
