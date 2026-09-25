@@ -392,9 +392,6 @@ pub enum ScopedVoiceLinkRetry {
     Failed,
     /// The peer device held its most links and named when to try again.
     Busy,
-    /// The link went too long without a direct path, and media never
-    /// crosses a relay.
-    NoDirectPath,
 }
 
 /// The total order [`ScopedRoomUseCases::channels`] sorts its returned list

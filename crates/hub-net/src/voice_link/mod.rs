@@ -27,12 +27,13 @@
 //!
 //! ## Transport rule
 //!
-//! Media datagrams are sent only while the connection's selected path is
-//! direct (iroh's path information): on a relayed or unknown path
-//! [`VoiceLink::send_media`] withholds them, and [`VoiceLink::no_direct_path`]
-//! resolves once the link has gone five seconds without a direct path, for
-//! the caller to close it `NO_DIRECT_PATH` or, in a later slice, move it to a
-//! forwarder. The path and its changes are exposed as they happen.
+//! [`VoiceLink::send_media`] sends every frame on the connection's currently
+//! selected path, direct or relayed alike: some pairs (a hard NAT on one
+//! side, or a peer in RelayOnly mode) never get a direct path, and their
+//! link carries audio over the relay instead of withholding it. iroh moves
+//! the connection to a direct path by itself once hole punching succeeds, so
+//! the link never has to; it only exposes the path and its changes, as
+//! [`VoiceLink::path`] and [`VoiceLink::path_changes`].
 //!
 //! ## Cap
 //!

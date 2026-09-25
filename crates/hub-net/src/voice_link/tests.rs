@@ -9,9 +9,7 @@ use hub_core::{
         AccountId, EncryptionKeyId, IrohEndpointId as CoreEndpointId, ManifestId, RoomChannelId,
         RoomId,
     },
-    limits::{
-        MEDIA_KEY_GRANT_LIFETIME_MS, VOICE_LINK_DIRECT_PATH_GRACE_MS, VOICE_LINK_FRAME_BYTES,
-    },
+    limits::{MEDIA_KEY_GRANT_LIFETIME_MS, VOICE_LINK_FRAME_BYTES},
     message::MessageType,
     voice_link::{
         SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
@@ -28,7 +26,7 @@ use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, VOICE_LINK_EXPORTER_LABEL,
     VoiceLinkExporterSecret, sign_voice_link_proof, voice_link_exporter_context,
 };
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::Instant;
 
 use super::*;
 use crate::{
@@ -552,10 +550,19 @@ async fn malformed_or_out_of_order_control_frames_close_the_link() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_relayed_link_withholds_media_and_reports_no_direct_path() {
+async fn a_relayed_link_carries_media_and_reports_its_path() {
     let fixture = Fixture::new();
     let (alice, bob) = fixture.open_link().await;
+    assert_eq!(alice.path(), HubTransportPath::Direct);
 
+    let mut changes = alice.path_changes();
+    fixture.set_path(HubTransportPath::Relay);
+    changes.changed().await.unwrap();
+    assert_eq!(*changes.borrow(), HubTransportPath::Relay);
+    assert_eq!(alice.path(), HubTransportPath::Relay);
+    assert_eq!(bob.path(), HubTransportPath::Relay);
+
+    // Media still crosses a relayed link.
     alice.send_media(&media(&alice, 1)).unwrap();
     assert_eq!(bob.recv_media().await.unwrap(), media(&alice, 1));
     assert!(matches!(
@@ -563,44 +570,13 @@ async fn a_relayed_link_withholds_media_and_reports_no_direct_path() {
         Err(VoiceLinkError::MisaddressedMedia)
     ));
 
-    let mut changes = alice.path_changes();
-    fixture.set_path(HubTransportPath::Relay);
-    changes.changed().await.unwrap();
-    assert_eq!(*changes.borrow(), HubTransportPath::Relay);
-    assert_eq!(bob.path(), HubTransportPath::Relay);
-    assert!(matches!(
-        alice.send_media(&media(&alice, 2)),
-        Err(VoiceLinkError::NoDirectPath)
-    ));
-    assert!(
-        timeout(Duration::from_secs(1), bob.recv_media())
-            .await
-            .is_err()
-    );
-
-    let started = Instant::now();
-    alice.no_direct_path().await;
-    assert_eq!(
-        started.elapsed(),
-        Duration::from_millis(VOICE_LINK_DIRECT_PATH_GRACE_MS)
-    );
-
-    // Back on a direct path, media flows again.
+    // iroh moves the connection back to a direct path, and the link reports
+    // the change.
     fixture.set_path(HubTransportPath::Direct);
-    alice.send_media(&media(&alice, 3)).unwrap();
-    assert_eq!(bob.recv_media().await.unwrap().sequence, 3);
-
-    // A direct path lost for less than the grace is not reported.
-    fixture.set_path(HubTransportPath::Relay);
-    let restore = async {
-        sleep(Duration::from_secs(3)).await;
-        fixture.set_path(HubTransportPath::Direct);
-    };
-    let ((), reported) = tokio::join!(
-        restore,
-        timeout(Duration::from_secs(20), alice.no_direct_path())
-    );
-    assert!(reported.is_err());
+    changes.changed().await.unwrap();
+    assert_eq!(*changes.borrow(), HubTransportPath::Direct);
+    alice.send_media(&media(&alice, 2)).unwrap();
+    assert_eq!(bob.recv_media().await.unwrap().sequence, 2);
 }
 
 #[tokio::test(start_paused = true)]

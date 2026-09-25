@@ -862,14 +862,14 @@ async fn a_listener_is_heard_by_nobody_and_hears_the_speakers() {
     }
 }
 
-/// Plan slice V5b, owner decision 50: a link whose path is relayed opens but
-/// carries no media, is closed `NO_DIRECT_PATH` five seconds on, and is
-/// dialed again 30 seconds after that -- over the direct path that formed
-/// meanwhile.
+/// Plan slice V5c, the M12 relay-fallback rule: a link whose path is relayed
+/// opens and carries media anyway, its status showing the relayed path, and
+/// shows the direct path once the connection moves to one, the same link
+/// throughout.
 #[tokio::test(start_paused = true)]
-async fn a_relayed_link_withholds_media_closes_no_direct_path_and_is_retried() {
-    let owner = TestAccount::create("v5b-relay-owner").await;
-    let member = TestAccount::create("v5b-relay-member").await;
+async fn a_relayed_link_carries_audio_and_shows_its_path() {
+    let owner = TestAccount::create("v5c-relay-owner").await;
+    let member = TestAccount::create("v5c-relay-member").await;
     let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
     let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
 
@@ -903,28 +903,14 @@ async fn a_relayed_link_withholds_media_closes_no_direct_path_and_is_retried() {
         eventually(LINK_BOUND, &sessions, relayed).await,
         "the lower device never opened the relayed link"
     );
-    let opened_at = Instant::now();
 
     // Nothing played before, so whatever plays now crossed the relay.
     speak(&media[dialer]).await;
-    assert!(!hears(&media[other]).await, "media crossed a relayed link");
+    assert!(
+        hears(&media[other]).await,
+        "media never crossed the relayed link"
+    );
 
-    let closed = || {
-        link_to(everyone[dialer], everyone[other])
-            == Some(ScopedVoiceLinkState::Retrying {
-                reason: ScopedVoiceLinkRetry::NoDirectPath,
-            })
-    };
-    assert!(
-        eventually(LIVE_BOUND, &sessions, closed).await,
-        "the relayed link was never closed NO_DIRECT_PATH"
-    );
-    let open_for = opened_at.elapsed();
-    assert!(
-        open_for >= Duration::from_secs(4) && open_for <= Duration::from_secs(6),
-        "the relayed link closed {open_for:?} after it opened, not 5 s"
-    );
-    let closed_at = Instant::now();
     voice_network.set_path(pair.0, pair.1, HubTransportPath::Direct);
     let direct = || {
         link_to(everyone[dialer], everyone[other])
@@ -934,13 +920,8 @@ async fn a_relayed_link_withholds_media_closes_no_direct_path_and_is_retried() {
             })
     };
     assert!(
-        eventually(Duration::from_secs(40), &sessions, direct).await,
-        "the pair was never dialed again"
-    );
-    let waited = closed_at.elapsed();
-    assert!(
-        waited >= Duration::from_secs(29) && waited <= Duration::from_secs(31),
-        "dialed again {waited:?} after NO_DIRECT_PATH, not 30 s"
+        eventually(LIVE_BOUND, &sessions, direct).await,
+        "the link never showed the direct path"
     );
 
     let _ = member_session.stop().await;

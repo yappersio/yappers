@@ -34,7 +34,7 @@ use tokio::{
 use super::{
     AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
     LiveAudioSessionReport, LiveAudioTransportError, runtime_time_ms,
-    space_link::{SpaceLink, SpaceLinkEnd, SpaceLinkSetup},
+    space_link::{SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
     voice_engine::{LinkReceiveMetrics, VoiceEngine, VoiceLinkKind},
@@ -300,19 +300,12 @@ impl SessionLink {
         }
     }
 
-    /// Closes the link after `error` ended it.
-    fn fail(self, error: &LiveAudioTransportError) {
-        match self {
-            Self::Direct(direct) => direct.close(),
-            Self::Space(space) => space.fail(error),
-        }
-    }
-
-    /// Closes a link the engine could not take or give back.
+    /// Closes a link that failed, or that the engine could not take or give
+    /// back.
     fn close(self) {
         match self {
             Self::Direct(direct) => direct.close(),
-            Self::Space(space) => space.close(SpaceLinkEnd::Failed),
+            Self::Space(space) => space.close(),
         }
     }
 }
@@ -696,7 +689,7 @@ impl SessionCore {
         let outcome = match end {
             Ok(end) => Ok(entry.finish(end, receive)),
             Err(error) => {
-                entry.fail(&error);
+                entry.close();
                 Err(error)
             }
         };

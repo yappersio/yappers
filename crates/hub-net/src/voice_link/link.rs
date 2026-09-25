@@ -18,10 +18,7 @@ use hub_core::{
     },
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, AudioSessionId, ManifestId, RoomChannelId, RoomId},
-    limits::{
-        VOICE_LINK_DIRECT_PATH_GRACE_MS, VOICE_LINK_HEARTBEAT_INTERVAL_MS,
-        VOICE_LINK_HEARTBEAT_TIMEOUT_MS,
-    },
+    limits::{VOICE_LINK_HEARTBEAT_INTERVAL_MS, VOICE_LINK_HEARTBEAT_TIMEOUT_MS},
     message::MessageType,
     voice_link::{
         SignedVoiceLinkProof, VoiceLinkCloseReason, VoiceLinkFrame, VoiceLinkFrameKind,
@@ -69,7 +66,6 @@ const CLOSE_LINGER: Duration = Duration::from_secs(2);
 const BUSY_RETRY_AFTER_MS: u32 = 5_000;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(VOICE_LINK_HEARTBEAT_INTERVAL_MS);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(VOICE_LINK_HEARTBEAT_TIMEOUT_MS);
-const DIRECT_PATH_GRACE: Duration = Duration::from_millis(VOICE_LINK_DIRECT_PATH_GRACE_MS);
 const CLOSE_LABEL: &[u8] = b"voice link closed";
 
 /// The local participation a link joins: the voice channel this device is
@@ -172,9 +168,6 @@ pub enum VoiceLinkError {
     /// A media frame for another link or another receiver.
     #[error("voice link media frame is not addressed to this link's peer")]
     MisaddressedMedia,
-    /// The link's path is not direct, so its media was withheld.
-    #[error("voice link has no direct path, and media never crosses a relay")]
-    NoDirectPath,
     #[error("voice link peer sent nothing for three heartbeat intervals")]
     HeartbeatTimeout,
 }
@@ -620,46 +613,14 @@ impl VoiceLink {
         self.transport.path()
     }
 
-    /// Resolves once the link has gone [`VOICE_LINK_DIRECT_PATH_GRACE_MS`]
-    /// without a direct path: from the start when none forms, or after a
-    /// direct path is lost and does not come back. The caller then closes
-    /// the link `NO_DIRECT_PATH` or moves it to a forwarder; meanwhile
-    /// [`Self::send_media`] withholds every frame.
-    pub async fn no_direct_path(&self) {
-        let mut path = self.transport.path();
-        loop {
-            if path
-                .wait_for(|current| *current != HubTransportPath::Direct)
-                .await
-                .is_err()
-            {
-                // The path stays direct for the rest of the link.
-                return std::future::pending().await;
-            }
-            let direct_again = timeout(DIRECT_PATH_GRACE, async {
-                path.wait_for(|current| *current == HubTransportPath::Direct)
-                    .await
-                    .map(|_| ())
-            })
-            .await;
-            if !matches!(direct_again, Ok(Ok(()))) {
-                return;
-            }
-        }
-    }
-
-    /// Sends one encrypted media frame to the peer as a datagram, only while
-    /// the path is direct: on any other path the frame is withheld and
-    /// [`VoiceLinkError::NoDirectPath`] returned. The frame must name this
-    /// link's media session and the peer's device.
+    /// Sends one encrypted media frame to the peer as a datagram, over
+    /// whatever path the connection currently has, direct or relayed. The
+    /// frame must name this link's media session and the peer's device.
     pub fn send_media(&self, frame: &EncryptedMediaDatagram) -> Result<(), VoiceLinkError> {
         if frame.session_id != self.media_session_id
             || frame.receiver_device_id != self.peer_hello().device_id
         {
             return Err(VoiceLinkError::MisaddressedMedia);
-        }
-        if self.path() != HubTransportPath::Direct {
-            return Err(VoiceLinkError::NoDirectPath);
         }
         let datagram = encode_encrypted_media_datagram(frame)?;
         self.transport.send_datagram(datagram)?;

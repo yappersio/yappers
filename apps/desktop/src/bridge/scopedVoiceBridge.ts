@@ -100,7 +100,7 @@ export interface ScopedVoiceTransmitResponse {
 export const SCOPED_VOICE_LINK_PATHS = ["direct", "relayed", "unknown"] as const;
 export type ScopedVoiceLinkPath = (typeof SCOPED_VOICE_LINK_PATHS)[number];
 
-export const SCOPED_VOICE_LINK_RETRY_REASONS = ["failed", "busy", "no_direct_path"] as const;
+export const SCOPED_VOICE_LINK_RETRY_REASONS = ["failed", "busy"] as const;
 export type ScopedVoiceLinkRetryReason = (typeof SCOPED_VOICE_LINK_RETRY_REASONS)[number];
 
 /** How this device's voice link to one participant device stands. */

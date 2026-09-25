@@ -1,5 +1,5 @@
-//! One Space voice link (plan slice V5b, ADR 0055 owner decisions 43, 48
-//! and 50) as a link of a voice session, beside the DIRECT call's
+//! One Space voice link (plan slices V5b and V5c, ADR 0055 owner decisions
+//! 43 and 48) as a link of a voice session, beside the DIRECT call's
 //! [`super::transport::DirectLink`].
 //!
 //! The link's media cipher is bound to its media session id (derived from
@@ -9,10 +9,11 @@
 //! keys exactly the peer's direction), and both rotate on the session's
 //! 60-second tick. Receiver reports go out every report interval with a
 //! bitrate hint; heartbeats keep the link alive. Media moves as the link's
-//! datagrams and never crosses a relay: a frame sealed while the path is not
-//! direct is withheld, which never ends the link, and a link that goes
-//! [`hub_core::limits::VOICE_LINK_DIRECT_PATH_GRACE_MS`] without a direct path
-//! is closed `NO_DIRECT_PATH` by this side.
+//! datagrams over whatever path the connection currently has, direct or
+//! relayed: some pairs (a hard NAT on one side, or a peer in RelayOnly mode)
+//! never get a direct path, and their audio crosses the relay instead of
+//! going silent. A path watcher only logs each change; it never closes the
+//! link for the path it is on.
 //!
 //! A frame from a peer whose current voice standing is Listen is dropped
 //! before it is opened, so it never reaches the jitter buffer; who speaks is
@@ -35,10 +36,7 @@ use hub_core::{
     wire::{AudioCodecProfile, X25519PublicKey},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
-use hub_net::{
-    HubTransportPath,
-    voice_link::{VoiceLink, VoiceLinkControl, VoiceLinkError},
-};
+use hub_net::voice_link::{VoiceLink, VoiceLinkControl, VoiceLinkError};
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
@@ -64,25 +62,13 @@ pub(crate) struct SpaceLinkSetup {
     pub(crate) ended: mpsc::UnboundedSender<SpaceLinkEnded>,
 }
 
-/// A Space voice link left its voice session.
+/// A Space voice link left its voice session: it was removed, the session
+/// stopped, or it failed (a heartbeat timeout, a transport or protocol
+/// failure, or the peer closed it). Whoever added it retries the same way
+/// whichever it was, so the report names only the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SpaceLinkEnded {
     pub(crate) link: VoiceLinkId,
-    pub(crate) end: SpaceLinkEnd,
-}
-
-/// How a Space voice link left its voice session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpaceLinkEnd {
-    /// It was removed, or the session stopped.
-    Removed,
-    /// It had no direct path: either side closed it `NO_DIRECT_PATH`, or it
-    /// ended some other way while its path was not direct and it could
-    /// carry no media anyway.
-    NoDirectPath,
-    /// It failed on a direct path: a heartbeat timeout, a transport or
-    /// protocol failure, or the peer closed it.
-    Failed,
 }
 
 /// What the link's writer task sends on the control stream.
@@ -180,28 +166,18 @@ impl SpaceLink {
         self.binding
     }
 
-    /// Seals one frame under this link's key and sends it, only while the
-    /// path is direct: on any other path the frame is withheld, and the link
-    /// goes on.
+    /// Seals one frame under this link's key and sends it over whatever path
+    /// the connection currently has.
     pub(super) fn send_media(
         &mut self,
         frame: &MediaDatagram,
         now_ms: u64,
     ) -> Result<(), LiveAudioTransportError> {
-        if self.link.path() != HubTransportPath::Direct {
-            return Ok(());
-        }
         let plaintext = encode_media_datagram(frame)?;
         let envelope = self.cipher.seal_frame(&plaintext, now_ms)?;
-        match self.link.send_media(&envelope) {
-            Ok(()) => {
-                self.sent_frames = self.sent_frames.saturating_add(1);
-                Ok(())
-            }
-            // The path stopped being direct since it was read.
-            Err(VoiceLinkError::NoDirectPath) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        self.link.send_media(&envelope)?;
+        self.sent_frames = self.sent_frames.saturating_add(1);
+        Ok(())
     }
 
     /// Opens one frame from the peer. `None` for a peer that may only
@@ -304,38 +280,19 @@ impl SpaceLink {
             send_pressure_drops: 0,
             final_rtt_ms: 0,
         };
-        self.close(SpaceLinkEnd::Removed);
+        self.close();
         report
     }
 
-    /// Closes the link after `error` ended it.
-    pub(super) fn fail(self, error: &LiveAudioTransportError) {
-        let no_direct_path = match error {
-            LiveAudioTransportError::VoiceLink(VoiceLinkError::NoDirectPath) => true,
-            LiveAudioTransportError::VoiceLink(VoiceLinkError::ClosedByPeer { reason, .. }) => {
-                *reason == VoiceLinkCloseReason::NO_DIRECT_PATH
-            }
-            // Whichever side's close arrived first, a link without a direct
-            // path ends for the lack of one.
-            _ => self.link.path() != HubTransportPath::Direct,
-        };
-        let end = if no_direct_path {
-            SpaceLinkEnd::NoDirectPath
-        } else {
-            SpaceLinkEnd::Failed
-        };
-        self.close(end);
-    }
-
     /// Stops the link's tasks, closes it `DONE` -- a no-op when it is closed
-    /// already -- and reports how it ended to whoever added it.
-    pub(super) fn close(self, end: SpaceLinkEnd) {
+    /// already -- and reports that it ended to whoever added it.
+    pub(super) fn close(self) {
         self.tasks.abort();
         let link = self.link;
         tokio::spawn(async move {
             link.close(VoiceLinkCloseReason::DONE).await;
         });
-        let _ = self.ended.send(SpaceLinkEnded { link: self.id, end });
+        let _ = self.ended.send(SpaceLinkEnded { link: self.id });
     }
 }
 
@@ -367,9 +324,9 @@ fn feedback(report: VoiceLinkReceiverReport, transport_epoch: u32) -> ReceiverRe
     }
 }
 
-/// The link's tasks: its control writer, control reader, media reader,
-/// heartbeats and the watch on its path, each reporting to `events` under
-/// `id` and ending at the first failure.
+/// The link's tasks: its control writer, control reader, media reader and
+/// heartbeats, each reporting to `events` under `id` and ending at the first
+/// failure, plus a path watcher that only logs each change and never ends.
 fn spawn_space_link_tasks(
     id: VoiceLinkId,
     link: Arc<VoiceLink>,
@@ -439,11 +396,16 @@ fn spawn_space_link_tasks(
             report_failure(&events, id, error).await;
         })
     };
-    let path = tokio::spawn(async move {
-        link.no_direct_path().await;
-        link.close(VoiceLinkCloseReason::NO_DIRECT_PATH).await;
-        report_failure(&events, id, VoiceLinkError::NoDirectPath).await;
-    });
+    let path = {
+        let link = Arc::clone(&link);
+        tokio::spawn(async move {
+            let mut changes = link.path_changes();
+            while changes.changed().await.is_ok() {
+                let path = *changes.borrow();
+                tracing::debug!(?path, "space voice link: path changed");
+            }
+        })
+    };
     (
         control_tx,
         LinkTasks(vec![writer, reader, datagrams, heartbeats, path]),

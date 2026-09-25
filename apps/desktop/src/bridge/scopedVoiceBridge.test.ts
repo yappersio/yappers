@@ -205,7 +205,7 @@ describe("scopedVoiceParticipants", () => {
     [{ state: "dialing" }],
     [{ state: "awaiting_peer" }],
     [{ state: "connected", path: "relayed", initiator: false }],
-    [{ state: "retrying", reason: "no_direct_path" }],
+    [{ state: "retrying", reason: "failed" }],
     [{ state: "retrying", reason: "busy" }],
   ])("accepts the link %j", async (link) => {
     vi.mocked(invoke).mockResolvedValue({ participants: [{ ...peer, link }] });

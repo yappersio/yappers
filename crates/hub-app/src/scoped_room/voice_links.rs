@@ -1,5 +1,5 @@
-//! Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 45, 48 and
-//! 50): this device's voice links. With media attached
+//! Plan milestone M12, slices V5b and V5c (ADR 0055 owner decisions 43, 45
+//! and 48): this device's voice links. With media attached
 //! ([`ScopedRoomUseCases::attach_voice_media`]) while it takes part in a
 //! voice channel, the device runs one voice session and links it to the
 //! device of every other participant of the channel over a voice link of
@@ -25,10 +25,10 @@
 //! lower (account id, device id). A first dial waits a random 0 to 1,500 ms,
 //! and at most [`MAX_DIALS_IN_FLIGHT`] dials run at once. A failed dial, or a
 //! link that fails, is dialed again after a jittered backoff doubling from 1
-//! to 30 seconds; a `BUSY` refusal waits the retry hint it carries; a link
-//! that ended without a direct path waits 30 seconds, doubling to five
-//! minutes, since media never crosses a relay (the media forwarder, V10, will
-//! serve such pairs). A device of this device's own account is never dialed.
+//! to 30 seconds; a `BUSY` refusal waits the retry hint it carries. A link
+//! carries audio over whatever path it has, direct or relayed, so it is
+//! never closed, or retried, for lacking a direct one. A device of this
+//! device's own account is never dialed.
 //!
 //! ## Inbound
 //!
@@ -107,7 +107,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     HubApp, LiveAudioMediaIo, LiveAudioTransportError, VoiceLinkId, VoiceSessionLinks,
     VoiceSessionReport,
-    audio_runtime::{LiveAudioMediaControls, SpaceLinkEnd, SpaceLinkEnded, SpaceLinkSetup},
+    audio_runtime::{LiveAudioMediaControls, SpaceLinkEnded, SpaceLinkSetup},
     start_voice_session,
 };
 
@@ -125,8 +125,6 @@ const MAX_DIALS_IN_FLIGHT: usize = 8;
 const FIRST_DIAL_JITTER_MS: u64 = 1_500;
 const RETRY_BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30);
-const NO_DIRECT_PATH_BACKOFF_FIRST: Duration = Duration::from_secs(30);
-const NO_DIRECT_PATH_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// The backstop recheck of the channel's participants and their standing.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// Bound on one whole dial: connecting and the handshake.
@@ -702,8 +700,6 @@ struct Peer {
     state: PeerState,
     /// The next failure's backoff, before jitter.
     backoff: Duration,
-    /// The wait after the next link that ends without a direct path.
-    no_path_backoff: Duration,
 }
 
 enum PeerState {
@@ -746,7 +742,6 @@ impl Peer {
             dials,
             state,
             backoff: RETRY_BACKOFF_FIRST,
-            no_path_backoff: NO_DIRECT_PATH_BACKOFF_FIRST,
         }
     }
 
@@ -1237,25 +1232,14 @@ impl LinkManager {
         })
     }
 
-    /// A link left the session by itself: dialed again after the backoff its
-    /// end calls for, or awaited from the peer.
+    /// A link left the session by itself: dialed again after the usual
+    /// backoff, or awaited from the peer.
     fn link_ended(&mut self, link_end: SpaceLinkEnded) {
         let Some(key) = self.peer_linked_by(link_end.link) else {
             // A link this manager removed itself.
             return;
         };
-        let reason = match link_end.end {
-            SpaceLinkEnd::NoDirectPath => ScopedVoiceLinkRetry::NoDirectPath,
-            SpaceLinkEnd::Removed | SpaceLinkEnd::Failed => {
-                // The pair had a direct path: the next link without one
-                // starts the no-direct-path backoff over.
-                if let Some(peer) = self.peers.get_mut(&key) {
-                    peer.no_path_backoff = NO_DIRECT_PATH_BACKOFF_FIRST;
-                }
-                ScopedVoiceLinkRetry::Failed
-            }
-        };
-        self.retry(key, reason);
+        self.retry(key, ScopedVoiceLinkRetry::Failed);
     }
 
     /// `key`'s dial failed or its link ended after `reason`: the dialing
@@ -1268,20 +1252,10 @@ impl LinkManager {
             peer.state = PeerState::AwaitingPeer;
             return;
         }
-        let delay = match reason {
-            ScopedVoiceLinkRetry::NoDirectPath => {
-                let delay = peer.no_path_backoff;
-                peer.no_path_backoff = (delay * 2).min(NO_DIRECT_PATH_BACKOFF_MAX);
-                delay
-            }
-            ScopedVoiceLinkRetry::Failed | ScopedVoiceLinkRetry::Busy => {
-                let base = peer.backoff;
-                peer.backoff = (base * 2).min(RETRY_BACKOFF_MAX);
-                jittered(base)
-            }
-        };
+        let base = peer.backoff;
+        peer.backoff = (base * 2).min(RETRY_BACKOFF_MAX);
         peer.state = PeerState::Waiting {
-            at: Instant::now() + delay,
+            at: Instant::now() + jittered(base),
             reason: Some(reason),
         };
     }

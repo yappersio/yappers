@@ -363,7 +363,7 @@ fn voice_link_frame_tags_close_reasons_and_roles_are_closed_sets() {
             "tag {tag}"
         );
     }
-    for code in [0, 3, 6, 10] {
+    for code in [0, 3, 6, 8, 10] {
         let mut encoded = vector("close.frame");
         encoded[2] = code;
         assert!(
@@ -378,20 +378,18 @@ fn voice_link_frame_tags_close_reasons_and_roles_are_closed_sets() {
         VoiceLinkCloseReason::PROTOCOL,
         VoiceLinkCloseReason::VERSION,
         VoiceLinkCloseReason::BUSY,
-        VoiceLinkCloseReason::NO_DIRECT_PATH,
         VoiceLinkCloseReason::TIMEOUT,
     ] {
         assert_eq!(VoiceLinkCloseReason::from_code(reason.code()), Ok(reason));
     }
     assert_eq!(
-        [1, 2, 4, 5, 7, 8, 9],
+        [1, 2, 4, 5, 7, 9],
         [
             VoiceLinkCloseReason::DONE.code(),
             VoiceLinkCloseReason::UNAUTHORIZED.code(),
             VoiceLinkCloseReason::PROTOCOL.code(),
             VoiceLinkCloseReason::VERSION.code(),
             VoiceLinkCloseReason::BUSY.code(),
-            VoiceLinkCloseReason::NO_DIRECT_PATH.code(),
             VoiceLinkCloseReason::TIMEOUT.code(),
         ]
     );
@@ -427,7 +425,7 @@ fn only_a_busy_close_carries_a_bounded_retry_after() {
         close(VoiceLinkCloseReason::DONE, Some(1_000)),
         Err(VoiceLinkShapeError::InvalidCloseRetryAfter)
     );
-    assert!(close(VoiceLinkCloseReason::NO_DIRECT_PATH, None).is_ok());
+    assert!(close(VoiceLinkCloseReason::TIMEOUT, None).is_ok());
 
     // A busy close without its retry-after does not decode.
     let mut encoded = vector("busy.frame");

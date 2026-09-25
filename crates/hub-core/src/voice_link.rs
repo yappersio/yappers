@@ -114,7 +114,7 @@ impl<'de> Deserialize<'de> for VoiceLinkRole {
     }
 }
 
-/// Closed voice link close registry. Codes 3 and 6 are reserved and
+/// Closed voice link close registry. Codes 3, 6 and 8 are reserved and
 /// unassigned, so the codes both registries share keep the values of
 /// `RoomScopedCloseCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,9 +134,6 @@ impl VoiceLinkCloseReason {
     /// The sender holds as many links as it may; `retry_after_ms` says when
     /// to try again.
     pub const BUSY: Self = Self(7);
-    /// The link found no direct path in time, and media never crosses a
-    /// relay.
-    pub const NO_DIRECT_PATH: Self = Self(8);
     /// The peer sent nothing for three heartbeat intervals.
     pub const TIMEOUT: Self = Self(9);
 
@@ -147,7 +144,7 @@ impl VoiceLinkCloseReason {
 
     pub const fn from_code(code: u16) -> Result<Self, VoiceLinkShapeError> {
         match code {
-            1 | 2 | 4 | 5 | 7 | 8 | 9 => Ok(Self(code)),
+            1 | 2 | 4 | 5 | 7 | 9 => Ok(Self(code)),
             _ => Err(VoiceLinkShapeError::UnknownCloseReason),
         }
     }

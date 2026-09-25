@@ -473,7 +473,6 @@ enum ScopedVoicePathDto {
 enum ScopedVoiceRetryDto {
     Failed,
     Busy,
-    NoDirectPath,
 }
 
 /// Who speaks in this device's voice channel, this device included: the
@@ -519,7 +518,6 @@ const fn scoped_voice_link_dto(state: ScopedVoiceLinkState) -> ScopedVoiceLinkDt
             reason: match reason {
                 ScopedVoiceLinkRetry::Failed => ScopedVoiceRetryDto::Failed,
                 ScopedVoiceLinkRetry::Busy => ScopedVoiceRetryDto::Busy,
-                ScopedVoiceLinkRetry::NoDirectPath => ScopedVoiceRetryDto::NoDirectPath,
             },
         },
     }
@@ -1238,9 +1236,9 @@ mod tests {
         );
         assert_eq!(
             json(scoped_voice_link_dto(ScopedVoiceLinkState::Retrying {
-                reason: ScopedVoiceLinkRetry::NoDirectPath,
+                reason: ScopedVoiceLinkRetry::Failed,
             })),
-            serde_json::json!({ "state": "retrying", "reason": "no_direct_path" })
+            serde_json::json!({ "state": "retrying", "reason": "failed" })
         );
         assert_eq!(
             json(scoped_voice_link_dto(ScopedVoiceLinkState::AwaitingPeer)),

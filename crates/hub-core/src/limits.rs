@@ -593,9 +593,6 @@ pub const VOICE_LINK_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 /// How long a voice link waits for any control frame before it counts the
 /// peer gone: three missed heartbeats.
 pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERVAL_MS;
-/// How long a voice link may go without a direct path before it reports that
-/// it has none; it never sends media over a relay.
-pub const VOICE_LINK_DIRECT_PATH_GRACE_MS: u64 = 5_000;
 
 pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant

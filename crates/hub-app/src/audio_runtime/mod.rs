@@ -23,7 +23,7 @@ pub use media_io::{
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
-pub(crate) use space_link::{SpaceLinkEnd, SpaceLinkEnded, SpaceLinkSetup};
+pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
 };
