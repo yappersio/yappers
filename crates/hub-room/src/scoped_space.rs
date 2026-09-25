@@ -28,6 +28,12 @@
 //! -- several are plain overwrites that canonical order decides -- so any
 //! governance operation always takes the full fold.
 //!
+//! [`extend_scoped_space_owned`] continues a reduction nothing else shares in
+//! place, so its cost is that of the new operations alone, and
+//! [`retract_unadmitted`] drops operations a reduction folded without
+//! admitting them (ADR 0055 plan slice P2): what a fold never admitted never
+//! changed its state.
+//!
 //! [`authorize_scoped_operation`] is the pure per-operation decision this
 //! reducer is built from: given the state admitted so far and one candidate
 //! operation, it returns [`ScopedAuthorization::Admit`],
@@ -2496,10 +2502,42 @@ pub fn reduce_scoped_space_extensible(
 /// Fails exactly as [`reduce_scoped_space`] would over the combined set: a
 /// `delta` operation from another room, or more than
 /// [`MAX_SCOPED_SPACE_OPERATIONS`] distinct operations in total.
+///
+/// The continued state starts as a copy of `previous`'s, whose cost grows
+/// with everything `previous` holds; [`extend_scoped_space_owned`] avoids it
+/// for a caller that owns `previous`.
 pub fn extend_scoped_space(
     previous: &ScopedSpaceReduction,
     delta: &[SignedRoomScopedOperation],
 ) -> Result<Option<ScopedSpaceReduction>, ScopedSpaceError> {
+    if !extends_exactly(previous, delta)? {
+        return Ok(None);
+    }
+    continue_fold(previous.clone(), delta).map(Some)
+}
+
+/// [`extend_scoped_space`], consuming `previous` (ADR 0055 plan slice P2):
+/// when nothing else shares its state, that state is continued in place
+/// rather than copied, so the extension costs what `delta` and the
+/// operations `previous` could not admit cost, however much `previous`
+/// holds. `Ok(None)` drops `previous`, exactly where [`extend_scoped_space`]
+/// declines.
+pub fn extend_scoped_space_owned(
+    previous: ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<Option<ScopedSpaceReduction>, ScopedSpaceError> {
+    if !extends_exactly(&previous, delta)? {
+        return Ok(None);
+    }
+    continue_fold(previous, delta).map(Some)
+}
+
+/// Whether extending `previous` by `delta` is exact (see
+/// [`extend_scoped_space`]); a `delta` operation from another room fails.
+fn extends_exactly(
+    previous: &ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<bool, ScopedSpaceError> {
     let room_id = previous.state.room_id;
     if delta
         .iter()
@@ -2514,27 +2552,76 @@ pub fn extend_scoped_space(
     let inexact_delta = delta.iter().any(|operation| {
         !is_message_kind(operation) || previous.state.is_admitted(operation.unsigned.operation_id)
     });
-    if governance_waiting || inexact_delta {
-        return Ok(None);
-    }
-    let mut candidates = previous.unadmitted.clone();
+    Ok(!governance_waiting && !inexact_delta)
+}
+
+/// Continues `previous`'s second phase with `delta`, once
+/// [`extends_exactly`] allowed it. The state is taken over when nothing else
+/// shares it and copied otherwise; either way its losses index carries over
+/// (see [`LossIndexCache::carried`]), since no governance changes.
+fn continue_fold(
+    previous: ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceReduction, ScopedSpaceError> {
+    let ScopedSpaceReduction {
+        state,
+        unadmitted: mut candidates,
+    } = previous;
     for operation in delta {
         candidates
             .entry(operation.unsigned.operation_id)
             .or_insert_with(|| Arc::new(operation.clone()));
     }
-    let total = previous.state.admitted.len() + candidates.len();
+    let total = state.admitted.len() + candidates.len();
     if total > MAX_SCOPED_SPACE_OPERATIONS {
         return Err(ScopedSpaceError::OperationLimit {
             actual: total,
             limit: MAX_SCOPED_SPACE_OPERATIONS,
         });
     }
-    let mut state = (*previous.state).clone();
+    let losses = state.losses.carried();
+    let mut state = Arc::unwrap_or_clone(state);
+    state.losses = losses;
     state.rejected.clear();
     state.waiting_channel_authors.clear();
     state.waiting_lanes.clear();
-    Ok(Some(fold_to_fixed_point(state, candidates)))
+    Ok(fold_to_fixed_point(state, candidates))
+}
+
+/// The reduction of every operation `previous` folded except those of
+/// `operation_ids` it folded without admitting them (ADR 0055 plan slice
+/// P2): what [`reduce_scoped_space_extensible`] returns for that smaller
+/// set. An id `previous` admitted, or never folded, stays as it is.
+///
+/// Exact because an operation a fold never admits never changes its state:
+/// every operation it admitted depends only on admitted operations, so it
+/// is evaluated at the same point of the same canonical order either way,
+/// against the same state. Only the final rejection pass reads the
+/// unadmitted operations, and it is redone over the ones left.
+pub fn retract_unadmitted(
+    previous: ScopedSpaceReduction,
+    operation_ids: &BTreeSet<RoomOperationId>,
+) -> ScopedSpaceReduction {
+    let ScopedSpaceReduction {
+        state,
+        mut unadmitted,
+    } = previous;
+    let folded = unadmitted.len();
+    unadmitted.retain(|operation_id, _| !operation_ids.contains(operation_id));
+    if unadmitted.len() == folded {
+        return ScopedSpaceReduction { state, unadmitted };
+    }
+    let losses = state.losses.carried();
+    let mut state = Arc::unwrap_or_clone(state);
+    state.losses = losses;
+    state.rejected.clear();
+    state.waiting_channel_authors.clear();
+    state.waiting_lanes.clear();
+    settle_unadmitted(&mut state, &unadmitted);
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
 }
 
 /// Whether `operation` has one of the three message-kind operation kinds,
@@ -4820,13 +4907,27 @@ impl ScopedLossIndex {
 /// A [`ScopedLossIndex`] built at most once for one state (ADR 0055 plan
 /// slice S34a): every change to the governance it reads starts an empty one
 /// ([`apply_admitted_governance`]). Derived data, so it takes no part in
-/// comparing states, and a clone starts empty.
+/// comparing states, and a clone starts empty; a state continued without any
+/// governance change shares its predecessor's ([`Self::carried`]).
 #[derive(Default)]
-struct LossIndexCache(OnceLock<ScopedLossIndex>);
+struct LossIndexCache(OnceLock<Arc<ScopedLossIndex>>);
 
 impl LossIndexCache {
     fn get_or_build(&self, state: &ScopedSpaceState) -> &ScopedLossIndex {
-        self.0.get_or_init(|| ScopedLossIndex::build(state))
+        self.0
+            .get_or_init(|| Arc::new(ScopedLossIndex::build(state)))
+    }
+
+    /// This cache's index, if built, for a state that continues this one
+    /// with no governance change (ADR 0055 plan slice P2: see
+    /// [`continue_fold`] and [`retract_unadmitted`]): the index reads only
+    /// governance, so it holds for that state too, and an extension no
+    /// longer rebuilds it -- a cost that grew with the member count.
+    fn carried(&self) -> Self {
+        match self.0.get() {
+            Some(index) => Self(OnceLock::from(Arc::clone(index))),
+            None => Self::default(),
+        }
     }
 }
 

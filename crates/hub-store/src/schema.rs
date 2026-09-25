@@ -36,6 +36,10 @@ pub(crate) const ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE: TableDefinition<&[u8], u6
     TableDefinition::new("room_scoped_admission_grant_sequence");
 pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("room_scoped_admission_revision");
+// ADR 0055 plan slice P2: every operation an admission commit inserted, by
+// scope and the room revision that commit reached (schema 66).
+pub(crate) const ROOM_SCOPED_ADMISSION_LOG: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_log");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
 // ADR 0055 plan slice S25b1, owner decision 23: the device-local pending
@@ -277,7 +281,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 121] = [
+pub(crate) const TABLE_NAMES: [&str; 122] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -296,6 +300,7 @@ pub(crate) const TABLE_NAMES: [&str; 121] = [
     "room_scoped_admission_key_grants",
     "room_scoped_admission_grant_sequence",
     "room_scoped_admission_revision",
+    "room_scoped_admission_log",
     "room_scoped_read_markers",
     "room_scoped_join_requests",
     "room_scoped_mailbox_intake",

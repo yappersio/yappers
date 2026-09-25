@@ -46,7 +46,7 @@ pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS,
     MAX_ROOM_SCOPED_KNOWN_SCOPES, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
     RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
-    RoomScopedAdmissionScopeHeads,
+    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince,
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};

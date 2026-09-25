@@ -22,8 +22,9 @@ pub use scoped_space::{
     ScopedRevocationRecord, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceDenial,
     ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceJoinPolicyState,
     ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
+    extend_scoped_space_owned, reduce_scoped_space, reduce_scoped_space_extensible,
+    retract_unadmitted,
 };
 pub use scoped_support_dependency::{
     ScopedSupportDependencyError, required_scoped_support_dependencies,

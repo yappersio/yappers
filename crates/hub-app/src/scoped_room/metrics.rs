@@ -42,12 +42,13 @@
 //! binding placed immediately before the call it measures -- so the timer's
 //! `Drop` fires wherever that binding's own lexical scope naturally ends.
 //! Most sites are already tight (the timer *is* the whole function, or the
-//! last statement before a `?`-propagated return); the one site where an
+//! last statement before a `?`-propagated return); a site where an
 //! unrelated, non-trivial call would otherwise share the same scope
-//! (`admission.rs`'s own commit step, followed by a live-push and an
-//! invalidation publish in the same `if` block) drops the guard explicitly
-//! with `drop(_timer)` right after the call it measures, rather than letting
-//! it fall out at the block's end. A couple of sites let a few adjacent,
+//! (`admission.rs`'s commit step, followed by the fold's settling and the
+//! publishes in the same `if` block, or its candidate pooling and checks,
+//! followed by the rest of `admit_batch`) drops the guard explicitly with
+//! `drop(_timer)` right after what it measures, rather than letting it fall
+//! out at the block's end. A couple of sites let a few adjacent,
 //! genuinely cheap statements (a `BTreeMap` insert, a handful of lookups
 //! against an already-folded state) share the timer's tail; see each call
 //! site's own comment for exactly what it brackets.
@@ -76,18 +77,19 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     /// The store read plus decode in `authoring::fetch_scope_operations`:
-    /// every call, whether reached from admission or from an authoring/read
-    /// call through `authoring::fetch_state`.
+    /// every call, whether reached from a fold from scratch or from an
+    /// authoring/read call that reads a scope's whole history.
     FetchScopeOperations,
-    /// Every full reduction: a `reduced_state_cache` miss it cannot extend,
-    /// or `authoring::fetch_state_with`'s own fallback -- so every
-    /// authoring, read and admission (step 3) call that has to fold a
-    /// state from scratch.
+    /// Every full reduction: a `reduced_state_cache` fold from scratch --
+    /// no entry, a delta it cannot extend, admission step 3 with a
+    /// governance candidate -- or `authoring::fetch_state_with`'s own
+    /// fallback.
     ReduceScopedSpace,
     /// Every `hub_room::extend_scoped_space` call (ADR 0055 plan slice
     /// S28b): a `reduced_state_cache` entry extended by the operations its
-    /// scopes gained, or `authoring::fetch_state_with` extending a cached
-    /// state by operations not committed yet.
+    /// scopes gained, together with admission's candidates (plan slice P2),
+    /// or `authoring::fetch_state_with` extending a cached state by
+    /// operations not committed yet.
     ExtendScopedSpace,
     /// The per-operation historical signature check in `admit_batch`
     /// (`hub_room::verify_scoped_support_signature`).
@@ -95,15 +97,44 @@ pub(super) enum Phase {
     /// The durable commit at the end of `admit_batch`
     /// (`hub_store::Store::commit_room_scoped_admission`).
     AdmissionCommit,
+    /// The store's admission-log read behind every `reduced_state_cache`
+    /// entry found (ADR 0055 plan slice P2,
+    /// `hub_store::Store::room_scoped_admitted_since`): only the room's
+    /// revision when it has not moved.
+    ReadAdmittedDelta,
+    /// `admit_batch` pooling its candidates: the pending buffer and the
+    /// room's staged mailbox intake.
+    GatherCandidates,
+    /// `admit_batch`'s per-candidate room and integrity checks and its
+    /// durable duplicate read.
+    CandidateChecks,
+    /// `admit_batch` resolving one author's accepted authority, once per
+    /// author per batch.
+    ResolveAuthority,
+    /// `admit_batch`'s step 3 as a whole: the scopes the candidates touch,
+    /// their fold (`reduced_state_cache::fold_candidates`) and every
+    /// candidate's verdict.
+    AdmissionFold,
+    /// `admit_batch` choosing the channel objects its commit stores.
+    SelectObjects,
+    /// `admit_batch` handing its candidates' fold back to the reduced-state
+    /// cache (`reduced_state_cache::CandidateFold::settle`).
+    SettleFold,
+    /// `admit_batch` publishing what it admitted: the live admission and the
+    /// state invalidations.
+    PublishAdmission,
+    /// `admit_batch` removing settled mailbox intake and buffering what is
+    /// still pending.
+    SettlePending,
     /// The whole `admit_batch` call, start to finish -- the umbrella every
-    /// other phase above is a sub-interval of.
+    /// admission phase above is a sub-interval of.
     AdmitBatch,
 }
 
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 6;
+const PHASE_COUNT: usize = 15;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
@@ -113,6 +144,15 @@ impl Phase {
         Phase::ExtendScopedSpace,
         Phase::VerifySignature,
         Phase::AdmissionCommit,
+        Phase::ReadAdmittedDelta,
+        Phase::GatherCandidates,
+        Phase::CandidateChecks,
+        Phase::ResolveAuthority,
+        Phase::AdmissionFold,
+        Phase::SelectObjects,
+        Phase::SettleFold,
+        Phase::PublishAdmission,
+        Phase::SettlePending,
         Phase::AdmitBatch,
     ];
 
@@ -123,7 +163,16 @@ impl Phase {
             Phase::ExtendScopedSpace => 2,
             Phase::VerifySignature => 3,
             Phase::AdmissionCommit => 4,
-            Phase::AdmitBatch => 5,
+            Phase::ReadAdmittedDelta => 5,
+            Phase::GatherCandidates => 6,
+            Phase::CandidateChecks => 7,
+            Phase::ResolveAuthority => 8,
+            Phase::AdmissionFold => 9,
+            Phase::SelectObjects => 10,
+            Phase::SettleFold => 11,
+            Phase::PublishAdmission => 12,
+            Phase::SettlePending => 13,
+            Phase::AdmitBatch => 14,
         }
     }
 
@@ -138,6 +187,15 @@ impl Phase {
             Phase::ExtendScopedSpace => "extend_scoped_space",
             Phase::VerifySignature => "verify_signature",
             Phase::AdmissionCommit => "admission_commit",
+            Phase::ReadAdmittedDelta => "read_admitted_delta",
+            Phase::GatherCandidates => "gather_candidates",
+            Phase::CandidateChecks => "candidate_checks",
+            Phase::ResolveAuthority => "resolve_authority",
+            Phase::AdmissionFold => "admission_fold",
+            Phase::SelectObjects => "select_objects",
+            Phase::SettleFold => "settle_fold",
+            Phase::PublishAdmission => "publish_admission",
+            Phase::SettlePending => "settle_pending",
             Phase::AdmitBatch => "admit_batch",
         }
     }

@@ -64,6 +64,16 @@
 //! fetches it again after a crash. Authored and every other commit stay
 //! immediately durable, and redb keeps commits in order, so a crash loses
 //! only a suffix of relayed commits and nothing durable names what it lost.
+//!
+//! ADR 0055 plan slice P2 adds the admission log: every operation a commit
+//! inserts is also recorded under its scope and the room revision that commit
+//! reached, in the same transaction, so
+//! [`Store::room_scoped_admitted_since`] reads what a set of scopes gained
+//! after a revision without walking their histories. B1 found hub-app's
+//! reduced-state cache reading a scope's whole closure on every admission
+//! only to extend its cached reduction by the few operations it lacked. A
+//! relayed commit's rows share its deferred durability, and a crash that
+//! loses the commit loses its revision and its rows with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -113,6 +123,37 @@ fn scope_registry_key(room_id: RoomId, scope_id: RoomScopeId) -> [u8; 64] {
     key[..32].copy_from_slice(room_id.as_bytes());
     key[32..].copy_from_slice(scope_id.as_bytes());
     key
+}
+
+/// `scope_id(32) ++ revision(8, big-endian) ++ operation_id(32)`: one
+/// [`schema::ROOM_SCOPED_ADMISSION_LOG`] row, so a scope's rows sort by the
+/// room revision their commit reached (ADR 0055 plan slice P2).
+fn admission_log_key(
+    scope_id: RoomScopeId,
+    revision: u64,
+    operation_id: RoomOperationId,
+) -> [u8; 72] {
+    let mut key = [0_u8; 72];
+    key[..32].copy_from_slice(scope_id.as_bytes());
+    key[32..40].copy_from_slice(&revision.to_be_bytes());
+    key[40..].copy_from_slice(operation_id.as_bytes());
+    key
+}
+
+/// The inclusive key range of `scope_id`'s admission log rows from
+/// `first_revision` through `last_revision`.
+fn admission_log_range(
+    scope_id: RoomScopeId,
+    first_revision: u64,
+    last_revision: u64,
+) -> ([u8; 72], [u8; 72]) {
+    let mut start = [0_u8; 72];
+    start[..32].copy_from_slice(scope_id.as_bytes());
+    start[32..40].copy_from_slice(&first_revision.to_be_bytes());
+    let mut end = [u8::MAX; 72];
+    end[..32].copy_from_slice(scope_id.as_bytes());
+    end[32..40].copy_from_slice(&last_revision.to_be_bytes());
+    (start, end)
 }
 
 fn grant_key(object_id: ChannelObjectCommitmentDigest, target_device_id: DeviceId) -> [u8; 64] {
@@ -216,6 +257,19 @@ pub struct RoomScopedAdmissionScopeHeads {
     pub scope_id: RoomScopeId,
     pub generation_id: RoomScopeGenerationId,
     pub heads: Vec<RoomOperationId>,
+}
+
+/// What [`Store::room_scoped_admitted_since`] read, in one snapshot of the
+/// store (ADR 0055 plan slice P2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomScopedAdmittedSince {
+    /// The room's scoped revision in that snapshot.
+    pub revision: u64,
+    /// Every operation admitted into the scopes asked about after the
+    /// revision asked from, through `revision`, by scope in the order asked,
+    /// then by revision and operation id; `None` when there were more than
+    /// the call's bound, of which none is read.
+    pub operations: Option<Vec<SignedRoomScopedOperation>>,
 }
 
 /// Result of a successful [`Store::commit_room_scoped_admission`] call.
@@ -883,6 +937,85 @@ impl Store {
             .unwrap_or(0))
     }
 
+    /// Every operation admitted into `scope_ids` -- scopes of `room_id` --
+    /// after the room's scoped revision `after_revision`, with the revision
+    /// the read saw, all from one snapshot (ADR 0055 plan slice P2): a range
+    /// read of the admission log per scope, so the cost is that of what the
+    /// scopes gained, never of their histories. At `after_revision` or
+    /// above, nothing is read beyond the revision itself. More than
+    /// `max_operations` of them read as `None`, before any is decoded.
+    ///
+    /// Only an admission commit logs what it inserts, so an operation some
+    /// other path put in the durable table first (support-staging recovery,
+    /// [`Store::insert_verified_room_scoped_operation`]) is never read here,
+    /// even once a scope's heads reach it.
+    pub fn room_scoped_admitted_since(
+        &self,
+        room_id: RoomId,
+        scope_ids: &[RoomScopeId],
+        after_revision: u64,
+        max_operations: usize,
+    ) -> Result<RoomScopedAdmittedSince, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let revisions = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
+            .map_err(StoreError::from)?;
+        let revision = revisions
+            .get(room_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value())
+            .unwrap_or(0);
+        if revision <= after_revision {
+            return Ok(RoomScopedAdmittedSince {
+                revision,
+                operations: Some(Vec::new()),
+            });
+        }
+        let log = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_LOG)
+            .map_err(StoreError::from)?;
+        let mut logged: Vec<(RoomScopeId, RoomOperationId)> = Vec::new();
+        for scope_id in scope_ids {
+            let (start, end) = admission_log_range(*scope_id, after_revision + 1, revision);
+            for entry in log
+                .range(start.as_slice()..=end.as_slice())
+                .map_err(StoreError::from)?
+            {
+                let (key, _value) = entry.map_err(StoreError::from)?;
+                let operation_bytes: [u8; 32] = key
+                    .value()
+                    .get(40..)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(corrupt)?;
+                if logged.len() == max_operations {
+                    return Ok(RoomScopedAdmittedSince {
+                        revision,
+                        operations: None,
+                    });
+                }
+                logged.push((*scope_id, RoomOperationId::from_bytes(operation_bytes)));
+            }
+        }
+        let table = read
+            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+            .map_err(StoreError::from)?;
+        let mut operations = Vec::with_capacity(logged.len());
+        for (scope_id, operation_id) in logged {
+            let key = operation_key(scope_id, operation_id);
+            let raw = table
+                .get(key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or_else(corrupt)?;
+            let operation =
+                room_scoped_durable::decode_operation_row(raw.value(), scope_id, operation_id)?;
+            operations.push(operation);
+        }
+        Ok(RoomScopedAdmittedSince {
+            revision,
+            operations: Some(operations),
+        })
+    }
+
     /// The current key-grant sequence high-water mark for one exact
     /// (grantor device, target device) pair (G10: strictly increasing per
     /// pair), or `None` if no key grant has ever been admitted for it. The
@@ -1201,6 +1334,9 @@ fn commit_batch_in_transaction(
     // good.
     let mut batch_dependencies: Vec<(RoomScopeId, RoomScopeGenerationId, Vec<RoomOperationId>)> =
         Vec::new();
+    // Every newly inserted operation, for the admission log once the
+    // batch's revision is known (ADR 0055 plan slice P2).
+    let mut logged: Vec<(RoomScopeId, RoomOperationId)> = Vec::new();
     let mut any_operation_committed = false;
 
     for operation in batch.operations.as_slice() {
@@ -1276,6 +1412,7 @@ fn commit_batch_in_transaction(
                 generation_id,
                 room_scoped_durable::direct_dependencies(operation),
             ));
+            logged.push((scope_id, operation_id));
             changed = true;
             operation_outcomes.push(RoomScopedAdmissionItem::Inserted);
         } else {
@@ -1434,6 +1571,17 @@ fn commit_batch_in_transaction(
     } else {
         current_revision
     };
+    if !logged.is_empty() {
+        let mut table = write
+            .open_table(schema::ROOM_SCOPED_ADMISSION_LOG)
+            .map_err(StoreError::from)?;
+        for (scope_id, operation_id) in logged {
+            let key = admission_log_key(scope_id, revision, operation_id);
+            table
+                .insert(key.as_slice(), b"".as_slice())
+                .map_err(StoreError::from)?;
+        }
+    }
 
     Ok(RoomScopedAdmissionOutcome {
         revision,

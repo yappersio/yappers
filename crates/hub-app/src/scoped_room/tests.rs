@@ -5,7 +5,7 @@
 //! session, iroh endpoint bind, or account network runtime is started
 //! anywhere in this file.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
@@ -3877,4 +3877,276 @@ fn reduced_state_cache_evicts_the_least_recently_used_fold() {
     assert_eq!(after.hits, before.hits + 1);
     assert_eq!(after.full_folds, before.full_folds + 1);
     assert!(cache.cached_operations() <= capacity);
+}
+
+// ADR 0055 plan slice P2: admission independent of a Space's size and
+// history -- the reduced-state cache fed from the store's admission log and
+// by admission itself.
+
+/// Every operation `app` holds in `scopes`, reduced from scratch.
+fn full_fold(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    scopes: &[RoomScopeIdBody],
+) -> hub_room::ScopedSpaceReduction {
+    let mut operations = Vec::new();
+    for scope in scopes {
+        operations.extend(authoring::fetch_scope_operations(app.store(), *scope).unwrap());
+    }
+    hub_room::reduce_scoped_space_extensible(room_id, &operations).unwrap()
+}
+
+/// `owner`'s operations in `scopes` that `importer` does not hold yet.
+fn missing_operations(
+    owner: &TestAccount,
+    importer: &TestAccount,
+    scopes: &[RoomScopeIdBody],
+) -> Vec<SignedRoomScopedOperation> {
+    let mut missing = Vec::new();
+    for scope in scopes {
+        let mut held = BTreeSet::new();
+        for stored in authoring::fetch_scope_operations(importer.app.store(), *scope).unwrap() {
+            held.insert(stored.unsigned.operation_id);
+        }
+        for operation in authoring::fetch_scope_operations(owner.app.store(), *scope).unwrap() {
+            if !held.contains(&operation.unsigned.operation_id) {
+                missing.push(operation);
+            }
+        }
+    }
+    missing
+}
+
+/// Creates `owner`'s Space with one channel and `messages` messages (see
+/// [`setup_channel_with_messages`]) and has `importer` admit all of it in
+/// one batch, returning the Space, the channel and its three scopes.
+fn import_channel_with_messages(
+    owner: &TestAccount,
+    importer: &TestAccount,
+    messages: u64,
+) -> (RoomId, RoomChannelId, [RoomScopeIdBody; 3]) {
+    let (room_id, channel_id, scopes) = setup_channel_with_messages(owner, messages);
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let history = missing_operations(owner, importer, &scopes);
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, history, Vec::new())
+        .unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    (room_id, channel_id, scopes)
+}
+
+/// Asserts that folding `scopes` in `app` right after an admission whose
+/// batch touched exactly them is served as a hit on the fold that admission
+/// handed back, and that it equals a full fold of what the store holds
+/// there; returns it.
+fn assert_admission_left_a_hit(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    scopes: &[RoomScopeIdBody],
+    context: &str,
+) -> Arc<hub_room::ScopedSpaceReduction> {
+    let cache = app.scoped_room_runtime.reduced_states();
+    let before = cache.counts();
+    let cached = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
+    let after = cache.counts();
+    assert_eq!(after.hits, before.hits + 1, "{context}: served as a hit");
+    assert_eq!(
+        after.extensions, before.extensions,
+        "{context}: nothing extended"
+    );
+    assert_eq!(
+        after.full_folds, before.full_folds,
+        "{context}: nothing folded from scratch"
+    );
+    assert_eq!(
+        *cached,
+        full_fold(app, room_id, scopes),
+        "{context}: equal to a full fold"
+    );
+    cached
+}
+
+/// After a batch of messages, of governance or of both, admission leaves the
+/// fold of the batch's scopes in the cache, current for the store: the next
+/// fold of them is a hit and equals a full fold.
+#[test]
+fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixed_batches() {
+    let owner = TestAccount::create("p2-owner-1");
+    let importer = TestAccount::create("p2-importer-1");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 2);
+    let space = scopes[0];
+    assert_admission_left_a_hit(&importer.app, room_id, &scopes, "history");
+
+    let mut sent = Vec::new();
+    for index in 0..2_u64 {
+        let message = owner
+            .app
+            .scoped_rooms()
+            .send_text(owner.device(), room_id, channel_id, "more", 2_000 + index)
+            .unwrap();
+        sent.push(message.operation_id);
+    }
+    let messages = missing_operations(&owner, &importer, &scopes);
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, messages, Vec::new())
+        .unwrap();
+    for operation_id in &sent {
+        assert!(report.admitted.contains(operation_id), "{report:?}");
+    }
+    assert_admission_left_a_hit(&importer.app, room_id, &scopes, "messages");
+
+    let category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Topics", 2_010)
+        .unwrap();
+    let governance = missing_operations(&owner, &importer, &[space]);
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, governance, Vec::new())
+        .unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let cached = assert_admission_left_a_hit(&importer.app, room_id, &[space], "governance");
+    assert!(cached.state().category(category_id).is_some());
+
+    let mixed_category_id = owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Links", 2_020)
+        .unwrap();
+    let mixed_message = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "mixed", 2_030)
+        .unwrap();
+    let mixed = missing_operations(&owner, &importer, &scopes);
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, mixed, Vec::new())
+        .unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "mixed");
+    assert!(cached.state().category(mixed_category_id).is_some());
+    assert!(cached.state().is_admitted(mixed_message.operation_id));
+}
+
+/// A candidate the fold leaves pending is retracted before the fold goes
+/// back to the cache, since the store does not hold it: the cached fold
+/// equals a full fold of the store both while a message waits for its
+/// predecessor and once the predecessor arrives and the pending buffer
+/// admits it.
+#[test]
+fn admission_retracts_pending_candidates_from_the_fold_it_caches() {
+    let owner = TestAccount::create("p2-owner-2");
+    let importer = TestAccount::create("p2-importer-2");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 2);
+    let writer = scopes[2];
+    let mut sent = Vec::new();
+    for index in 0..2_u64 {
+        let message = owner
+            .app
+            .scoped_rooms()
+            .send_text(owner.device(), room_id, channel_id, "chain", 2_000 + index)
+            .unwrap();
+        let operation =
+            authoring::find_scope_operation(owner.app.store(), writer, message.operation_id)
+                .unwrap()
+                .expect("sent message is stored");
+        sent.push(operation);
+    }
+    let first_id = sent[0].unsigned.operation_id;
+    let second_id = sent[1].unsigned.operation_id;
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![sent[1].clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), 1, "{report:?}");
+    let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "pending");
+    assert!(!cached.contains(second_id));
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![sent[0].clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&first_id), "{report:?}");
+    assert!(report.admitted.contains(&second_id), "{report:?}");
+    let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "released");
+    assert!(cached.state().is_admitted(second_id));
+}
+
+/// A reader's fold of scopes many admissions grew reads, on its next miss,
+/// only what they gained since its revision -- from the store's admission
+/// log, never their histories -- and extends to a fold equal to a full one.
+/// Every admission of a message meanwhile extends its own batch's fold,
+/// folding nothing from scratch.
+#[test]
+fn cache_miss_after_many_admissions_reads_only_the_delta() {
+    let owner = TestAccount::create("p2-owner-3");
+    let importer = TestAccount::create("p2-importer-3");
+    let (room_id, channel_id, [space, _, writer]) =
+        import_channel_with_messages(&owner, &importer, 24);
+    let cache = importer.app.scoped_room_runtime.reduced_states();
+    let store = importer.app.store();
+    let reader_scopes = [space, writer];
+    let before_admissions =
+        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
+
+    let admissions = 4_u64;
+    for index in 0..admissions {
+        let message = owner
+            .app
+            .scoped_rooms()
+            .send_text(owner.device(), room_id, channel_id, "later", 2_000 + index)
+            .unwrap();
+        let operation =
+            authoring::find_scope_operation(owner.app.store(), writer, message.operation_id)
+                .unwrap()
+                .expect("sent message is stored");
+        let before = cache.counts();
+        let report = importer
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation], Vec::new())
+            .unwrap();
+        let after = cache.counts();
+        assert_eq!(report.admitted, vec![message.operation_id]);
+        assert_eq!(after.extensions, before.extensions + 1, "admission {index}");
+        assert_eq!(after.full_folds, before.full_folds, "admission {index}");
+    }
+
+    let before = cache.counts();
+    let after_admissions =
+        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
+    let after = cache.counts();
+    let read = after.operations_read - before.operations_read;
+    assert_eq!(read, admissions, "only the delta is read");
+    assert_eq!(after.extensions, before.extensions + 1);
+    assert_eq!(after.full_folds, before.full_folds);
+    assert_eq!(
+        after_admissions.operation_count(),
+        before_admissions.operation_count() + admissions as usize
+    );
+    assert_eq!(
+        *after_admissions,
+        full_fold(&importer.app, room_id, &reader_scopes)
+    );
 }

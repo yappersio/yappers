@@ -243,10 +243,11 @@ pub(super) fn find_scope_operation(
 /// only the scopes relevant to the action they are about to author or
 /// import; see each call site for which scopes that is.
 ///
-/// Served by `app`'s reduced-state cache (ADR 0055 plan slice S28b; see
-/// [`super::reduced_state_cache`]): unchanged heads return the cached state
-/// itself -- hence the shared `Arc` -- and new message-kind operations extend
-/// it rather than refolding the scopes' whole history.
+/// Served by `app`'s reduced-state cache (ADR 0055 plan slices S28b and P2;
+/// see [`super::reduced_state_cache`]): scopes that gained nothing return the
+/// cached state itself -- hence the shared `Arc` -- and new message-kind
+/// operations, read from the store's admission log, extend it rather than
+/// refolding the scopes' whole history.
 pub(super) fn fetch_state(
     app: &HubApp,
     room_id: RoomId,
@@ -266,15 +267,16 @@ pub(super) fn fetch_state(
 /// author lane -- [`author_channel_key_epoch_sealed_operations`]'s own
 /// per-chunk `require_admit` check (ADR 0055 plan slice S27b2) -- needs each
 /// one checked against a state that already includes every operation its
-/// batch authored so far, and admission (`super::admission`) folds its
-/// candidates the same way. The committed operations come from the
-/// reduced-state cache exactly as for [`fetch_state`], and `extra` extends
-/// that reduction whenever `hub_room::extend_scoped_space` can do so exactly
-/// (ADR 0055 plan slice S28b); otherwise everything is folded from scratch.
-/// The result is never cached: the store does not hold `extra`. `extra` wins
-/// over a same-id durable row (unreachable in practice: a freshly authored
-/// operation's content-derived id can never already be durable, and
-/// admission never folds a candidate that already is).
+/// batch authored so far. Admission folds its candidates through
+/// `reduced_state_cache::fold_candidates` instead (ADR 0055 plan slice P2),
+/// which hands its fold back to the cache once the batch is committed. The
+/// committed operations come from the reduced-state cache exactly as for
+/// [`fetch_state`], and `extra` extends that reduction whenever
+/// `hub_room::extend_scoped_space` can do so exactly (ADR 0055 plan slice
+/// S28b); otherwise everything is folded from scratch. The result is never
+/// cached: the store does not hold `extra`. `extra` wins over a same-id
+/// durable row (unreachable in practice: a freshly authored operation's
+/// content-derived id can never already be durable).
 pub(super) fn fetch_state_with(
     app: &HubApp,
     room_id: RoomId,

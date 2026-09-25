@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 65;
+pub const CURRENT_SCHEMA_VERSION: u64 = 66;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -111,6 +111,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     }
     write.open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
+    write.open_table(schema::ROOM_SCOPED_ADMISSION_LOG)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;
     write.open_table(schema::CONTENT_LEASES)?;
