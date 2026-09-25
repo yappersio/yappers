@@ -335,34 +335,145 @@ async function launchBrowser(choice) {
   return (await launchBundledChromium()).browser;
 }
 
-/** Walks Tab stops, screenshotting each and failing on a missing accessible name or focus ring (section 6.5 `--keyboard`). */
-async function auditKeyboard(page, outDir, caseName) {
-  const problems = await page.evaluate(() => {
-    function accessibleName(el) {
-      return (el.getAttribute("aria-label") ?? el.textContent ?? "").trim();
+const KEYBOARD_SELECTOR =
+  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"]';
+
+/**
+ * The name and role Chrome's own accessibility tree computes for the DOM
+ * node at CDP `nodeId`, via `Accessibility.getPartialAXTree` -- the accname
+ * algorithm a real assistive technology uses, not a DOM-only guess. A
+ * DOM-only check of `aria-label` and `textContent` (this function's
+ * predecessor) reports every control named only by a wrapping `<label>`, a
+ * `<label for>`, `aria-labelledby` or `alt` text as having no accessible
+ * name, which is how P1B ended up adding redundant `aria-label`s to a
+ * checkbox, a switch, a radio and a slider just to pass this same audit.
+ */
+async function computedAccessibleName(client, nodeId) {
+  try {
+    const { nodes } = await client.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+    const node = nodes.find((entry) => !entry.ignored) ?? nodes[0];
+    return { name: (node?.name?.value ?? "").trim(), role: node?.role?.value ?? null, ignored: node?.ignored ?? false };
+  } catch {
+    return { name: "", role: null, ignored: false };
+  }
+}
+
+/**
+ * A CSS-level focus ring: an outline or box-shadow on the focused element
+ * itself, on its own `::before`/`::after`, or on an ancestor that shares its
+ * nearest `data-scope` value, climbing through unlabelled wrapper elements
+ * and stopping at the first ancestor whose `data-scope` names a different
+ * component. A component often draws the ring on its own root or on a part
+ * that only looks like the control, not on the focusable element itself: a
+ * native radio inside a choice card draws it on the card, a switch's input
+ * draws it on the track, Relay draws it on a chamfered `::after` -- checking
+ * only `getComputedStyle(document.activeElement)` (this function's
+ * predecessor) reported every one of those as having no visible ring.
+ */
+async function hasCssFocusRing(page) {
+  return page.evaluate(() => {
+    function ringOn(el) {
+      const has = (style) => (style.outlineStyle !== "none" && style.outlineWidth !== "0px") || style.boxShadow !== "none";
+      return has(window.getComputedStyle(el)) || has(window.getComputedStyle(el, "::before")) || has(window.getComputedStyle(el, "::after"));
     }
-    return Array.from(
-      document.querySelectorAll(
-        'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"]',
-      ),
-    )
-      .filter((el) => !el.hidden && el.getAttribute("aria-hidden") !== "true")
-      .map((el) => ({ name: accessibleName(el), tag: el.tagName.toLowerCase() }))
-      .filter((entry) => entry.name.length === 0);
+    const el = document.activeElement;
+    if (el === null || el === document.body) return false;
+    if (ringOn(el)) return true;
+    const scope = el.closest("[data-scope]")?.getAttribute("data-scope") ?? null;
+    if (scope === null) return el.parentElement !== null && el.parentElement !== document.body && ringOn(el.parentElement);
+    let node = el.parentElement;
+    for (let hops = 0; node !== null && node !== document.body && hops < 15; hops += 1) {
+      if (ringOn(node)) return true;
+      const nodeScope = node.getAttribute("data-scope");
+      if (nodeScope !== null && nodeScope !== scope) break; // a different component's root: left this one
+      node = node.parentElement;
+    }
+    return false;
   });
+}
+
+/**
+ * The pixel-level fallback (section 6.5 `--keyboard`): screenshots the
+ * focused element's box, padded a few pixels, focused and then blurred, and
+ * compares the two PNGs byte for byte -- any difference at all means
+ * something in that region visibly changed with focus, even a ring this
+ * audit's CSS check has no name for. Refocuses before returning so the Tab
+ * walk continues from the right element.
+ */
+async function hasPixelFocusRing(page) {
+  const handle = await page.evaluateHandle(() => document.activeElement);
+  const box = await page.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const pad = 6;
+    return {
+      x: Math.max(0, rect.x - pad),
+      y: Math.max(0, rect.y - pad),
+      width: rect.width + pad * 2,
+      height: rect.height + pad * 2,
+    };
+  }, handle);
+  if (box.width <= 0 || box.height <= 0) {
+    await handle.dispose();
+    return false;
+  }
+  const focusedShot = await page.screenshot({ clip: box });
+  await page.evaluate((el) => el.blur(), handle);
+  const blurredShot = await page.screenshot({ clip: box });
+  await page.evaluate((el) => el.focus(), handle);
+  await handle.dispose();
+  return !focusedShot.equals(blurredShot);
+}
+
+/** Passes when either the CSS check or, failing that, the pixel check (both above) finds a visible ring. */
+async function hasVisibleFocusRing(page) {
+  if (await hasCssFocusRing(page)) return true;
+  return hasPixelFocusRing(page);
+}
+
+/** Walks Tab stops, screenshotting each and failing on a missing accessible name or focus ring (section 6.5 `--keyboard`). */
+async function auditKeyboard(page, client, outDir, caseName) {
+  // Candidates and their visibility come from the page's own DOM (`hidden`,
+  // `aria-hidden`); each one's accessible name comes from Chrome's
+  // accessibility tree instead (`computedAccessibleName`). CDP's
+  // `DOM.querySelectorAll` walks the exact same selector over the exact same
+  // live document, in the same document order as the page-side
+  // `querySelectorAll` below, so the two results line up by index without
+  // needing to round-trip an element handle for each one.
+  const candidates = await page.evaluate((selector) => {
+    return Array.from(document.querySelectorAll(selector)).map((el, index) => ({
+      index,
+      tag: el.tagName.toLowerCase(),
+      visible: !el.hidden && el.getAttribute("aria-hidden") !== "true",
+    }));
+  }, KEYBOARD_SELECTOR);
+
+  const problems = [];
+  const liveCandidates = candidates.filter((entry) => entry.visible);
+  if (liveCandidates.length > 0) {
+    await client.send("DOM.enable").catch(() => undefined);
+    await client.send("Accessibility.enable").catch(() => undefined);
+    const { root } = await client.send("DOM.getDocument", { depth: -1, pierce: true });
+    const { nodeIds } = await client.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: KEYBOARD_SELECTOR });
+    for (const candidate of liveCandidates) {
+      const nodeId = nodeIds[candidate.index];
+      if (nodeId === undefined) continue;
+      const computed = await computedAccessibleName(client, nodeId);
+      if (!computed.ignored && computed.name.length === 0) {
+        problems.push({ tag: candidate.tag, name: "" });
+      }
+    }
+  }
   for (let stop = 0; stop < 30; stop += 1) {
     await page.keyboard.press("Tab");
-    const focused = await page.evaluate(() => {
+    const activeTag = await page.evaluate(() => {
       const el = document.activeElement;
-      if (el === null || el === document.body) return null;
-      const style = window.getComputedStyle(el);
-      const hasRing =
-        style.outlineStyle !== "none" && style.outlineWidth !== "0px";
-      return { hasRing };
+      return el === null || el === document.body ? null : el.tagName;
     });
-    if (focused === null) break;
+    if (activeTag === null) break;
     await page.screenshot({ path: path.join(outDir, `${caseName}--tab-${stop}.png`) });
-    if (!focused.hasRing) problems.push({ tag: "focus-stop", name: `no visible ring at stop ${stop}` });
+    if (!(await hasVisibleFocusRing(page))) {
+      problems.push({ tag: "focus-stop", name: `no visible ring at stop ${stop}` });
+    }
   }
   return problems;
 }
@@ -410,7 +521,10 @@ async function capture(browser, testCase, options) {
     await mkdir(path.join(here, "out", options.out), { recursive: true });
     const outDir = path.join(here, "out", options.out);
     await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
-    if (options.keyboard) problems.push(...(await auditKeyboard(page, outDir, testCase.name)));
+    if (options.keyboard) {
+      const client = await context.newCDPSession(page);
+      problems.push(...(await auditKeyboard(page, client, outDir, testCase.name)));
+    }
     if (options.browserKeys) problems.push(...(await auditBrowserKeys(page)));
   } finally {
     await context.close();

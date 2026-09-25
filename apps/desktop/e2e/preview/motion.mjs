@@ -11,11 +11,17 @@
 //     --look sky-light,night-dark --cpu 1,4 --scale 1,1.5 [--force]
 //
 // Most transition names in hub-rebuild-plan.md 6.4 belong to systems later
-// packages build (the portal engine, the experience packs, the shell). Until
+// packages build (the experience packs, the shell, voice, canvas). Until
 // then, `TRANSITIONS` entries for them report "not wired yet" rather than
-// fabricate a pass; the ones already reachable in today's UI (route change,
-// channel switch, a dialog, a menu, the message timeline's scroll, and the
-// experience switch through P1A's `switchLook`) run and are graded for real.
+// fabricate a pass. Wired today, each on its own page (`WORLDS`, below):
+// route change and channel switch, still in today's UI pending P2A's shell;
+// the experience switch, in today's UI through P1A's `switchLook`; a dialog,
+// a menu, a toast deck and a sheet, on P1C's `gallery-overlays` page through
+// `window.__HUB_OVERLAYS__`; the portal lab's crossfade, late arrival and
+// stress portal, on P1D's `gallery-art` page through
+// `window.__HUB_PORTAL__.lab`; and a message arrival, an older-page load and
+// a timeline fling, on P1E's `gallery-composites` page through
+// `window.__HUB_COMPOSITES__`.
 //
 // Measurement, independent of the portal engine (plan 6.4 item 1-3):
 // - An in-page recorder, installed fresh before each run and torn down
@@ -26,16 +32,40 @@
 // - Dropped compositor frames come from the CDP trace's `DroppedFrame`
 //   events (category `disabled-by-default-devtools.timeline.frame`),
 //   confirmed on a real Edge 153 trace of a scroll interaction (this file's
-//   history has the probe); `Tracing.start`/`Tracing.end` wrap exactly one
-//   run, so every `DroppedFrame` in that trace is inside the window, the
-//   same way the in-page recorder's window works. `PipelineReporter` events
-//   exist too but describe the whole per-frame pipeline, not specifically
-//   dropped ones; `DroppedFrame` is the direct, unambiguous signal.
+//   history has the probe). Each event's `args.hasPartialUpdate` splits them:
+//   a *full* drop has no partial update (the compositor produced nothing for
+//   that frame) and is graded; a *partial* drop means every composited
+//   animation still advanced and only the main thread missed the frame, so
+//   it is reported but never gates -- P1D's portal lab and this file's own
+//   runs both showed dozens of partial drops at 4x CPU with a 3.8ms p95 and
+//   no long frames, on transitions that are compositor-only by design. Both
+//   counts are corrected against an idle-page baseline the same way (see
+//   `measureDroppedFrameBaseline`), kept separately for full and partial.
+// - Compositing failures come from the CDP trace's `Animation` events
+//   (category `blink.animations`, needed alongside the frame categories --
+//   without it the event never appears). Confirmed empirically on a scratch
+//   page (never guessed): a composited animation's `Animation` event never
+//   carries `args.data.compositeFailed`; a non-composited one (animating
+//   `width`, or `transform-origin` inside the keyframes) gets a second,
+//   instant-phase `Animation` event with `args.data.compositeFailed` set to
+//   a nonzero reason bitmask and `args.data.unsupportedProperties` naming
+//   the property that could not composite (`["width"]`,
+//   `["transform-origin"]`). Any such event inside a run's trace fails that
+//   run's transition regardless of every other number, and the reported
+//   reason is `unsupportedProperties` joined, or the raw bitmask if that
+//   array is empty.
 // - A transition's own completion condition (dialog visible then gone, the
-//   new route's content present, the menu open then closed, the scroll
-//   settled) ends `run()`; a generic 300 ms-without-a-new-long-frame settle
-//   (`waitForQuiet`, capped by a timeout) runs after, so trailing jank is
-//   still inside the measured window.
+//   new route's content present, the menu open then closed, the portal
+//   lab's `travel()` promise settling) ends `run()`; a generic 300 ms-
+//   without-a-new-long-frame settle (`waitForQuiet`, capped by a timeout)
+//   runs after, so trailing jank is still inside the measured window.
+//
+// Other agents edit files under this same dev server while a run is in
+// flight; Vite's HMR client would otherwise reload the page mid-measurement.
+// Every context routes its WebSocket connections to a handler that returns
+// `undefined` instead of connecting them (Playwright's `routeWebSocket`), so
+// the HMR socket never opens and no reload ever arrives -- the technique
+// P1D's own lab script uses.
 
 import { access, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -59,8 +89,8 @@ const SAMPLE_RUNS = 5;
 
 /** Long-animation-frame budgets (design-system 5.5), in milliseconds, by CPU throttle multiple. */
 const LONG_FRAME_BUDGET_MS = { 1: 50, 4: 100 };
-/** Dropped compositor frames allowed per transition, by CPU throttle multiple. */
-const DROPPED_FRAME_BUDGET = { 1: 1, 4: 3 };
+/** Full dropped-compositor-frame budget (plan 6.4's P0 follow-up 2), by CPU throttle multiple. Partial-update drops are reported, never gated. */
+const FULL_DROPPED_FRAME_BUDGET = { 1: 1, 4: 3 };
 /** design-system 2.10 step 3: `hub:switch:start` to `hub:switch:ready`, at scale 1.5 / CPU 1x. */
 const EXPERIENCE_SWITCH_CAPTURE_BUDGET_MS = 150;
 const EXPERIENCE_SWITCH_CAPTURE_SCALE = 1.5;
@@ -85,6 +115,15 @@ const SWITCH_MARKS = {
   ready: "hub:switch:ready",
   settled: "hub:switch:settled",
 };
+
+/**
+ * Every CDP trace this file starts uses the same categories: the frame and
+ * timeline categories the dropped-frame and long-frame signals need, plus
+ * `blink.animations` for the compositing-failure `Animation` events (see the
+ * header comment) -- kept identical between the baseline trace and a run's
+ * trace so neither measurement's overhead differs from the other's.
+ */
+const TRACE_CATEGORIES = "disabled-by-default-devtools.timeline.frame,devtools.timeline,blink.user_timing,blink.animations";
 
 const { space, channel } = previewIds;
 const TOKYO = space("tokyo");
@@ -303,7 +342,7 @@ function percentile(sortedValues, fraction) {
   return sortedValues[index];
 }
 
-// ---- transitions: how to trigger and confirm each one in today's UI ----
+// ---- transitions: how to trigger and confirm each one ----
 
 /** Waits for the dynamically-imported preview entry to install `window.__HUB_PREVIEW__` (`load` fires before it resolves). */
 async function waitForPreviewControls(page) {
@@ -318,16 +357,51 @@ async function gotoRoute(page, routePath) {
 }
 
 /**
- * One entry per name in hub-rebuild-plan.md 6.4. `setup(page)` (optional)
- * puts the page on the right screen once, before that transition's warmup
- * and sample runs. `run(page, ctx)` performs the transition and resolves
- * once its own completion condition is met (a dialog gone, the new route's
- * content present, a menu closed, the scroll settled); `runOnce` adds the
- * generic quiet-settle after. `run: null` means the system this transition
- * exercises is not in the working tree yet.
+ * The pages a transition can run on. `app` is today's real product UI (the
+ * default preview scenario, `window.__HUB_PREVIEW__`); `gallery-art` and
+ * `gallery-composites` are P1D's and P1E's development-only gallery pages,
+ * each exposing its own devtools hooks once mounted.
+ */
+const WORLDS = {
+  app: {
+    query: (look, locale) => `scenario=default&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await waitForPreviewControls(page);
+    },
+  },
+  "gallery-art": {
+    query: (look, locale) => `scenario=gallery-art&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await page.waitForFunction(() => window.__HUB_PORTAL__?.lab != null, null, { timeout: ACTION_TIMEOUT_MS });
+    },
+  },
+  "gallery-composites": {
+    query: (look, locale) => `scenario=gallery-composites&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await page.waitForFunction(() => window.__HUB_COMPOSITES__ != null, null, { timeout: ACTION_TIMEOUT_MS });
+    },
+  },
+  "gallery-overlays": {
+    query: (look, locale) => `scenario=gallery-overlays&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await page.waitForFunction(() => window.__HUB_OVERLAYS__ != null, null, { timeout: ACTION_TIMEOUT_MS });
+    },
+  },
+};
+
+/**
+ * One entry per name in hub-rebuild-plan.md 6.4. `world` (only meaningful
+ * when `run` is not null) picks which page `main()` opens for this
+ * transition, from `WORLDS`. `setup(page)` (optional) puts the page on the
+ * right screen once, before that transition's warmup and sample runs.
+ * `run(page, ctx)` performs the transition and resolves once its own
+ * completion condition is met; `runOnce` adds the generic quiet-settle
+ * after. `run: null` means the system this transition exercises is not in
+ * the working tree yet.
  */
 const TRANSITIONS = {
   "route-change": {
+    world: "app",
     async setup(page) {
       await gotoRoute(page, ROUTES.home);
     },
@@ -340,6 +414,7 @@ const TRANSITIONS = {
     },
   },
   "channel-switch": {
+    world: "app",
     async setup(page) {
       await gotoRoute(page, ROUTES.tokyoGeneral);
     },
@@ -353,67 +428,116 @@ const TRANSITIONS = {
       await page.getByPlaceholder("Message #general").waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
     },
   },
+  // dialog-open, menu-open, toast-deck and sheet-open all run on P1C's
+  // gallery-overlays page through window.__HUB_OVERLAYS__ (each hook
+  // resolves when its own animation ends, so no extra waitFor is needed
+  // here); route-change and channel-switch are the only two transitions
+  // still left on today's UI, pending P2A's shell.
   "dialog-open": {
-    async setup(page) {
-      await gotoRoute(page, ROUTES.people);
-    },
+    world: "gallery-overlays",
+    async setup() {},
     async run(page) {
-      const dialog = page.getByRole("dialog");
-      await page.getByRole("button", { name: "Add person", exact: true }).click();
-      await dialog.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
-      await page.keyboard.press("Escape");
-      await dialog.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+      await page.evaluate(() => window.__HUB_OVERLAYS__.openDialog());
+      await page.evaluate(() => window.__HUB_OVERLAYS__.closeDialog());
     },
   },
   "menu-open": {
-    async setup(page) {
-      await gotoRoute(page, ROUTES.people);
-    },
+    world: "gallery-overlays",
+    async setup() {},
     async run(page) {
-      const menu = page.getByRole("menu");
-      await page
-        .getByRole("button", { name: /^More actions for/u })
-        .first()
-        .click();
-      await menu.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
-      await page.keyboard.press("Escape");
-      await menu.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+      await page.evaluate(() => window.__HUB_OVERLAYS__.openMenu());
+      await page.evaluate(() => window.__HUB_OVERLAYS__.closeMenu());
     },
   },
-  "timeline-scroll": {
-    async setup(page) {
-      await gotoRoute(page, ROUTES.tokyoGeneral);
-    },
+  "toast-deck": {
+    world: "gallery-overlays",
+    async setup() {},
     async run(page) {
-      const timeline = page.locator(".scoped-channel-timeline");
-      await timeline.hover();
-      await page.mouse.wheel(0, 2_400);
-      let last = await timeline.evaluate((element) => element.scrollTop);
-      const deadline = Date.now() + ACTION_TIMEOUT_MS;
-      for (;;) {
-        await sleep(100);
-        const current = await timeline.evaluate((element) => element.scrollTop);
-        if (current === last) return;
-        last = current;
-        if (Date.now() > deadline) return;
-      }
+      await page.evaluate(() => window.__HUB_OVERLAYS__.showToasts(3));
+    },
+  },
+  "sheet-open": {
+    world: "gallery-overlays",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_OVERLAYS__.openSheet());
+      await page.evaluate(() => window.__HUB_OVERLAYS__.closeSheet());
     },
   },
   "experience-switch": {
+    world: "app",
     async setup() {},
     // Handled in runOnce: it alternates through --look via ctx.nextLook()
     // and goes through window.__HUB_PREVIEW__.setLook (P1A's switchLook),
     // not a page interaction.
     run: "experience-switch",
   },
-  "toast-deck": { run: null },
+  "space-portal": {
+    world: "gallery-art",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_PORTAL__.lab.travel("crossfade"));
+    },
+  },
+  "space-portal-late-arrival": {
+    world: "gallery-art",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_PORTAL__.lab.travel("late-arrival"));
+    },
+  },
+  "portal-stress": {
+    world: "gallery-art",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_PORTAL__.lab.travel("stress"));
+    },
+  },
+  "peer-portal": {
+    world: "gallery-art",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_PORTAL__.lab.travel("peer"));
+    },
+  },
+  "message-arrival": {
+    world: "gallery-composites",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_COMPOSITES__.arrive());
+    },
+  },
+  "older-page-load": {
+    world: "gallery-composites",
+    async setup() {},
+    async run(page) {
+      await page.evaluate(() => window.__HUB_COMPOSITES__.loadOlder());
+    },
+  },
+  "timeline-scroll": {
+    world: "gallery-composites",
+    async setup() {},
+    async run(page) {
+      const viewport = page.locator("[data-composites-gallery] [data-scope='timeline'][data-part='viewport']");
+      await viewport.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      await viewport.hover();
+      await page.mouse.wheel(0, 2_400);
+      let last = await viewport.evaluate((element) => element.scrollTop);
+      const deadline = Date.now() + ACTION_TIMEOUT_MS;
+      for (;;) {
+        await sleep(100);
+        const current = await viewport.evaluate((element) => element.scrollTop);
+        if (current === last) return;
+        last = current;
+        if (Date.now() > deadline) return;
+      }
+    },
+  },
   "voice-join": { run: null },
   "voice-leave": { run: null },
-  "sheet-open": { run: null },
   "canvas-drag": { run: null },
-  "message-arrival": { run: null },
-  "older-page-load": { run: null },
   "ambient-idle": {
+    world: "app",
     async setup(page) {
       await gotoRoute(page, ROUTES.home);
     },
@@ -421,24 +545,36 @@ const TRANSITIONS = {
       await page.waitForTimeout(1_000);
     },
   },
-  "space-portal": { run: null },
   "space-portal-quick": { run: null },
   "space-portal-rapid": { run: null },
-  "space-portal-late-arrival": { run: null },
-  "peer-portal": { run: null },
   handoff: { run: null },
 };
 
 function budgetFor(cpuMultiple) {
   return {
     longFrameMs: LONG_FRAME_BUDGET_MS[cpuMultiple] ?? LONG_FRAME_BUDGET_MS[1],
-    droppedFrames: DROPPED_FRAME_BUDGET[cpuMultiple] ?? DROPPED_FRAME_BUDGET[1],
+    fullDroppedFrames: FULL_DROPPED_FRAME_BUDGET[cpuMultiple] ?? FULL_DROPPED_FRAME_BUDGET[1],
   };
 }
 
-/** Reads the portal engine's own frame log (once shared/ui/portal exists); `null` if the page never set it. */
-async function readPortalLog(page) {
-  return page.evaluate(() => window.__HUB_PORTAL__?.log ?? null).catch(() => null);
+/**
+ * The portal lab's own frame log (`frameLogger.ts`), keyed by `"<look>:
+ * <kind>"` with a list per key; `runOnce` clears it before every run, so the
+ * entry with the highest `seq` across every key is unambiguously this run's
+ * (there is exactly one portal kind in the lab, `"space"`, but reading the
+ * max `seq` instead of assuming that key needs no assumption about it).
+ * `null` on a page that never set `window.__HUB_PORTAL__`, or an empty log.
+ */
+async function readLatestPortalEntry(page) {
+  return page
+    .evaluate(() => {
+      const log = window.__HUB_PORTAL__?.log;
+      if (!log) return null;
+      const all = Object.values(log).flat();
+      if (all.length === 0) return null;
+      return all.reduce((latest, entry) => (entry.seq > latest.seq ? entry : latest));
+    })
+    .catch(() => null);
 }
 
 const BASELINE_WINDOW_MS = 1_000;
@@ -446,15 +582,18 @@ const BASELINE_WINDOW_MS = 1_000;
 /**
  * The CDP trace's `DroppedFrame` events have a noise floor even on a fully
  * idle page: measured directly (never guessed) on this machine, a quiet
- * second showed 27-64 of them, almost all with `hasPartialUpdate: true` --
- * Edge keeps issuing BeginFrames well above the display's refresh rate
- * under CDP tracing (about 300 in that second, against ~280 DrawFrame),
- * and "dropped" here counts any of those a frame was not produced for, due
- * or not. `runOnce` uses this rate to report each run's *excess* dropped
- * frames over what an idle page already shows for that long, instead of
- * grading the raw count (plan 6.4's own P0 follow-up found every
- * `experience-switch` case failing this way despite a 3.7ms p95 and no
- * long frames: the drops were baseline noise, not real ones).
+ * second showed 27-64 of them, almost all with `args.hasPartialUpdate:
+ * true` -- Edge keeps issuing BeginFrames well above the display's refresh
+ * rate under CDP tracing (about 300 in that second, against ~280
+ * DrawFrame), and "dropped" here counts any of those a frame was not
+ * produced for, due or not. Full and partial drops are corrected against
+ * their own idle rate separately, the same way: `runOnce` reports each
+ * run's *excess* over what an idle page on this same world already shows
+ * for that long, instead of grading the raw count (plan 6.4's own P0
+ * follow-up found every `experience-switch` case failing this way despite
+ * a 3.7ms p95 and no long frames -- the drops were baseline noise, not real
+ * ones; the follow-up after that found the survivors were almost all
+ * partial updates, hence the full/partial split this function now feeds).
  */
 async function measureDroppedFrameBaseline(page, client, cpuMultiple) {
   await client.send("Emulation.setCPUThrottlingRate", { rate: cpuMultiple });
@@ -463,17 +602,20 @@ async function measureDroppedFrameBaseline(page, client, cpuMultiple) {
     for (const event of params.value ?? []) traceEvents.push(event);
   };
   client.on("Tracing.dataCollected", onData);
-  await client.send("Tracing.start", {
-    categories: "disabled-by-default-devtools.timeline.frame,devtools.timeline,blink.user_timing",
-    transferMode: "ReportEvents",
-  });
+  await client.send("Tracing.start", { categories: TRACE_CATEGORIES, transferMode: "ReportEvents" });
   await page.waitForTimeout(BASELINE_WINDOW_MS);
   await client.send("Tracing.end");
   await new Promise((resolve) => client.once("Tracing.tracingComplete", resolve));
   client.off("Tracing.dataCollected", onData);
   await client.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-  const droppedFrames = traceEvents.filter((event) => event.name === "DroppedFrame").length;
-  return { droppedFrames, windowMs: BASELINE_WINDOW_MS, perMs: droppedFrames / BASELINE_WINDOW_MS };
+  const dropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  const full = dropEvents.filter((event) => event.args?.hasPartialUpdate !== true).length;
+  const partial = dropEvents.length - full;
+  return {
+    windowMs: BASELINE_WINDOW_MS,
+    full: { count: full, perMs: full / BASELINE_WINDOW_MS },
+    partial: { count: partial, perMs: partial / BASELINE_WINDOW_MS },
+  };
 }
 
 /** `looks[0]` and, when there is a second, an alternating target; ping-pongs on every call. Degenerates to `looks[0]` both ways when only one is given. */
@@ -489,17 +631,54 @@ function createLookCycle(looks) {
 }
 
 /**
+ * A compositing failure's reason, from an `Animation` trace event's
+ * `args.data.compositeFailed` (a nonzero reason bitmask, present only on a
+ * failure -- confirmed empirically absent from a composited animation's own
+ * events) and `args.data.unsupportedProperties` (the CSS property names, when
+ * that specific reason is a named property). Falls back to the raw bitmask
+ * so a reason without a named property is still reported, never swallowed.
+ * The failure event itself carries neither the animation's name nor its
+ * target, only the async id (`id2.local`) it shares with that animation's
+ * own begin event (`ph: "b"`, which does carry `displayName`/`nodeName`);
+ * joined back here so a reason names its element when the trace lets it.
+ */
+function compositingFailureReasons(traceEvents) {
+  const beginById = new Map();
+  for (const event of traceEvents) {
+    if (event.name === "Animation" && event.ph === "b" && event.id2?.local !== undefined) {
+      beginById.set(event.id2.local, event.args?.data ?? {});
+    }
+  }
+  return traceEvents
+    .filter((event) => event.name === "Animation" && typeof event.args?.data?.compositeFailed === "number" && event.args.data.compositeFailed !== 0)
+    .map((event) => {
+      const properties = event.args.data.unsupportedProperties;
+      const reason =
+        Array.isArray(properties) && properties.length > 0
+          ? properties.join(", ")
+          : `compositeFailed bitmask ${event.args.data.compositeFailed}`;
+      const begin = event.id2?.local !== undefined ? beginById.get(event.id2.local) : undefined;
+      const target = begin?.displayName || begin?.nodeName;
+      return target ? `${target}: ${reason}` : reason;
+    });
+}
+
+/**
  * Runs one CDP trace window around `name`'s transition: sets CPU throttling,
- * installs the in-page recorder, marks the trigger, runs the transition
- * (plus the generic quiet settle), tears the recorder down, and parses the
- * trace's `DroppedFrame` events -- all naturally scoped to this call, since
- * `Tracing.start`/`Tracing.end` wrap exactly this window. `baseline` (from
- * `measureDroppedFrameBaseline`) turns the raw count into the number in
- * excess of what an idle page shows for a window this long.
+ * installs the in-page recorder, clears the portal lab's own log, runs the
+ * transition (plus the generic quiet settle), tears the recorder down, and
+ * parses the trace's `DroppedFrame` and `Animation` events -- all naturally
+ * scoped to this call, since `Tracing.start`/`Tracing.end` wrap exactly this
+ * window. `baseline` (from `measureDroppedFrameBaseline`) turns each raw
+ * count into the number in excess of what an idle page shows for a window
+ * this long.
  */
 async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   await client.send("Emulation.setCPUThrottlingRate", { rate: cpuMultiple });
-  await page.evaluate(() => performance.clearMarks());
+  await page.evaluate(() => {
+    performance.clearMarks();
+    window.__HUB_PORTAL__?.clear();
+  });
   await installRecorder(page);
 
   const traceEvents = [];
@@ -507,10 +686,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     for (const event of params.value ?? []) traceEvents.push(event);
   };
   client.on("Tracing.dataCollected", onData);
-  await client.send("Tracing.start", {
-    categories: "disabled-by-default-devtools.timeline.frame,devtools.timeline,blink.user_timing",
-    transferMode: "ReportEvents",
-  });
+  await client.send("Tracing.start", { categories: TRACE_CATEGORIES, transferMode: "ReportEvents" });
   const windowStartedAt = Date.now();
 
   let switchMarks = null;
@@ -538,32 +714,43 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   await client.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 
   const recorded = await teardownRecorder(page);
-  const rawDroppedFrames = traceEvents.filter((event) => event.name === "DroppedFrame").length;
-  const expectedIdleDrops = baseline.perMs * windowMs;
-  const droppedFrames = Math.max(0, Math.round(rawDroppedFrames - expectedIdleDrops));
-  const portalLog = await readPortalLog(page);
+  const dropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
+  const rawFullDroppedFrames = dropEvents.filter((event) => event.args?.hasPartialUpdate !== true).length;
+  const rawPartialDroppedFrames = dropEvents.length - rawFullDroppedFrames;
+  const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * windowMs));
+  const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * windowMs));
+  const compositingFailures = compositingFailureReasons(traceEvents);
+  const portalEntry = await readLatestPortalEntry(page);
 
   return {
     longFrames: recorded.loFrames,
     longFramesSupported: recorded.supported,
     frameTimes: recorded.frameTimes,
-    droppedFrames,
-    rawDroppedFrames,
+    fullDroppedFrames,
+    rawFullDroppedFrames,
+    partialDroppedFrames,
+    rawPartialDroppedFrames,
+    compositingFailures,
     windowMs,
     switchMarks,
-    portalLog,
+    portalEntry,
   };
 }
 
 /** design-system 5.5 / plan 6.4, applied to one sample's `longFrames`/`frameTimes` window. */
 function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
-  const { longFrameMs, droppedFrames: droppedBudget } = budgetFor(cpuMultiple);
+  const { longFrameMs, fullDroppedFrames: fullDropBudget } = budgetFor(cpuMultiple);
   const measured = samples.filter((sample) => sample.longFramesSupported);
   const allLongFrames = measured.flatMap((sample) => sample.longFrames);
   const overBudget = allLongFrames.filter((frame) => frame.duration > longFrameMs);
   const maxLongFrameMs = allLongFrames.reduce((max, frame) => Math.max(max, frame.duration), 0);
-  const maxDroppedFrames = samples.reduce((max, sample) => Math.max(max, sample.droppedFrames), 0);
-  const maxRawDroppedFrames = samples.reduce((max, sample) => Math.max(max, sample.rawDroppedFrames ?? 0), 0);
+
+  const maxFullDropped = samples.reduce((max, sample) => Math.max(max, sample.fullDroppedFrames), 0);
+  const maxFullDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawFullDroppedFrames ?? 0), 0);
+  const maxPartialDropped = samples.reduce((max, sample) => Math.max(max, sample.partialDroppedFrames), 0);
+  const maxPartialDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawPartialDroppedFrames ?? 0), 0);
+  const compositingReasons = [...new Set(samples.flatMap((sample) => sample.compositingFailures ?? []))];
+
   const allFrameTimes = samples.flatMap((sample) => sample.frameTimes).sort((a, b) => a - b);
   const p95FrameMs = percentile(allFrameTimes, 0.95);
 
@@ -573,8 +760,11 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
   } else if (overBudget.length > 0) {
     reasons.push(`${overBudget.length} long-animation-frame(s) over ${longFrameMs}ms (max ${maxLongFrameMs.toFixed(1)}ms)`);
   }
-  if (maxDroppedFrames > droppedBudget) {
-    reasons.push(`${maxDroppedFrames} dropped frame(s) over the ${droppedBudget}-frame budget`);
+  if (maxFullDropped > fullDropBudget) {
+    reasons.push(`${maxFullDropped} full dropped frame(s) over the ${fullDropBudget}-frame budget`);
+  }
+  if (compositingReasons.length > 0) {
+    reasons.push(`compositing fell back to the main thread: ${compositingReasons.join("; ")}`);
   }
   if (checkP95 && p95FrameMs !== null && p95FrameMs >= TIMELINE_SCROLL_P95_BUDGET_MS) {
     reasons.push(`p95 frame time ${p95FrameMs.toFixed(1)}ms at or over the ${TIMELINE_SCROLL_P95_BUDGET_MS}ms budget`);
@@ -587,8 +777,11 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
     numbers: {
       maxLongFrameMs: Number(maxLongFrameMs.toFixed(1)),
       framesOverBudget: overBudget.length,
-      droppedFrames: maxDroppedFrames,
-      droppedFramesRaw: maxRawDroppedFrames,
+      fullDroppedFrames: maxFullDropped,
+      fullDroppedFramesRaw: maxFullDroppedRaw,
+      partialDroppedFrames: maxPartialDropped,
+      partialDroppedFramesRaw: maxPartialDroppedRaw,
+      compositingFailures: compositingReasons,
       p95FrameMs: p95FrameMs === null ? null : Number(p95FrameMs.toFixed(1)),
     },
   };
@@ -610,9 +803,13 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
       `capture frame ${maxCaptureMs.toFixed(1)}ms (budget only gates at ${EXPERIENCE_SWITCH_CAPTURE_SCALE}x scale, ${EXPERIENCE_SWITCH_CAPTURE_CPU}x CPU)`,
     );
   }
-  // Ready to settled: the normal long-frame/dropped-frame budgets, sliced to
-  // that sub-window by startTime (the in-page recorder and performance.mark
-  // share the page's clock, so this slice needs no cross-clock correlation).
+  // Ready to settled: the normal long-frame/dropped-frame/compositing
+  // budgets, with longFrames sliced to that sub-window by startTime (the
+  // in-page recorder and performance.mark share the page's clock, so this
+  // slice needs no cross-clock correlation); the drop counts and
+  // compositing reasons are the whole run's, same as before the P0
+  // follow-up 2 split, since a trace event's own timestamp is on the CDP
+  // clock, not the page's.
   const readyToSettled = gradeWindow(
     samples.map((sample) => ({
       ...sample,
@@ -636,9 +833,72 @@ function gradeExperienceSwitch(samples, cpuMultiple, scale) {
   };
 }
 
+/**
+ * `space-portal-late-arrival`'s own invariant (plan 6.4): the portal must
+ * not reveal phase B before the destination's data actually arrived, or a
+ * frame would show the still-loading stage as it uncovers. `marks.arrived`
+ * is null when the engine's own hold limit (700ms) revealed instead of a
+ * real arrival -- not a bug, so only compared when both marks are present.
+ * Otherwise the same budgets as every other transition.
+ */
+function gradeLateArrival(samples, cpuMultiple) {
+  const base = gradeWindow(samples, cpuMultiple);
+  const reasons = [...base.reasons];
+  const phaseBTimings = samples.map((sample) => {
+    const marks = sample.portalEntry?.marks;
+    if (!marks) return null;
+    return {
+      navigateToPhaseBms:
+        marks.phaseBStart != null && marks.navigate != null ? Math.round(marks.phaseBStart - marks.navigate) : null,
+      phaseBAfterNominalMs:
+        marks.phaseBStart != null && marks.phaseBNominal != null ? Math.round(marks.phaseBStart - marks.phaseBNominal) : null,
+      arrivedBeforePhaseB: marks.arrived == null || marks.phaseBStart == null ? null : marks.phaseBStart >= marks.arrived,
+    };
+  });
+  const uncovered = phaseBTimings.filter((timing) => timing?.arrivedBeforePhaseB === false).length;
+  if (uncovered > 0) {
+    reasons.push(`${uncovered} run(s) revealed phase B before the destination arrived (stage shown uncovered early)`);
+  }
+  if (phaseBTimings.every((timing) => timing === null)) {
+    reasons.push("no portal log entry found: late-arrival marks unavailable");
+  }
+  const failed = uncovered > 0 || base.status === "fail";
+  return {
+    status: failed ? "fail" : base.status,
+    reasons,
+    numbers: { ...base.numbers, phaseBTimings },
+  };
+}
+
 function grade(name, cpuMultiple, scale, samples) {
   if (name === "experience-switch") return gradeExperienceSwitch(samples, cpuMultiple, scale);
+  if (name === "space-portal-late-arrival") return gradeLateArrival(samples, cpuMultiple);
   return gradeWindow(samples, cpuMultiple, { checkP95: name === "timeline-scroll" });
+}
+
+/**
+ * Opens one context and page for `world` (see `WORLDS`), at `look` and
+ * `scale`: blocks the Vite HMR socket first (so another agent's concurrent
+ * edit cannot reload this page mid-run -- see the header comment), then
+ * navigates and waits for that world's own ready condition.
+ */
+async function openWorldPage(browser, world, port, look, scale) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: scale });
+  await context.routeWebSocket(/.*/, () => undefined);
+  const page = await context.newPage();
+  const client = await context.newCDPSession(page);
+  await page.goto(`http://127.0.0.1:${port}/?${WORLDS[world].query(look, "en")}`);
+  await page.waitForLoadState("load");
+  await WORLDS[world].ready(page);
+  // A background tab gets its rAF (and other timers) throttled to about
+  // 1Hz: without this, some runs showed a single ~1000ms "long animation
+  // frame" and a ~1000ms p95 frame time -- Chrome deprioritizing an
+  // unfocused tab, not real jank. Brought to front only after the page's
+  // own ready condition, not before goto: doing it before made that very
+  // navigation hang on this world (probably an Edge focus quirk while a
+  // page is still attaching).
+  await page.bringToFront();
+  return { context, page, client };
 }
 
 async function main() {
@@ -669,60 +929,54 @@ async function main() {
     try {
       for (const look of options.looks) {
         for (const scale of options.scale) {
-          const context = await browser.newContext({
-            viewport: { width: 1440, height: 900 },
-            deviceScaleFactor: scale,
-          });
-          const page = await context.newPage();
-          const client = await context.newCDPSession(page);
-          await page.goto(`http://127.0.0.1:${options.port}/?scenario=default&look=${look}&locale=en`);
-          await page.waitForLoadState("load");
-          await waitForPreviewControls(page);
-          // A background tab gets its rAF (and other timers) throttled to
-          // about 1Hz: without this, some runs showed a single ~1000ms
-          // "long animation frame" and a ~1000ms p95 frame time -- Chrome
-          // deprioritizing an unfocused tab, not real jank. Brought to
-          // front only after the initial load settles: doing it before
-          // `goto` made that very navigation hang (probably an Edge focus
-          // quirk while a page is still attaching).
-          await page.bringToFront();
-
-          // Once per (scale, cpu) on this page, on an otherwise idle screen:
-          // the dropped-frame noise floor every run's count is corrected
-          // against (measureDroppedFrameBaseline's own comment has the why).
-          const baselines = new Map();
-          for (const cpuMultiple of options.cpu) {
-            baselines.set(cpuMultiple, await measureDroppedFrameBaseline(page, client, cpuMultiple));
-          }
-
           for (const name of options.transitions) {
             if (TRANSITIONS[name].run === null) {
               report.results.push({ transition: name, look, scale, status: "skipped", reason: "not wired to any UI yet" });
-              continue;
-            }
-            await TRANSITIONS[name].setup?.(page);
-            const lookCycle = createLookCycle(options.looks);
-            for (const cpuMultiple of options.cpu) {
-              const baseline = baselines.get(cpuMultiple);
-              for (let warmup = 0; warmup < WARMUP_RUNS; warmup += 1) {
-                await runOnce(page, client, name, cpuMultiple, { nextLook: lookCycle }, baseline);
-              }
-              const samples = [];
-              for (let run = 0; run < SAMPLE_RUNS; run += 1) {
-                samples.push(await runOnce(page, client, name, cpuMultiple, { nextLook: lookCycle }, baseline));
-              }
-              const verdict = grade(name, cpuMultiple, scale, samples);
-              report.results.push({
-                transition: name,
-                look,
-                scale,
-                cpu: cpuMultiple,
-                baselineDroppedFramesPerSecond: Number((baseline.perMs * 1000).toFixed(1)),
-                ...verdict,
-              });
             }
           }
-          await context.close();
+
+          const worldsNeeded = [
+            ...new Set(options.transitions.filter((name) => TRANSITIONS[name].run !== null).map((name) => TRANSITIONS[name].world)),
+          ];
+          for (const world of worldsNeeded) {
+            const { context, page, client } = await openWorldPage(browser, world, options.port, look, scale);
+
+            // Once per (look, scale, world, cpu), on an otherwise idle
+            // screen: the dropped-frame noise floor every run's count on
+            // this same page is corrected against (measureDroppedFrameBaseline's
+            // own comment has the why).
+            const baselines = new Map();
+            for (const cpuMultiple of options.cpu) {
+              baselines.set(cpuMultiple, await measureDroppedFrameBaseline(page, client, cpuMultiple));
+            }
+
+            for (const name of options.transitions) {
+              if (TRANSITIONS[name].run === null || TRANSITIONS[name].world !== world) continue;
+              await TRANSITIONS[name].setup?.(page);
+              const lookCycle = createLookCycle(options.looks);
+              for (const cpuMultiple of options.cpu) {
+                const baseline = baselines.get(cpuMultiple);
+                for (let warmup = 0; warmup < WARMUP_RUNS; warmup += 1) {
+                  await runOnce(page, client, name, cpuMultiple, { nextLook: lookCycle }, baseline);
+                }
+                const samples = [];
+                for (let run = 0; run < SAMPLE_RUNS; run += 1) {
+                  samples.push(await runOnce(page, client, name, cpuMultiple, { nextLook: lookCycle }, baseline));
+                }
+                const verdict = grade(name, cpuMultiple, scale, samples);
+                report.results.push({
+                  transition: name,
+                  look,
+                  scale,
+                  cpu: cpuMultiple,
+                  baselineFullDroppedFramesPerSecond: Number((baseline.full.perMs * 1000).toFixed(1)),
+                  baselinePartialDroppedFramesPerSecond: Number((baseline.partial.perMs * 1000).toFixed(1)),
+                  ...verdict,
+                });
+              }
+            }
+            await context.close();
+          }
         }
       }
     } finally {

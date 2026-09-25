@@ -14,7 +14,16 @@ export type PreviewScenarioName =
   | "error"
   | "onboarding"
   | "offline"
-  | "startup";
+  | "startup"
+  // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
+  // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
+  // or mockup-<exp>-voice catalogue entry's own `world` field.
+  | "mockup-sky"
+  | "mockup-night"
+  | "mockup-lens"
+  | "mockup-horizon"
+  | "mockup-pixel"
+  | "mockup-relay";
 
 /** Every scenario with a one-line description. */
 export const PREVIEW_SCENARIOS: Readonly<Record<PreviewScenarioName, string>>;

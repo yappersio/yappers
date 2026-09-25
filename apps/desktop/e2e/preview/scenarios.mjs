@@ -19,10 +19,12 @@ import {
   previewProfile,
 } from "./fixtures/people.mjs";
 import { CROWD_SPACES } from "./fixtures/crowd.mjs";
+import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
 import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
 import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
+import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
 import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
 import { PORTALS_SCENARIOS } from "./scenarios/portals.mjs";
 import { SPACES_SCENARIOS } from "./scenarios/spaces.mjs";
@@ -79,7 +81,7 @@ function spacesRoute(spaceKey, channelKey) {
   return `/spaces/${spaceId(spaceKey)}/channels/${channelId(spaceKey, channelKey)}`;
 }
 
-function readySnapshot({ empty, offline }) {
+function readySnapshot({ empty, offline, contactsOverride = null }) {
   const devices = previewDevices();
   return {
     revision: 12,
@@ -98,7 +100,10 @@ function readySnapshot({ empty, offline }) {
       deviceGeneration: 1,
       profile: previewProfile(),
       friendInvite: "hub1-preview-friend-code-deniz",
-      contacts: empty ? [] : previewContacts(),
+      // A mockup world's contacts are its own roster (fixtures/mockups.mjs),
+      // not the default fixtures' -- a Space member who is nobody's contact
+      // shows as an account id prefix (fixtures/people.mjs's own comment).
+      contacts: contactsOverride ?? (empty ? [] : previewContacts()),
       devices: empty
         ? { manifestId: devices.manifestId, items: devices.items.slice(0, 1) }
         : devices,
@@ -106,6 +111,12 @@ function readySnapshot({ empty, offline }) {
       backupPending: false,
     },
   };
+}
+
+/** `scenario`'s mockup experience (`fixtures/mockups.mjs`), or `null` when `scenario` does not name one. */
+function mockupExperienceFor(scenario) {
+  if (!scenario.startsWith("mockup-")) return null;
+  return MOCKUP_EXPERIENCES[scenario.slice("mockup-".length)] ?? null;
 }
 
 function onboardingSnapshot() {
@@ -167,7 +178,9 @@ export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
   const offline = scenario === "offline";
   const onboarding = scenario === "onboarding";
-  const spaceSpecs = empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
+  const mockup = mockupExperienceFor(scenario);
+  const spaceSpecs =
+    mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
@@ -188,6 +201,24 @@ export function buildPreviewWorld(scenario, options = {}) {
       muted: false,
       deafened: false,
     };
+  } else if (mockup !== null) {
+    // Both mockup-<exp>-chat and mockup-<exp>-voice share this world, so the
+    // local device is connected to the experience's voice channel either
+    // way (mirroring voice-connected's own state-level, not route-level,
+    // connection); the mockup's other participants are already in
+    // `channel.participants` from `spec.voice` above.
+    const activeSpace = spaces.find((space) => space.spaceId === spaceId(mockup.activeSpaceKey));
+    const voiceChannelId = channelId(mockup.activeSpaceKey, mockup.voiceChannelKey);
+    const voiceChannel = activeSpace?.channels.find((channel) => channel.channelId === voiceChannelId);
+    if (voiceChannel !== undefined) {
+      voiceChannel.participants.push(participantRecord(LOCAL_KEY, minutesAgo(2), {}));
+      voice.channel = {
+        spaceId: activeSpace.spaceId,
+        channelId: voiceChannel.channelId,
+        muted: false,
+        deafened: false,
+      };
+    }
   }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
@@ -205,7 +236,9 @@ export function buildPreviewWorld(scenario, options = {}) {
     offline,
     failures: scenario === "error" ? { ...SCOPED_READ_FAILURES } : {},
     localKey: LOCAL_KEY,
-    snapshot: onboarding ? onboardingSnapshot() : readySnapshot({ empty, offline }),
+    snapshot: onboarding
+      ? onboardingSnapshot()
+      : readySnapshot({ empty, offline, contactsOverride: mockup?.contacts ?? null }),
     activity: empty ? [] : previewActivity(),
     providerActivity: empty ? [] : previewProviderActivity(),
     contentSettings: previewContentSettings(),
@@ -220,6 +253,7 @@ export function buildPreviewWorld(scenario, options = {}) {
 /** Every owner module's package id, for `--scenario package:<id>` (capture.mjs). */
 export const SCENARIO_MODULE_OWNERS = {
   gallery: "P1B",
+  mockups: "P0",
   shell: "P2A",
   portals: "P2A",
   spaces: "P3",
@@ -234,6 +268,7 @@ export const SCENARIO_MODULE_OWNERS = {
 
 const SCENARIO_MODULES = {
   gallery: GALLERY_SCENARIOS,
+  mockups: MOCKUPS_SCENARIOS,
   shell: SHELL_SCENARIOS,
   portals: PORTALS_SCENARIOS,
   spaces: SPACES_SCENARIOS,

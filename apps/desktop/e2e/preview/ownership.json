@@ -31,9 +31,7 @@
       "apps/desktop/e2e/preview/scenarios/messages.mjs",
       "apps/desktop/e2e/preview/scenarios/onboarding.mjs",
       "apps/desktop/e2e/preview/scenarios/people-home.mjs",
-      "apps/desktop/e2e/preview/scenarios/portals.mjs",
       "apps/desktop/e2e/preview/scenarios/settings.mjs",
-      "apps/desktop/e2e/preview/scenarios/shell.mjs",
       "apps/desktop/e2e/preview/scenarios/spaces-admin.mjs",
       "apps/desktop/e2e/preview/scenarios/spaces.mjs",
       "apps/desktop/e2e/preview/scenarios/voice.mjs",
@@ -803,7 +801,9 @@
       "styles/app/command.css",
       "styles/app/shell.css",
       "styles/imports/p2a.css",
-      "styles/responsive/product-responsive.css"
+      "styles/responsive/product-responsive.css",
+      "apps/desktop/e2e/preview/scenarios/shell.mjs",
+      "apps/desktop/e2e/preview/scenarios/portals.mjs"
     ],
     "P3": [
       "features/scopedSpaces/ScopedAttachmentSelectionChips.tsx",
