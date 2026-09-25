@@ -6,8 +6,11 @@
  * component tokens -- never a raw colour, radius, shadow, duration or
  * z-index. Every interactive control paints its fill, border and shadow on
  * `::before` (skins clip it into chamfers or pixel steps) and its element
- * box is never clipped (design-system 6.1). Loops run on
- * `--hub-motion-breathe` (0 under reduced motion, where they stop).
+ * box is never clipped (design-system 6.1). The skeleton and spinner loops
+ * run on their foundation tokens (--hub-motion-skeleton, --hub-motion-spinner,
+ * design-system 3.2), the other loops on `--hub-motion-breathe`; under
+ * reduced motion none of them runs, and the reduced forms (the static
+ * skeleton, the stepped dots) never read those durations.
  * Forced colours and reduced motion close the file.
  */
 
@@ -651,6 +654,8 @@
 /* The tag slot is always one tag line tall, filled or not (6.19). */
 [data-scope="choice-cards"][data-part="item-tag"] {
   justify-self: start;
+  display: inline-flex;
+  gap: var(--hub-space-1);
   min-block-size: 1lh;
   font: var(--hub-type-micro);
 }
@@ -1031,7 +1036,7 @@
   display: contents;
 }
 [data-scope="skeleton"][data-part="item"] {
-  animation: hub-skeleton-pulse var(--hub-motion-breathe) var(--hub-ease-in-out) infinite;
+  animation: hub-skeleton-pulse var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite;
 }
 @keyframes hub-skeleton-pulse {
   0%,
@@ -1082,7 +1087,7 @@
 [data-scope="spinner"][data-part="track"] { border-color: var(--hub-line-subtle); }
 [data-scope="spinner"][data-part="arc"] {
   border-block-start-color: currentColor;
-  animation: hub-spin calc(var(--hub-motion-breathe) / 2) linear infinite;
+  animation: hub-spin var(--hub-motion-spinner) linear infinite;
 }
 @keyframes hub-spin {
   to { transform: rotate(360deg); }
@@ -1542,6 +1547,7 @@ div[data-scope="divider"][data-part="root"]::after {
   [data-scope="spinner"][data-part="track"],
   [data-scope="spinner"][data-part="arc"] {
     display: none;
+    animation: none;
   }
   [data-scope="spinner"][data-part="dots"] { display: flex; }
   /* Stepped dots: each lights in turn in whole steps, one third of a slow

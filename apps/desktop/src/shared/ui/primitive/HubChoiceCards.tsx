@@ -10,7 +10,12 @@ export interface HubChoiceCardOption {
   description?: ReactNode;
   /** Art or a static miniature (the experience picker's live preview). */
   preview?: ReactNode;
-  /** A reserved tag slot (the picker's "Day"/"Night" tags); always rendered, empty when unused, so it never moves the card's text. */
+  /**
+   * A reserved tag slot (the picker's "Day"/"Night" tags); always rendered,
+   * empty when unused, so it never moves the card's text. An array renders
+   * one tag part per entry, so with `tagInName` each tag joins the name as
+   * its own word.
+   */
   tag?: ReactNode;
   /** Set by the caller while this option's change is still preparing; the card shows a spinner after 300ms (design-system 6.19). */
   busy?: boolean;
@@ -18,7 +23,17 @@ export interface HubChoiceCardOption {
 }
 
 export interface HubChoiceCardsProps {
+  /** The visible group label; not rendered when `labelledBy` names the group. */
   legend: string;
+  /** The id of an element outside that names the group; the visible legend is then not rendered. */
+  labelledBy?: string;
+  /** Each card's accessible name is its label followed by its tags (the picker's "Open Sky, Day, Night"). */
+  tagInName?: boolean;
+  /**
+   * The already-checked card was activated again (click, Space or Enter),
+   * which a radio never reports as a change: the picker's "reset this look".
+   */
+  onActivate?(value: string): void;
   options: readonly HubChoiceCardOption[];
   value: string | null;
   onValueChange(value: string): void;
@@ -43,6 +58,9 @@ const DEFAULT_DEBOUNCE_MS = 150;
  */
 export function HubChoiceCards({
   legend,
+  labelledBy,
+  tagInName = false,
+  onActivate,
   options,
   value,
   onValueChange,
@@ -93,11 +111,14 @@ export function HubChoiceCards({
       className={["hub-choice-cards", className].filter(Boolean).join(" ")}
       data-scope="choice-cards"
       data-part="root"
+      aria-labelledby={labelledBy}
       onKeyDown={handleKeyDown}
     >
-      <legend data-scope="choice-cards" data-part="label" data-type="body">
-        {legend}
-      </legend>
+      {labelledBy === undefined && (
+        <legend data-scope="choice-cards" data-part="label" data-type="body">
+          {legend}
+        </legend>
+      )}
       <div data-scope="choice-cards" data-part="items">
         {options.map((option) => (
           <ChoiceCard
@@ -108,7 +129,9 @@ export function HubChoiceCards({
             checked={displayValue === option.value}
             disabled={disabled}
             messageId={message !== undefined ? messageId : undefined}
+            tagInName={tagInName}
             onChecked={() => commit(option.value)}
+            onActivate={onActivate === undefined ? undefined : () => onActivate(option.value)}
           />
         ))}
       </div>
@@ -128,7 +151,9 @@ function ChoiceCard({
   checked,
   disabled,
   messageId,
+  tagInName,
   onChecked,
+  onActivate,
 }: {
   option: HubChoiceCardOption;
   name: string;
@@ -137,13 +162,19 @@ function ChoiceCard({
   disabled: boolean;
   /** The group message's id, part of every card's description. */
   messageId: string | undefined;
+  tagInName: boolean;
   onChecked(): void;
+  /** Set when the group reports re-activation of the checked card. */
+  onActivate: (() => void) | undefined;
 }) {
   const itemDisabled = disabled || option.disabled === true;
   const showBusy = useDelayedCardBusy(option.busy === true);
   const indicatorTransition = useIndicatorTransition();
   const labelId = useId();
+  const tagId = useId();
   const descriptionId = useId();
+  const tags = tagList(option.tag);
+  const nameIds = [labelId, ...(tagInName ? tags.map((_, index) => `${tagId}-${index}`) : [])].join(" ");
 
   return (
     <label
@@ -159,9 +190,10 @@ function ChoiceCard({
         value={option.value}
         checked={checked}
         disabled={itemDisabled}
-        // The accessible name is the label alone; the description is the
-        // accessible *description*, never concatenated into the name.
-        aria-labelledby={labelId}
+        // The accessible name is the label (and, with tagInName, each tag as
+        // its own word); the description is the accessible *description*,
+        // never concatenated into the name.
+        aria-labelledby={nameIds}
         aria-describedby={
           [option.description !== undefined ? descriptionId : undefined, messageId]
             .filter((id): id is string => id !== undefined)
@@ -170,6 +202,16 @@ function ChoiceCard({
         data-scope="choice-cards"
         data-part="item-input"
         onChange={onChecked}
+        // A click, Space or Enter on the checked card changes nothing, so it
+        // is reported as a re-activation.
+        onClick={() => {
+          if (isChoiceCardReactivation(checked, "click")) onActivate?.();
+        }}
+        onKeyDown={(event) => {
+          if (onActivate === undefined || !isChoiceCardReactivation(checked, event.key)) return;
+          event.preventDefault();
+          onActivate();
+        }}
       />
       {option.preview !== undefined && (
         <span data-scope="choice-cards" data-part="item-preview" aria-hidden="true">
@@ -177,7 +219,11 @@ function ChoiceCard({
         </span>
       )}
       <span data-scope="choice-cards" data-part="item-tag">
-        {option.tag}
+        {tags.map((tag, index) => (
+          <span key={index} id={`${tagId}-${index}`} data-scope="choice-cards" data-part="item-tag-text">
+            {tag}
+          </span>
+        ))}
       </span>
       <span id={labelId} data-scope="choice-cards" data-part="item-label" data-type="body">
         {option.label}
@@ -201,6 +247,22 @@ function ChoiceCard({
       )}
     </label>
   );
+}
+
+/**
+ * Whether an event on a card's radio re-activates it: a click, Space or
+ * Enter on the card that is already checked, which a radio never reports as
+ * a change (Chromium fires no click for Space on a checked radio, so Space
+ * is read from the keydown itself).
+ */
+export function isChoiceCardReactivation(checked: boolean, trigger: string): boolean {
+  return checked && (trigger === "click" || trigger === " " || trigger === "Enter");
+}
+
+/** A card's tags: an array renders one tag part per entry; a single node is one tag; nothing is none. */
+function tagList(tag: ReactNode): ReactNode[] {
+  if (tag === undefined || tag === null || tag === false || tag === "") return [];
+  return Array.isArray(tag) ? tag.filter((entry) => entry !== undefined && entry !== null && entry !== false) : [tag];
 }
 
 /** `true` from 300ms after `busy` turns true, design-system 6.19. */

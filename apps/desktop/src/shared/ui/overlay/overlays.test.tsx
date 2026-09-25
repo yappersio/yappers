@@ -13,6 +13,7 @@ import { HubHoverCard } from "./HubHoverCard";
 import { HubScrollArea, thumbGeometry } from "./HubScrollArea";
 import { HubSelect, type SelectOption } from "./HubSelect";
 import { HubSheet } from "./HubSheet";
+import { EMPTY_TYPEAHEAD, typeaheadStep } from "./selectModel";
 import { confirmQueue } from "./useConfirm";
 
 function inLocale(locale: Locale, node: ReactNode): string {
@@ -77,6 +78,38 @@ describe("HubSelect", () => {
     expect(html).toContain("USB microphone");
     expect(html).toContain("Not connected");
     expect(html).not.toMatch(/data-part="value"[^>]*data-placeholder/);
+  });
+
+  it("renders a label node with a part in another language, named and matched by its label", () => {
+    const dusk: SelectOption = {
+      value: "sky-dark",
+      label: "Open Sky \u00b7 Alacakaranl\u0131k",
+      labelNode: (
+        <>
+          <span lang="en">Open Sky</span>{" \u00b7 Alacakaranl\u0131k"}
+        </>
+      ),
+    };
+    const options = [looks[0]!, dusk, looks[2]!];
+    const html = renderToStaticMarkup(
+      <HubSelect label="Look" value="sky-dark" onValueChange={() => undefined} options={options} placeholder="Pick" portal={false} defaultOpen />,
+    );
+    // The trigger and the list render the marked-up node.
+    expect(html.match(/<span lang="en">Open Sky<\/span>/g)).toHaveLength(2);
+    // The rendered text, which names the option, is the label.
+    const textOf = (match: RegExpMatchArray | null) => (match?.[1] ?? "").replace(/<[^>]+>/g, "");
+    expect(textOf(html.match(/data-value="sky-dark"[^>]*>.*?data-part="item-label"[^>]*>(.*?)<\/span><\/span>/))).toBe(
+      dusk.label,
+    );
+    expect(textOf(html.match(/data-part="value"[^>]*>(.*?)<\/span><span data-scope="select" data-part="indicator"/))).toBe(
+      dusk.label,
+    );
+    // Typeahead matches the label from its start, across the marked-up part.
+    const collator = new Intl.Collator("tr", { sensitivity: "base" });
+    expect(typeaheadStep(options, EMPTY_TYPEAHEAD, "a", 1_000, -1, collator).index).toBe(-1);
+    let step = { index: -1, typeahead: EMPTY_TYPEAHEAD };
+    for (const char of "open sky \u00b7") step = typeaheadStep(options, step.typeahead, char, 1_000, step.index, collator);
+    expect(step.index).toBe(1);
   });
 
   it("reserves three skeleton rows while loading and names an empty list", () => {

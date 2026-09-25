@@ -19,7 +19,7 @@ import { HubBadge } from "./HubBadge";
 import { HubButton, HubIconButton } from "./HubButton";
 import { HubCallout } from "./HubCallout";
 import { HubCheckbox, HubCheckboxGroup } from "./HubCheckbox";
-import { HubChoiceCards } from "./HubChoiceCards";
+import { HubChoiceCards, isChoiceCardReactivation } from "./HubChoiceCards";
 import { HubCopyField } from "./HubCopyField";
 import { HubDisclosure } from "./HubDisclosure";
 import { HubDivider } from "./HubDivider";
@@ -872,5 +872,56 @@ describe("reserved geometry and legacy sizes (V4, V14, V16, V17, V18)", () => {
       ]),
     );
     expect(deprecatedAlias("HubTooltip label")?.replacement).toBe("content");
+  });
+});
+
+describe("HubChoiceCards for the experience picker (P1A follow-up)", () => {
+  const options = [
+    { value: "sky", label: "Open Sky", tag: ["Day", "Night"] },
+    { value: "lens", label: "Aperture", tag: "Day" },
+    { value: "relay", label: "Relay" },
+  ];
+
+  it("labelledBy names the group from outside and drops the visible legend", () => {
+    const html = renderToStaticMarkup(
+      <div>
+        <h2 id="picker-title">Pick your experience</h2>
+        <HubChoiceCards legend="Experience" labelledBy="picker-title" value="sky" onValueChange={() => {}} options={options} />
+      </div>,
+    );
+    expect(html).not.toContain("<legend");
+    expect(partAttrs(html, "choice-cards", "root")[0]["aria-labelledby"]).toBe("picker-title");
+    expect(byRole(html, "group", "Pick your experience")).not.toBeNull();
+  });
+
+  it("keeps the legend and names nothing extra without labelledBy", () => {
+    const html = renderToStaticMarkup(<HubChoiceCards legend="Experience" value="sky" onValueChange={() => {}} options={options} />);
+    expect(html).toContain("<legend");
+    expect(partAttrs(html, "choice-cards", "root")[0]["aria-labelledby"]).toBeUndefined();
+  });
+
+  it("tagInName joins the label and every tag as separate words", () => {
+    const html = renderToStaticMarkup(
+      <HubChoiceCards legend="Experience" tagInName value="sky" onValueChange={() => {}} options={options} />,
+    );
+    expect(byRole(html, "radio", "Open Sky Day Night")).not.toBeNull();
+    expect(byRole(html, "radio", "Aperture Day")).not.toBeNull();
+    expect(byRole(html, "radio", "Relay")).not.toBeNull();
+    expect(partAttrs(html, "choice-cards", "item-tag-text")).toHaveLength(3);
+  });
+
+  it("without tagInName the name stays the label alone", () => {
+    const html = renderToStaticMarkup(<HubChoiceCards legend="Experience" value="sky" onValueChange={() => {}} options={options} />);
+    expect(byRole(html, "radio", "Open Sky")).not.toBeNull();
+  });
+
+  it("re-activation is a click, Space or Enter on the checked card only", () => {
+    expect(isChoiceCardReactivation(true, "click")).toBe(true);
+    expect(isChoiceCardReactivation(true, " ")).toBe(true);
+    expect(isChoiceCardReactivation(false, " ")).toBe(false);
+    expect(isChoiceCardReactivation(true, "Enter")).toBe(true);
+    expect(isChoiceCardReactivation(false, "click")).toBe(false);
+    expect(isChoiceCardReactivation(false, "Enter")).toBe(false);
+    expect(isChoiceCardReactivation(true, "ArrowDown")).toBe(false);
   });
 });

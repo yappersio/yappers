@@ -25,7 +25,7 @@ const VOID_TAGS = new Set([
 ]);
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0",
 };
 
 function decodeEntities(text: string): string {
@@ -182,6 +182,7 @@ const IMPLICIT_ROLES: Readonly<Record<string, string>> = {
   nav: "navigation", main: "main", header: "banner", footer: "contentinfo",
   table: "table", tr: "row", td: "cell", th: "columnheader",
   img: "img",
+  fieldset: "group",
   textarea: "textbox",
   hr: "separator",
   dialog: "dialog",

@@ -30,7 +30,16 @@ import { useLayerRoot } from "./useLayerRoot";
 
 export interface SelectOption {
   value: string;
+  /** What typeahead matches, and the option's name. */
   label: string;
+  /**
+   * The rendered label, in the list and the trigger, for markup a string
+   * cannot carry: the English experience name inside a translated look name
+   * marked `lang="en"` (D14). It must render the same text as `label`: the
+   * option's accessible name comes from the rendered text, while typeahead
+   * matches `label`.
+   */
+  labelNode?: ReactNode;
   description?: string;
   /** A leading swatch, preview or icon, shown in the option and, when committed, in the trigger. */
   leading?: ReactNode;
@@ -227,7 +236,7 @@ export function HubSelect({
   }
 
   const showsContent = staticSpecimen ? open : floating.mounted;
-  const valueText = stale?.label ?? selected?.label ?? placeholder;
+  const valueNode = stale?.label ?? (selected === undefined ? placeholder : (selected.labelNode ?? selected.label));
   const placeholderShown = stale === undefined && selected === undefined;
 
   const item = (option: SelectOption, index: number) => (
@@ -257,7 +266,7 @@ export function HubSelect({
       )}
       <span data-scope="select" data-part="item-text">
         <span data-scope="select" data-part="item-label" data-truncate="">
-          {option.label}
+          {option.labelNode ?? option.label}
         </span>
         {option.description !== undefined && (
           <span data-scope="select" data-part="item-description">
@@ -338,7 +347,7 @@ export function HubSelect({
         {label}
       </span>
       {/* A clipped value shows in full in a truncation tooltip (design-system 6.16). */}
-      <HubTooltip kind="truncation" content={valueText} portal={!staticSpecimen}>
+      <HubTooltip kind="truncation" content={valueNode} portal={!staticSpecimen}>
         <button
           ref={(node) => {
             triggerRef.current = node;
@@ -395,7 +404,7 @@ export function HubSelect({
             {stale !== undefined ? <TriangleAlert size={16} /> : selected?.leading}
           </span>
           <span data-scope="select" data-part="value" data-truncate="" data-placeholder={placeholderShown ? "" : undefined}>
-            {valueText}
+            {valueNode}
             {stale !== undefined && (
               <span data-scope="select" data-part="value-description">
                 {stale.description}
