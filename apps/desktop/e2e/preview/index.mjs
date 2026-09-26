@@ -6,6 +6,7 @@ import { LOCAL_ACCOUNT_ID, LOCAL_DEVICE_ID } from "./fixtures/people.mjs";
 import { accountId, categoryId, channelId, roleId, spaceId } from "./ids.mjs";
 
 export { createDirectMessageBackend } from "./dm-backend.mjs";
+export { MOCKUP_EXPERIENCES, MOCKUP_EXPERIENCE_KEYS } from "./fixtures/mockups.mjs";
 export { BASE_TIME_MS } from "./ids.mjs";
 export { installPreviewBackend } from "./install-preview.mjs";
 export { createPairingBackend, PAIRING_SCRIPT_NAMES } from "./pairing-backend.mjs";

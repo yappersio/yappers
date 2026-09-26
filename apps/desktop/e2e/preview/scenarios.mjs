@@ -93,7 +93,7 @@ const SYNCING_PLACEHOLDERS = [
   { spaceId: spaceId("syncing-no-peer"), sinceMs: minutesAgo(180), state: "noPeerReachable" },
 ];
 
-function readySnapshot({ empty, offline, contactsOverride = null }) {
+function readySnapshot({ empty, offline, contactsOverride = null, devicesOverride = null }) {
   const devices = previewDevices();
   return {
     revision: 12,
@@ -117,9 +117,17 @@ function readySnapshot({ empty, offline, contactsOverride = null }) {
       // not the default fixtures' -- a Space member who is nobody's contact
       // shows as an account id prefix (fixtures/people.mjs's own comment).
       contacts: contactsOverride ?? (empty ? [] : previewContacts()),
-      devices: empty
-        ? { manifestId: devices.manifestId, items: devices.items.slice(0, 1) }
-        : devices,
+      // A mockup world's own devices are meaningless (none of the six concept
+      // mockups have a Devices screen or name this account's laptop/phone),
+      // and a non-empty list here is exactly what the shell's own Dock-into-
+      // switcher reconcile (design-system 9.5) would scatter across a mockup
+      // world's switcher as unwanted per-device icons -- so it reports none.
+      devices:
+        devicesOverride !== null
+          ? { manifestId: devices.manifestId, items: devicesOverride }
+          : empty
+            ? { manifestId: devices.manifestId, items: devices.items.slice(0, 1) }
+            : devices,
       isAdmin: true,
       backupPending: false,
     },
@@ -252,7 +260,12 @@ export function buildPreviewWorld(scenario, options = {}) {
     localKey: LOCAL_KEY,
     snapshot: onboarding
       ? onboardingSnapshot()
-      : readySnapshot({ empty, offline, contactsOverride: mockup?.contacts ?? null }),
+      : readySnapshot({
+          empty,
+          offline,
+          contactsOverride: mockup?.contacts ?? null,
+          devicesOverride: mockup !== null ? [] : null,
+        }),
     activity: empty ? [] : previewActivity(),
     providerActivity: empty ? [] : previewProviderActivity(),
     contentSettings: previewContentSettings(),

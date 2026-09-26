@@ -38,6 +38,14 @@ import { LOCAL_KEY } from "./people.mjs";
 
 const open = { kind: "open" };
 
+// The two device-local artwork places (state/appearance/spaceArtStore.ts's
+// `PlaceRef`, design-system 11.2): every mockup grades the same two owner
+// photographs (tokyo-last-frame.png, istanbul-first-frame.png) per look, so a
+// Space named for one of those two cities always points at the matching id,
+// never a generated scene, in every experience below.
+const ART_TOKYO = { kind: "artwork", id: "tokyo" };
+const ART_ISTANBUL = { kind: "artwork", id: "istanbul" };
+
 /** A `previewContacts()`-shaped contact record, built directly (bypassing `fixtures/people.mjs`'s own roster, which this module must not collide with or mutate). */
 function contact(personKey, displayName, about, status) {
   return {
@@ -1181,49 +1189,123 @@ const RELAY_CONTACTS = [
  * prefix -- `fixtures/people.mjs`'s own comment explains why that matters),
  * `route` (the active Space's active text channel, for `-chat`) and
  * `voiceRoute` (its voice channel, for `-voice`).
+ *
+ * `places` (device-local `hub.space-art.v1` overrides, seeded by
+ * `previewLook.ts`'s `seedPreviewSpaceArt` before mount) names, by Space key,
+ * every Space the mockup itself draws with the Tokyo or Istanbul artwork,
+ * read from each mockup's own place/env/img data (cited per experience
+ * below). A Space key absent from `places` keeps the store's own default
+ * generated place -- every mockup's remaining Spaces are its own bespoke
+ * drawn/generated scenes (a distinct hue and seed each, or a distinct SVG
+ * scene builder), never a plain re-grade of the two owner photographs, so
+ * none of them map to either artwork id, and none of them encode a variant
+ * (0-3) our own generated place recognises: seeding them would just fix them
+ * to the same variant 0 the store already defaults to.
+ *
+ * `switcherOrder` lists every one of the experience's Space keys top to
+ * bottom exactly as the mockup's own switcher/rail/door column shows them
+ * (its own `ORDER` array, or the literal order of its `SPACES` array where
+ * it has no separate `ORDER`) -- seeded into that account's Dock document
+ * (`previewLook.ts`'s `seedPreviewDock`) so the switcher lists them in the
+ * mockup's own order instead of this fixture's own "active Space first"
+ * construction order, which for `horizon` alone is not the same sequence.
  */
 export const MOCKUP_EXPERIENCES = {
+  // sky/index.html: PLACES (line ~1283) draws tokyo/istanbul from the two
+  // owner photographs and owls/aurora/harbor from its own per-Space SVG
+  // scene; ORDER (line ~1474) is this exact sequence.
   sky: {
     spaces: SKY_SPACES,
     contacts: SKY_CONTACTS,
     activeSpaceKey: "sky-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "rooftop",
+    places: { "sky-tokyo": ART_TOKYO, "sky-istanbul": ART_ISTANBUL },
+    switcherOrder: ["sky-tokyo", "sky-istanbul", "sky-owls", "sky-aurora", "sky-harbor"],
   },
+  // night/index.html: SPACES (line ~931) gives tokyo/istanbul `place: "tokyo"
+  // | "istanbul"` (the two owner photographs, graded to blue hour) and
+  // hubdev/owls/film `place: "drawn"` (its own hue+seed SVG); ORDER (line
+  // ~1105) is this exact sequence.
   night: {
     spaces: NIGHT_SPACES,
     contacts: NIGHT_CONTACTS,
     activeSpaceKey: "night-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
+    places: { "night-tokyo": ART_TOKYO, "night-istanbul": ART_ISTANBUL },
+    switcherOrder: ["night-tokyo", "night-istanbul", "night-hubdev", "night-owls", "night-film"],
   },
+  // lens/index.html: PLACES (line ~810) draws tokyo/istanbul from the two
+  // owner photographs and fjord/night/kiln from their own generated SVG
+  // scene; ORDER (line ~973) is this exact sequence.
   lens: {
     spaces: LENS_SPACES,
     contacts: LENS_CONTACTS,
     activeSpaceKey: "lens-tokyo",
     chatChannelKey: "trip-planning",
     voiceChannelKey: "lounge",
+    places: { "lens-tokyo": ART_TOKYO, "lens-istanbul": ART_ISTANBUL },
+    switcherOrder: ["lens-tokyo", "lens-istanbul", "lens-fjord", "lens-night", "lens-kiln"],
   },
+  // horizon/index.html: ENV_SCENES (line ~1072) draws tokyo/istanbul from the
+  // two owner photographs; kernel/synth/trail get their own drawn scene, and
+  // owls/family reuse a mirrored, heavily colour-graded copy of the tokyo/
+  // istanbul photograph respectively (its own CSS filter, not a plain
+  // re-grade) to read as a distinct place, which the store's own two-id
+  // artwork choice cannot reproduce, so both stay generated like the rest.
+  // Its own SPACES array (line ~923) is this exact switcher order -- unlike
+  // every other experience here, it does not put the active Space (tokyo)
+  // first.
   horizon: {
     spaces: HORIZON_SPACES,
     contacts: HORIZON_CONTACTS,
     activeSpaceKey: "horizon-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
+    places: { "horizon-tokyo": ART_TOKYO, "horizon-istanbul": ART_ISTANBUL },
+    switcherOrder: [
+      "horizon-kernel",
+      "horizon-owls",
+      "horizon-tokyo",
+      "horizon-istanbul",
+      "horizon-synth",
+      "horizon-trail",
+      "horizon-family",
+    ],
   },
+  // pixel/index.html: SPACES (line ~1019) marks only tokyo/istanbul
+  // `img: true` (the two owner photographs); bookclub/homelab/family/
+  // nightowls fall back to placeArt's own generated grid. Its own array
+  // order (read by BAR_ITEMS, line ~1189) is this exact sequence.
   pixel: {
     spaces: PIXEL_SPACES,
     contacts: PIXEL_CONTACTS,
     activeSpaceKey: "pixel-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "rooftop",
+    places: { "pixel-tokyo": ART_TOKYO, "pixel-istanbul": ART_ISTANBUL },
+    switcherOrder: [
+      "pixel-tokyo",
+      "pixel-istanbul",
+      "pixel-bookclub",
+      "pixel-homelab",
+      "pixel-family",
+      "pixel-nightowls",
+    ],
   },
+  // relay/index.html: SPACES.TKY/IST (line ~1042) use the two owner
+  // photographs (`art: url(...)`); NSH/FLB use their own generated cover
+  // (`coverNight()`/`coverField()`). ORDER (line ~1221) is this exact
+  // sequence.
   relay: {
     spaces: RELAY_SPACES,
     contacts: RELAY_CONTACTS,
     activeSpaceKey: "relay-tky",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
+    places: { "relay-tky": ART_TOKYO, "relay-ist": ART_ISTANBUL },
+    switcherOrder: ["relay-tky", "relay-ist", "relay-nsh", "relay-flb"],
   },
 };
 

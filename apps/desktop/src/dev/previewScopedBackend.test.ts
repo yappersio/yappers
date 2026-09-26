@@ -7,6 +7,8 @@ import {
   createDirectMessageBackend,
   createPairingBackend,
   createScopedBackend,
+  MOCKUP_EXPERIENCE_KEYS,
+  MOCKUP_EXPERIENCES,
   previewIds,
   resolveCatalogueScenario,
   resolvePreviewScenario,
@@ -1067,6 +1069,57 @@ describe("preview scenarios", () => {
     expect(entry.route).toContain("/spaces/");
     expect(resolveCatalogueScenario("offline")).toEqual({ id: "offline", world: "offline" });
     expect(resolveCatalogueScenario("not-a-real-id")).toEqual({ id: "default", world: "default" });
+  });
+});
+
+describe("preview mockup experiences", () => {
+  // The Space key each experience's own mockup draws with the Tokyo/Istanbul
+  // artwork (fixtures/mockups.mjs's own per-experience citation comments);
+  // relay names them "tky"/"ist" rather than "tokyo"/"istanbul".
+  const TOKYO_ISTANBUL_KEYS: Record<string, readonly [string, string]> = {
+    sky: ["sky-tokyo", "sky-istanbul"],
+    night: ["night-tokyo", "night-istanbul"],
+    lens: ["lens-tokyo", "lens-istanbul"],
+    horizon: ["horizon-tokyo", "horizon-istanbul"],
+    pixel: ["pixel-tokyo", "pixel-istanbul"],
+    relay: ["relay-tky", "relay-ist"],
+  };
+
+  const MOCKUP_WORLDS: readonly PreviewScenarioName[] = [
+    "mockup-sky",
+    "mockup-night",
+    "mockup-lens",
+    "mockup-horizon",
+    "mockup-pixel",
+    "mockup-relay",
+  ];
+
+  it("keys every experience's switcherOrder to exactly its own Spaces, and its places to only the Tokyo/Istanbul artwork", () => {
+    expect([...MOCKUP_EXPERIENCE_KEYS].sort()).toEqual(Object.keys(TOKYO_ISTANBUL_KEYS).sort());
+    for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
+      const experience = MOCKUP_EXPERIENCES[expKey];
+      if (experience === undefined) throw new Error(`no experience for ${expKey}`);
+      const spaceKeys = (experience.spaces as ReadonlyArray<{ key: string }>).map((space) => space.key);
+      expect([...experience.switcherOrder].sort()).toEqual([...spaceKeys].sort());
+      const keys = TOKYO_ISTANBUL_KEYS[expKey];
+      if (keys === undefined) throw new Error(`no Tokyo/Istanbul keys for ${expKey}`);
+      const [tokyoKey, istanbulKey] = keys;
+      expect(experience.places).toEqual({
+        [tokyoKey]: { kind: "artwork", id: "tokyo" },
+        [istanbulKey]: { kind: "artwork", id: "istanbul" },
+      });
+    }
+  });
+
+  it("seeds no devices for a mockup world, unlike a normal ready scenario", () => {
+    for (const world of MOCKUP_WORLDS) {
+      const account = buildPreviewWorld(world).snapshot.account;
+      expect(account.state === "ready" ? account.devices.items : null).toEqual([]);
+    }
+    const defaultAccount = buildPreviewWorld("default").snapshot.account;
+    expect(defaultAccount.state === "ready" ? defaultAccount.devices.items.length : 0).toBeGreaterThan(
+      0,
+    );
   });
 });
 

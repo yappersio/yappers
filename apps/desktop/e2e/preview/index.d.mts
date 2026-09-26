@@ -4,6 +4,7 @@
 
 import type { AppSnapshot } from "../../src/bridge/backend";
 import type { PreviewStep } from "../../src/dev/previewControls";
+import type { PlaceRef } from "../../src/state/appearance/spaceArtStore";
 
 export type PreviewScenarioName =
   | "default"
@@ -139,6 +140,23 @@ export interface PairingBackend extends PreviewCommandBackend {
 }
 
 export function createPairingBackend(): PairingBackend;
+
+/** One concept mockup's world content (fixtures/mockups.mjs), the shape `MOCKUP_EXPERIENCES[expKey]` -- opaque fields past what `previewBackend.ts` itself reads. */
+export interface MockupExperience {
+  readonly spaces: readonly unknown[];
+  readonly contacts: readonly { accountId: string }[];
+  readonly activeSpaceKey: string;
+  readonly chatChannelKey: string;
+  readonly voiceChannelKey: string;
+  /** Space key to its device-local artwork place; a key absent here keeps the store's own default generated place. */
+  readonly places: Readonly<Record<string, PlaceRef>>;
+  /** Every one of this experience's Space keys, top to bottom exactly as the mockup's own switcher/rail/door column shows them. */
+  readonly switcherOrder: readonly string[];
+}
+
+/** Every `mockup-<exp>` world's own content, by experience key. */
+export const MOCKUP_EXPERIENCES: Readonly<Record<string, MockupExperience>>;
+export const MOCKUP_EXPERIENCE_KEYS: readonly string[];
 
 /** The fixtures' ids by readable key. */
 export const previewIds: {

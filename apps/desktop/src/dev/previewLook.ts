@@ -1,6 +1,9 @@
 // Applies a look named by the preview URL (`?look=`, or its `theme=` alias)
 // or by a runtime `window.__HUB_PREVIEW__.setLook` call, through P1A's real
-// appearance pipeline.
+// appearance pipeline; also seeds the two other device-local seams a preview
+// world can set up before mount, a mockup world's Space places and Dock
+// document (`seedPreviewSpaceArt`, `seedPreviewDock`, near the end of this
+// file).
 //
 // `seedPreviewLook` runs before the app mounts and writes straight to
 // `appearanceStore`. Seeding `localStorage["hub.appearance.v1"]` alone is
@@ -33,6 +36,9 @@ import { switchLook } from "../shared/theme/experienceSwitch";
 import { isLookId, LOOKS, type LookId } from "../shared/theme/experiences";
 import { appearanceStore, currentDocument } from "../state/appearance/appearanceStore";
 import type { PickerChoice } from "../state/appearance/appearanceSchema";
+import { setSpaceArt, type PlaceRef } from "../state/appearance/spaceArtStore";
+import { createDefaultUiLayout, type DockLayout } from "../state/layout/schema";
+import { storageKey } from "../state/layout/storageAdapter";
 
 function fixedChoice(look: LookId): PickerChoice {
   return { selection: { kind: "fixed", look }, schemePreference: LOOKS[look].scheme };
@@ -50,4 +56,47 @@ export function switchPreviewLook(look: string): Promise<void> {
   if (!isLookId(look)) return Promise.reject(new Error(`previewLook: "${look}" is not a look id`));
   const current = currentDocument(appearanceStore.getState());
   return switchLook({ ...current, ...fixedChoice(look) }, { commit: true });
+}
+
+// Device-local Space places (design-system 11.2) and the Dock document
+// (design-system 9.5) are the other two seams a preview world sets up before
+// mount, alongside the look above. Both live in `state/appearance` and
+// `state/layout` respectively, not `shared/theme`, so unlike `seedPreviewLook`
+// neither seam is read at its store's own module evaluation time -- see each
+// function's own note below for what that changes about how it seeds.
+
+/**
+ * Before mount: writes every `spaceId -> PlaceRef` entry straight through
+ * `spaceArtStore`'s own `set`, exactly the "mutate the live singleton before
+ * mount" approach `seedPreviewLook` uses for `appearanceStore` above --
+ * `spaceArtStore` also reads `hub.space-art.v1` once, at its own module
+ * evaluation, long before a preview entry's dynamic import even starts, so a
+ * plain `localStorage` write alone would never reach an already-created
+ * store. A Space id absent from `entries` keeps its default generated place.
+ */
+export function seedPreviewSpaceArt(entries: Readonly<Record<string, PlaceRef>>): void {
+  for (const [spaceId, place] of Object.entries(entries)) {
+    setSpaceArt(spaceId, place);
+  }
+}
+
+/**
+ * Before mount: seeds this account's persisted Dock document (design-system
+ * 9.5) straight into `hub.ui-layout.v1.<accountId>` (`storageAdapter.ts`'s
+ * own key and schema). Unlike `spaceArtStore`, `uiLayoutStore` reads storage
+ * lazily -- `hydrate`, called once `DesktopShell` first mounts for the
+ * account, well after any preview entry runs -- so there is no live
+ * singleton to mutate ahead of it; a plain, synchronous `localStorage` write
+ * here is picked up the same way a real previous session's own save would be.
+ */
+export function seedPreviewDock(accountId: string, dock: DockLayout): void {
+  const document = createDefaultUiLayout(accountId);
+  document.dock = dock;
+  try {
+    window.localStorage.setItem(storageKey(accountId), JSON.stringify(document));
+  } catch {
+    // No persisted layout; DesktopShell's own mount-time reconcile still
+    // builds one from the account's contacts, devices and Spaces (falling
+    // back to the default, unseeded, empty Dock this function meant to avoid).
+  }
 }
