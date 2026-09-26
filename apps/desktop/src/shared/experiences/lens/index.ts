@@ -1,31 +1,56 @@
-// Aperture pack manifest (design-system 2.6 and 4.3). Scaffolded with the
-// default kits and the motion profile of design-system 3.7; the pack
-// replaces the defaults with its own palettes, art, decor and portals.
+// Aperture pack manifest (design-system 2.6 and 4.3): the palettes, the
+// motion profile and the picker miniature load with the app; the art, decor
+// and portal kits are lazy chunks.
 
-import { PreviewArt } from "../../theme/decor-defaults/PreviewArt";
-import {
-  DEFAULT_PACK_PALETTE,
-  defaultArtKit,
-  defaultDecorKit,
-  defaultPortalKit,
-  definePack,
-} from "../../theme/themePack";
+import type { DecorKit } from "../../theme/decorSlots";
+import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
+import { LENS_ART_VERSION } from "./artVersion";
+import { LENS_MOTION } from "./motionProfile";
+import { LENS_PALETTES } from "./palettes";
+import { PreviewArt } from "./PreviewArt";
+
+async function loadArt(): Promise<ArtKit> {
+  const [place, thumb, avatar, empty] = await Promise.all([
+    import("./art/renderPlace"),
+    import("./art/renderThumb"),
+    import("./art/renderAvatar"),
+    import("./art/renderEmpty"),
+  ]);
+  return {
+    renderPlace: place.renderPlace,
+    renderThumb: thumb.renderThumb,
+    renderAvatar: avatar.renderAvatar,
+    renderEmpty: empty.renderEmpty,
+  };
+}
+
+async function loadPortals(): Promise<PortalKit> {
+  const [space, quick, hand, peer, accent] = await Promise.all([
+    import("./portal/spacePortal"),
+    import("./portal/quickPortal"),
+    import("./portal/handoff"),
+    import("./portal/peerAccent"),
+    import("./portal/switchAccent"),
+  ]);
+  return {
+    spacePortal: space.spacePortal,
+    quickPortal: quick.quickPortal,
+    handoff: hand.handoff,
+    peerAccent: peer.peerAccent,
+    switchAccent: accent.switchAccent,
+  };
+}
 
 export const lensPack = definePack({
   id: "lens",
   looks: ["lens-light", "lens-dark"] as const,
-  palettes: { "lens-light": DEFAULT_PACK_PALETTE, "lens-dark": DEFAULT_PACK_PALETTE },
-  motion: {
-    springs: {
-      snappy: { stiffness: 380, damping: 30, mass: 1 },
-      standard: { stiffness: 380, damping: 30, mass: 1 },
-      gentle: { stiffness: 300, damping: 30, mass: 1 },
-    },
-    quantize: null,
-    press: { scale: 0.94, shift: 0 },
-  },
-  art: defaultArtKit,
-  decor: defaultDecorKit,
-  portals: defaultPortalKit,
+  palettes: LENS_PALETTES,
+  motion: LENS_MOTION,
+  art: loadArt,
+  decor: (): Promise<DecorKit> => import("./decor").then((module) => module.lensDecor),
+  portals: loadPortals,
   previewArt: PreviewArt,
+  // The concept's #voice keeps a context column: the voice session (connection, audio).
+  voiceContext: "session",
+  artVersion: LENS_ART_VERSION,
 });

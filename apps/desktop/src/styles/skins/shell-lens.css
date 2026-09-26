@@ -1,4 +1,1450 @@
 /*
- * Aperture shell and decor skin, nested under .hub-exp-lens (design-system 2.5, 4.3); imported
- * into hub.skins by styles/imports/lens.css.
+ * Aperture shell and decor skin (design-system 2.5, 4.3, 9.9), nested under .hub-exp-lens and
+ * imported into hub.skins by styles/imports/lens.css. A literal port of the concept mockup,
+ * docs/design/mockups/lens/index.html: the title band on the paper frame, the lens row and the
+ * sidebar, the white sheet with the stage and the context column, avatars as tiny lenses, the
+ * depth-of-field voice stage and the pack's decor. Every rule reads only var(--hub-*) look and
+ * structure tokens and the pack tokens below.
  */
+
+/* ------------------------------------------------------------------------------------------ */
+/* PACK TOKENS (plan 6.6, amended 2026-09-26): the mockup's values that no look token carries,  */
+/* copied literally from its `:root` block and rules (Graphite's are the same instrument in     */
+/* dark anodised metal, design-system 4.3). Nothing below this block writes a raw colour,      */
+/* shadow or gradient.                                                                          */
+
+.hub-look-lens-light {
+  /* --metal-sheen: the brushed metal of every ring (lenses, avatars, the mark) */
+  --lens-metal: conic-gradient(from 190deg, #f7f7f4 0deg, #c8c9c3 42deg, #fbfbf9 96deg, #b3b4ae 152deg, #eeeeeb 204deg,
+      #c1c2bc 258deg, #fafaf7 312deg, #f7f7f4 360deg);
+  /* --graphite: lens glass */
+  --lens-graphite: #17181b;
+  /* --e-lens: a lens's drop */
+  --lens-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.14), 0 4px 10px -3px rgba(0, 0, 0, 0.22);
+  /* .lens__glass::after: the switcher lens's highlight, vignette and rim */
+  --lens-glass: radial-gradient(100% 78% at 30% 14%, rgba(255, 255, 255, 0.46), rgba(255, 255, 255, 0) 46%),
+    radial-gradient(circle closest-side, transparent 70%, rgba(0, 0, 0, 0.3));
+  --lens-glass-rim: inset 0 0 0 1px rgba(0, 0, 0, 0.55), inset 0 1px 3px rgba(0, 0, 0, 0.4);
+  /* --glass-hi, --glass-rim: an avatar's glass */
+  --lens-glass-hi: radial-gradient(95% 72% at 30% 16%, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0) 50%);
+  --lens-glass-hi-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.42), inset 0 1px 2.5px rgba(0, 0, 0, 0.3);
+  /* .av box-shadow */
+  --lens-avatar-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.1);
+  /* --c-index: the red index dot under the focused Space */
+  --lens-index: #e2231a;
+  /* .lens--add inset ring and its hover */
+  --lens-add-ring: inset 0 0 0 1.5px rgba(22, 23, 26, 0.16);
+  --lens-add-ring-hover: inset 0 0 0 1.5px rgba(22, 23, 26, 0.3);
+  /* .mark i: the aperture mark's glass and glyph */
+  --lens-mark-glass: radial-gradient(circle at 34% 28%, #454852, #17181b 68%);
+  --lens-mark-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6);
+  --lens-mark-glyph: #e9ebef;
+  /* .search: the band's search pill, its hover */
+  --lens-search-bg: rgba(255, 255, 255, 0.66);
+  --lens-search-bg-hover: #fff;
+  --lens-search-ring-hover: 0 0 0 1px rgba(22, 23, 26, 0.13), 0 2px 8px -4px rgba(22, 23, 26, 0.18);
+  /* .netstat .ok halo */
+  --lens-ok-halo: 0 0 0 3px rgba(31, 168, 90, 0.15);
+  /* .chhead (text view): the frosted glass header */
+  --lens-header-frost: rgba(255, 255, 255, 0.76);
+  /* .window: the header window's sky and its ring */
+  --lens-window-sky: #5b8bd0;
+  --lens-window-ring: 0 0 0 1px rgba(22, 23, 26, 0.07), 0 1px 2px rgba(22, 23, 26, 0.1);
+  /* .composer: the floating composer's shadow, the attach button's radius */
+  --lens-composer-shadow: 0 0 0 1px rgba(22, 23, 26, 0.09), 0 1px 2px rgba(22, 23, 26, 0.05), 0 14px 34px -16px rgba(22, 23, 26, 0.26);
+  --lens-attach-radius: 11px;
+  /* .intro .lens: the channel start's lens ring */
+  --lens-start-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 1px 1px rgba(0, 0, 0, 0.14), 0 4px 10px -3px rgba(0, 0, 0, 0.22);
+  /* .stage__frame: the voice stage's inner rim */
+  --lens-stage-rim: inset 0 0 0 1px rgba(22, 23, 26, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  /* .chip: the stage's chips over the out-of-focus place (translucent white, no live filter) */
+  --lens-chip-bg: rgba(255, 255, 255, 0.74);
+  --lens-chip-shadow: 0 0 0 1px rgba(22, 23, 26, 0.06), 0 4px 12px -6px rgba(22, 23, 26, 0.18);
+  /* .vlens: the voice lens's ring drop, glass highlight and rim */
+  --lens-voice-drop: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 2px 3px rgba(0, 0, 0, 0.1), 0 26px 46px -18px rgba(24, 32, 60, 0.48);
+  --lens-voice-glass: radial-gradient(80% 60% at 30% 14%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 52%),
+    radial-gradient(circle closest-side, transparent 78%, rgba(0, 0, 0, 0.22));
+  --lens-voice-rim: inset 0 0 0 1.5px rgba(0, 0, 0, 0.5), inset 0 3px 10px rgba(0, 0, 0, 0.32);
+  /* .live-dot halo (P5's live dots) */
+  --lens-live-halo: 0 0 0 3px rgba(31, 168, 90, 0.16);
+  /* .stage background under the place (P5's stage root) */
+  --lens-stage-base: #d9e3f1;
+  /* .vbadge: the voice lens's muted, deafened or relay badge (P5's tile badge) */
+  --lens-voice-badge-shadow: 0 0 0 1px rgba(22, 23, 26, 0.07), 0 6px 14px -4px rgba(22, 23, 26, 0.3);
+  /* the speaking halo (`ringBreathe`'s rgba(31, 168, 90, .35) and `ripple`'s .42) */
+  --lens-speaking-halo: rgba(31, 168, 90, 1);
+  /* .p-caption background; .mlens ring and its glass rim */
+  --lens-caption-bg: rgba(255, 255, 255, 0.86);
+  --lens-mini-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+  --lens-mini-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.45);
+}
+
+.hub-look-lens-dark {
+  --lens-metal: conic-gradient(from 190deg, #3a3b40 0deg, #1f2024 42deg, #46474d 96deg, #18191c 152deg, #3a3b3f 204deg,
+      #202125 258deg, #46474d 312deg, #3a3b40 360deg);
+  --lens-graphite: #0d0e10;
+  --lens-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 1px rgba(0, 0, 0, 0.4), 0 4px 10px -3px rgba(0, 0, 0, 0.6);
+  --lens-glass: radial-gradient(100% 78% at 30% 14%, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 46%),
+    radial-gradient(circle closest-side, transparent 70%, rgba(0, 0, 0, 0.4));
+  --lens-glass-rim: inset 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 1px 3px rgba(0, 0, 0, 0.5);
+  --lens-glass-hi: radial-gradient(95% 72% at 30% 16%, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 50%);
+  --lens-glass-hi-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6), inset 0 1px 2.5px rgba(0, 0, 0, 0.45);
+  --lens-avatar-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --lens-index: #ff4d42;
+  --lens-add-ring: inset 0 0 0 1.5px rgba(255, 255, 255, 0.16);
+  --lens-add-ring-hover: inset 0 0 0 1.5px rgba(255, 255, 255, 0.3);
+  --lens-mark-glass: radial-gradient(circle at 34% 28%, #4a4d57, #0d0e10 68%);
+  --lens-mark-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.7);
+  --lens-mark-glyph: #e9ebef;
+  --lens-search-bg: rgba(255, 255, 255, 0.05);
+  --lens-search-bg-hover: rgba(255, 255, 255, 0.08);
+  --lens-search-ring-hover: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 2px 8px -4px rgba(0, 0, 0, 0.5);
+  --lens-ok-halo: 0 0 0 3px rgba(63, 208, 126, 0.16);
+  --lens-header-frost: rgba(26, 27, 30, 0.8);
+  --lens-window-sky: #26356e;
+  --lens-window-ring: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --lens-composer-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 34px -16px rgba(0, 0, 0, 0.6);
+  --lens-attach-radius: 11px;
+  --lens-start-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 1px rgba(0, 0, 0, 0.4), 0 4px 10px -3px rgba(0, 0, 0, 0.6);
+  --lens-stage-rim: inset 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --lens-chip-bg: rgba(26, 27, 30, 0.78);
+  --lens-chip-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 12px -6px rgba(0, 0, 0, 0.5);
+  --lens-voice-drop: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 2px 3px rgba(0, 0, 0, 0.4), 0 26px 46px -18px rgba(0, 0, 0, 0.7);
+  --lens-voice-glass: radial-gradient(80% 60% at 30% 14%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 52%),
+    radial-gradient(circle closest-side, transparent 78%, rgba(0, 0, 0, 0.3));
+  --lens-voice-rim: inset 0 0 0 1.5px rgba(0, 0, 0, 0.6), inset 0 3px 10px rgba(0, 0, 0, 0.45);
+  --lens-live-halo: 0 0 0 3px rgba(63, 208, 126, 0.18);
+  --lens-stage-base: #1b2130;
+  --lens-voice-badge-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 6px 14px -4px rgba(0, 0, 0, 0.6);
+  --lens-speaking-halo: rgba(63, 208, 126, 1);
+  --lens-caption-bg: rgba(31, 32, 36, 0.9);
+  --lens-mini-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.5);
+  --lens-mini-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+.hub-exp-lens {
+  /* The shell root: the strip's state tokens (`.navbtn`, `.cap` over the frame). */
+  [data-scope="shell"][data-part="root"] {
+    --hub-chrome-bg: transparent;
+    --hub-chrome-hover: var(--hub-surface-nav-hover);
+    --hub-chrome-pressed: var(--hub-surface-pressed);
+    --hub-chrome-sunken: var(--hub-surface-nav-hover);
+    --hub-chrome-selected: transparent;
+    --hub-chrome-selected-edge: none;
+    --hub-chrome-selected-fg: var(--hub-text-primary);
+    --hub-chrome-badge-ring: var(--hub-bg-window);
+    --hub-chrome-badge-ring-selected: var(--hub-bg-window);
+    --hub-chrome-text-muted: var(--hub-text-secondary);
+    color: var(--hub-text-primary);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The layout (9.9): the band over the sidebar and the sheet; the sheet 8 px from the right   */
+  /* and bottom edges; the sidebar to the bottom.                                               */
+
+  [data-scope="shell"][data-part="layout"][data-layout="lens"] {
+    position: relative;
+    grid-template-columns: var(--_nav-w) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-areas:
+      "strip strip strip"
+      "nav   sheet ."
+      "nav   .     .";
+    background: var(--hub-bg-window);
+  }
+
+  /* `.sheet`: one white card around the stage and the context column. */
+  [data-scope="lens-sheet"][data-part="root"] {
+    grid-area: sheet;
+    position: relative;
+    z-index: var(--hub-layer-shell);
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    overflow: clip;
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-reading);
+    box-shadow: var(--hub-shadow-panel);
+  }
+
+  [data-scope="lens-sheet"][data-part="root"] > [data-scope="shell"][data-part="region-mount"] {
+    display: contents;
+  }
+
+  /* `.chat`: square; the sheet's radius clips it. */
+  [data-layout="lens"] [data-scope="shell"][data-part="stage"] {
+    flex: 1 1 auto;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  /* `.aside`: 260 px beside a hairline, on the sheet. */
+  [data-layout="lens"] [data-scope="shell"][data-part="context"] {
+    flex: none;
+  }
+
+  [data-layout="lens"] [data-scope="shell"][data-part="context"][data-state="docked"] {
+    border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  }
+
+  [data-layout="lens"] [data-scope="shell"][data-part="context"][data-state="docked"] > [data-scope="sheet"][data-part="content"] {
+    width: calc(var(--hub-sheet-width, var(--hub-layout-aside-w)) - var(--hub-line-width));
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The title band (`.band`): 44 px on the frame; `.band__left` 280 px (the mark, the          */
+  /* destinations), `.band__center` the search, `.band__right` the status and caption buttons. */
+
+  [data-layout="lens"] > [data-scope="shell"][data-part="titlebar"] {
+    gap: 0;
+    padding-inline-start: 0;
+    background: none;
+  }
+
+  [data-scope="lens-band"][data-part="start"] {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    width: var(--_nav-w);
+    height: 100%;
+    padding-inline-start: 12px;
+  }
+
+  [data-scope="lens-band"][data-part="centre"] {
+    display: flex;
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  /* `.band__right` keeps the concept's width (the status, 6 px, three caption buttons), so the search
+   * stays centred where the concept centres it whatever the status says. */
+  [data-scope="lens-band"][data-part="end"] {
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    align-items: center;
+    min-width: calc(137px + 6px + 3 * 46px);
+    height: 100%;
+  }
+
+  [data-layout="lens"] [data-scope="shell"][data-part="brand"] {
+    gap: 2px;
+    padding: 0;
+  }
+
+  /* `.mark`: 26 px, margin 0 9 0 6, the metal ring around the graphite glass. */
+  [data-scope="wordmark"][data-part="root"] {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  [data-scope="wordmark"][data-part="mark"] {
+    display: block;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-drop);
+  }
+
+  [data-layout="lens"] [data-scope="wordmark"][data-part="mark"] {
+    margin: 0 9px 0 6px;
+  }
+
+  [data-scope="wordmark"][data-part="glass"] {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    color: var(--lens-mark-glyph);
+    background: var(--lens-mark-glass);
+    box-shadow: var(--lens-mark-rim);
+  }
+
+  [data-scope="wordmark"][data-part="root"][data-size="lg"] [data-part="mark"] {
+    width: 44px;
+    height: 44px;
+    padding: 3px;
+  }
+
+  [data-scope="wordmark"][data-part="root"][data-size="sm"] [data-part="mark"] {
+    width: 22px;
+    height: 22px;
+  }
+
+  /* `.navbtn`: 36 x 30, radius 8, ink-2, 17 px glyphs. */
+  [data-layout="lens"] [data-scope="sysnav"][data-part="list"] {
+    gap: 2px;
+  }
+
+  [data-layout="lens"] [data-scope="sysnav"][data-part="item"] {
+    justify-content: center;
+    width: 36px;
+    height: 30px;
+    padding: 0;
+    border-radius: var(--hub-radius-sm);
+    color: var(--hub-text-secondary);
+  }
+
+  [data-layout="lens"] [data-scope="sysnav"][data-part="item"]:hover {
+    color: var(--hub-text-primary);
+  }
+
+  [data-layout="lens"] [data-scope="sysnav"][data-part="icon"] svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
+  [data-layout="lens"] [data-scope="shell"][data-sysnav="icons"] [data-scope="sysnav"][data-part="badge"],
+  [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] {
+    inset-block-start: 1px;
+    inset-inline: auto 1px;
+  }
+
+  [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"],
+  [data-scope="shell"][data-sysnav="icons"] [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+    min-inline-size: 16px;
+    inline-size: auto;
+    block-size: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    color: var(--hub-badge-attention-fg);
+    background: var(--hub-badge-attention-bg);
+    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    font: 700 10px/16px var(--hub-font-ui);
+    text-align: center;
+  }
+
+  [data-scope="shell"][data-sysnav="icons"] [data-layout="lens"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+    display: block;
+  }
+
+  /* `.search`: 420 x 30, radius 9, translucent white on the frame, a hairline ring. */
+  [data-layout="lens"] [data-scope="search-pill"][data-part="root"] {
+    flex: 0 1 420px;
+    gap: 9px;
+    min-width: 0;
+    height: 30px;
+    padding: 0 5px 0 11px;
+    border: 0;
+    border-radius: 9px;
+    color: var(--hub-text-tertiary);
+    background: var(--lens-search-bg);
+    box-shadow: 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+    font: 400 13px/1 var(--hub-font-ui);
+  }
+
+  [data-layout="lens"] [data-scope="search-pill"][data-part="root"]:hover {
+    background: var(--lens-search-bg-hover);
+    box-shadow: var(--lens-search-ring-hover);
+  }
+
+  [data-layout="lens"] [data-scope="search-pill"][data-part="icon"] svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  [data-layout="lens"] [data-scope="search-pill"][data-part="placeholder"] {
+    flex: 1 1 auto;
+    font: inherit;
+    text-align: start;
+  }
+
+  /* `.kbd`: Fira 10.5/18 on the sheet, a hairline and a 1 px foot. */
+  [data-layout="lens"] [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+    gap: 0;
+    height: 18px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    color: var(--hub-kbd-fg);
+    background: var(--hub-kbd-bg);
+    box-shadow: var(--hub-kbd-edge);
+    font: 500 10.5px/18px var(--hub-font-mono);
+    white-space: nowrap;
+  }
+
+  [data-layout="lens"] [data-scope="search-pill"] [data-scope="kbd"] :is([data-part="key"], [data-part="separator"]) {
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    font: inherit;
+  }
+
+  /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
+  [data-layout="lens"] [data-scope="shell"][data-part="status"] {
+    margin-inline-end: 6px;
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+    gap: 7px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--hub-radius-sm);
+    font: 400 12px/1 var(--hub-font-ui);
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"][data-part="root"][data-quiet] {
+    color: var(--hub-text-tertiary);
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"][data-part="label"] {
+    font: inherit;
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"][data-part="indicator"] {
+    width: 6px;
+    height: 6px;
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"][data-part="dot"] {
+    width: 6px;
+    height: 6px;
+  }
+
+  [data-layout="lens"] [data-scope="status-pill"][data-part="root"][data-tone="positive"] [data-part="dot"] {
+    box-shadow: var(--lens-ok-halo);
+  }
+
+  /* `.cap`: 46 x 44. */
+  [data-layout="lens"] [data-scope="window-controls"] :is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+    width: 46px;
+    height: 44px;
+    color: var(--hub-text-secondary);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The lens row (`.lensrow`, the switcher): out of the band into the sidebar's top 66 px.     */
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="root"] {
+    position: absolute;
+    inset-block-start: 100%;
+    inset-inline-start: 0;
+    z-index: var(--hub-layer-local-raised);
+    width: var(--_nav-w);
+    min-width: 0;
+    height: var(--hub-layout-switcher-extent);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="list"] {
+    gap: 8px;
+    height: 100%;
+    padding: 0 16px;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="entry"]:not([data-overflow]) {
+    position: relative;
+  }
+
+  /* `.lens`: 34 px (the current one 42), a 2 px metal ring, the lens drop; it lifts on hover and
+   * presses to 0.94 on the spring. */
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"] {
+    --_lens: 34px;
+    display: block;
+    width: var(--_lens);
+    height: var(--_lens);
+    padding: 2px;
+    border-radius: 50%;
+    color: var(--hub-text-tertiary);
+    background: var(--lens-metal);
+    box-shadow: var(--lens-drop);
+    transition: transform var(--hub-motion-utility) var(--hub-ease-spring);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"] {
+    --_lens: 42px;
+    padding: 2px;
+    color: var(--hub-text-tertiary);
+    background: var(--lens-metal);
+    box-shadow: var(--lens-drop);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover {
+    background: var(--lens-metal);
+    transform: translateY(-1px) scale(1.07);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:active {
+    transform: scale(0.94);
+    transition-duration: var(--hub-motion-micro);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:focus-visible {
+    outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+    outline-offset: 2px;
+  }
+
+  /* The red index dot under the current lens (`.lens.is-active::after`). */
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    inset-block-end: -9px;
+    inset-inline-start: 50%;
+    width: 4px;
+    height: 4px;
+    margin-inline-start: -2px;
+    border-radius: 50%;
+    background: var(--lens-index);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="thumb-frame"] {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* `.lens__glass`: graphite, the picture soft until hover or current, the highlight over it. */
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--lens-graphite);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--lens-glass);
+    box-shadow: var(--lens-glass-rim);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    transition: opacity var(--hub-motion-route) var(--hub-ease-standard), transform var(--hub-motion-route) var(--hub-ease-standard);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > [data-part="lens"] {
+    opacity: 0;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is(:hover, [aria-current="page"]) [data-part="glass"] > [data-part="lens"] {
+    opacity: 1;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover [data-part="glass"] > canvas {
+    transform: scale(1.12);
+  }
+
+  /* A group's lens: the folder glyph on the graphite glass. */
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"][data-glyph] {
+    display: grid;
+    place-items: center;
+    color: var(--lens-mark-glyph);
+  }
+
+  /* `.lens--add`: 30 px, no metal, an inset ring and the glyph (create, join, "+N"). */
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]) {
+    --_lens: 30px;
+    padding: 0;
+    color: var(--hub-text-tertiary);
+    background: none;
+    box-shadow: var(--lens-add-ring);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]):hover {
+    color: var(--hub-text-primary);
+    background: none;
+    box-shadow: var(--lens-add-ring-hover);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is([data-action], [data-switcher-more]) [data-part="thumb-frame"] {
+    display: grid;
+    place-items: center;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="code"] {
+    font: 700 10px/1 var(--hub-font-ui);
+  }
+
+  /* `.lens__badge`: the mention count on the lens's corner, ringed in the frame; `.is-dot` the
+   * ink dot of unread messages. Neither moves a lens. */
+  [data-layout="lens"] [data-scope="switcher"][data-part="badge"] {
+    position: absolute;
+    z-index: var(--hub-layer-local-raised);
+    display: block;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+    inset-block-start: -5px;
+    inset-inline: auto -6px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    color: var(--hub-badge-attention-fg);
+    background: var(--hub-badge-attention-bg);
+    box-shadow: 0 0 0 2px var(--hub-bg-window);
+    font: 700 10px/16px var(--hub-font-ui);
+    text-align: center;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="badge"][data-kind="dot"] {
+    inset-block-start: -3px;
+    inset-inline: auto -3px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--hub-badge-dot);
+    box-shadow: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="voice"] {
+    position: absolute;
+    inset-block-end: -3px;
+    inset-inline-end: -3px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--hub-presence-online);
+    box-shadow: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="sync-ring"] {
+    position: absolute;
+    inset: -5px;
+    width: calc(100% + 10px);
+    height: calc(100% + 10px);
+    fill: none;
+    stroke: var(--hub-text-tertiary);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    pointer-events: none;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] [data-scope="skeleton"] {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The sidebar (`.side`): on the frame, the lens row's 66 px at its top.                     */
+
+  [data-layout="lens"] [data-scope="shell"][data-part="nav"] {
+    padding-block-start: var(--hub-layout-switcher-extent);
+  }
+
+  [data-layout="lens"] [data-scope="shell"][data-part="nav-surface"] {
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  /* The Space identity (`.spacehead`): the slot's parts join the header grid -- the name as the menu
+   * button in row 1 beside Invite, the meta in row 2, the refresh state in row 3. */
+  [data-scope="space-nav"][data-part="header"] > [data-scope="space-header"][data-part="root"] {
+    display: contents;
+  }
+
+  /* `.spacehead__name`: 600 20/28 Display, padding 1 6, pulled 6 px back, radius 8; its chevron 16 px in ink-3. */
+  [data-layout="lens"] [data-scope="space-nav"][data-part="header"] [data-scope="space-header"][data-part="title"] {
+    display: flex;
+    grid-area: 1 / 1 / auto / span 3;
+    justify-self: start;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: -6px;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: var(--hub-radius-sm);
+    color: var(--hub-text-primary);
+    background: none;
+    font: 600 20px/28px var(--hub-font-display);
+    letter-spacing: -0.02em;
+    text-align: start;
+  }
+
+  [data-layout="lens"] button[data-scope="space-header"][data-part="title"]:hover {
+    background: var(--hub-surface-nav-hover);
+  }
+
+  [data-layout="lens"] [data-scope="space-nav"][data-part="header"] [data-scope="space-header"][data-part="name"] {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    white-space: nowrap;
+  }
+
+  [data-scope="space-header"][data-part="chevron"] {
+    flex: none;
+    margin-block-start: 2px;
+    color: var(--hub-text-tertiary);
+  }
+
+  /* `.spacehead__meta`: 13/18 ink-3, 8 px apart, a 3 px `.dotsep` between facts. */
+  [data-scope="space-header"][data-part="meta"] {
+    display: flex;
+    grid-area: 2 / 1 / auto / -1;
+    align-items: center;
+    gap: 8px;
+    margin: 2px 0 0;
+    color: var(--hub-text-tertiary);
+    font: 400 13px/18px var(--hub-font-ui);
+    white-space: nowrap;
+  }
+
+  [data-scope="space-header"][data-part="sep"] {
+    flex: none;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--hub-text-disabled);
+  }
+
+  /* `.here`: the live dot, 6 px before "N here". */
+  [data-scope="space-header"][data-part="here"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  [data-scope="space-header"][data-part="here-dot"] {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--hub-presence-online);
+  }
+
+  [data-scope="space-header"][data-part="status"] {
+    grid-area: 3 / 1 / auto / -1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    margin: 0;
+    color: var(--hub-text-tertiary);
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  [data-scope="space-header"][data-part="status"][data-state="error"] {
+    color: var(--hub-danger-ink);
+  }
+
+  [data-scope="space-header"][data-part="status"]:empty {
+    display: none;
+  }
+
+  /* The footer: the voice panel (`.vpanel`, margin 0 10 4) and the identity (`.me`, margin
+   * 0 10 8, 58 px, radius 12, on the frame). */
+  [data-layout="lens"] [data-scope="shell"][data-part="nav-footer"] {
+    gap: 0;
+    padding: 0;
+  }
+
+  [data-layout="lens"] [data-scope="shell"][data-part="voice-slot"] {
+    margin: 0 10px 4px;
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"] {
+    gap: 11px;
+    min-height: 58px;
+    margin: 0 10px 8px;
+    padding: 0 4px 0 8px;
+    border-radius: var(--hub-radius-lg);
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"]:hover {
+    background: var(--hub-surface-nav-hover);
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+    width: 34px;
+    height: 34px;
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="text"] {
+    gap: 2px;
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="name"] {
+    color: var(--hub-text-primary);
+    font: 600 14px/18px var(--hub-font-ui);
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="secondary"] {
+    color: var(--hub-text-tertiary);
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] {
+    gap: 0;
+  }
+
+  /* `.me__txt` is two lines: the name and where you are; the node id stays in the profile. */
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="node"] {
+    display: none;
+  }
+
+  /* `.fbtn`: 32 x 32, radius 8, ink-2, 17 px glyphs. */
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--hub-radius-sm);
+    color: var(--hub-text-secondary);
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"] svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  [data-layout="lens"] [data-scope="identity-strip"][data-part="presence"] {
+    box-shadow: 0 0 0 2px var(--hub-bg-window);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Avatars as lenses (`.av`): the scene in glass inside a 1.5 px metal ring. Initials without */
+  /* art keep the look's plain disc.                                                            */
+
+  [data-scope="avatar"][data-part="root"]:has(> [data-part="image"]) {
+    padding: 1.5px;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-avatar-drop);
+  }
+
+  [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after {
+    content: "";
+    position: absolute;
+    inset: 1.5px;
+    z-index: 0;
+    border-radius: 50%;
+    background: var(--lens-glass-hi);
+    box-shadow: var(--lens-glass-hi-rim);
+    pointer-events: none;
+  }
+
+  /* The voice stage's lens (`.vlens`): a 5 px ring, the deep drop, the stage glass. */
+  [data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"]:has(> [data-part="image"]) {
+    padding: 5px;
+    box-shadow: var(--lens-voice-drop);
+  }
+
+  [data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after {
+    inset: 5px;
+    background: var(--lens-voice-glass);
+    box-shadow: var(--lens-voice-rim);
+  }
+
+  /* The speaking ring: 1.5 px green 2 px out (`.av.is-speaking`); on the stage 3 px, 9 px out
+   * (`.vlens.is-speaking::before`). The halo swells from it and fades (SpeakingRing). */
+  [data-scope="avatar"][data-part="ring"] {
+    inset: -3.5px;
+    border: 1.5px solid var(--hub-voice-speaking);
+    box-shadow: none;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-stage] {
+    inset: -9px;
+    border-width: 3px;
+    box-shadow: none;
+  }
+
+  [data-scope="speaking-ring"][data-part="halo"] {
+    position: absolute;
+    inset: -1.5px;
+    border: 1.5px solid var(--lens-speaking-halo);
+    border-radius: 50%;
+    opacity: 0;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-stage] [data-scope="speaking-ring"][data-part="halo"] {
+    inset: -3px;
+    border-width: 3px;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="off"] [data-scope="speaking-ring"][data-part="halo"] {
+    visibility: hidden;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The channel start (`.intro`): an 84 px lens, "Welcome to #name" in Display 24/30, the     */
+  /* promise in 14/21 ink-3; the timeline head's own sentence gives way to it.                  */
+
+  [data-scope="space-channel"][data-part="start-text"] {
+    display: none;
+  }
+
+  [data-scope="channel-start"][data-part="root"] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0 0 18px 50px;
+  }
+
+  [data-scope="channel-start"][data-part="lens"] {
+    display: block;
+    width: 84px;
+    height: 84px;
+    margin-block-end: 10px;
+    padding: 3px;
+    border-radius: 50%;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-start-drop);
+  }
+
+  [data-scope="channel-start"][data-part="glass"],
+  [data-scope="space-peek"][data-part="glass"] {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--lens-graphite);
+  }
+
+  :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"] > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--lens-glass);
+    box-shadow: var(--lens-glass-rim);
+  }
+
+  [data-scope="channel-start"][data-part="title"] {
+    margin: 0;
+    color: var(--hub-text-primary);
+    font: 600 24px/30px var(--hub-font-display);
+    letter-spacing: -0.02em;
+  }
+
+  [data-scope="channel-start"][data-part="text"] {
+    max-width: 520px;
+    margin: 0;
+    color: var(--hub-text-tertiary);
+    font: 400 14px/21px var(--hub-font-ui);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The delivery tick (`.tick`): check, then check-check sliding in, in the accent.           */
+
+  [data-scope="delivery-tick"][data-part="glyph"] {
+    position: relative;
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    vertical-align: -3px;
+    color: var(--hub-tick-sent);
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"] > svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] {
+    color: var(--hub-tick-delivered);
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] > [data-part="first"] {
+    translate: -1.33px 0;
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"]:is([data-state="sending"], [data-state="queued"]) {
+    color: var(--hub-tick-pending);
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"][data-state="failed"] {
+    color: var(--hub-tick-failed);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The depth-of-field voice stage (`.stage`, `.stage__frame`) and its chips.                 */
+
+  [data-scope="voice-stage-decor"][data-part="root"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: var(--hub-radius-stage);
+    pointer-events: none;
+  }
+
+  [data-scope="voice-stage-decor"][data-part="place"] {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  [data-scope="voice-stage-decor"][data-part="frame"] {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--lens-stage-rim);
+  }
+
+  /* `.chip`: the stage's chips (the live clock and "End-to-end encrypted" with the green shield,
+   * `.chip--right`) in translucent white over the out-of-focus place. */
+  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"]:is([data-part="live"], [data-part="top-e2ee"]) {
+    background: var(--lens-chip-bg);
+    box-shadow: var(--lens-chip-shadow);
+  }
+
+  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"][data-part="top-e2ee"] {
+    gap: 7px;
+    height: 30px;
+    margin-inline-start: auto;
+    padding: 0 12px 0 10px;
+    border-radius: 15px;
+    color: var(--hub-text-secondary);
+    font: 600 12px var(--hub-font-ui);
+    white-space: nowrap;
+  }
+
+  [data-scope="voice-stage"][data-part="root"] [data-scope="voice-stage"][data-part="top-e2ee"] > svg {
+    width: 14px;
+    height: 14px;
+    color: var(--hub-presence-online);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The Space peek: a white card, a 72 px lens beside the name (Display 17) and the facts.    */
+
+  [data-scope="space-peek"][data-part="root"] {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 256px;
+    padding: 14px;
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-overlay);
+  }
+
+  [data-scope="space-peek"][data-part="lens"] {
+    display: block;
+    flex: none;
+    width: 72px;
+    height: 72px;
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-drop);
+  }
+
+  [data-scope="space-peek"][data-part="text"] {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  [data-scope="space-peek"][data-part="name"] {
+    color: var(--hub-text-primary);
+    font: 600 17px/22px var(--hub-font-display);
+    letter-spacing: -0.01em;
+  }
+
+  [data-scope="space-peek"][data-part="facts"] {
+    color: var(--hub-text-tertiary);
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The link map: a constellation of small lenses on the sheet.                               */
+
+  [data-scope="link-map"][data-part="drawing"] {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  [data-scope="link-map"][data-part="edge"] {
+    fill: none;
+    stroke: var(--hub-line-strong);
+    stroke-width: 1;
+  }
+
+  [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+    stroke: var(--hub-link-relay);
+    stroke-dasharray: 4 3;
+  }
+
+  [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+    stroke: var(--hub-line-default);
+    stroke-dasharray: 2 3;
+  }
+
+  [data-scope="link-map"][data-part="node"] [data-part="ring"] {
+    fill: var(--hub-text-disabled);
+  }
+
+  [data-scope="link-map"][data-part="node"] [data-part="glass"] {
+    fill: var(--lens-graphite);
+  }
+
+  [data-scope="link-map"][data-part="node"][data-kind="self"] [data-part="glass"] {
+    fill: var(--hub-accent);
+  }
+
+  [data-scope="link-map"][data-part="node"][data-speaking] [data-part="ring"] {
+    fill: var(--hub-voice-speaking);
+  }
+
+  [data-scope="link-map"][data-part="node"] [data-part="highlight"] {
+    fill: var(--hub-text-on-art);
+    opacity: 0.22;
+  }
+
+  [data-scope="link-map"][data-part="node"] [data-part="index"] {
+    fill: var(--lens-index);
+  }
+
+  [data-scope="link-map"][data-part="node"] text {
+    fill: var(--hub-text-secondary);
+    font: 400 9px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="link-map"][data-part="node"][data-focused] text {
+    fill: var(--hub-text-primary);
+    font-weight: 600;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Places through apertures that fill their box (the Home hero, the onboarding lens).       */
+
+  [data-scope="lens-aperture"][data-part="fit"] {
+    position: absolute;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    border-radius: inherit;
+  }
+
+  [data-scope="lens-aperture"][data-part="pan"] {
+    position: absolute;
+    inset: 0;
+    display: block;
+  }
+
+  [data-scope="lens-aperture"][data-part="pan"][data-drift] {
+    inset-inline: -12px;
+  }
+
+  [data-scope="lens-aperture"][data-part="pan"] > canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* The Home hero: a pill aperture, 200 px tall, radius 100; the greeting beside it. */
+  [data-scope="home-hero"][data-part="art"] {
+    position: relative;
+    height: 200px;
+    overflow: hidden;
+    border-radius: 100px;
+    background: var(--lens-window-sky);
+    box-shadow: var(--lens-window-ring);
+  }
+
+  /* The onboarding lens: 520 px at (0.70 W, 0.50 H); 400 px at (0.74 W, 0.50 H) in small windows. */
+  [data-scope="onboarding-stage"][data-part="root"] {
+    position: relative;
+    min-height: 100%;
+    background: var(--hub-bg-window);
+  }
+
+  [data-scope="onboarding-stage"][data-part="backdrop"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  [data-scope="onboarding-stage"][data-part="lens"] {
+    --_size: 520px;
+    position: absolute;
+    inset-block-start: calc(50% - var(--_size) / 2);
+    inset-inline-start: calc(70% - var(--_size) / 2);
+    width: var(--_size);
+    height: var(--_size);
+    padding: 4px;
+    border-radius: 50%;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-voice-drop);
+  }
+
+  [data-scope="onboarding-stage"][data-part="glass"] {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--lens-graphite);
+  }
+
+  [data-scope="onboarding-stage"][data-part="glass"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--lens-voice-glass);
+    box-shadow: var(--lens-voice-rim);
+  }
+
+  [data-scope="onboarding-stage"][data-part="content"] {
+    position: relative;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The portal's layers (portal/spacePortal.ts builds them; every box is placed inline).        */
+
+  [data-scope="lens-portal"] canvas {
+    display: block;
+    max-width: none;
+  }
+
+  /* The iris clips the destination's view and the blades to the glass; the view's rectangle clips
+   * and the focus disc clip what they hold. */
+  [data-scope="lens-portal"] :is([data-part="iris"], [data-part="clip-x"], [data-part="clip-y"], [data-part="disc"]) {
+    overflow: hidden;
+  }
+
+  [data-scope="lens-portal"] :is([data-part="iris"], [data-part="disc"]) {
+    border-radius: 50%;
+  }
+
+  /* `.p-caption`: the way from here to there, 40 px, on white at 0.86. */
+  [data-scope="lens-portal"][data-part="caption"] > [data-part="pill"] {
+    position: absolute;
+    inset-block-end: 26px;
+    inset-inline-start: 50%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    padding: 0 16px 0 11px;
+    border-radius: 20px;
+    color: var(--hub-text-primary);
+    background: var(--lens-caption-bg);
+    box-shadow: var(--hub-shadow-float);
+    font: 600 13px/1 var(--hub-font-ui);
+    white-space: nowrap;
+    translate: -50% 0;
+  }
+
+  [data-scope="lens-portal"] :is([data-part="from"], [data-part="to"]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  [data-scope="lens-portal"] [data-part="from"] {
+    color: var(--hub-text-tertiary);
+    font-weight: 400;
+  }
+
+  [data-scope="lens-portal"] [data-part="arrow"] {
+    color: var(--hub-text-tertiary);
+  }
+
+  [data-scope="lens-portal"] [data-part="meta"] {
+    margin-inline-start: 2px;
+    padding-inline-start: 10px;
+    border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
+    color: var(--hub-text-tertiary);
+    font-weight: 400;
+  }
+
+  /* `.mlens`: a 20 px lens, a 1.5 px metal ring. */
+  [data-scope="lens-portal"] [data-part="mini-lens"] {
+    display: block;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 1.5px;
+    border-radius: 50%;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-mini-ring);
+  }
+
+  [data-scope="lens-portal"] [data-part="mini-lens"] > canvas {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    box-shadow: var(--lens-mini-rim);
+  }
+
+  /* The accents' still iris. */
+  [data-scope="lens-portal"]:is([data-part="peer-iris"], [data-part="switch-accent"]) svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  [data-scope="lens-portal"][data-part="switch-accent"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  /* The empty-state art fills its reserved box. */
+  [data-scope="empty-art"][data-part="image"] {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Responsive (9.8).                                                                             */
+
+@media (width < 1180px), (height < 760px) {
+  .hub-exp-lens [data-scope="onboarding-stage"][data-part="lens"] {
+    --_size: 400px;
+    inset-inline-start: calc(74% - var(--_size) / 2);
+  }
+}
+
+/* Below 900 px the sidebar is a drawer: the lens row returns to the band, before the search. */
+@container hub-shell (width < 900px) {
+  .hub-exp-lens [data-scope="shell"][data-part="layout"][data-layout="lens"] {
+    grid-template-columns: 0 minmax(0, 1fr) var(--hub-layout-gutter);
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="lens-sheet"][data-part="root"] {
+    margin-inline-start: var(--hub-layout-gutter);
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="lens-band"][data-part="start"] {
+    width: auto;
+    padding-inline-end: 8px;
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="switcher"][data-part="root"] {
+    position: relative;
+    inset: auto;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 60px;
+    height: 100%;
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="switcher"][data-part="list"] {
+    padding: 0 4px;
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="lens-band"][data-part="centre"] {
+    flex: none;
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="shell"][data-part="nav"] {
+    padding-block-start: 0;
+  }
+
+  .hub-exp-lens [data-layout="lens"] [data-scope="shell"][data-part="nav-surface"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-overlay-solid);
+    box-shadow: var(--hub-shadow-float);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Reduced motion: no lift, zoom or refocus transitions; states change at once.                */
+
+:root[data-hub-motion="reduced"] .hub-exp-lens {
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"],
+  [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas {
+    transition: none;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:is(:hover, :active),
+  [data-layout="lens"] [data-scope="switcher"][data-part="item"]:hover [data-part="glass"] > canvas {
+    transform: none;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forced colours (design-system 3.8): rings, glass and pictures are decoration; lenses keep a   */
+/* system outline, the index dot and badges system colours.                                    */
+
+@media (forced-colors: active) {
+  .hub-exp-lens {
+    [data-layout="lens"] [data-scope="switcher"][data-part="item"],
+    [data-scope="wordmark"][data-part="mark"],
+    [data-scope="channel-start"][data-part="lens"],
+    [data-scope="space-peek"][data-part="lens"] {
+      forced-color-adjust: none;
+      background: Canvas;
+      box-shadow: none;
+      outline: 1px solid CanvasText;
+    }
+
+    [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"]::after {
+      background: Highlight;
+    }
+
+    [data-layout="lens"] [data-scope="switcher"][data-part="glass"],
+    [data-scope="wordmark"][data-part="glass"],
+    :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"] {
+      color: CanvasText;
+      background: Canvas;
+    }
+
+    [data-layout="lens"] [data-scope="switcher"][data-part="item"][aria-current="page"] {
+      outline-width: 2px;
+    }
+
+    [data-layout="lens"] [data-scope="switcher"][data-part="glass"] > canvas,
+    [data-layout="lens"] [data-scope="switcher"][data-part="glass"]::after,
+    [data-scope="avatar"][data-part="root"]:has(> [data-part="image"])::after,
+    :is([data-scope="channel-start"], [data-scope="space-peek"])[data-part="glass"]::after,
+    [data-scope="voice-stage-decor"][data-part="root"],
+    [data-scope="lens-aperture"][data-part="fit"],
+    [data-scope="empty-art"][data-part="image"] {
+      display: none;
+    }
+
+    [data-layout="lens"] [data-scope="switcher"][data-part="badge"] {
+      forced-color-adjust: none;
+      color: HighlightText;
+      background: Highlight;
+      box-shadow: 0 0 0 1px Canvas;
+    }
+
+    [data-scope="avatar"][data-part="ring"],
+    [data-scope="speaking-ring"][data-part="halo"] {
+      forced-color-adjust: none;
+      border-color: Highlight;
+    }
+  }
+}

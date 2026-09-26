@@ -1,0 +1,85 @@
+// Aperture's link map (design-system 2.7, 4.3 "Link map"): a constellation
+// on the white sheet -- every node a small lens (metal ring, graphite glass
+// with a highlight), joined by fine straight lines; a relayed path dashed
+// amber, a connecting one faint. You are the larger lens with the red index
+// dot under it. Nodes keep the shared layout (`layoutLinkMap`). Static: the
+// drawing never animates. The picture is `aria-hidden`; the same facts are a
+// list for assistive technology.
+
+import type { DecorSlotProps } from "../../../theme/decorSlots";
+import { layoutLinkMap, type PlacedLinkNode } from "../../../theme/linkMapLayout";
+import { userTextLang } from "../../../theme/userTextLang";
+import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
+
+/** The drawing's coordinate box; the SVG scales to its column. */
+const BOX = { w: 240, h: 200 } as const;
+const NODE_R = 8;
+const SELF_R = 11;
+
+function point(placed: readonly PlacedLinkNode[], id: string): { x: number; y: number } | null {
+  const found = placed.find((node) => node.id === id);
+  return found === undefined ? null : { x: found.x, y: found.y };
+}
+
+const r1 = (value: number) => Math.round(value * 10) / 10;
+
+export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
+  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  return (
+    <figure data-scope="link-map" data-part="root">
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
+        {edges.map((edge) => {
+          const from = point(placed, edge.from);
+          const to = point(placed, edge.to);
+          if (from === null || to === null) return null;
+          return (
+            <path
+              key={`${edge.from}-${edge.to}`}
+              data-scope="link-map"
+              data-part="edge"
+              data-path={edge.path}
+              d={`M${r1(from.x)} ${r1(from.y)}L${r1(to.x)} ${r1(to.y)}`}
+            />
+          );
+        })}
+        {placed.map((node) => {
+          const self = node.kind !== "more" && node.node.kind === "self";
+          const r = self ? SELF_R : NODE_R;
+          return (
+            <g
+              key={node.id}
+              data-scope="link-map"
+              data-part="node"
+              data-kind={node.kind === "more" ? "more" : node.node.kind}
+              data-path={node.kind === "more" ? undefined : node.node.path}
+              data-state={node.kind === "more" ? undefined : node.node.state}
+              data-speaking={node.kind !== "more" && node.node.speaking === true ? "" : undefined}
+              data-focused={node.id === focusId ? "" : undefined}
+            >
+              <circle data-part="ring" cx={node.x} cy={node.y} r={r} />
+              <circle data-part="glass" cx={node.x} cy={node.y} r={r - 1.5} />
+              <ellipse data-part="highlight" cx={r1(node.x - r * 0.3)} cy={r1(node.y - r * 0.4)} rx={r1(r * 0.4)} ry={r1(r * 0.22)} />
+              {self && <circle data-part="index" cx={node.x} cy={node.y + r + 4} r="2" />}
+              <text
+                x={node.x}
+                y={node.y + r + (self ? 16 : 12)}
+                textAnchor="middle"
+                data-type="micro"
+                lang={node.kind === "more" ? undefined : userTextLang(node.node.label)}
+              >
+                {node.kind === "more" ? `+${node.count}` : node.node.label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <HubVisuallyHidden as="ul">
+        {nodes.map((node) => (
+          <li key={node.id} lang={userTextLang(node.label)}>
+            {node.label}
+          </li>
+        ))}
+      </HubVisuallyHidden>
+    </figure>
+  );
+}
