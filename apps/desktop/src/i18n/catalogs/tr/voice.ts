@@ -86,7 +86,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   perPeerHeading: "Eş başına",
   yourAudioHeading: "Senin sesin",
   latencyKey: "Gecikme",
-  nodeLabel: (code: string) => `Düğüm ${code}`,
+  nodeLabel: (code: string) => `D\u00dc\u011e\u00dcM ${code}`,
   connectionHeading: "Bağlantı",
   audioHeading: "Ses",
   joinedAt: (time: string) => `Katıldı: ${time}`,

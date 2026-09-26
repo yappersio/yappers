@@ -1534,6 +1534,7 @@
   block-size: calc(100% - 20px);
   margin: 0 20px 20px;
   border-radius: var(--hub-radius-stage);
+  background: var(--lens-stage-base);
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
@@ -1599,7 +1600,7 @@
 
 .hub-exp-lens [data-scope="voice-stage"][data-part="live-dot"] {
   background: var(--hub-link-direct);
-  box-shadow: 0 0 0 3px var(--hub-positive-soft);
+  box-shadow: var(--lens-live-halo);
 }
 
 .hub-exp-lens [data-scope="voice-stage"][data-part="live"] [data-scope="voice-clock"] {
@@ -1646,7 +1647,7 @@
   block-size: 38px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-raised);
-  box-shadow: var(--hub-shadow-float);
+  box-shadow: var(--lens-voice-badge-shadow);
   color: var(--hub-danger-ink);
 }
 
@@ -1904,6 +1905,15 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger-soft);
 }
 
+/* The dock's own leave red (`.vbtn.leave`) is not the look's danger fill. */
+.hub-exp-horizon [data-scope="voice-panel"] [data-voice-part="panel-leave"] {
+  background: var(--horizon-leave);
+}
+
+.hub-exp-horizon [data-scope="voice-panel"] [data-voice-part="panel-leave"]:hover {
+  background: var(--horizon-leave-hover);
+}
+
 /* The line under the keys is always there: push to talk's key, or the links. */
 .hub-exp-horizon [data-scope="voice-panel"][data-part="line"] {
   display: flex;
@@ -2019,8 +2029,8 @@
   inset-inline-end: -2px;
   inline-size: 30px;
   block-size: 30px;
-  background: var(--hub-surface-overlay);
-  box-shadow: 0 0 0 3px var(--hub-surface-overlay-solid);
+  background: var(--horizon-pod-badge);
+  box-shadow: var(--horizon-pod-badge-ring);
   color: var(--hub-danger);
 }
 
@@ -2237,6 +2247,7 @@
 /* Deck (`.deck`): a night-blue block with a pixel frame; the state and the time, the place, the
  * links, four keys. */
 .hub-exp-pixel [data-scope="voice-panel"][data-part="root"] {
+  block-size: 130px;
   padding: 10px;
   border-radius: var(--hub-radius-xs);
   box-shadow:
@@ -2313,10 +2324,11 @@
   block-size: 32px;
   border-radius: var(--hub-radius-xs);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
-    0 var(--hub-px) 0 var(--hub-text-primary),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
-    var(--hub-px) 0 0 var(--hub-text-primary);
+    0 calc(var(--hub-px) * -1) 0 var(--pixel-deck-frame),
+    0 var(--hub-px) 0 var(--pixel-deck-frame),
+    calc(var(--hub-px) * -1) 0 0 var(--pixel-deck-frame),
+    var(--hub-px) 0 0 var(--pixel-deck-frame),
+    var(--pixel-deck-drop);
 }
 
 /* Header. */
@@ -2394,12 +2406,13 @@
   padding: 30px 0 0;
   border-radius: var(--hub-radius-xs);
   background: var(--hub-surface-raised);
+  /* The tile's own shelf (`.tile.pfs`'s `--sc`) is darker than the shared --pixel-shelf. */
   box-shadow:
     0 calc(var(--hub-px) * -1) 0 var(--hub-text-primary),
     0 var(--hub-px) 0 var(--hub-text-primary),
     calc(var(--hub-px) * -1) 0 0 var(--hub-text-primary),
     var(--hub-px) 0 0 var(--hub-text-primary),
-    var(--hub-shadow-float);
+    0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.25);
   outline: none;
 }
 
@@ -2419,19 +2432,19 @@
   inset-inline: 0;
   display: block;
   block-size: 88px;
-  background: var(--hub-attention-soft);
+  background: var(--pixel-tile-band-1);
 }
 
 .hub-exp-pixel [data-scope="voice-tile"][data-part="root"]:nth-child(4n + 2) [data-part="frame"] {
-  background: var(--hub-info-soft);
+  background: var(--pixel-tile-band-2);
 }
 
 .hub-exp-pixel [data-scope="voice-tile"][data-part="root"]:nth-child(4n + 3) [data-part="frame"] {
-  background: var(--hub-warning-soft);
+  background: var(--pixel-tile-band-3);
 }
 
 .hub-exp-pixel [data-scope="voice-tile"][data-part="root"]:nth-child(4n + 4) [data-part="frame"] {
-  background: var(--hub-positive-soft);
+  background: var(--pixel-tile-band-4);
 }
 
 .hub-exp-pixel [data-scope="voice-tile"][data-part="corner"] {
@@ -2616,16 +2629,17 @@
   display: flex;
 }
 
+/* The foot pill (`.vfoot .pill`) stays translucent white over the stage, by day and night. */
 .hub-exp-pixel [data-scope="voice-stage-bar"][data-part="status"] > span {
   block-size: 24px;
   padding: 0 8px;
   border-radius: var(--hub-radius-xs);
-  background: var(--hub-surface-raised);
+  background: rgba(255, 255, 255, 0.92);
   box-shadow:
-    0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
-    0 var(--hub-px) 0 var(--hub-surface-raised),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
-    var(--hub-px) 0 0 var(--hub-surface-raised);
+    0 calc(var(--hub-px) * -1) 0 rgba(255, 255, 255, 0.92),
+    0 var(--hub-px) 0 rgba(255, 255, 255, 0.92),
+    calc(var(--hub-px) * -1) 0 0 rgba(255, 255, 255, 0.92),
+    var(--hub-px) 0 0 rgba(255, 255, 255, 0.92);
   color: var(--hub-text-secondary);
   font: 500 12px/20px var(--hub-font-ui);
 }
