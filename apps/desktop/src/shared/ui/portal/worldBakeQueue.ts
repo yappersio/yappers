@@ -14,7 +14,7 @@
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { LOOKS, type LookId } from "../../theme/experiences";
-import { loadPackKits } from "../../theme/packRegistry";
+import { getThemePack, loadPackKits } from "../../theme/packRegistry";
 import { DEFAULT_ART_KIT } from "../../theme/themePack";
 import { artworkBitmap } from "../art/artworks";
 import { rasterizeSvg } from "../art/artRaster";
@@ -99,11 +99,14 @@ function deviceSize(target: WorldTarget): { w: number; h: number } {
 
 /**
  * The texture key of a place's world (`world`) or its glass copy
- * (`world-glass`, stored at 1/8 of the size its key names).
+ * (`world-glass`, stored at 1/8 of the size its key names). A generated
+ * place's key carries its pack's generator version (`ThemePack.artVersion`).
  */
 export function worldKey(place: PlaceRef, target: WorldTarget, kind: "world" | "world-glass" = "world"): string {
   const size = deviceSize(target);
-  return textureKey({ look: target.look, kind, placeKey: placeKey(place), width: size.w, height: size.h, dpr: target.dpr });
+  const version = place.kind === "generated" ? getThemePack(LOOKS[target.look].experience).artVersion : undefined;
+  const id = version === undefined ? placeKey(place) : `${placeKey(place)}@${version}`;
+  return textureKey({ look: target.look, kind, placeKey: id, width: size.w, height: size.h, dpr: target.dpr });
 }
 
 /** False once the look, pixel ratio or window size moved on: the bake's result is dropped. */

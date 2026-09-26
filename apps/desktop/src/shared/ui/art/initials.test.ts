@@ -20,6 +20,12 @@ describe("initials (design-system 11.3)", () => {
     expect(initials("  -- (Ada) ", "en")).toBe("A");
   });
 
+  it("answers a repeated name from its cache, per locale", () => {
+    expect(initials("ilke ay", "tr")).toBe("\u0130A");
+    expect(initials("ilke ay", "en")).toBe("IA");
+    expect(initials("ilke ay", "tr")).toBe("\u0130A");
+  });
+
   it("is empty without words, and falls back to the account id", () => {
     expect(initials("  ", "en")).toBe("");
     expect(idInitials("k7f2-0a19")).toBe("K7");

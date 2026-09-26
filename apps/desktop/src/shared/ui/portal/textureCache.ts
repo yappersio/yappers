@@ -14,6 +14,8 @@ declare module "../../theme/themePack" {
   interface TextureCache {
     /** The cached bitmap for drawing only (never transfer it), or null; marks it recently used. */
     get(key: string): ImageBitmap | null;
+    /** Whether the texture is resident, without marking it recently used (for subscriptions and checks). */
+    has(key: string): boolean;
     /**
      * Stores a bitmap the cache now owns. It closes it on eviction or
      * replacement; a replaced or released bitmap of a pinned key stays open
@@ -121,6 +123,9 @@ export function createTextureCache(options: TextureCacheOptions = {}): TextureCa
   };
 
   return {
+    has(key) {
+      return entries.has(key);
+    },
     get(key) {
       const entry = entries.get(key);
       if (entry === undefined) return null;

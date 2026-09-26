@@ -65,6 +65,20 @@ describe("texture cache (design-system 5.3.4)", () => {
     expect(cache.bytes()).toBe(800);
   });
 
+  it("answers has() without marking the texture recently used", () => {
+    const cache = createTextureCache({ budgetBytes: bitmapBytes({ width: 10, height: 10 }) * 2 });
+    const a = bitmap(10, 10);
+    const b = bitmap(10, 10);
+    cache.put(key("a"), a);
+    cache.put(key("b"), b);
+    expect(cache.has(key("a"))).toBe(true);
+    expect(cache.has(key("z"))).toBe(false);
+    cache.put(key("c"), bitmap(10, 10));
+    // "a" stayed least recently used, so it went first.
+    expect(cache.has(key("a"))).toBe(false);
+    expect(cache.has(key("b"))).toBe(true);
+  });
+
   it("never evicts a pinned texture", () => {
     const cache = createTextureCache({ budgetBytes: 400 });
     const a = bitmap(10, 10);

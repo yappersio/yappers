@@ -14,9 +14,37 @@ function firstGrapheme(word: string, locale: string): string {
   return "";
 }
 
+/** The segmenters and the answers are cached: avatars ask on every render. */
+const MAX_CACHED_INITIALS = 512;
+const initialsCache = new Map<string, string>();
+const wordSegmenters = new Map<string, Intl.Segmenter>();
+
+function wordSegmenter(locale: string): Intl.Segmenter {
+  let segmenter = wordSegmenters.get(locale);
+  if (segmenter === undefined) {
+    segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+    wordSegmenters.set(locale, segmenter);
+  }
+  return segmenter;
+}
+
 /** Up to two initials of a display name; empty when the name has no words. */
 export function initials(name: string, locale: string): string {
-  const segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+  // A locale tag never holds "|", so the key splits unambiguously.
+  const key = `${locale}|${name}`;
+  const cached = initialsCache.get(key);
+  if (cached !== undefined) return cached;
+  const value = computeInitials(name, locale);
+  if (initialsCache.size >= MAX_CACHED_INITIALS) {
+    const oldest = initialsCache.keys().next().value;
+    if (oldest !== undefined) initialsCache.delete(oldest);
+  }
+  initialsCache.set(key, value);
+  return value;
+}
+
+function computeInitials(name: string, locale: string): string {
+  const segmenter = wordSegmenter(locale);
   const found: string[] = [];
   for (const segment of segmenter.segment(name)) {
     if (found.length === 2) break;

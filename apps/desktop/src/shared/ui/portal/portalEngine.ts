@@ -79,6 +79,10 @@ export const ABORT_FADE_MS = 200;
 export const PHASE_OVERRUN_MS = 1_000;
 /** Settle runs in idle time, at the latest this long after phase B's last frame. */
 const SETTLE_IDLE_TIMEOUT_MS = 100;
+/** A review freeze waits at most this many frames for phase B's animations to appear. */
+export const FREEZE_REVEAL_FRAMES = 60;
+/** ...and takes them as complete once this many frames in a row added none. */
+export const FREEZE_QUIET_FRAMES = 2;
 
 /** Something that takes part in every portal (P1C closes floating layers). */
 export interface PortalParticipant {
@@ -204,6 +208,24 @@ export function portalAnimations(ctx: PortalContext): Animation[] {
   add(ctx.regions.chrome.getAnimations());
   add(ctx.world.slotA().getAnimations({ subtree: true }));
   add(ctx.world.slotB().getAnimations({ subtree: true }));
+  return [...found];
+}
+
+/**
+ * The director's own animations: in the chosen preparation's container, on
+ * a region part or on a world slot. Ambient loops (the world's drift, a
+ * mirrored footer's glow) and the destination's own animations are not
+ * among them.
+ */
+function directorAnimations(ctx: PortalContext, container: HTMLElement): Animation[] {
+  const found = new Set<Animation>();
+  const add = (list: Animation[]) => list.forEach((animation) => found.add(animation));
+  add(container.getAnimations({ subtree: true }));
+  for (const target of [ctx.regions.nav, ctx.regions.stage, ctx.regions.context]) {
+    for (const part of target.parts) add(part.getAnimations());
+  }
+  add(ctx.world.slotA().getAnimations());
+  add(ctx.world.slotB().getAnimations());
   return [...found];
 }
 
@@ -417,17 +439,22 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     chrome.keep.style.visibility = visibility;
   };
 
-  /** Pauses the portal at `p` of its nominal timeline for review (development only; never settles). */
+  /**
+   * Pauses the portal at `p` of its nominal timeline for review (development
+   * only; never settles). Only the director's own animations are posed; the
+   * ambient loops stay at their paused time.
+   */
   const freezeAt = async (
     p: number,
     director: PortalDirector,
     portal: PreparedPortal,
     ctx: PortalContext,
+    container: HTMLElement,
     job: Job,
     log: PortalLogHandle,
   ) => {
     const t = Math.max(0, Math.min(1, p)) * director.duration;
-    const phaseA = portalAnimations(ctx);
+    const phaseA = directorAnimations(ctx, container);
     const pose = (animations: Animation[], time: number) => {
       for (const animation of animations) {
         animation.pause();
@@ -437,14 +464,39 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     pose(phaseA, t);
     if (t >= director.coverAt) host.startTransition(job.req.navigate);
     if (t >= director.revealAt) {
+      // Phase B may also animate inside a world slot (its new world's overlays): what is
+      // there before reveal() (an ambient loop) is left alone, what reveal() adds is posed.
+      const slotAnimations = () => [
+        ...ctx.world.slotA().getAnimations({ subtree: true }),
+        ...ctx.world.slotB().getAnimations({ subtree: true }),
+      ];
+      const before = slotAnimations();
       void portal.reveal().catch(ignore);
-      await host.frame();
-      await host.frame();
-      const known = new Set(phaseA);
-      pose(
-        portalAnimations(ctx).filter((animation) => !known.has(animation)),
-        t - director.revealAt,
-      );
+      // A director may create phase B's animations over several frames (after
+      // a decode or a worker message), and a choreography gives them their
+      // start time at the next frame, which sets them running again. So every
+      // phase-B animation is posed again on each frame, and the freeze
+      // completes only once some exist and a few frames in a row added none,
+      // so every run captures the same pose.
+      const known = new Set([...phaseA, ...before]);
+      const phaseB: Animation[] = [];
+      let quiet = 0;
+      const poseFresh = () => {
+        const fresh = [...directorAnimations(ctx, container), ...slotAnimations()].filter(
+          (animation) => !known.has(animation),
+        );
+        for (const animation of fresh) known.add(animation);
+        phaseB.push(...fresh);
+        pose(phaseB, t - director.revealAt);
+        quiet = fresh.length === 0 ? quiet + 1 : 0;
+      };
+      poseFresh();
+      quiet = 0;
+      for (let frame = 0; frame < FREEZE_REVEAL_FRAMES; frame += 1) {
+        if (phaseB.length > 0 && quiet >= FREEZE_QUIET_FRAMES) break;
+        await host.frame();
+        poseFresh();
+      }
       pose(phaseA, t);
     }
     log.mark("frozen", p);
@@ -568,7 +620,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
         log.mark("phaseAStart", phaseAStart);
         if (import.meta.env.DEV && freeze !== null && !job.hurried) {
           session.frozen = true;
-          await freezeAt(freeze, director, portal, ctx, job, log);
+          await freezeAt(freeze, director, portal, ctx, ready.preparation.container, job, log);
           return;
         }
         await phase(job, covered, director.coverAt, "cover");
