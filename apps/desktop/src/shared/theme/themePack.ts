@@ -70,7 +70,7 @@ export interface PortalFacts {
 
 export interface PortalRequest {
   kind: PortalKind;
-  from: { place: PlaceRef; label: string; code?: string; origin?: DOMRect };
+  from: { place: PlaceRef; label: string; code?: string; origin?: DOMRect; facts?: PortalFacts };
   to: { place: PlaceRef; label: string; code?: string; target?: DOMRect; facts?: PortalFacts };
   /** The route change, inside `startTransition`; called by the engine when `cover()` resolves. */
   navigate: () => void;
@@ -121,7 +121,6 @@ export interface PortalViewport {
 
 export interface PortalContext {
   root: HTMLElement;
-  keep: HTMLElement;
   world: WorldHandle;
   regions: { nav: RegionTarget; stage: RegionTarget; context: RegionTarget; chrome: HTMLElement };
   worker: EffectsWorker;
