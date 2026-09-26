@@ -67,6 +67,12 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
 
 export function SearchPill() {
   const { messages } = useI18n();
+  const { searchCopy } = useShellMetrics();
+  const placeholder = {
+    default: messages.shell.search.placeholder,
+    search: messages.shell.search.placeholderSearch,
+    jump: messages.shell.search.placeholderJump,
+  }[searchCopy];
   const open = useUtilityStore((state) => state.command.status === "open");
   const pill = useRef<HTMLButtonElement>(null);
   const keys = shortcutKeyNames(SHORTCUT_TABLE.palette.display?.[0] ?? { key: "k", ctrl: true }, {
@@ -92,7 +98,7 @@ export function SearchPill() {
         <Search size={16} />
       </span>
       <span data-scope="search-pill" data-part="placeholder" data-type="caption" data-truncate="" aria-hidden="true">
-        {messages.shell.search.placeholder}
+        {placeholder}
       </span>
       <span data-scope="search-pill" data-part="kbd" aria-hidden="true">
         <HubKbd keys={keys} />

@@ -37,6 +37,14 @@ describe("shortcut matching", () => {
     expect(matchesShortcut(key({ key: "\u00e7", code: "Comma", ctrlKey: true }), { key: ",", ctrl: true })).toBe(true);
     expect(matchesShortcut(key({ key: "*", code: "Slash", ctrlKey: true }), { key: "/", ctrl: true })).toBe(true);
   });
+
+  it("keeps a Latin layout's letters: Turkish-F's A on the KeyF position is A, never F", () => {
+    const turkishA = key({ key: "a", code: "KeyF", ctrlKey: true });
+    expect(matchesShortcut(turkishA, { key: "a", ctrl: true })).toBe(true);
+    expect(matchesShortcut(turkishA, { key: "f", ctrl: true })).toBe(false);
+    const turkishG = key({ key: "\u011f", code: "KeyG", ctrlKey: true });
+    expect(matchesShortcut(turkishG, { key: "g", ctrl: true })).toBe(false);
+  });
 });
 
 describe("shortcut registry", () => {

@@ -64,7 +64,6 @@ export function overflowingItems(
 }
 
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
-  const { messages } = useI18n();
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
@@ -102,43 +101,16 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </button>
       );
       return (
-        <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={null} />}>
+        <HubHoverCard
+          label={item.name}
+          size="sm"
+          placement={props.orientation === "vertical" ? "right-start" : "bottom-start"}
+          content={<Peek item={item} anchor={null} />}
+        >
           {button}
         </HubHoverCard>
       );
     }
-    case "person": {
-      const name = item.name ?? shortId(item.accountId);
-      return (
-        <HubTooltip content={name}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb">
-                <HubAvatar seed={item.accountId} name={name} size="sm" />
-              </span>
-            </span>
-            <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" lang={userTextLang(name)}>
-              {name}
-            </span>
-          </button>
-        </HubTooltip>
-      );
-    }
-    case "device":
-      return (
-        <HubTooltip content={bindings["aria-label"]}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <Laptop size={16} />
-              </span>
-            </span>
-            <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="">
-              {item.isLocal ? messages.shell.identity.thisDevice : shortId(item.deviceId)}
-            </span>
-          </button>
-        </HubTooltip>
-      );
     case "group":
       return (
         <HubTooltip content={item.label}>

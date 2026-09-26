@@ -17,6 +17,7 @@ import { setToastAnchor } from "../../shared/ui/overlay/toast";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
+import { useShellMetrics } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
 
 // ---------------------------------------------------------------------------
@@ -87,6 +88,7 @@ export function StageFrame({
   children,
 }: StageFrameProps) {
   const { messages } = useI18n();
+  const { contextToggle } = useShellMetrics();
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
   const composerRef = useRef(composer);
@@ -119,8 +121,10 @@ export function StageFrame({
   }, [stageRef, composer]);
 
   const text = messages.shell.context;
+  // An experience whose concept toggles the docked column with its own button
+  // keeps the shell's toggle for the overlay only (`ShellMetrics.contextToggle`).
   const toggle =
-    context.mode === "none" ? null : (
+    context.mode === "none" || (context.mode === "docked" && contextToggle === "overlay") ? null : (
       <HubIconButton
         size="sm"
         data-shell-part="context-toggle"

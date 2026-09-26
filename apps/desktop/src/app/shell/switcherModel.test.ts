@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { defaultSpacePlace } from "../../state/appearance/spaceArtStore";
 import type { DockLayout } from "../../state/layout/schema";
@@ -43,18 +42,6 @@ function channel(channelId: string, unreadCount: number, channelType: "text" | "
   };
 }
 
-const contact: ContactSnapshot = {
-  accountId: "aiko",
-  state: "accepted",
-  requestId: null,
-  profile: { displayName: "Aiko", about: null, status: null, hasAvatar: false, revision: 1 },
-  canAccept: false,
-  canIgnore: false,
-  canBlock: true,
-};
-
-const device: DeviceSnapshot = { deviceId: "d1", deviceGeneration: 2, status: "active", isLocal: false, irohEndpointId: null };
-
 function dock(partial: Partial<DockLayout>): DockLayout {
   return {
     pinned: [],
@@ -69,8 +56,8 @@ function input(partial: Partial<SwitcherInput>): SwitcherInput {
   return {
     dock: null,
     spaces: [],
-    contacts: [contact],
-    devices: [device],
+    syncing: [],
+    syncingName: "Syncing Space",
     facts: new Map(),
     voiceSpaceId: null,
     places: defaultSpacePlace,
@@ -82,7 +69,7 @@ function input(partial: Partial<SwitcherInput>): SwitcherInput {
 describe("switcher model", () => {
   const spaces = [space("tokyo", "Tokyo Crew"), space("istanbul", "Istanbul"), space("hikes", "Sunday Hikes")];
 
-  it("puts pins first, then the Dock order with groups, then every other Space, then create and join", () => {
+  it("puts pins first, then the Dock order with groups, then every other Space, then create and join; never people or devices", () => {
     const items = buildSwitcherItems(
       input({
         spaces,
@@ -98,11 +85,11 @@ describe("switcher model", () => {
         }),
       }),
     );
-    expect(items.map((item) => item.id)).toEqual(["space:istanbul", "contact:aiko", "group:f1", "space:tokyo", "create", "join"]);
-    const group = items[2];
-    expect(group.kind === "group" && group.children.map((child) => child.id)).toEqual(["space:hikes", "device:d1:2"]);
+    expect(items.map((item) => item.id)).toEqual(["space:istanbul", "group:f1", "space:tokyo", "create", "join"]);
+    const group = items[1];
+    expect(group.kind === "group" && group.children.map((child) => child.id)).toEqual(["space:hikes"]);
     expect(items[0]).toMatchObject({ kind: "space", pinned: true, docked: true, folderId: null });
-    expect(items[3]).toMatchObject({ kind: "space", pinned: false, docked: false });
+    expect(items[2]).toMatchObject({ kind: "space", pinned: false, docked: false });
   });
 
   it("drops unresolved refs, empty groups and Spaces the account left", () => {
@@ -126,6 +113,43 @@ describe("switcher model", () => {
     const items = buildSwitcherItems(input({ spaces, facts, voiceSpaceId: "istanbul" }));
     expect(items.find((item) => item.id === "space:tokyo")).toMatchObject({ unread: 2, refreshing: true, voiceLive: null });
     expect(items.find((item) => item.id === "space:istanbul")).toMatchObject({ unread: null, voiceLive: true });
+  });
+
+  it("sums a folder's badge facts over its Spaces", () => {
+    const folder = (children: string[]) =>
+      dock({
+        order: [{ kind: "folder", folderId: "f1" }],
+        folders: { f1: { label: "Trips", children: children.map((spaceId) => ({ kind: "space", spaceId })) } },
+      });
+    const facts = new Map<string, SpaceFacts>([
+      ["tokyo", { channels: [channel("a", 2)], refreshing: false }],
+      ["istanbul", { channels: [channel("b", 5)], refreshing: true }],
+    ]);
+    const [group] = buildSwitcherItems(input({ spaces, facts, dock: folder(["tokyo", "istanbul", "hikes"]) }));
+    expect(group).toMatchObject({ kind: "group", unread: 7, refreshing: true });
+    const [unknown] = buildSwitcherItems(input({ spaces, dock: folder(["hikes"]) }));
+    expect(unknown).toMatchObject({ kind: "group", unread: null, refreshing: false });
+  });
+
+  it("lists syncing Spaces after the Spaces that are here, and leaves them out of the Space order", () => {
+    const items = buildSwitcherItems(
+      input({
+        spaces: [space("tokyo", "Tokyo Crew")],
+        syncing: [
+          { spaceId: "far", sinceMs: 1, state: "noPeerReachable" },
+          { spaceId: "tokyo", sinceMs: 1, state: "connecting" },
+        ],
+      }),
+    );
+    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "space:far", "create", "join"]);
+    expect(items[0]).toMatchObject({ syncing: null });
+    expect(items[1]).toMatchObject({
+      name: "Syncing Space",
+      code: "",
+      syncing: "noPeerReachable",
+      docked: false,
+    });
+    expect(switcherSpaceOrder(items).map((item) => item.spaceId)).toEqual(["tokyo"]);
   });
 
   it("walks Spaces in switcher order, groups included, wrapping", () => {

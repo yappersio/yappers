@@ -23,21 +23,110 @@ import {
 import { createPortal } from "react-dom";
 
 import type { WidthClass } from "../../shared/theme/breakpoints";
+import type { SwitcherOrientation } from "./useSwitcherKeyboard";
+
+/** The system destinations (design-system 9.4), Settings aside. */
+export type SystemDestination = "home" | "messages" | "people" | "spaces" | "activity" | "devices";
+
+const SYSTEM_DESTINATIONS: readonly SystemDestination[] = [
+  "home",
+  "messages",
+  "people",
+  "spaces",
+  "activity",
+  "devices",
+];
+
+/**
+ * What an experience opts into on the shell root, as custom properties the
+ * shell reads at each measure and on every experience change (behaviour, not
+ * only looks, so CSS alone cannot carry it).
+ */
+export interface ShellOptIns {
+  /**
+   * System navigation shows its labels at every width
+   * (`--hub-sysnav-labels: always`, as Relay's numbered tabs do); else from
+   * 1600 px only.
+   */
+  labelsAlways: boolean;
+  /**
+   * The switcher's axis: horizontal, unless the experience stacks it
+   * (`--hub-switcher-orientation: vertical`, as Relay's doors do). Arrow
+   * keys, the folder popover, the menus and the peek follow it.
+   */
+  switcherOrientation: SwitcherOrientation;
+  /**
+   * The status line states its details: this device's node id, the jump
+   * under way, the call's link paths (`--hub-status-detail: full`, as
+   * Relay's status line does); else the network state only.
+   */
+  statusDetail: boolean;
+  /**
+   * The search pill's placeholder: "Search or jump to" by default, "Search"
+   * or "Jump to..." where the concept prints one (`--hub-search-copy:
+   * search | jump`).
+   */
+  searchCopy: "default" | "search" | "jump";
+  /**
+   * When the stage header shows the context column's toggle: always, or only
+   * while the column overlays the stage (`--hub-context-toggle: overlay`),
+   * where the concept's own button (a route's, through `useContextColumn`)
+   * toggles the docked column.
+   */
+  contextToggle: "always" | "overlay";
+  /**
+   * System destinations the experience places at the title strip's end,
+   * after the status (`--hub-sysnav-trailing: devices`): rendered there in
+   * the DOM, so focus order follows the visual order.
+   */
+  trailingDestinations: readonly SystemDestination[];
+}
+
+export const DEFAULT_OPT_INS: ShellOptIns = {
+  labelsAlways: false,
+  switcherOrientation: "horizontal",
+  statusDetail: false,
+  searchCopy: "default",
+  contextToggle: "always",
+  trailingDestinations: [],
+};
+
+/** The opt-ins from the shell root's computed style (`read` returns a property's trimmed value). */
+export function readShellOptIns(read: (property: string) => string): ShellOptIns {
+  const search = read("--hub-search-copy");
+  const trailing = read("--hub-sysnav-trailing").split(/\s+/);
+  return {
+    labelsAlways: read("--hub-sysnav-labels") === "always",
+    switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
+    statusDetail: read("--hub-status-detail") === "full",
+    searchCopy: search === "search" || search === "jump" ? search : "default",
+    contextToggle: read("--hub-context-toggle") === "overlay" ? "overlay" : "always",
+    trailingDestinations: SYSTEM_DESTINATIONS.filter((id) => trailing.includes(id)),
+  };
+}
+
+/** Whether two opt-in sets say the same. */
+export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
+  return (
+    a.labelsAlways === b.labelsAlways &&
+    a.switcherOrientation === b.switcherOrientation &&
+    a.statusDetail === b.statusDetail &&
+    a.searchCopy === b.searchCopy &&
+    a.contextToggle === b.contextToggle &&
+    a.trailingDestinations.join(" ") === b.trailingDestinations.join(" ")
+  );
+}
 
 /**
  * What the shell measured about its own box (container width classes of
  * design-system 9.8), for the parts whose behaviour, not only their look,
  * changes with width: tooltips on icon-only navigation, the docked or
- * overlay context column, the nav drawer.
+ * overlay context column, the nav drawer; and the experience's opt-ins.
  */
-export interface ShellMetrics {
+export interface ShellMetrics extends ShellOptIns {
   width: WidthClass;
   short: boolean;
-  /**
-   * System navigation shows icons with label tooltips: below 1600 px, unless
-   * the experience opts into labels (`--hub-sysnav-labels: always` on the
-   * shell root, as Relay's tabs do).
-   */
+  /** System navigation shows icons with label tooltips: below 1600 px, unless `labelsAlways`. */
   compactNav: boolean;
   /** Below 900 px: the nav column is a drawer. */
   drawer: boolean;
@@ -66,7 +155,13 @@ export function shouldDockContext(
   return (docked ? stage : stage - context - gap) >= STAGE_MIN_WITH_CONTEXT;
 }
 
-const WIDE_METRICS: ShellMetrics = { width: "full", short: false, compactNav: false, drawer: false };
+const WIDE_METRICS: ShellMetrics = {
+  ...DEFAULT_OPT_INS,
+  width: "full",
+  short: false,
+  compactNav: false,
+  drawer: false,
+};
 
 export const ShellMetricsContext = createContext<ShellMetrics>(WIDE_METRICS);
 
@@ -127,6 +222,71 @@ function subscribe(listener: () => void): () => void {
 }
 
 const EMPTY: readonly SlotRegistration[] = [];
+
+// ---------------------------------------------------------------------------
+// The context column, for routes: its mode and visibility, shown or hidden
+// without the stage header's toggle, and suspended while a route says so.
+
+/** Where the context column is: none (no route renders a ContextSlot), docked, or an overlay sheet. */
+export type ContextColumnMode = "none" | "docked" | "overlay";
+
+export interface ContextColumnControl {
+  mode: ContextColumnMode;
+  /** On screen now: docked and not hidden, or the overlay open; never while suspended. */
+  shown: boolean;
+  /** A route suspends the column (`useSuspendContextColumn`): hidden, the user's choice kept. */
+  suspended: boolean;
+  /** Shows the column: undocks nothing, reopens a hidden docked column or opens the overlay. */
+  reveal(): void;
+  /** Hides the column as the toggle does (the docked column stays hidden until revealed). */
+  hide(): void;
+}
+
+export const ContextColumnContext = createContext<ContextColumnControl>({
+  mode: "none",
+  shown: false,
+  suspended: false,
+  reveal: () => undefined,
+  hide: () => undefined,
+});
+
+/** The context column's mode and visibility, and the calls that show or hide it (no toggle press). */
+export function useContextColumn(): ContextColumnControl {
+  return useContext(ContextColumnContext);
+}
+
+let suspensions = 0;
+const suspensionListeners = new Set<() => void>();
+
+function setSuspensions(next: number) {
+  suspensions = next;
+  for (const listener of suspensionListeners) listener();
+}
+
+/**
+ * Suspends the context column while `active` holds (a voice stage, a full
+ * width view): it hides without changing what the user chose, and comes back
+ * as it was when the last suspension ends.
+ */
+export function useSuspendContextColumn(active: boolean): void {
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    setSuspensions(suspensions + 1);
+    return () => setSuspensions(suspensions - 1);
+  }, [active]);
+}
+
+/** Whether any route suspends the context column (the shell's side of `useSuspendContextColumn`). */
+export function useContextColumnSuspended(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      suspensionListeners.add(listener);
+      return () => suspensionListeners.delete(listener);
+    },
+    () => suspensions > 0,
+    () => false,
+  );
+}
 
 /** The newest mounted slot of `kind`: its label, or null when none is mounted. */
 export function useSlotLabel(kind: keyof SlotState): string | null {

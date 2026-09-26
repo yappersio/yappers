@@ -1,11 +1,10 @@
-// The switcher's host (design-system 9.5, owner decision D12): builds the
-// items from the Dock document, the Space list and what the stores know,
-// and hands the active skin (`SpaceSwitcher` slot) everything it renders --
-// items, roving focus and per-item bindings -- so skins only draw. It owns
-// what the items do: Spaces travel with their portal (prepared on intent),
-// people open their conversation with the peer portal and stay drag sources
-// into Canvases, devices open the device inspector, groups open their
-// popover, and `create` and `join` go to the Spaces route with an intent.
+// The switcher's host (design-system 9.5, owner decision D12 as amended:
+// Spaces only): builds the items from the Dock document, the Space list and
+// what the stores know, and hands the active skin (`SpaceSwitcher` slot)
+// everything it renders -- items, roving focus and per-item bindings -- so
+// skins only draw. It owns what the items do: Spaces travel with their
+// portal (prepared on intent), groups open their popover, and `create` and
+// `join` go to the Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups and leaves, through
 // the Dock document's existing actions and the moderation confirmation; a
 // pointer drag reorders docked items with a preview in the drag layer. The
@@ -16,16 +15,18 @@ import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseE
 import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
-import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
-import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceSummary, ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
 import { createDockFolderAndMove } from "../../features/dock/dockCommitWorkflow";
 import { leaveScopedSpaceAction } from "../../features/scopedSpaces/scopedModerationActions";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
-import { scopedSpaceQueryStore, useScopedSpaceQueries } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import {
+  scopedSpaceQueryStore,
+  useScopedSpaceQueries,
+  useScopedSpaceQuery,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -37,14 +38,21 @@ import { spaceArtStore } from "../../state/appearance/spaceArtStore";
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { buildProductRoute, productLocationState, productRoutePaths } from "../router/routeDescriptors";
+import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
-import { placeOfSpace, spaceIdOfPath, usePeerTravel, useSpaceTravel } from "./spaceTravel";
+import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { SwitcherFolderPopover } from "./SwitcherFolderPopover";
-import { buildSwitcherItems, isEntityItem, type SpaceFacts, type SwitcherEntityItem, type SwitcherGroupItem, type SwitcherItem } from "./switcherModel";
+import {
+  buildSwitcherItems,
+  type SpaceFacts,
+  type SwitcherGroupItem,
+  type SwitcherItem,
+  type SwitcherSpaceItem,
+} from "./switcherModel";
 import type { SwitcherItemBindings, SwitcherMoreBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
-import { useSwitcherKeyboard } from "./useSwitcherKeyboard";
+import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { usePrepareSpace } from "./usePortalPrepare";
+import { useShellMetrics } from "./RegionSlots";
 
 /** A pointer that moves this far from its press starts a reorder drag (px). */
 const DRAG_THRESHOLD_PX = 6;
@@ -57,17 +65,17 @@ export interface SwitcherData {
 /** The switcher's items for the signed-in account (the shell's shortcuts walk the same list). */
 export function useSwitcherItems({
   accountId,
-  contacts,
-  devices,
   spaces,
   listStatus,
 }: {
   accountId: string;
-  contacts: readonly ContactSnapshot[];
-  devices: readonly DeviceSnapshot[];
   spaces: readonly ScopedSpaceSummary[];
   listStatus: SwitcherStatus;
 }): SwitcherData {
+  const { messages } = useI18n();
+  const syncingName = messages.shell.switcher.syncingSpace;
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const syncing = listEntry?.kind === "spaceList" ? listEntry.syncing : NO_SYNCING;
   const dock = useUiLayoutStore((state) => state.document?.dock ?? null);
   const art = useStore(spaceArtStore, (state) => state.entries);
   const voiceSpaceId = useScopedVoiceStore((state) => state.voice?.channel?.spaceId ?? null);
@@ -86,8 +94,8 @@ export function useSwitcherItems({
     const items = buildSwitcherItems({
       dock,
       spaces,
-      contacts,
-      devices,
+      syncing,
+      syncingName,
       facts,
       voiceSpaceId,
       // `art` is read so a new device-local place choice rebuilds the items.
@@ -95,17 +103,15 @@ export function useSwitcherItems({
       codes,
     });
     return { items, status: listStatus };
-  }, [art, contacts, devices, dock, entries, listStatus, spaces, voiceSpaceId]);
+  }, [art, dock, entries, listStatus, spaces, syncing, syncingName, voiceSpaceId]);
 }
 
-function itemName(item: SwitcherItem, thisDevice: string): string {
+const NO_SYNCING: readonly ScopedSyncingSpace[] = [];
+
+function itemName(item: SwitcherItem): string {
   switch (item.kind) {
     case "space":
       return item.name;
-    case "person":
-      return item.name ?? shortId(item.accountId);
-    case "device":
-      return item.isLocal ? thisDevice : shortId(item.deviceId);
     case "group":
       return item.label;
     case "create":
@@ -132,7 +138,7 @@ function sameSet(a: ReadonlySet<number>, b: readonly number[]): boolean {
 }
 
 interface DragState {
-  item: SwitcherEntityItem;
+  item: SwitcherSpaceItem;
   pointerId: number;
   x: number;
   y: number;
@@ -140,18 +146,23 @@ interface DragState {
   release: (() => void) | null;
 }
 
+/** Where an item's menu opens: below it on a row, beside it on a column. */
+function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: number; y: number } {
+  const rect = anchor.getBoundingClientRect();
+  return orientation === "vertical" ? { x: rect.right, y: rect.top } : { x: rect.left, y: rect.bottom };
+}
+
 export function SwitcherHost({ accountId, data }: { accountId: string; data: SwitcherData }) {
+  const { switcherOrientation: orientation } = useShellMetrics();
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const travel = useSpaceTravel();
-  const peerTravel = usePeerTravel();
   const prepareSpace = usePrepareSpace();
   const confirm = useConfirm();
   const openModal = useUtilityStore((state) => state.openModal);
-  const openInspector = useUtilityStore((state) => state.openInspector);
   const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
   const [menu, setMenu] = useState<MenuSession | null>(null);
   const [more, setMore] = useState<MoreSession | null>(null);
@@ -163,10 +174,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const { items, status } = data;
   const currentSpaceId = spaceIdOfPath(pathname);
   const currentId = currentSpaceId === null ? null : `space:${currentSpaceId}`;
-  const names = useMemo(
-    () => items.map((item) => itemName(item, messages.shell.identity.thisDevice)),
-    [items, messages.shell.identity.thisDevice],
-  );
+  const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale, hidden);
   const onOverflow = useCallback((next: readonly number[]) => {
@@ -185,18 +193,8 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     (item: SwitcherItem, origin: DOMRect | undefined, viaKeyboard: boolean, element: HTMLElement | null) => {
       switch (item.kind) {
         case "space":
-          travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
-          return;
-        case "person":
-          peerTravel({ peerAccountId: item.accountId, origin, keyboard: viaKeyboard });
-          return;
-        case "device":
-          void navigate(buildProductRoute({ kind: "devices" }), { state: productLocationState(accountId) });
-          void openInspector({
-            kind: "device-detail",
-            target: { deviceId: item.deviceId, deviceGeneration: item.deviceGeneration },
-            origin: "command-shortcut",
-          });
+          // A syncing Space has nothing to show until it arrives.
+          if (item.syncing === null) travel({ spaceId: item.spaceId, origin, keyboard: viaKeyboard });
           return;
         case "group":
           if (element !== null) setGroup((open) => (open?.item.id === item.id ? null : { item, anchor: element }));
@@ -207,7 +205,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           return;
       }
     },
-    [accountId, navigate, openInspector, peerTravel, travel],
+    [accountId, navigate, travel],
   );
 
   function menuEntries(item: SwitcherItem): HubMenuEntry[] {
@@ -225,7 +223,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         },
       ];
     }
-    if (!isEntityItem(item)) return [];
+    if (item.kind !== "space" || item.syncing !== null) return [];
     const store = uiLayoutStore.getState();
     const entries: HubMenuEntry[] = [
       item.pinned
@@ -278,7 +276,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         onSelect: () => commit(store.removeFromFolder(item.ref)),
       });
     }
-    if (item.kind === "space" && !item.owner) {
+    if (!item.owner) {
       entries.push(
         { kind: "separator", id: "separator" },
         {
@@ -327,7 +325,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       .find((element): element is HTMLElement => element !== null);
     const targetItem = items.find((candidate) => candidate.id === target?.dataset.switcherItem);
     if (targetItem === undefined || targetItem.id === state.item.id) return;
-    if (!isEntityItem(targetItem) || !targetItem.docked) return;
+    if (targetItem.kind !== "space" || !targetItem.docked) return;
     void commit(uiLayoutStore.getState().reorder(state.item.ref, targetItem.ref));
   }
 
@@ -337,7 +335,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     const preview = document.createElement("div");
     preview.dataset.scope = "switcher";
     preview.dataset.part = "drag-preview";
-    preview.textContent = itemName(state.item, messages.shell.identity.thisDevice);
+    preview.textContent = itemName(state.item);
     layer.append(preview);
     state.preview = preview;
     state.release = promoteForGesture(preview);
@@ -350,32 +348,40 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     const name = names[index];
     const facts: string[] = [];
     if (item.kind === "space") {
+      if (item.syncing !== null) facts.push(text.syncing[item.syncing]);
       if (item.unread !== null && item.unread > 0) facts.push(text.unread(item.unread));
       if (item.voiceLive === true) facts.push(text.voiceLive);
       if (item.refreshing) facts.push(text.refreshing);
       if (item.owner) facts.push(text.owner);
     }
-    return item.kind === "space"
-      ? text.spaceItem(name, facts)
-      : item.kind === "person"
-        ? text.personItem(name)
-        : item.kind === "device"
-          ? text.deviceItem(name, messages.dock.deviceState(item.status))
-          : item.kind === "group"
-            ? text.groupItem(name, item.children.length)
-            : item.kind === "create"
-              ? text.create
-              : text.join;
+    switch (item.kind) {
+      case "space":
+        return text.spaceItem(name, facts);
+      case "group":
+        return text.groupItem(name, item.children.length);
+      case "create":
+        return text.create;
+      case "join":
+        return text.join;
+    }
   }
 
   const moreIndex = items.length;
+  const hiddenUnread = useMemo(
+    () =>
+      [...hidden].some((index) => {
+        const item = items[index];
+        return item?.kind === "space" && item.unread !== null && item.unread > 0;
+      }),
+    [hidden, items],
+  );
   const moreProps = (): SwitcherMoreBindings => {
     const open = (element: HTMLElement, viaKeyboard: boolean) =>
       setMore((session) => (session === null ? { anchor: element, keyboard: viaKeyboard } : null));
     return {
       ref: (element) => keyboard.register(moreIndex, element),
       tabIndex: hidden.size > 0 && keyboard.focusIndex === moreIndex ? 0 : -1,
-      "aria-label": text.more(hidden.size),
+      "aria-label": text.more(hidden.size, hiddenUnread),
       "aria-haspopup": "menu",
       "aria-expanded": more !== null,
       "data-switcher-more": "",
@@ -407,7 +413,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       if (menuEntries(item).length === 0) return;
       setMenu(
         at instanceof HTMLElement
-          ? { item, anchor: at, position: { x: at.getBoundingClientRect().left, y: at.getBoundingClientRect().bottom } }
+          ? { item, anchor: at, position: menuPoint(at, orientation) }
           : { item, anchor: null, position: at },
       );
     };
@@ -442,8 +448,8 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       onPointerEnter: () => undefined,
       onPointerLeave: () => undefined,
       onPointerDown(event: PointerEvent<HTMLElement>) {
-        // People keep their own gesture (a drag into a Canvas); groups open on click.
-        if (event.button !== 0 || (item.kind !== "space" && item.kind !== "device") || !item.docked) return;
+        // Groups open on click; only docked Spaces reorder.
+        if (event.button !== 0 || item.kind !== "space" || !item.docked) return;
         drag.current = { item, pointerId: event.pointerId, x: event.clientX, y: event.clientY, preview: null, release: null };
       },
       onPointerMove(event: PointerEvent<HTMLElement>) {
@@ -469,19 +475,19 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const props: SwitcherProps = {
     items,
     currentId,
-    orientation: "horizontal",
+    orientation,
     label: messages.shell.regions.switcher,
     status,
     onRetry: () => void fetchScopedSpaceList(scopedSpaceQueryStore),
     onActivate: (item, origin, viaKeyboard) => activate(item, origin, viaKeyboard, null),
-    onPrepare: (item) => {
-      if (item.kind === "space") prepareSpace(item.spaceId);
+    onPrepare: (item, origin) => {
+      if (item.kind === "space" && item.syncing === null) prepareSpace(item.spaceId, origin);
     },
     onContextMenu: (item, at) => {
       if (menuEntries(item).length === 0) return;
       setMenu(
         at instanceof HTMLElement
-          ? { item, anchor: at, position: { x: at.getBoundingClientRect().left, y: at.getBoundingClientRect().bottom } }
+          ? { item, anchor: at, position: menuPoint(at, orientation) }
           : { item, anchor: null, position: at },
       );
     },
@@ -497,7 +503,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       <Switcher {...props} />
       {menu !== null && (
         <HubContextMenuLayer
-          label={text.itemMenu(itemName(menu.item, messages.shell.identity.thisDevice))}
+          label={text.itemMenu(itemName(menu.item))}
           items={menuEntries(menu.item)}
           position={menu.position}
           anchor={menu.anchor}
@@ -506,9 +512,9 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       )}
       {more !== null && (
         <HubContextMenuLayer
-          label={text.more(hidden.size)}
+          label={text.more(hidden.size, hiddenUnread)}
           items={moreEntries(more)}
-          position={{ x: more.anchor.getBoundingClientRect().left, y: more.anchor.getBoundingClientRect().bottom }}
+          position={menuPoint(more.anchor, orientation)}
           anchor={more.keyboard ? more.anchor : null}
           focusFallback={() => more.anchor}
           onClose={() => setMore(null)}
@@ -518,6 +524,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         <SwitcherFolderPopover
           group={group.item}
           anchor={group.anchor}
+          orientation={orientation}
           onActivate={(child, origin, viaKeyboard) => {
             setGroup(null);
             activate(child, origin, viaKeyboard, null);

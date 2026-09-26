@@ -1,8 +1,7 @@
 // One switcher item's behaviour (design-system 9.5), for skins: the host's
 // bindings (roving tab stop, keys, activation, context menu, accessible
-// name) plus the pointer intent and focus that prepare a Space's portal and
-// the pointer gesture that makes a person a drag source into Canvases, as
-// Dock contacts were. A skin renders `SwitcherProps.items` and spreads
+// name) plus the pointer intent and focus that prepare a Space's portal
+// from the item's own rectangle. A skin renders `SwitcherProps.items` and spreads
 // `useSwitcherItem(props, index)` on each item's one focusable element; it
 // never handles keys or pointer gestures itself.
 //
@@ -20,7 +19,6 @@ import {
   type PointerEvent,
 } from "react";
 
-import { useMessagesContactPointerSource } from "../targets/useMessagesContactPointerSource";
 import type { SwitcherItem } from "./switcherModel";
 import { createPrepareIntent } from "./usePortalPrepare";
 import type { SwitcherOrientation } from "./useSwitcherKeyboard";
@@ -79,7 +77,8 @@ export interface SwitcherProps {
   status: SwitcherStatus;
   onRetry(): void;
   onActivate(item: SwitcherItem, origin: DOMRect | undefined, keyboard: boolean): void;
-  onPrepare(item: SwitcherItem): void;
+  /** Prepares a Space's portal from `origin`, the item's rectangle (the travel names the same one). */
+  onPrepare(item: SwitcherItem, origin?: DOMRect): void;
   onContextMenu(item: SwitcherItem, at: { x: number; y: number } | HTMLElement): void;
   itemProps(index: number): SwitcherItemBindings;
   /** The items the skin reported it could not fit (never the current Space). */
@@ -88,49 +87,38 @@ export interface SwitcherProps {
   onOverflow(hidden: readonly number[]): void;
   /** The "More" item's bindings (a tab stop only while something is hidden). */
   moreProps(): SwitcherMoreBindings;
-  /** The signed-in account (the person items' drag source). */
+  /** The signed-in account. */
   accountId: string;
 }
-
-const NO_PEER = "";
 
 /** Bindings for item `index`; call it once per item from the item's own component. */
 export function useSwitcherItem(props: SwitcherProps, index: number): SwitcherItemBindings {
   const item = props.items[index];
   const base = props.itemProps(index);
+  const element = useRef<HTMLElement | null>(null);
   const latest = useRef({ props, item });
   latest.current = { props, item };
+  // The prepared portal starts from the item's own rectangle, the one the
+  // travel will name, so the preparation is reused (not rebuilt) on click.
   const intent = useMemo(
     () =>
       createPrepareIntent(() => {
         const current = latest.current;
-        if (current.item?.kind === "space") current.props.onPrepare(current.item);
+        if (current.item?.kind === "space") {
+          current.props.onPrepare(current.item, element.current?.getBoundingClientRect());
+        }
       }),
     [],
   );
   useEffect(() => () => intent.dispose(), [intent]);
 
-  const element = useRef<HTMLElement | null>(null);
-  const person = item?.kind === "person" ? item.accountId : NO_PEER;
-  const drag = useMessagesContactPointerSource(props.accountId, person, () => {
-    const current = latest.current;
-    if (current.item !== undefined) {
-      current.props.onActivate(current.item, element.current?.getBoundingClientRect(), false);
-    }
-  });
-
   if (item === undefined) return base;
-  const isPerson = item.kind === "person";
   const isSpace = item.kind === "space";
   return {
     ...base,
     ref(node) {
       element.current = node;
       base.ref(node);
-    },
-    onClick(event) {
-      if (isPerson) drag.onClick();
-      else base.onClick(event);
     },
     onFocus() {
       base.onFocus();
@@ -143,26 +131,6 @@ export function useSwitcherItem(props: SwitcherProps, index: number): SwitcherIt
     onPointerLeave() {
       base.onPointerLeave();
       intent.pointerLeave();
-    },
-    onPointerDown(event) {
-      if (isPerson) drag.onPointerDown(event as PointerEvent<HTMLButtonElement>);
-      base.onPointerDown(event);
-    },
-    onPointerMove(event) {
-      if (isPerson) drag.onPointerMove(event as PointerEvent<HTMLButtonElement>);
-      base.onPointerMove(event);
-    },
-    onPointerUp(event) {
-      if (isPerson) drag.onPointerUp(event as PointerEvent<HTMLButtonElement>);
-      base.onPointerUp(event);
-    },
-    onPointerCancel(event) {
-      if (isPerson) drag.onPointerCancel(event as PointerEvent<HTMLButtonElement>);
-      base.onPointerCancel(event);
-    },
-    onLostPointerCapture(event) {
-      if (isPerson) drag.onLostPointerCapture(event as PointerEvent<HTMLButtonElement>);
-      base.onLostPointerCapture(event);
     },
   };
 }

@@ -75,19 +75,14 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
 
   useEffect(() => {
     let cancelled = false;
+    // The Dock holds Spaces only (D12 as amended); the accepted people keep
+    // their Canvas panels.
     const eligibleRefs: PersistedEntityRef[] = account.contacts
       .filter((contact) => contact.state === "accepted")
       .map((contact) => ({
         kind: "contact",
         accountId: contact.accountId,
       }));
-    eligibleRefs.push(
-      ...account.devices.items.map((device) => ({
-        kind: "device" as const,
-        deviceId: device.deviceId,
-        deviceGeneration: device.deviceGeneration,
-      })),
-    );
     void (async () => {
       await uiLayoutStore.getState().hydrate(account.accountId);
       if (
@@ -106,12 +101,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
     return () => {
       cancelled = true;
     };
-  }, [
-    account.accountId,
-    account.contacts,
-    account.devices.items,
-    spaceList.authoritativeIds,
-  ]);
+  }, [account.accountId, account.contacts, spaceList.authoritativeIds]);
 
   if (locationAccountId !== account.accountId) {
     return (
@@ -131,8 +121,6 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <ShellFrame
         accountId={account.accountId}
         profile={account.profile}
-        contacts={account.contacts}
-        devices={account.devices.items}
         backend={backend}
         spaces={spaceList.spaces}
         listStatus={listStatus}

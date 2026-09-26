@@ -1,6 +1,7 @@
-// System navigation (design-system 9.4, owner decision D12): Home, Messages,
-// People (pending friend requests), Activity (items that need attention,
-// 1 to 99+) and Devices, then Settings as a gear at the end, which opens
+// System navigation (design-system 9.4, owner decision D12): Home, Messages
+// (unread direct messages), People (pending friend requests), Activity
+// (items that need attention, 1 to 99+) and Devices, then Settings as a gear
+// at the end, which opens
 // Appearance. A Spaces destination is rendered too, for the experiences
 // whose navigation shows one (Relay, Horizon); the default layout hides it,
 // the switcher being the way to Spaces there. Each entry carries
@@ -10,24 +11,30 @@
 // Icons with label tooltips are the default; the labels show from 1600 px,
 // or at every width where the experience opts in with
 // `--hub-sysnav-labels: always` on the shell root (Relay's numbered tabs).
-// A count hangs on the icon's corner and never takes room in the row.
+// A count hangs on the icon's corner and never takes room in the row. An
+// experience that shows a destination at the title strip's end
+// (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
+// second list after the status, so the focus order is the visual order.
 
 import { Activity, Boxes, House, Laptop, MessageCircle, Settings, UsersRound, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
+import { useStore } from "zustand";
 
 import { activityNeedsAttention } from "../../features/activity/activityFilters";
 import { useActivityStore } from "../../features/activity/activityStore";
+import { conversationStore, type ConversationEntry } from "../../features/messages/conversationStore";
+import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { useIndicatorTransition } from "../../shared/ui/primitive/HubSegmented";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { buildSettingsRoute, productLocationState, productRoutePaths } from "../router/routeDescriptors";
-import { useShellMetrics } from "./RegionSlots";
+import { useShellMetrics, type SystemDestination } from "./RegionSlots";
 
-type Destination = "home" | "messages" | "people" | "spaces" | "activity" | "devices";
+type Destination = SystemDestination;
 
 const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "home", icon: House },
@@ -46,6 +53,24 @@ function formatCount(value: number): string {
 
 function isUnder(pathname: string, path: string): boolean {
   return pathname === path || pathname.startsWith(`${path}/`);
+}
+
+/**
+ * Unread direct messages in the conversations this session has loaded:
+ * incoming messages past each conversation's read mark (all of them where
+ * none was ever read). A conversation not loaded yet adds nothing: the count
+ * never claims more than the app knows.
+ */
+export function unreadDirectMessages(entries: Readonly<Record<string, ConversationEntry>>): number {
+  let count = 0;
+  for (const entry of Object.values(entries)) {
+    const mark = entry.readThroughSeq;
+    for (const message of entry.messages) {
+      if (message.direction !== "incoming") continue;
+      if (mark === null || compareDecimalStrings(message.archiveSeq, mark) > 0) count += 1;
+    }
+  }
+  return count;
 }
 
 function usePendingRequests(): number {
@@ -111,47 +136,90 @@ function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, 
   );
 }
 
-export function SystemNav({ accountId }: { accountId: string }) {
+interface DestinationEntryProps {
+  id: Destination;
+  icon: LucideIcon;
+  accountId: string;
+  /** What needs the user there (0: nothing). */
+  count: number;
+}
+
+/** One destination's entry, with its count on the icon's corner. */
+function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntryProps) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
   const { compactNav } = useShellMetrics();
+  const text = messages.shell;
+  const label =
+    id === "people" && count > 0
+      ? text.sysnav.peopleAttention(count)
+      : id === "activity" && count > 0
+        ? text.sysnav.activityAttention(count)
+        : id === "messages" && count > 0
+          ? text.sysnav.messagesUnread(count)
+          : text.routes[id];
+  return (
+    <li data-scope="sysnav" data-part="entry" data-destination={id}>
+      <SysnavLink
+        to={productRoutePaths[id]}
+        active={isUnder(pathname, productRoutePaths[id])}
+        accountId={accountId}
+        label={label}
+        name={text.routes[id]}
+        icon={<Icon size={18} />}
+        tooltip={compactNav}
+        fallback={id === "home"}
+        badge={
+          count > 0 ? (
+            <span data-scope="sysnav" data-part="badge">
+              <HubBadge kind="attention" tone="danger" emphasis="solid" size="xs" value={count} format={formatCount} />
+            </span>
+          ) : null
+        }
+      />
+    </li>
+  );
+}
+
+/**
+ * The system destinations and the Settings gear. `placement: "trailing"`
+ * renders only the destinations the experience places at the title strip's
+ * end (`ShellMetrics.trailingDestinations`), which the main list leaves out.
+ */
+export function SystemNav({
+  accountId,
+  placement = "main",
+}: {
+  accountId: string;
+  placement?: "main" | "trailing";
+}) {
+  const { messages } = useI18n();
+  const { pathname } = useLocation();
+  const { trailingDestinations } = useShellMetrics();
   const pending = usePendingRequests();
+  const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
   const attention = useActivityStore((state) => state.recent.items?.filter(activityNeedsAttention).length ?? 0);
   const text = messages.shell;
+  const trailing = placement === "trailing";
+  const counts: Partial<Record<Destination, number>> = { people: pending, activity: attention, messages: unread };
+  const shown = DESTINATIONS.filter(({ id }) => trailingDestinations.includes(id) === trailing);
+  const entries = shown.map(({ id, icon }) => (
+    <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0} />
+  ));
 
+  if (trailing) {
+    return shown.length === 0 ? null : (
+      <div data-scope="sysnav" data-part="trailing">
+        <ul data-scope="sysnav" data-part="list">
+          {entries}
+        </ul>
+      </div>
+    );
+  }
   return (
     <nav data-scope="sysnav" data-part="root" data-region="sysnav" aria-label={text.regions.sysnav}>
       <ul data-scope="sysnav" data-part="list">
-        {DESTINATIONS.map(({ id, icon: Icon }) => {
-          const count = id === "people" ? pending : id === "activity" ? attention : 0;
-          const label =
-            id === "people" && count > 0
-              ? text.sysnav.peopleAttention(count)
-              : id === "activity" && count > 0
-                ? text.sysnav.activityAttention(count)
-                : text.routes[id];
-          return (
-            <li key={id} data-scope="sysnav" data-part="entry" data-destination={id}>
-              <SysnavLink
-                to={productRoutePaths[id]}
-                active={isUnder(pathname, productRoutePaths[id])}
-                accountId={accountId}
-                label={label}
-                name={text.routes[id]}
-                icon={<Icon size={18} />}
-                tooltip={compactNav}
-                fallback={id === "home"}
-                badge={
-                  count > 0 ? (
-                    <span data-scope="sysnav" data-part="badge">
-                      <HubBadge kind="attention" tone="danger" emphasis="solid" size="xs" value={count} format={formatCount} />
-                    </span>
-                  ) : null
-                }
-              />
-            </li>
-          );
-        })}
+        {entries}
         <li data-scope="sysnav" data-part="entry" data-destination="settings">
           <SysnavLink
             to={buildSettingsRoute("appearance")}

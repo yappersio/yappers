@@ -1,13 +1,13 @@
 // Window controls (design-system 9.4, owner decision D1): minimise,
 // maximise or restore, and close (which hides to the tray through the
-// existing Rust close handler), 46 px wide with the system's own caption
-// glyphs (Segoe Fluent Icons, else Segoe MDL2 Assets), which Windows hints
-// crisp at every scale. They are not tab stops, as Windows caption buttons are
-// not; Alt+Space opens Hub's window menu, the keyboard path to the same
-// actions. Without custom chrome the native bar keeps these and nothing is
-// rendered.
+// existing Rust close handler), 46 px wide with Lucide's rounded glyphs (the
+// concepts' caption marks: nothing native). They are tab stops at the end of
+// the title strip, in their visual order; Alt+Space also opens Hub's window
+// menu with the same actions. Without custom chrome the native bar keeps
+// these and nothing is rendered.
 
-import { useEffect, useState } from "react";
+import { Copy, Minus, Square, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import {
   CUSTOM_WINDOW_CHROME,
@@ -19,13 +19,13 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { WindowMenu } from "./WindowMenu";
 
-/** The caption glyphs' code points in Segoe Fluent Icons and Segoe MDL2 Assets. */
-const GLYPH = {
-  minimize: "\uE921",
-  maximize: "\uE922",
-  restore: "\uE923",
-  close: "\uE8BB",
-} as const;
+/** The caption glyphs: a restore shows two stacked squares. */
+const GLYPH: Record<"minimize" | "maximize" | "restore" | "close", ReactNode> = {
+  minimize: <Minus size={14} strokeWidth={1.5} />,
+  maximize: <Square size={11} strokeWidth={1.5} />,
+  restore: <Copy size={11} strokeWidth={1.5} />,
+  close: <X size={14} strokeWidth={1.5} />,
+};
 
 function Glyph({ of }: { of: keyof typeof GLYPH }) {
   return (
@@ -52,7 +52,6 @@ export function WindowControls() {
       <WindowMenu maximized={maximized} />
       <button
         type="button"
-        tabIndex={-1}
         data-scope="window-controls"
         data-part="minimize"
         aria-label={text.minimize}
@@ -62,7 +61,6 @@ export function WindowControls() {
       </button>
       <button
         type="button"
-        tabIndex={-1}
         data-scope="window-controls"
         data-part="maximize"
         aria-label={maximized ? text.restore : text.maximize}
@@ -72,7 +70,6 @@ export function WindowControls() {
       </button>
       <button
         type="button"
-        tabIndex={-1}
         data-scope="window-controls"
         data-part="close"
         aria-label={text.close}

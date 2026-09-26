@@ -8,6 +8,7 @@ import { StaticRouter, StaticRouterProvider, createStaticHandler, createStaticRo
 import { describe, expect, it } from "vitest";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
+import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { shellMessages as enShell } from "../../i18n/catalogs/en/shell";
 import { shellMessages as trShell } from "../../i18n/catalogs/tr/shell";
@@ -20,17 +21,19 @@ import { SpaceSwitcher, overflowingItems } from "./decor-defaults/SpaceSwitcher"
 import { IdentityStrip } from "./IdentityStrip";
 import {
   ContextSlot,
+  DEFAULT_OPT_INS,
   NavSlot,
   ShellMetricsContext,
   StageHeaderSlot,
   StageNoticeSlot,
   shouldDockContext,
+  type ShellMetrics,
 } from "./RegionSlots";
 import { shellRouteLabel, shellRouteOf } from "./shellRoute";
 import { StageFrame } from "./StageFrame";
-import { StatusPill } from "./StatusPill";
+import { StatusPill, statusDetails } from "./StatusPill";
 import type { SwitcherItem, SwitcherSpaceItem } from "./switcherModel";
-import { SystemNav } from "./SystemNav";
+import { SystemNav, unreadDirectMessages } from "./SystemNav";
 import { Brand } from "./TitleStrip";
 import type { SwitcherItemBindings, SwitcherProps } from "./useSwitcherItem";
 import { WindowChromeStrip } from "./WindowChromeStrip";
@@ -66,6 +69,7 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
     voiceLive: null,
     refreshing: false,
     owner: false,
+    syncing: null,
     canManage: false,
     ...extra,
   };
@@ -237,6 +241,34 @@ describe("Space peek and header defaults", () => {
     );
     expect(hasPart(ready, "spinner", "root")).toBe(false);
   });
+
+  it("states only the counts it is given, and offers a retry and the Space menu", () => {
+    const header = { id: "tokyo", name: "Tokyo Crew", code: "TCR" };
+    const place = defaultSpacePlace("tokyo");
+    const bare = render(<SpaceHeader space={header} place={place} status="error" />);
+    expect(hasPart(bare, "space-header", "facts")).toBe(false);
+    expect(byRole(bare, "button", "Retry")).toBeNull();
+    const facts = { syncing: null, members: 1, online: null, peers: null };
+    const html = render(
+      <SpaceHeader
+        space={header}
+        place={place}
+        status="error"
+        facts={facts}
+        onRetry={() => undefined}
+        menu={{ label: "Tokyo Crew menu", items: [{ id: "a", label: "Invite", onSelect: () => undefined }] }}
+      />,
+    );
+    expect(html).toContain("1 member<");
+    expect(html).not.toContain("online");
+    expect(byRole(html, "button", "Retry")).not.toBeNull();
+    expect(byRole(html, "button", "Tokyo Crew menu")).not.toBeNull();
+    const tr = render(
+      <SpaceHeader space={header} place={place} status="ready" facts={{ ...facts, members: 1200, online: 3 }} />,
+      "tr",
+    );
+    expect(tr).toContain("1.200 \u00fcye \u00b7 3 \u00e7evrimi\u00e7i");
+  });
 });
 
 describe("status pill", () => {
@@ -247,34 +279,64 @@ describe("status pill", () => {
     ["stopped", false, "Offline. Open network activity"],
     ["ready", true, "Storage limited. Open network activity"],
   ] as const)("names the %s network (storage degraded: %s)", (network, degraded, name) => {
-    const html = render(<StatusPill network={network} storageDegraded={degraded} />);
+    const html = render(<StatusPill network={network} storageDegraded={degraded} detail={false} />);
     expect(byRole(html, "button", name)).not.toBeNull();
   });
 
   it("reserves its longest state in a hidden sizer and hugs the current word, so a state change moves nothing", () => {
     const words = (html: string) => [...html.matchAll(/data-part="word"[^>]*>([^<]*)</g)].map((match) => match[1]);
     const current = (html: string) => /data-truncate="" aria-hidden="true"><span>([^<]*)</.exec(html)?.[1];
-    const online = render(<StatusPill network="ready" storageDegraded={false} />);
-    const failed = render(<StatusPill network="error" storageDegraded={false} />);
-    const limited = render(<StatusPill network="ready" storageDegraded />);
+    const online = render(<StatusPill network="ready" storageDegraded={false} detail={false} />);
+    const failed = render(<StatusPill network="error" storageDegraded={false} detail={false} />);
+    const limited = render(<StatusPill network="ready" storageDegraded detail={false} />);
     expect(words(online)).toEqual(words(failed));
     expect(words(online)).toEqual(words(limited));
     expect(words(online)).toHaveLength(7);
     expect([current(online), current(failed), current(limited)]).toEqual(["Online", "Network error", "Storage limited"]);
   });
 
+  it("states details only when the experience asks for them", () => {
+    const html = render(<StatusPill network="ready" storageDegraded={false} detail={false} />);
+    expect(hasPart(html, "status-pill", "detail")).toBe(false);
+  });
+
+  it("states the node id, then the jump with its encryption, else a call's connected paths", () => {
+    const text = enShell.status;
+    const participant = (link: ScopedVoiceParticipant["link"]) => ({ link }) as unknown as ScopedVoiceParticipant;
+    const call = [
+      participant({ state: "connected", path: "direct", initiator: true }),
+      participant({ state: "connected", path: "relayed", initiator: false }),
+      participant({ state: "connected", path: "unknown", initiator: false }),
+      participant({ state: "dialing" }),
+      participant(null),
+    ];
+    const travel = { arrivalKey: "space:ist", from: "TCR", to: "IST" };
+    expect(statusDetails(text, { deviceId: "7f3a9c21e0", travel, call })).toEqual([
+      { shown: "Node 7F3A\u00b79C21", spoken: "Node 7F3A\u00b79C21" },
+      { shown: "Jumping TCR -> IST", spoken: "Jumping from TCR to IST" },
+      { shown: "E2EE", spoken: "End-to-end encrypted" },
+    ]);
+    expect(statusDetails(text, { deviceId: null, travel: null, call }).map((part) => part.shown)).toEqual([
+      "1 direct \u00b7 1 relay",
+    ]);
+    expect(statusDetails(text, { deviceId: null, travel: null, call: [participant(null)] })).toEqual([]);
+  });
+
   it("speaks Turkish", () => {
-    const html = render(<StatusPill network="ready" storageDegraded={false} />, "tr");
+    const html = render(<StatusPill network="ready" storageDegraded={false} detail={false} />, "tr");
     expect(byRole(html, "button", "\u00c7evrimi\u00e7i. A\u011f etkinli\u011fini a\u00e7")).not.toBeNull();
   });
 });
 
 describe("window controls", () => {
-  it("renders the three caption buttons outside the tab order", () => {
+  it("renders the three caption buttons as tab stops with drawn glyphs", () => {
     const html = render(<WindowControls />);
     for (const name of ["Minimize", "Maximize", "Close"]) {
-      expect(byRole(html, "button", name)?.attrs.tabindex).toBe("-1");
+      const button = byRole(html, "button", name);
+      expect(button?.attrs.tabindex).toBeUndefined();
+      expect(button?.children.some((child) => child.attrs["data-part"] === "glyph")).toBe(true);
     }
+    expect(html).toContain("<svg");
     const turkish = render(<WindowControls />, "tr");
     expect(byRole(turkish, "button", "Kapat")).not.toBeNull();
   });
@@ -317,7 +379,13 @@ describe("window strip outside the shell", () => {
 });
 
 describe("brand", () => {
-  const drawerMetrics = { width: "compact", short: false, compactNav: true, drawer: true } as const;
+  const drawerMetrics: ShellMetrics = {
+    ...DEFAULT_OPT_INS,
+    width: "compact",
+    short: false,
+    compactNav: true,
+    drawer: true,
+  };
 
   it("makes the wordmark the Home link when asked, the drawer toggle a sibling button", () => {
     const html = render(
@@ -399,18 +467,25 @@ describe("shell route", () => {
 describe("identity strip", () => {
   const profile: ProfileSnapshot = { displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 };
 
-  it("shows the name, what it knows as the second line, and its two actions", () => {
-    const html = render(<IdentityStrip accountId="account-a" profile={profile} />);
+  it("shows the name, the second line and the node id in the profile button, then mute, deafen and settings", () => {
+    const html = render(<IdentityStrip accountId="account-a" profile={profile} deviceId="7f3a9c21ab" online />);
     expect(hasPart(html, "identity-strip", "root")).toBe(true);
     expect(html).toContain('aria-label="Your account"');
     expect(html).toContain("This device");
-    expect(byRole(html, "button", "Edit profile")).not.toBeNull();
+    expect(html).toContain("Node 7F3A\u00b79C21");
+    expect(byRole(html, "button", "Deniz. Edit profile")?.attrs["data-focus-origin"]).toBe("profile-trigger");
+    expect(byRole(html, "img", "Online")).not.toBeNull();
+    // Outside a voice channel the voice toggles wait, disabled.
+    expect(byRole(html, "button", "Mute")?.attrs["aria-disabled"]).toBe("true");
+    expect(byRole(html, "button", "Deafen")?.attrs["aria-disabled"]).toBe("true");
     expect(byRole(html, "button", "Settings")).not.toBeNull();
   });
 
-  it("asks to set up a profile before one exists", () => {
-    const html = render(<IdentityStrip accountId="account-a" profile={null} />, "tr");
+  it("asks to set up a profile before one exists, and claims no presence it does not know", () => {
+    const html = render(<IdentityStrip accountId="account-a" profile={null} deviceId={null} online={null} />, "tr");
     expect(html).toContain("Profilini olu\u015ftur");
+    expect(hasPart(html, "identity-strip", "presence")).toBe(false);
+    expect(hasPart(html, "identity-strip", "node")).toBe(false);
   });
 });
 
@@ -422,6 +497,16 @@ describe("system navigation", () => {
     expect(byRole(html, "link", "Home")?.attrs["aria-current"]).toBeUndefined();
     expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/appearance");
     expect(html).toContain('data-destination="spaces"');
+  });
+
+  it("counts incoming direct messages past each read mark as unread", () => {
+    const message = (direction: "incoming" | "outgoing", archiveSeq: string) => ({ direction, archiveSeq });
+    const entries = {
+      aiko: { readThroughSeq: "9", messages: [message("incoming", "9"), message("incoming", "10"), message("outgoing", "11")] },
+      emre: { readThroughSeq: null, messages: [message("incoming", "1"), message("incoming", "2")] },
+    } as unknown as Parameters<typeof unreadDirectMessages>[0];
+    expect(unreadDirectMessages(entries)).toBe(3);
+    expect(unreadDirectMessages({})).toBe(0);
   });
 
   it("keeps Settings current on every section", () => {

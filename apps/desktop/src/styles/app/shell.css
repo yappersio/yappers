@@ -213,7 +213,7 @@
 /* System navigation: icons with label tooltips by default; labels from
  * 1600 px, or always where the experience opts in (--hub-sysnav-labels). */
 
-[data-scope="sysnav"][data-part="root"] {
+[data-scope="sysnav"]:is([data-part="root"], [data-part="trailing"]) {
   flex: none;
 }
 
@@ -699,6 +699,19 @@
   height: var(--hub-space-3);
 }
 
+/* A detailed status line's parts (the experience's opt-in), after the state word. */
+[data-scope="status-pill"][data-part="detail"] {
+  display: inline-flex;
+  flex: none;
+  gap: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+[data-scope="status-pill"][data-part="separator"] {
+  opacity: 0.5;
+}
+
 [data-scope="status-pill"][data-part="dot"] {
   width: var(--hub-space-2);
   height: var(--hub-space-2);
@@ -767,8 +780,8 @@
   text-overflow: ellipsis;
 }
 
-/* Window controls (Windows caption buttons, 46 px wide, not tab stops), with
- * the system's own caption glyphs, drawn crisp at every scale. */
+/* Window controls (Windows caption buttons, 46 px wide, tab stops in visual
+ * order), with Lucide's rounded glyphs. */
 
 [data-scope="window-controls"][data-part="root"] {
   display: flex;
@@ -788,11 +801,8 @@
 }
 
 [data-scope="window-controls"][data-part="glyph"] {
-  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
-  font-size: 10px;
-  font-weight: 400;
-  line-height: 1;
-  -webkit-font-smoothing: antialiased;
+  display: grid;
+  place-items: center;
 }
 
 [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):hover {
@@ -810,7 +820,7 @@
 
 /* ---------------------------------------------------------------------- */
 /* Nav column (9.2, 9.6): the surface behind header and content; the footer
- * cards stay put through portals. */
+ * cards travel with the nav sheets through portals (5.3.9). */
 
 [data-scope="shell"][data-part="nav"] {
   grid-area: nav;
@@ -870,14 +880,8 @@
   display: none;
 }
 
-/* The mirror riding above a portal sits at the live footer's rectangle. */
-[data-scope="shell"][data-part="nav-footer"][data-mirror] {
-  position: fixed;
-  box-sizing: border-box;
-  pointer-events: none;
-}
-
 [data-scope="identity-strip"][data-part="root"] {
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -889,9 +893,41 @@
   box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
+/* The presence mark sits on the avatar's corner, in the avatar's grid cell (no cell of its own). */
+[data-scope="identity-strip"][data-part="presence"] {
+  position: absolute;
+  /* All four lines: an absolutely positioned item's auto end line is the grid's edge. */
+  grid-area: 1 / 1 / 2 / 2;
+  justify-self: end;
+  align-self: end;
+  width: 9px;
+  height: 9px;
+  margin: 0 -2px -2px 0;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-tertiary);
+  box-shadow: 0 0 0 2px var(--hub-surface-raised);
+}
+
+[data-scope="identity-strip"][data-part="presence"][data-presence="online"] {
+  background: var(--hub-positive);
+}
+
+/* The name, status and node id: one button that opens Edit profile. */
 [data-scope="identity-strip"][data-part="text"] {
   display: grid;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-radius-sm);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  background: none;
+  cursor: pointer;
+}
+
+[data-scope="identity-strip"][data-part="node"] {
+  color: var(--hub-text-tertiary);
 }
 
 [data-scope="identity-strip"][data-part="name"] {
@@ -1028,6 +1064,7 @@
 
 [data-scope="space-header"][data-part="root"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2-5);
   min-height: var(--hub-layout-header-h);
@@ -1048,6 +1085,13 @@
 [data-scope="space-header"][data-part="name"] {
   flex: 1 1 auto;
   color: var(--hub-text-primary);
+}
+
+/* The counts take their own line under the name. */
+[data-scope="space-header"][data-part="facts"] {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--hub-text-secondary);
 }
 
 [data-scope="link-map"][data-part="root"] {

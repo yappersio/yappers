@@ -57,12 +57,17 @@ export function createPrepareIntent(prepare: () => void, timers: IntentTimers = 
   };
 }
 
-/** Prepares the portal to a Space now (the palette's highlighted row, idle preparation). */
-export function usePrepareSpace(): (spaceId: string) => void {
+/**
+ * Prepares the portal to a Space now (the palette's highlighted row, idle
+ * preparation). `origin` is the rectangle the travel will start from (the
+ * item a pointer or focus rests on), so the prepared portal is the one that
+ * plays and is reused, not rebuilt.
+ */
+export function usePrepareSpace(): (spaceId: string, origin?: DOMRect) => void {
   const build = useSpaceTravelRequest();
   return useCallback(
-    (spaceId: string) => {
-      const req = build({ spaceId }, "space");
+    (spaceId: string, origin?: DOMRect) => {
+      const req = build({ spaceId, origin }, "space");
       if (req === null) return;
       prefetchSpace(spaceId);
       portalEngine.prepare(req);
@@ -72,20 +77,40 @@ export function usePrepareSpace(): (spaceId: string) => void {
 }
 
 export interface PortalPrepareBindings {
-  onPointerEnter(): void;
+  onPointerEnter(event: { currentTarget: Element }): void;
   onPointerLeave(): void;
-  onFocus(): void;
+  onFocus(event: { currentTarget: Element }): void;
 }
 
-/** Bindings for one Space link: spread them on the element that travels. */
+/**
+ * Bindings for one Space link: spread them on the element that travels (its
+ * rectangle is the prepared portal's origin).
+ */
 export function usePortalPrepare(spaceId: string): PortalPrepareBindings {
   const prepareSpace = usePrepareSpace();
+  const target = useRef<Element | null>(null);
   const latest = useRef({ prepareSpace, spaceId });
   latest.current = { prepareSpace, spaceId };
-  const intent = useMemo(() => createPrepareIntent(() => latest.current.prepareSpace(latest.current.spaceId)), []);
+  const intent = useMemo(
+    () =>
+      createPrepareIntent(() =>
+        latest.current.prepareSpace(latest.current.spaceId, target.current?.getBoundingClientRect()),
+      ),
+    [],
+  );
   useEffect(() => () => intent.dispose(), [intent]);
   return useMemo(
-    () => ({ onPointerEnter: intent.pointerEnter, onPointerLeave: intent.pointerLeave, onFocus: intent.focus }),
+    () => ({
+      onPointerEnter(event) {
+        target.current = event.currentTarget;
+        intent.pointerEnter();
+      },
+      onPointerLeave: intent.pointerLeave,
+      onFocus(event) {
+        target.current = event.currentTarget;
+        intent.focus();
+      },
+    }),
     [intent],
   );
 }

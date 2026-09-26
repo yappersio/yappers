@@ -23,19 +23,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Outlet, useLocation, useNavigate } from "react-router";
+import { useStore } from "zustand";
 
-import type { AppSnapshot, DeviceSnapshot, ProfileSnapshot, ContactSnapshot } from "../../bridge/backend";
+import type { AppSnapshot, ProfileSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { toggleScopedVoiceFlag } from "../../features/scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
 
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { isShort, widthClass } from "../../shared/theme/breakpoints";
 import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
 import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
 import { registerPortalWorld } from "../../shared/ui/portal/worldSlots";
+import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { useHomePlace, useSpaceArt, type PlaceRef } from "../../state/appearance/spaceArtStore";
 import { CommandSurface, toggleCommandPalette } from "../command/CommandSurface";
 import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
@@ -51,23 +54,32 @@ import { SpacePeek } from "./decor-defaults/SpacePeek";
 import { SpaceSwitcher } from "./decor-defaults/SpaceSwitcher";
 import { VoiceStageDecor } from "./decor-defaults/VoiceStageDecor";
 import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
+import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
 import { NavColumn, type NavColumnParts } from "./NavColumn";
-import { NavFooterMirror } from "./NavFooterMirror";
 import { cycleRegion, trackRegionFocus } from "./regionFocus";
 import {
+  ContextColumnContext,
+  DEFAULT_OPT_INS,
+  readShellOptIns,
   RegionHostsContext,
+  sameOptIns,
   ShellDrawerContext,
   ShellMetricsContext,
+  shouldDockContext,
+  useContextColumnSuspended,
   useSlotLabel,
+  type ContextColumnControl,
   type RegionHosts,
   type ShellDrawer,
-  shouldDockContext,
   type ShellMetrics,
+  type ShellOptIns,
+  type SystemDestination,
 } from "./RegionSlots";
 import { useRouteTransition } from "./routeTransition";
 import { shellRouteLabel, shellRouteOf, type WorldRoute } from "./shellRoute";
 import { registerShortcut } from "./shortcuts";
 import { ShortcutsDialog, openShortcutsDialog } from "./ShortcutsDialog";
+import type { SpaceHeaderFacts } from "./spacePresence";
 import { focusStageArrival, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
 import { StageFrame } from "./StageFrame";
 import { StatusPill } from "./StatusPill";
@@ -142,8 +154,8 @@ declare module "../../shared/theme/decorSlots" {
     /**
      * Registers a wrapper or frame the layout draws around a region, so a
      * portal animates it with the region: for `stage`, `context` and `chrome`
-     * it stands in for the region; for `nav` it joins the animated parts and
-     * must not contain the nav footer. A layout that dissolves the title
+     * it stands in for the region; for `nav` it joins the animated parts (the
+     * nav footer travels with them). A layout that dissolves the title
      * strip's box (`display: contents`) registers its visible chrome here.
      * `null` unregisters: once the commit has run, frames that left the
      * document are dropped and the regions are published again.
@@ -164,7 +176,18 @@ declare module "../../shared/theme/decorSlots" {
   interface SpaceHeaderProps {
     space: { id: string; name: string; code: string };
     place: PlaceRef;
+    /** The Space's channel list: loading, shown, refreshing in the background, or failed. */
     status: "loading" | "ready" | "refreshing" | "error";
+    /**
+     * Member and online counts and this device's live sessions
+     * (`useSpaceHeaderFacts`): only what the app can prove; each is `null`
+     * while unknown; absent where a view has none (a gallery specimen).
+     */
+    facts?: SpaceHeaderFacts;
+    /** Retries the failed load behind `status: "error"`. */
+    onRetry?(): void;
+    /** The Space menu (invite, settings, channels, backdrop...), with its accessible name. */
+    menu?: { label: string; items: readonly HubMenuEntry[] };
   }
   interface OnboardingStageProps {
     step: string;
@@ -230,50 +253,6 @@ function createContentHosts(): ContentHosts {
   return { nav: host("nav"), stage: host("stage"), context: host("context") };
 }
 
-/** What a region host holds that a move out of the document would lose. */
-interface HostState {
-  focus: HTMLElement | null;
-  scrolls: readonly (readonly [Element, number, number])[];
-}
-
-function captureHostState(host: HTMLElement): HostState {
-  const active = host.ownerDocument.activeElement;
-  const scrolls = [...host.querySelectorAll("*")]
-    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
-    .map((element) => [element, element.scrollTop, element.scrollLeft] as const);
-  return { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls };
-}
-
-function restoreHostState(state: HostState): void {
-  for (const [element, top, left] of state.scrolls) {
-    if (!element.isConnected) continue;
-    element.scrollTop = top;
-    element.scrollLeft = left;
-  }
-  const focus = state.focus;
-  if (focus !== null && focus.isConnected && focus.ownerDocument.activeElement !== focus) {
-    focus.focus({ preventScroll: true });
-  }
-}
-
-/**
- * Moves `host` into `parent`, with `Element.moveBefore` between two
- * connected places (it keeps focus and running animations), else by an
- * insertion. Scroll offsets are lost either way: the caller restores them.
- */
-function moveHost(parent: HTMLElement, host: HTMLElement): void {
-  const move = (parent as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
-  if (typeof move === "function" && parent.isConnected && host.isConnected) {
-    try {
-      move.call(parent, host, null);
-      return;
-    } catch {
-      // A move across documents or roots: fall back to an insertion.
-    }
-  }
-  parent.append(host);
-}
-
 /** What a parked host held (focus, scroll offsets), restored when it is adopted again. */
 const parkedState = new WeakMap<HTMLElement, HostState>();
 
@@ -322,12 +301,18 @@ interface MeasuredMetrics extends ShellMetrics {
 /** System navigation shows its labels from this width (px), unless the experience always shows them. */
 const SYSNAV_LABELS_FROM = 1600;
 
-function metricsFor(width: number, height: number, dockContext: boolean, labelsAlways: boolean): MeasuredMetrics {
+function metricsFor(
+  width: number,
+  height: number,
+  dockContext: boolean,
+  optIns: ShellOptIns,
+): MeasuredMetrics {
   const size = widthClass(width);
   return {
+    ...optIns,
     width: size,
     short: isShort(height),
-    compactNav: !labelsAlways && width < SYSNAV_LABELS_FROM,
+    compactNav: !optIns.labelsAlways && width < SYSNAV_LABELS_FROM,
     drawer: size === "compact",
     dockContext,
   };
@@ -335,7 +320,11 @@ function metricsFor(width: number, height: number, dockContext: boolean, labelsA
 
 function sameMetrics(a: MeasuredMetrics, b: MeasuredMetrics): boolean {
   return (
-    a.width === b.width && a.short === b.short && a.compactNav === b.compactNav && a.dockContext === b.dockContext
+    a.width === b.width &&
+    a.short === b.short &&
+    a.compactNav === b.compactNav &&
+    a.dockContext === b.dockContext &&
+    sameOptIns(a, b)
   );
 }
 
@@ -345,17 +334,24 @@ function cssLength(style: CSSStyleDeclaration, property: string): number {
 
 /**
  * The width classes of the shell's own box, and whether the context column
- * docks, judged on the stage's real width (observed, never per frame).
+ * docks, judged on the stage's real width (observed, never per frame). The
+ * experience's opt-ins are read again when the experience changes.
  */
 function useMeasuredMetrics(
   root: RefObject<HTMLElement | null>,
   stage: RefObject<HTMLElement | null>,
   context: RefObject<HTMLElement | null>,
 ): MeasuredMetrics {
+  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const [metrics, setMetrics] = useState<MeasuredMetrics>(() =>
     typeof window === "undefined"
-      ? metricsFor(1440, 900, true, false)
-      : metricsFor(window.innerWidth, window.innerHeight, widthClass(window.innerWidth) !== "wide", false),
+      ? metricsFor(1440, 900, true, DEFAULT_OPT_INS)
+      : metricsFor(
+          window.innerWidth,
+          window.innerHeight,
+          widthClass(window.innerWidth) !== "wide",
+          DEFAULT_OPT_INS,
+        ),
   );
   useLayoutEffect(() => {
     const element = root.current;
@@ -373,8 +369,8 @@ function useMeasuredMetrics(
         dockedWidth ?? cssLength(style, "--hub-layout-aside-w"),
         cssLength(style, "--hub-layout-gap"),
       );
-      const labelsAlways = style.getPropertyValue("--hub-sysnav-labels").trim() === "always";
-      const next = metricsFor(element.clientWidth, element.clientHeight, dock, labelsAlways);
+      const optIns = readShellOptIns((property) => style.getPropertyValue(property).trim());
+      const next = metricsFor(element.clientWidth, element.clientHeight, dock, optIns);
       setMetrics((current) => (sameMetrics(current, next) ? current : next));
     };
     update();
@@ -383,7 +379,7 @@ function useMeasuredMetrics(
     if (stage.current !== null) observer.observe(stage.current);
     if (context.current !== null) observer.observe(context.current);
     return () => observer.disconnect();
-  }, [context, root, stage]);
+  }, [context, experience, root, stage]);
   return metrics;
 }
 
@@ -534,15 +530,13 @@ const DRAWER_CLOSED: DrawerState = { open: false, focusVoice: false, opener: nul
 export interface ShellFrameProps {
   accountId: string;
   profile: ProfileSnapshot | null;
-  contacts: readonly ContactSnapshot[];
-  devices: readonly DeviceSnapshot[];
   backend: AppSnapshot["backend"];
   spaces: readonly ScopedSpaceSummary[];
   /** The Space list query's state, for the switcher's skeleton and error items. */
   listStatus: SwitcherStatus;
 }
 
-export function ShellFrame({ accountId, profile, contacts, devices, backend, spaces, listStatus }: ShellFrameProps) {
+export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: ShellFrameProps) {
   const { messages } = useI18n();
   const location = useLocation();
   const route = shellRouteOf(location.pathname);
@@ -567,9 +561,34 @@ export function ShellFrame({ accountId, profile, contacts, devices, backend, spa
   const navFrames = useRef(new Set<HTMLElement>());
 
   const measured = useMeasuredMetrics(root, stage, context);
+  // Readers see a new object only when a field they read changes (the
+  // context column's docking is the frame's own).
+  const trailing = measured.trailingDestinations.join(" ");
   const metrics = useMemo<ShellMetrics>(
-    () => ({ width: measured.width, short: measured.short, compactNav: measured.compactNav, drawer: measured.drawer }),
-    [measured.compactNav, measured.drawer, measured.short, measured.width],
+    () => ({
+      width: measured.width,
+      short: measured.short,
+      compactNav: measured.compactNav,
+      drawer: measured.drawer,
+      labelsAlways: measured.labelsAlways,
+      switcherOrientation: measured.switcherOrientation,
+      statusDetail: measured.statusDetail,
+      searchCopy: measured.searchCopy,
+      contextToggle: measured.contextToggle,
+      trailingDestinations: trailing === "" ? [] : (trailing.split(" ") as SystemDestination[]),
+    }),
+    [
+      measured.compactNav,
+      measured.contextToggle,
+      measured.drawer,
+      measured.labelsAlways,
+      measured.searchCopy,
+      measured.short,
+      measured.statusDetail,
+      measured.switcherOrientation,
+      measured.width,
+      trailing,
+    ],
   );
 
   // -- nav drawer (below 900 px) ------------------------------------------------
@@ -604,7 +623,19 @@ export function ShellFrame({ accountId, profile, contacts, devices, backend, spa
   const [dockedHidden, setDockedHidden] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
-  const contextShown = contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen;
+  const contextSuspended = useContextColumnSuspended();
+  const contextShown =
+    !contextSuspended && (contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen);
+  const contextColumn = useMemo<ContextColumnControl>(
+    () => ({
+      mode: contextMode,
+      shown: contextShown,
+      suspended: contextSuspended,
+      reveal: () => (contextMode === "docked" ? setDockedHidden(false) : setOverlayOpen(true)),
+      hide: () => (contextMode === "docked" ? setDockedHidden(true) : setOverlayOpen(false)),
+    }),
+    [contextMode, contextShown, contextSuspended],
+  );
   useEffect(() => {
     if (contextTitle === null) setOverlayOpen(false);
   }, [contextTitle]);
@@ -615,16 +646,17 @@ export function ShellFrame({ accountId, profile, contacts, devices, backend, spa
   const publishRegions = useCallback(() => {
     for (const [region, element] of frames.current) if (!element.isConnected) frames.current.delete(region);
     for (const element of navFrames.current) if (!element.isConnected) navFrames.current.delete(element);
-    const parts = [nav.surface.current, nav.header.current, nav.content.current].filter(
+    // The nav footer is part of the nav region: it travels with the nav
+    // sheets through a portal (design-system 5.3.9, as amended).
+    const parts = [nav.surface.current, nav.header.current, nav.content.current, nav.footer.current].filter(
       (element): element is HTMLDivElement => element !== null,
     );
     const stageElement = frames.current.get("stage") ?? stage.current;
     const contextElement = frames.current.get("context") ?? context.current;
     const chrome =
       frames.current.get("chrome") ?? root.current?.querySelector<HTMLElement>('[data-region="banner"]') ?? null;
-    const footer = nav.footer.current;
-    if (stageElement === null || contextElement === null || chrome === null || footer === null) return;
-    setPortalRegions({ nav: [...parts, ...navFrames.current], stage: stageElement, context: contextElement, chrome, footer });
+    if (stageElement === null || contextElement === null || chrome === null) return;
+    setPortalRegions({ nav: [...parts, ...navFrames.current], stage: stageElement, context: contextElement, chrome });
     // The refs are stable; only the registered frames change what is published.
   }, []);
 
@@ -651,7 +683,7 @@ export function ShellFrame({ accountId, profile, contacts, devices, backend, spa
   }, []);
 
   // -- switcher, prefetch, shortcuts, focus ---------------------------------------
-  const switcher = useSwitcherItems({ accountId, contacts, devices, spaces, listStatus });
+  const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
   const spaceOrder = useMemo(() => switcherSpaceOrder(switcher.items), [switcher.items]);
   useShellShortcuts({ accountId, spaces: spaceOrder, currentSpaceId });
@@ -725,66 +757,80 @@ export function ShellFrame({ accountId, profile, contacts, devices, backend, spa
 
   return (
     <ShellMetricsContext.Provider value={metrics}>
-      <ShellDrawerContext.Provider value={drawer}>
-        <RegionHostsContext.Provider value={hosts}>
-          <div
-            ref={root}
-            data-scope="shell"
-            data-part="root"
-            data-route={route}
-            data-width={metrics.width}
-            data-sysnav={metrics.compactNav ? "icons" : "labels"}
-            data-short={metrics.short ? "" : undefined}
-            data-context={contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released"}
-            data-drawer={metrics.drawer ? (drawer.open ? "open" : "closed") : undefined}
-          >
-            <Layout
-              bannerLabel={messages.shell.regions.banner}
-              regionFrame={regionFrame}
-              world={
-                <World
-                  place={currentSpaceId === null ? homePlace : spacePlace}
-                  route={route}
-                  handleRef={handleWorld}
-                />
+      <ContextColumnContext.Provider value={contextColumn}>
+        <ShellDrawerContext.Provider value={drawer}>
+          <RegionHostsContext.Provider value={hosts}>
+            <div
+              ref={root}
+              data-scope="shell"
+              data-part="root"
+              data-route={route}
+              data-width={metrics.width}
+              data-sysnav={metrics.compactNav ? "icons" : "labels"}
+              data-short={metrics.short ? "" : undefined}
+              data-context={
+                contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released"
               }
-              brand={<Brand />}
-              home={<Brand homeFor={accountId} />}
-              sysnav={<SystemNav accountId={accountId} />}
-              switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-              search={<SearchPill />}
-              status={
-                <div data-scope="shell" data-part="status">
-                  <StatusPill network={backend.network.state} storageDegraded={backend.contentStorageDegraded} />
-                  {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
-                </div>
-              }
-              windowControls={<WindowControls />}
-              nav={contentHosts === null ? navNode : <RegionMount region="nav" host={contentHosts.nav} holder={root} />}
-              stage={
-                contentHosts === null ? stageNode : <RegionMount region="stage" host={contentHosts.stage} holder={root} />
-              }
-              context={
-                contentHosts === null ? (
-                  contextNode
-                ) : (
-                  <RegionMount region="context" host={contentHosts.context} holder={root} />
-                )
-              }
-            />
-            {contentHosts !== null && (
-              <>
-                {createPortal(navNode, contentHosts.nav, "nav")}
-                {createPortal(stageNode, contentHosts.stage, "stage")}
-                {createPortal(contextNode, contentHosts.context, "context")}
-              </>
-            )}
-          </div>
-          <NavFooterMirror accountId={accountId} profile={profile} spaces={spaces} />
-          <ShortcutsDialog />
-          <CommandSurface />
-        </RegionHostsContext.Provider>
-      </ShellDrawerContext.Provider>
+              data-drawer={metrics.drawer ? (drawer.open ? "open" : "closed") : undefined}
+            >
+              <Layout
+                bannerLabel={messages.shell.regions.banner}
+                regionFrame={regionFrame}
+                world={
+                  <World
+                    place={currentSpaceId === null ? homePlace : spacePlace}
+                    route={route}
+                    handleRef={handleWorld}
+                  />
+                }
+                brand={<Brand />}
+                home={<Brand homeFor={accountId} />}
+                sysnav={<SystemNav accountId={accountId} />}
+                switcher={<SwitcherHost accountId={accountId} data={switcher} />}
+                search={<SearchPill />}
+                status={
+                  <div data-scope="shell" data-part="status">
+                    <StatusPill
+                      network={backend.network.state}
+                      storageDegraded={backend.contentStorageDegraded}
+                      detail={metrics.statusDetail}
+                    />
+                    {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
+                    <SystemNav accountId={accountId} placement="trailing" />
+                  </div>
+                }
+                windowControls={<WindowControls />}
+                nav={
+                  contentHosts === null ? navNode : <RegionMount region="nav" host={contentHosts.nav} holder={root} />
+                }
+                stage={
+                  contentHosts === null ? (
+                    stageNode
+                  ) : (
+                    <RegionMount region="stage" host={contentHosts.stage} holder={root} />
+                  )
+                }
+                context={
+                  contentHosts === null ? (
+                    contextNode
+                  ) : (
+                    <RegionMount region="context" host={contentHosts.context} holder={root} />
+                  )
+                }
+              />
+              {contentHosts !== null && (
+                <>
+                  {createPortal(navNode, contentHosts.nav, "nav")}
+                  {createPortal(stageNode, contentHosts.stage, "stage")}
+                  {createPortal(contextNode, contentHosts.context, "context")}
+                </>
+              )}
+            </div>
+            <ShortcutsDialog />
+            <CommandSurface />
+          </RegionHostsContext.Provider>
+        </ShellDrawerContext.Provider>
+      </ContextColumnContext.Provider>
     </ShellMetricsContext.Provider>
   );
 }

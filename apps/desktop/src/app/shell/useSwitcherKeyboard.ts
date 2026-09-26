@@ -11,7 +11,7 @@
 // item (index `labels.length`) joins the stops at the end while any is
 // hidden, opening the menu of the hidden items.
 
-import { useCallback, useRef, useState } from "react";
+import { startTransition, useCallback, useRef, useState } from "react";
 
 import { EMPTY_TYPEAHEAD, typeaheadStep, type Typeahead } from "../../shared/ui/overlay/selectModel";
 
@@ -128,7 +128,10 @@ export function useSwitcherKeyboard(
     },
     element: (index) => elements.current.get(index) ?? null,
     focused(index) {
-      if (index !== chosen) setChosen(index);
+      // A click focuses the item first: the roving stop follows at low
+      // priority, so the switcher's re-render never lands in the click's frame
+      // (a travel starts there).
+      if (index !== chosen) startTransition(() => setChosen(index));
     },
     keyDown(index, event) {
       const position = Math.max(stops.indexOf(index), 0);

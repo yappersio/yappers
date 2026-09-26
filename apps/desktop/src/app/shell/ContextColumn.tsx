@@ -13,9 +13,10 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { mountHost } from "./NavColumn";
+import type { ContextColumnMode } from "./RegionSlots";
 import { useContextSwap } from "./routeTransition";
 
-export type ContextMode = "none" | "docked" | "overlay";
+export type ContextMode = ContextColumnMode;
 
 export interface ContextColumnProps {
   mode: ContextMode;

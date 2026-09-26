@@ -13,10 +13,16 @@
 // report yet. A destination already on screen plays no portal: another
 // channel of the current Space is a plain route change (M3), the open
 // channel or conversation is nothing at all.
+//
+// The click frame belongs to the portal: the shell's own updates that
+// re-render React (the destination's prefetch, the travel status that
+// status lines read) wait until the portal's first frame has been painted
+// (`afterFirstFrame`).
 
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
@@ -121,10 +127,56 @@ interface PendingArrival {
 let pendingArrival: PendingArrival | null = null;
 const claimedArrivals = new Map<string, number>();
 
+/** How long `afterFirstFrame` waits for a frame at most (a hidden window paints none), in ms. */
+const FIRST_FRAME_LIMIT_MS = 100;
+
+/**
+ * Runs `task` once the next frame has been painted (a task after that frame's
+ * callbacks), or after `FIRST_FRAME_LIMIT_MS` when no frame comes.
+ */
+export function afterFirstFrame(task: () => void): void {
+  let ran = false;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    task();
+  };
+  requestAnimationFrame(() => setTimeout(run, 0));
+  setTimeout(run, FIRST_FRAME_LIMIT_MS);
+}
+
+/** A Space travel on its way, for status lines ("Jumping // TCR -> IST"): codes, else names. */
+export interface TravelStatus {
+  arrivalKey: string;
+  from: string;
+  to: string;
+}
+
+/** The Space travel playing now, set after its first frame and cleared when it settles. */
+export const travelStatusStore = createStore<{ travel: TravelStatus | null }>()(() => ({ travel: null }));
+
 /** Plays a travel and drops its pending arrival once it settles or is superseded. */
 function playTravel(req: PortalRequest, keyboard: boolean): void {
+  const space = req.kind === "space" || req.kind === "space-quick";
+  let done = false;
+  if (space) {
+    afterFirstFrame(() => {
+      if (done) return;
+      travelStatusStore.setState({
+        travel: {
+          arrivalKey: req.arrivalKey,
+          from: req.from.code ?? req.from.label,
+          to: req.to.code ?? req.to.label,
+        },
+      });
+    });
+  }
   const settle = () => {
+    done = true;
     if (pendingArrival?.key === req.arrivalKey) pendingArrival = null;
+    if (travelStatusStore.getState().travel?.arrivalKey === req.arrivalKey) {
+      travelStatusStore.setState({ travel: null });
+    }
   };
   void portalEngine.travel(req).then(
     () => {
@@ -207,6 +259,7 @@ interface Origin {
   place: PlaceRef;
   label: string;
   code?: string;
+  facts?: PortalFacts;
 }
 
 function useOrigin(): () => Origin {
@@ -225,6 +278,7 @@ function useOrigin(): () => Origin {
           place: placeOfSpace(spaceId),
           label: space.name,
           code: spaceCodes(spaces.map((item) => ({ id: item.spaceId, name: item.name }))).get(spaceId),
+          facts: reportedFacts(space),
         };
       }
     }
@@ -308,8 +362,8 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
       }
       const req = build(target, target.quick === true ? "space-quick" : "space");
       if (req === null) return;
-      prefetchSpace(target.spaceId);
       playTravel(req, target.keyboard === true);
+      afterFirstFrame(() => prefetchSpace(target.spaceId));
     },
     [build],
   );

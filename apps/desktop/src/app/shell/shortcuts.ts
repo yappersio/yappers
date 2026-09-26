@@ -142,8 +142,10 @@ export function matchesShortcut(event: Omit<ShortcutEvent, "target" | "preventDe
   if (event.shiftKey !== (keys.shift === true)) return false;
   const produced = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   if (produced === keys.key) return true;
-  // A non-Latin layout produces another letter on the same physical key.
-  if (/^[a-z]$/.test(keys.key) && event.code === `Key${keys.key.toUpperCase()}`) return true;
+  // A non-Latin layout (Cyrillic, Greek...) produces another letter on the same physical key;
+  // a Latin one (Turkish-F) means the letter it produces, never the key's QWERTY position.
+  const latin = event.key.length === 1 && /\p{Script=Latin}/u.test(event.key);
+  if (!latin && /^[a-z]$/.test(keys.key) && event.code === `Key${keys.key.toUpperCase()}`) return true;
   // Digits and punctuation keep their physical key under Shift and other layouts.
   if (/^[0-9]$/.test(keys.key) && event.code === `Digit${keys.key}`) return true;
   const code = CODE_FOR_KEY[keys.key];
