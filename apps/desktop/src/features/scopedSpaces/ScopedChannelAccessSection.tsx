@@ -1,35 +1,29 @@
-import { Globe, Tags, UserRound } from "lucide-react";
-import { useState } from "react";
+import { Globe, Lock, Tags, UserRound } from "lucide-react";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
 import { ScopedChannelAccessAddForm } from "./ScopedChannelAccessAddForm";
-import {
-  ScopedChannelAccessRevokeDialog,
-  type ScopedChannelAccessRevokeTarget,
-} from "./ScopedChannelAccessRevokeDialog";
-import {
-  orderedScopedChannelGrants,
-  scopedChannelGrantsPrivate,
-  scopedGranteeName,
-} from "./scopedChannelAccessModel";
+import { useScopedRevokeAccess } from "./ScopedChannelAccessRevokeDialog";
+import { orderedScopedChannelGrants, scopedChannelGrantsPrivate, scopedGranteeName } from "./scopedChannelAccessModel";
 import { fetchScopedChannelAccess } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
 /**
- * A channel's "Access" section (ADR 0055 plan slice S36c, owner decisions 32
- * and 34), shown in channel settings to an account holding
- * `manage_channels`: whether the channel is private, every live grant --
- * everyone, then roles, then members -- with its mode and a "Remove" behind
- * `ScopedChannelAccessRevokeDialog`'s confirmation naming the grantee, and
- * `ScopedChannelAccessAddForm` to add one. `entry` is the channel's access
- * entry, which `ScopedSpacesRoute` fetches while channel settings are open
- * and every `spaceChannel` invalidation of the channel refetches; `members`
- * and `roles` name the grantees.
+ * A channel's Access section (design-system 10.6, ADR 0055 plan slice S36c,
+ * owner decisions 32 and 34), for an account holding `manage_channels`:
+ * whether the channel is open or private, every live grant -- everyone,
+ * then roles, then members -- with its mode and a danger Remove behind the
+ * confirmation naming the grantee (`useScopedRevokeAccess`), the mode hint,
+ * and `ScopedChannelAccessAddForm`. `entry` is the channel's access entry,
+ * which every `spaceChannel` invalidation of the channel refetches; a
+ * failed refresh keeps the list with its error line.
  */
 export function ScopedChannelAccessSection({
   spaceId,
@@ -45,69 +39,79 @@ export function ScopedChannelAccessSection({
   roles: readonly ScopedRoleSummary[];
 }) {
   const { messages } = useI18n();
-  const [revokeTarget, setRevokeTarget] = useState<ScopedChannelAccessRevokeTarget | null>(null);
+  const text = messages.scopedSpaces;
+  const revoke = useScopedRevokeAccess(spaceId, channelId);
   const data = entry?.kind === "channelAccess" ? entry : null;
   const grants = data?.grants ?? [];
   const phase = scopedListPhase(entry, grants.length);
-  const text = messages.scopedSpaces;
+  const isPrivate = scopedChannelGrantsPrivate(grants);
 
   return (
-    <section className="scoped-settings-section scoped-channel-access-section">
-      <h3>{text.channelAccessHeading}</h3>
+    <section data-scope="space-channel-access" data-part="root" aria-label={text.channelAccessHeading}>
+      <h3 data-scope="space-channel-access" data-part="title">
+        {text.channelAccessHeading}
+      </h3>
 
-      {phase === "loading" && <p role="status">{text.channelAccessLoading}</p>}
-
-      {phase === "error" && (
-        <div className="scoped-roles-error" role="alert">
-          <p>{text.errorMessage(entry?.errorCode ?? null)}</p>
-          <HubButton
-            type="button"
-            variant="quiet"
-            size="compact"
-            onClick={() => void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, channelId)}
-          >
-            {text.retry}
-          </HubButton>
+      {phase === "loading" && (
+        <div data-scope="space-channel-access" data-part="loading" role="status" aria-label={text.channelAccessLoading}>
+          <HubSkeleton shape="line" width="long" />
+          <HubSkeleton shape="line" width="medium" />
         </div>
       )}
 
+      {phase === "error" && (
+        <HubEmptyState
+          kind="error"
+          description={text.errorMessage(entry?.errorCode ?? null)}
+          actions={
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, channelId)}
+            >
+              {text.retry}
+            </HubButton>
+          }
+        />
+      )}
+
       {phase === "ready" && data?.status === "error" && (
-        <p className="scoped-roles-error" role="alert">
+        <p data-scope="space-channel-access" data-part="message" role="alert">
           {text.errorMessage(data.errorCode)}
         </p>
       )}
 
       {(phase === "ready" || phase === "empty") && (
         <>
-          <p className="scoped-channel-access-note">
-            {scopedChannelGrantsPrivate(grants)
-              ? text.channelAccessPrivateNote
-              : text.channelAccessOpenNote}
+          <p data-scope="space-channel-access" data-part="note" data-private={isPrivate ? "" : undefined}>
+            {isPrivate ? <Lock aria-hidden="true" size={14} /> : <Globe aria-hidden="true" size={14} />}
+            {isPrivate ? text.channelAccessPrivateNote : text.channelAccessOpenNote}
           </p>
-          <ul className="scoped-channel-access-list">
+          <ul data-scope="space-channel-access" data-part="list">
             {orderedScopedChannelGrants(grants).map((grant) => {
               const name = scopedGranteeName(grant.grantee, members, roles, text);
               return (
-                <li key={grant.grantId}>
-                  <span className="scoped-channel-access-grantee">
+                <li key={grant.grantId} data-scope="space-channel-access" data-part="row" data-kind={grant.grantee.kind}>
+                  <span data-scope="space-channel-access" data-part="grantee">
                     {grant.grantee.kind === "everyone" ? (
-                      <Globe aria-hidden="true" size={13} />
+                      <Globe aria-hidden="true" size={14} />
                     ) : grant.grantee.kind === "role" ? (
-                      <Tags aria-hidden="true" size={13} />
+                      <Tags aria-hidden="true" size={14} />
                     ) : (
-                      <UserRound aria-hidden="true" size={13} />
+                      <UserRound aria-hidden="true" size={14} />
                     )}
-                    <span className="scoped-channel-access-grantee-name">{name}</span>
+                    <span lang={userTextLang(name)}>{name}</span>
                   </span>
-                  <span className="scoped-channel-access-mode" data-mode={grant.mode}>
+                  <span data-scope="space-channel-access" data-part="mode" data-mode={grant.mode}>
                     {text.channelModeLabel(grant.mode)}
                   </span>
                   <HubButton
                     type="button"
                     variant="danger"
-                    size="compact"
+                    size="sm"
                     aria-label={text.revokeAccessLabel(name)}
-                    onClick={() => setRevokeTarget({ grantId: grant.grantId, name })}
+                    onClick={() => revoke({ grantId: grant.grantId, name })}
                   >
                     {text.revokeAccess}
                   </HubButton>
@@ -115,7 +119,9 @@ export function ScopedChannelAccessSection({
               );
             })}
           </ul>
-          <p className="scoped-channel-access-hint">{text.channelAccessModeHint}</p>
+          <p data-scope="space-channel-access" data-part="hint">
+            {text.channelAccessModeHint}
+          </p>
           <ScopedChannelAccessAddForm
             spaceId={spaceId}
             channelId={channelId}
@@ -125,13 +131,6 @@ export function ScopedChannelAccessSection({
           />
         </>
       )}
-
-      <ScopedChannelAccessRevokeDialog
-        spaceId={spaceId}
-        channelId={channelId}
-        target={revokeTarget}
-        onClose={() => setRevokeTarget(null)}
-      />
     </section>
   );
 }

@@ -1,0 +1,378 @@
+// Pure view model of a Space's members panel (design-system 10.4, plan 7.10):
+// who each member is (their name, their standing, their presence and this
+// device's live path to them), how the panel groups them in the applied
+// experience, and the fixed geometry its windowed list lays them out with.
+// No React, store or bridge calls: plain functions over the member list, the
+// Space's roles and the `scoped_space_presence` answer.
+//
+// The six concept mockups group the members differently, and the mockup
+// wins (wave-3 rule): Open Sky, Aperture, Horizon, Pixel City and Relay
+// split who is online from who is not; Night Transit's Peers panel splits
+// the online ones by how this device reaches them (direct, through a relay).
+// Honesty (design-system Appendix B): presence says only online or not and
+// when a member was last seen, and only while it is known; the path and the
+// round trip exist only for a member this device holds a live session with.
+// Before presence answers, the panel shows one "Members" group with no
+// online claim at all.
+
+import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ExperienceId } from "../../shared/theme/experiences";
+
+import { scopedMemberRoles } from "./scopedRoleModel";
+import { scopedAuthor, type ScopedAuthorKind, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+
+/** Online now, not online, or not known yet (presence has not answered, or leaves the member out). */
+export type MemberPresence = "online" | "offline" | "unknown";
+
+/** How this device reaches an online member it holds a live session with. */
+export type MemberPath = "direct" | "relayed" | "unknown";
+
+export interface MemberView {
+  accountId: string;
+  /** A friend's display name, the reader's own name or "You", else the account id's 12-character prefix. */
+  name: string;
+  nameKind: ScopedAuthorKind;
+  isLocal: boolean;
+  isOwner: boolean;
+  isAdmin: boolean;
+  /** The Space's roles the member holds, in the Space's role order (empty until the roles are loaded). */
+  roles: readonly ScopedRoleSummary[];
+  presence: MemberPresence;
+  /** The member's newest signed announcement; `null` when hidden, never seen, or unknown. */
+  lastSeenMs: number | null;
+  /** This device's live session with the member; `null` without one. */
+  path: MemberPath | null;
+  /** That session's measured round trip, when presence has one. */
+  rttMs: number | null;
+  member: ScopedSpaceMember;
+}
+
+/**
+ * Each member of the Space as the panel names and places it (pure). The
+ * local account is online by definition on this device: it is here.
+ */
+export function memberViews(
+  members: readonly ScopedSpaceMember[],
+  presence: ScopedSpacePresence | null,
+  naming: ScopedAuthorNaming,
+  roles: readonly ScopedRoleSummary[],
+): MemberView[] {
+  const byAccount = new Map<string, ScopedMemberPresence>();
+  for (const row of presence?.members ?? []) byAccount.set(row.accountId, row);
+  const own = naming.localName?.trim() ?? "";
+  return members.map((member) => {
+    const author = member.isLocal
+      ? { name: own.length > 0 ? own : naming.youLabel, kind: "self" as const }
+      : scopedAuthor(member.accountId, naming);
+    const row = byAccount.get(member.accountId);
+    let state: MemberPresence = "unknown";
+    if (presence !== null) state = member.isLocal || row?.online === true ? "online" : "offline";
+    const link = state === "online" && !member.isLocal ? (row?.link ?? null) : null;
+    return {
+      accountId: member.accountId,
+      name: author.name,
+      nameKind: author.kind,
+      isLocal: member.isLocal,
+      isOwner: member.isOwner,
+      isAdmin: member.isAdmin,
+      roles: scopedMemberRoles(member, roles),
+      presence: state,
+      lastSeenMs: state === "offline" ? (row?.lastSeenMs ?? null) : null,
+      path: link?.path ?? null,
+      rttMs: link?.rttMs ?? null,
+      member,
+    };
+  });
+}
+
+/**
+ * `memberViews` that keeps each member's view object while nothing it is
+ * made from changed (the member row, presence, naming and roles), so a list
+ * update re-renders only the rows that did change (their rows are memoized).
+ */
+export function createMemberViewCache(): typeof memberViews {
+  let last: {
+    presence: ScopedSpacePresence | null;
+    naming: ScopedAuthorNaming;
+    roles: readonly ScopedRoleSummary[];
+    views: WeakMap<ScopedSpaceMember, MemberView>;
+  } | null = null;
+  return (members, presence, naming, roles) => {
+    const reuse =
+      last !== null &&
+      last.presence === presence &&
+      last.roles === roles &&
+      last.naming.localAccountId === naming.localAccountId &&
+      last.naming.localName === naming.localName &&
+      last.naming.youLabel === naming.youLabel &&
+      last.naming.contacts === naming.contacts;
+    const previous = reuse && last !== null ? last.views : new WeakMap<ScopedSpaceMember, MemberView>();
+    const fresh = memberViews(
+      members.filter((member) => !previous.has(member)),
+      presence,
+      naming,
+      roles,
+    );
+    const views = new WeakMap<ScopedSpaceMember, MemberView>();
+    let next = 0;
+    const result = members.map((member) => {
+      const view = previous.get(member) ?? fresh[next++];
+      if (view === undefined) throw new Error("member view cache out of step");
+      views.set(member, view);
+      return view;
+    });
+    last = { presence, naming, roles, views };
+    return result;
+  };
+}
+
+/** The groups a panel shows. `all` is the one group before presence answers. */
+export type MemberSectionId = "all" | "online" | "direct" | "relayed" | "reachable" | "offline";
+
+export interface MemberSection {
+  id: MemberSectionId;
+  rows: MemberView[];
+}
+
+/**
+ * How an experience groups its members: by presence (online, offline), or,
+ * in Night Transit's Peers panel, by path (direct, through a relay, online
+ * without a live session, offline).
+ */
+export type MemberGrouping = "presence" | "path";
+
+/**
+ * How each concept draws the panel beside `#chat` (the mockups win): a
+ * Members panel grouped by presence (Open Sky's floating "Here now" card,
+ * Aperture's aside, Horizon's glass presence panel, Pixel City's shelf), or
+ * a Peers panel with the pack's link map (Night Transit grouped by path,
+ * Relay by presence); the header's one action; and the foot each mockup
+ * ends with.
+ */
+export interface MembersDialect {
+  kind: "members" | "peers";
+  grouping: MemberGrouping;
+  /** Open Sky lists who is here and keeps the rest behind "Show all". */
+  collapsible: boolean;
+  action: "invite" | "find" | "close" | "none";
+  foot: "offline" | "facts" | "mesh" | "shelf" | "service" | "node";
+}
+
+export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
+  sky: { kind: "members", grouping: "presence", collapsible: true, action: "invite", foot: "offline" },
+  lens: { kind: "members", grouping: "presence", collapsible: false, action: "find", foot: "facts" },
+  horizon: { kind: "members", grouping: "presence", collapsible: false, action: "invite", foot: "mesh" },
+  pixel: { kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf" },
+  night: { kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service" },
+  relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "node" },
+};
+
+/** Owner first, then Admins, then members holding a role, then the rest. */
+function standingRank(view: MemberView): number {
+  if (view.isOwner) return 0;
+  if (view.isAdmin) return 1;
+  return view.roles.length > 0 ? 2 : 3;
+}
+
+function byName(collator: Intl.Collator) {
+  return (a: MemberView, b: MemberView) =>
+    collator.compare(a.name, b.name) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0);
+}
+
+/**
+ * The panel's groups, in order, without empty ones (pure). Online members
+ * sort by standing, then name; offline ones by who was seen last (hidden and
+ * never-seen ones after), then name. `locale` orders names as the reader
+ * reads them.
+ */
+export function memberSections(
+  views: readonly MemberView[],
+  grouping: MemberGrouping,
+  locale: string,
+): MemberSection[] {
+  const collator = new Intl.Collator(locale, { sensitivity: "base" });
+  const named = byName(collator);
+  const byStanding = (a: MemberView, b: MemberView) => standingRank(a) - standingRank(b) || named(a, b);
+  const bySeen = (a: MemberView, b: MemberView) =>
+    (b.lastSeenMs ?? -1) - (a.lastSeenMs ?? -1) || named(a, b);
+  if (views.every((view) => view.presence === "unknown")) {
+    return views.length === 0 ? [] : [{ id: "all", rows: [...views].sort(byStanding) }];
+  }
+  const online = views.filter((view) => view.presence === "online").sort(byStanding);
+  const offline = views.filter((view) => view.presence !== "online").sort(bySeen);
+  const sections: MemberSection[] =
+    grouping === "presence"
+      ? [{ id: "online", rows: online }]
+      : [
+          { id: "direct", rows: online.filter((view) => view.path === "direct") },
+          { id: "relayed", rows: online.filter((view) => view.path === "relayed") },
+          {
+            id: "reachable",
+            rows: online.filter((view) => view.path !== "direct" && view.path !== "relayed"),
+          },
+        ];
+  sections.push({ id: "offline", rows: offline });
+  return sections.filter((section) => section.rows.length > 0);
+}
+
+/** Members whose name contains `query` (case and accent folded); every member for a blank query. */
+export function filterMemberViews(views: readonly MemberView[], query: string): readonly MemberView[] {
+  const needle = foldName(query.trim());
+  if (needle === "") return views;
+  return views.filter((view) => foldName(view.name).includes(needle));
+}
+
+function foldName(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/ı/g, "i");
+}
+
+/** The counts a panel header and foot state: only what presence proved. */
+export interface MemberTally {
+  total: number;
+  /** Members online now, the reader included; `null` until presence answers. */
+  online: number | null;
+  direct: number;
+  relayed: number;
+}
+
+export function memberTally(views: readonly MemberView[]): MemberTally {
+  const known = views.some((view) => view.presence !== "unknown");
+  let online = 0;
+  let direct = 0;
+  let relayed = 0;
+  for (const view of views) {
+    if (view.presence !== "online") continue;
+    online += 1;
+    if (view.path === "direct") direct += 1;
+    if (view.path === "relayed") relayed += 1;
+  }
+  return { total: views.length, online: known ? online : null, direct, relayed };
+}
+
+// ---------------------------------------------------------------------------
+// Geometry. Every row and group heading has a fixed height per experience
+// (the mockups' own), so the windowed list places items and computes its
+// FLIP offsets from indices alone, never from a layout read.
+
+export interface MemberMetrics {
+  /** A member row (the mockup's `.mem`, `.pr-row`, `.prow`, `.peer`, `.pp-row`). */
+  row: number;
+  /** A group heading. */
+  head: number;
+  /** Space above every heading but the first (the mockups' margins between groups). */
+  gap: number;
+  /** Avatar size, px. */
+  avatar: 24 | 32;
+}
+
+/** Each concept's values: sky `.mem` 44 / `.memgroup__head` 24 + 14; lens `.mem` 46 / `.sect > h3` 30, `.sect` 10; horizon `.pr-row` 44 / `.pr-sec` 28 + 6; pixel `.prow` 44 / `.psec` 28 + 8 (every heading); night `.peer` 40 / `.pgroup` 32; relay `.pp-row` 42 / `.pp-sec` 16 + 9.5 + 6. */
+export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
+  sky: { row: 44, head: 24, gap: 14, avatar: 32 },
+  lens: { row: 46, head: 30, gap: 10, avatar: 32 },
+  horizon: { row: 44, head: 28, gap: 6, avatar: 32 },
+  pixel: { row: 44, head: 36, gap: 0, avatar: 24 },
+  night: { row: 40, head: 32, gap: 0, avatar: 32 },
+  relay: { row: 42, head: 32, gap: 0, avatar: 32 },
+};
+
+export type MemberListItem =
+  | { kind: "head"; key: string; section: MemberSectionId; count: number; first: boolean }
+  | { kind: "row"; key: string; section: MemberSectionId; view: MemberView };
+
+/**
+ * The flat list the panel renders: each group's heading, then its rows.
+ * `headings: false` drops the headings (Open Sky's "Here now" card lists
+ * its one group under the card's own title).
+ */
+export function memberListItems(sections: readonly MemberSection[], headings = true): MemberListItem[] {
+  const items: MemberListItem[] = [];
+  sections.forEach((section, index) => {
+    if (headings) {
+      items.push({
+        kind: "head",
+        key: `head:${section.id}`,
+        section: section.id,
+        count: section.rows.length,
+        first: index === 0,
+      });
+    }
+    for (const view of section.rows) {
+      items.push({ kind: "row", key: `row:${view.accountId}`, section: section.id, view });
+    }
+  });
+  return items;
+}
+
+/** One item's height. */
+export function memberItemSize(item: MemberListItem, metrics: MemberMetrics): number {
+  if (item.kind === "row") return metrics.row;
+  return metrics.head + (item.first ? 0 : metrics.gap);
+}
+
+/** Each item's top offset in the list, by index (pure; the FLIP offsets come from these). */
+export function memberItemOffsets(items: readonly MemberListItem[], metrics: MemberMetrics): number[] {
+  const offsets: number[] = [];
+  let top = 0;
+  for (const item of items) {
+    offsets.push(top);
+    top += memberItemSize(item, metrics);
+  }
+  return offsets;
+}
+
+/**
+ * How far each row that stays in the list moved, by key (pure): the offset
+ * it had before minus the one it has now. Rows that did not move, and rows
+ * that are new, are left out.
+ */
+export function memberRowShifts(
+  before: ReadonlyMap<string, number>,
+  items: readonly MemberListItem[],
+  offsets: readonly number[],
+): Map<string, number> {
+  const shifts = new Map<string, number>();
+  items.forEach((item, index) => {
+    const previous = before.get(item.key);
+    const now = offsets[index];
+    if (previous === undefined || now === undefined || previous === now) return;
+    shifts.set(item.key, previous - now);
+  });
+  return shifts;
+}
+
+/** The heading an index sits under: the index of the last heading at or before it, or -1. */
+export function memberStickyHead(items: readonly MemberListItem[], index: number): number {
+  for (let at = Math.min(index, items.length - 1); at >= 0; at -= 1) {
+    if (items[at]?.kind === "head") return at;
+  }
+  return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Time.
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * "Last seen" as a relative time (pure): minutes under an hour, hours under
+ * a day, days after; `now` for anything under a minute (or in the future,
+ * a skewed clock).
+ */
+export function lastSeenAgo(
+  nowMs: number,
+  seenMs: number,
+): { value: number; unit: "minute" | "hour" | "day" } | "now" {
+  const elapsed = nowMs - seenMs;
+  if (elapsed < MINUTE) return "now";
+  if (elapsed < HOUR) return { value: Math.floor(elapsed / MINUTE), unit: "minute" };
+  if (elapsed < DAY) return { value: Math.floor(elapsed / HOUR), unit: "hour" };
+  return { value: Math.floor(elapsed / DAY), unit: "day" };
+}

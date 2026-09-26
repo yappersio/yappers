@@ -1,42 +1,49 @@
 import { Tags } from "lucide-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 
 import { setScopedMemberRoleAction } from "./scopedRoleActions";
 import { scopedRoleToggleEnabled } from "./scopedRoleModel";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
-import { scopedAccountIdPrefix, scopedListPhase } from "./scopedSpaceViewModel";
+import { scopedListPhase } from "./scopedSpaceViewModel";
 
 /**
- * "Manage roles" on one member's row (ADR 0055 plan slice S36b): a popover of
- * the Space's roles as checkboxes, each checked while the member holds the
- * role. Toggling one assigns or unassigns it through
- * `setScopedMemberRoleAction`; the checkbox follows the member row the store
- * holds, so it changes only once the backend confirms and the member list is
- * refetched. One toggle runs at a time, and the popover stays open until it
- * settles so its typed refusal lands in place. `ScopedMemberPanel` renders
- * this only where `canManageScopedMemberRoles` allows it.
+ * "Manage roles" on one member's row (design-system 10.4, ADR 0055 plan
+ * slice S36b): a popover of the Space's roles as checkboxes, each checked
+ * while the member holds the role. Toggling one assigns or unassigns it
+ * through `setScopedMemberRoleAction`; the checkbox follows the member row
+ * the store holds, so it changes only once the backend confirms and the
+ * member list is refetched. One toggle runs at a time; the popover cannot be
+ * dismissed until it settles, so its typed refusal lands in place. The
+ * members panel renders this only where `canManageScopedMemberRoles` allows
+ * it; `name` is the member as the panel names them, and `tabIndex` keeps the
+ * trigger in the list's roving focus.
  */
 export function ScopedMemberRolesControl({
   spaceId,
   member,
+  name,
   rolesEntry,
   held,
+  tabIndex,
 }: {
   spaceId: string;
   member: ScopedSpaceMember;
+  name: string;
   rolesEntry: ScopedQueryEntry | null;
   /** The local account's own permissions in this Space. */
   held: readonly ScopedPermission[];
+  tabIndex: number;
 }) {
   const { messages } = useI18n();
   const [pendingRoleId, setPendingRoleId] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const label = messages.scopedSpaces.manageRolesLabel(scopedAccountIdPrefix(member.accountId));
+  const label = messages.scopedSpaces.manageRolesLabel(name);
 
   async function toggle(role: ScopedRoleSummary, assign: boolean) {
     if (pendingRoleId !== null) return;
@@ -56,6 +63,8 @@ export function ScopedMemberRolesControl({
   return (
     <HubPopover
       label={label}
+      title={messages.scopedSpaces.manageRoles}
+      size="sm"
       pending={pendingRoleId !== null}
       dismissLocked={pendingRoleId !== null}
       onOpenChange={(open) => {
@@ -65,10 +74,18 @@ export function ScopedMemberRolesControl({
         render: (props) => (
           <button
             {...props}
-            className="hub-icon-button hub-icon-button-compact scoped-member-roles-trigger"
+            tabIndex={tabIndex}
+            className="hub-icon-button"
+            data-scope="icon-button"
+            data-part="root"
+            data-size="sm"
+            data-tone="neutral"
+            data-member-part="roles"
             aria-label={label}
           >
-            <Tags aria-hidden="true" size={14} />
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+              <Tags size={15} />
+            </span>
           </button>
         ),
       }}
@@ -89,10 +106,11 @@ export function ScopedMemberRolesControl({
 /**
  * The popover's own content, presentational so it renders without the
  * popover: every role as a checkbox checked while `member` holds it. A role
- * the member lacks is disabled, with a hint, when it carries a permission
- * `held` lacks -- assigning it would be refused -- and every checkbox is
- * disabled while a toggle runs (`pendingRoleId`); a role the member holds can
- * always be taken off.
+ * the member lacks is disabled, with the reason, when it carries a
+ * permission `held` lacks (assigning it would be refused); every checkbox is
+ * disabled while a toggle runs, and the running one shows "Saving"; a role
+ * the member holds can always be taken off. Loading, the roles' own error,
+ * none to give ("Create roles in Space settings") and the refusal line.
  */
 export function ScopedMemberRolesList({
   member,
@@ -110,66 +128,65 @@ export function ScopedMemberRolesList({
   onToggle(role: ScopedRoleSummary, assign: boolean): void;
 }) {
   const { messages } = useI18n();
-  const hintIdPrefix = useId();
   const text = messages.scopedSpaces;
   const data = rolesEntry?.kind === "roles" ? rolesEntry : null;
   const roles = data?.roles ?? [];
   const phase = scopedListPhase(rolesEntry, roles.length);
 
   return (
-    <div className="scoped-member-roles-popover">
-      <h3>{text.manageRoles}</h3>
-      {phase === "loading" && <p role="status">{text.rolesLoading}</p>}
+    <div data-scope="space-member-roles" data-part="root">
+      {phase === "loading" && (
+        <p data-scope="space-member-roles" data-part="status" role="status">
+          {text.rolesLoading}
+        </p>
+      )}
       {phase === "error" && (
-        <p className="scoped-member-roles-error" role="alert">
+        <p data-scope="space-member-roles" data-part="error" role="alert">
           {text.errorMessage(rolesEntry?.errorCode ?? null)}
         </p>
       )}
-      {phase === "empty" && <p className="scoped-member-roles-empty">{text.memberRolesEmpty}</p>}
+      {phase === "empty" && (
+        <p data-scope="space-member-roles" data-part="status">
+          {text.memberRolesEmpty}
+        </p>
+      )}
       {phase === "ready" && data?.status === "error" && (
-        <p className="scoped-member-roles-error" role="alert">
+        <p data-scope="space-member-roles" data-part="error" role="alert">
           {text.errorMessage(data.errorCode)}
         </p>
       )}
       {phase === "ready" && (
-        <ul>
-          {roles.map((role, index) => {
+        <ul data-scope="space-member-roles" data-part="list">
+          {roles.map((role) => {
             const assigned = member.roleIds.includes(role.roleId);
             const grantable = scopedRoleToggleEnabled(role, assigned, held);
-            const hintId = `${hintIdPrefix}-${index}`;
+            const pending = pendingRoleId === role.roleId;
             return (
-              <li key={role.roleId} aria-busy={pendingRoleId === role.roleId || undefined}>
-                <label
-                  className="scoped-member-role-option"
-                  data-disabled={grantable ? undefined : "true"}
-                >
-                  <input
-                    type="checkbox"
-                    checked={assigned}
-                    disabled={!grantable || pendingRoleId !== null}
-                    aria-describedby={grantable ? undefined : hintId}
-                    onChange={(event) => onToggle(role, event.target.checked)}
-                  />
-                  <span className="scoped-member-role-name">{role.name}</span>
-                  {pendingRoleId === role.roleId && (
-                    <span className="scoped-member-role-pending">{text.roleUpdating}</span>
-                  )}
-                </label>
-                {!grantable && (
-                  <span id={hintId} className="scoped-member-role-hint">
-                    {text.roleNotGrantableHint}
-                  </span>
-                )}
+              <li
+                key={role.roleId}
+                data-scope="space-member-roles"
+                data-part="item"
+                data-disabled={grantable ? undefined : "true"}
+                aria-busy={pending || undefined}
+              >
+                <HubCheckbox
+                  checked={assigned}
+                  disabled={!grantable || (pendingRoleId !== null && !pending)}
+                  busy={pending}
+                  label={role.name}
+                  description={
+                    pending ? text.roleUpdating : grantable ? undefined : text.roleNotGrantableHint
+                  }
+                  onCheckedChange={(checked) => onToggle(role, checked)}
+                />
               </li>
             );
           })}
         </ul>
       )}
-      {errorCode !== null && (
-        <p className="scoped-member-roles-error" role="alert">
-          {text.errorMessage(errorCode)}
-        </p>
-      )}
+      <p data-scope="space-member-roles" data-part="feedback" role={errorCode !== null ? "alert" : undefined}>
+        {errorCode !== null ? text.errorMessage(errorCode) : null}
+      </p>
     </div>
   );
 }

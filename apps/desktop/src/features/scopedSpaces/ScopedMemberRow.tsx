@@ -1,0 +1,312 @@
+import {
+  Ban,
+  LogOut,
+  MoreHorizontal,
+  ShieldMinus,
+  ShieldPlus,
+  TriangleAlert,
+  UserMinus,
+} from "lucide-react";
+import { memo, useCallback } from "react";
+
+import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubMenu, type HubMenuItem } from "../../shared/ui/primitive/HubMenu";
+
+import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
+import { lastSeenAgo, type MemberView } from "./memberSections";
+import type { ScopedModerationTarget } from "./scopedModerationActions";
+import {
+  canManageScopedMemberRoles,
+  scopedMemberMenuActions,
+  type ScopedLocalStanding,
+} from "./scopedRoleModel";
+import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+
+const relativeTimes = new Map<string, Intl.RelativeTimeFormat>();
+
+/** "2 hours ago", "yesterday": one formatter per locale, made once. */
+function relativeTime(locale: string): Intl.RelativeTimeFormat {
+  let format = relativeTimes.get(locale);
+  if (format === undefined) {
+    format = new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "long" });
+    relativeTimes.set(locale, format);
+  }
+  return format;
+}
+
+/** What every row of one panel shares: the Space, the reader's standing and the calls rows make. */
+export interface MemberRowContext {
+  spaceId: string;
+  standing: ScopedLocalStanding;
+  /** The reader's moderation standing; `null` until known (no row offers anything before). */
+  moderation: ScopedSpaceModeration | null;
+  rolesEntry: ScopedQueryEntry | null;
+  held: readonly ScopedPermission[];
+  /** Whether the reader hides its own status from others (the presence opt-out). */
+  hidingSelf: boolean;
+  nowMs: number;
+  /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
+  register(key: string, element: HTMLElement | null): void;
+  onModerate(target: ScopedModerationTarget, name: string): void;
+}
+
+/**
+ * One member in the members panel (design-system 10.4): the avatar with its
+ * presence dot, the name as the panel knows it ("(you)" on the reader's own
+ * row) and the member's standing (Owner, Admin, else their first role), a
+ * line saying what presence proved (this device, online, when they were
+ * last seen) with this device's path and round trip where a live session
+ * exists, the same path as the end column some dialects print, and the row's
+ * tools: Manage roles and More (remove, ban, Admin; Leave Space on your own
+ * row), shown on hover and focus. Every part renders in every experience;
+ * each skin shows the ones its mockup draws. The row is one stop of the
+ * list's roving focus (`tabbable`); its tools join it only while it is the
+ * list's active row. Memoized: the list re-renders only rows that changed.
+ */
+export const ScopedMemberRow = memo(function ScopedMemberRow({
+  itemKey,
+  view,
+  height,
+  avatar,
+  tabbable,
+  context,
+  offset,
+}: {
+  itemKey: string;
+  view: MemberView;
+  height: number;
+  avatar: 24 | 32;
+  tabbable: boolean;
+  context: MemberRowContext;
+  /** The windowed list's placement from its top; in flow without one. */
+  offset?: number;
+}) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.scopedSpaces;
+  const admin = messages.spaceAdmin;
+  const register = context.register;
+  const ref = useCallback((element: HTMLElement | null) => register(itemKey, element), [itemKey, register]);
+  const tag = view.isOwner
+    ? { kind: "owner", label: text.ownerBadge }
+    : view.isAdmin
+      ? { kind: "admin", label: text.adminBadge }
+      : view.roles[0] !== undefined
+        ? { kind: "role", label: view.roles[0].name }
+        : null;
+
+  let status = "";
+  if (view.isLocal) {
+    status = context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice;
+  } else if (view.presence === "online") {
+    status = admin.online;
+  } else if (view.presence === "offline") {
+    if (view.lastSeenMs === null) status = admin.offline;
+    else {
+      const ago = lastSeenAgo(context.nowMs, view.lastSeenMs);
+      status = ago === "now" ? admin.lastSeenNow : admin.lastSeen(relativeTime(localeTag).format(-ago.value, ago.unit));
+    }
+  }
+  const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
+  const tabIndex = tabbable ? 0 : -1;
+
+  return (
+    <div
+      ref={ref}
+      role="listitem"
+      tabIndex={tabIndex}
+      data-scope="space-members"
+      data-part="row"
+      data-key={itemKey}
+      data-presence={view.presence}
+      data-path={path ?? undefined}
+      data-self={view.isLocal ? "" : undefined}
+      style={
+        offset === undefined
+          ? { height }
+          : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }
+      }
+    >
+      <span data-scope="space-members" data-part="avatar" data-size={avatar}>
+        <HubAvatar seed={view.accountId} name={view.name} size={avatar === 24 ? "md" : "lg"} standalone={false} />
+        {view.presence !== "unknown" && (
+          <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" />
+        )}
+      </span>
+      <span data-scope="space-members" data-part="text">
+        <span data-scope="space-members" data-part="name">
+          <span
+            data-scope="space-members"
+            data-part="name-text"
+            data-name-kind={view.nameKind}
+            lang={userTextLang(view.name)}
+          >
+            {view.name}
+          </span>
+          {view.isLocal && (
+            <span data-scope="space-members" data-part="you">
+              {admin.youSuffix}
+            </span>
+          )}
+          {view.isLocal && (
+            <span data-scope="space-members" data-part="you-tag" aria-hidden="true">
+              {admin.youTag}
+            </span>
+          )}
+          {tag !== null && (
+            <span
+              data-scope="space-members"
+              data-part="role"
+              data-role={tag.kind}
+              lang={tag.kind === "role" ? userTextLang(tag.label) : undefined}
+            >
+              {tag.label}
+            </span>
+          )}
+        </span>
+        {status !== "" && (
+          <span data-scope="space-members" data-part="sub">
+            <span data-scope="space-members" data-part="sub-status">
+              {status}
+            </span>
+            {path !== null && (
+              <span data-scope="space-members" data-part="sub-path" data-path={path}>
+                {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
+                {path === "direct" ? admin.pathDirect : admin.pathRelayed}
+              </span>
+            )}
+            {path !== null && view.rttMs !== null && (
+              <span data-scope="space-members" data-part="sub-rtt" data-numeric="">
+                {admin.rtt(view.rttMs)}
+              </span>
+            )}
+          </span>
+        )}
+      </span>
+      <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true">
+        {view.isLocal ? (
+          <b data-scope="space-members" data-part="link-you">
+            {admin.youTag}
+          </b>
+        ) : path !== null ? (
+          <>
+            {path === "relayed" && <TriangleAlert size={12} />}
+            <span data-scope="space-members" data-part="link-text">
+              <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
+              {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
+            </span>
+          </>
+        ) : null}
+      </span>
+      <MemberTools view={view} tabIndex={tabIndex} context={context} />
+    </div>
+  );
+});
+
+/**
+ * A row's tools: Manage roles where `canManageScopedMemberRoles` allows it,
+ * and More with `scopedMemberMenuActions` on another member's row, or Leave
+ * Space on the reader's own. Nothing before the reader's standing is known.
+ */
+function MemberTools({ view, tabIndex, context }: { view: MemberView; tabIndex: number; context: MemberRowContext }) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const { moderation, standing, onModerate } = context;
+  const member = view.member;
+  const roles = canManageScopedMemberRoles(standing, member);
+  const items: HubMenuItem[] = [];
+  if (moderation !== null && member.isLocal && !member.isOwner && moderation.canLeave) {
+    items.push({
+      id: "leave",
+      label: text.leaveSpace,
+      tone: "danger",
+      icon: <LogOut aria-hidden="true" size={15} />,
+      onSelect: () => onModerate({ kind: "leave" }, view.name),
+    });
+  }
+  const accountId = member.accountId;
+  for (const action of scopedMemberMenuActions(standing, moderation, member)) {
+    switch (action) {
+      case "kick":
+        items.push({
+          id: action,
+          label: text.removeMember,
+          tone: "danger",
+          icon: <UserMinus aria-hidden="true" size={15} />,
+          onSelect: () => onModerate({ kind: "kick", accountId }, view.name),
+        });
+        break;
+      case "ban":
+        items.push({
+          id: action,
+          label: text.banMember,
+          tone: "danger",
+          icon: <Ban aria-hidden="true" size={15} />,
+          onSelect: () => onModerate({ kind: "ban", accountId }, view.name),
+        });
+        break;
+      case "appointAdmin":
+        items.push({
+          id: action,
+          label: text.makeAdmin,
+          icon: <ShieldPlus aria-hidden="true" size={15} />,
+          onSelect: () => onModerate({ kind: "appointAdmin", accountId }, view.name),
+        });
+        break;
+      case "removeAdmin":
+        items.push({
+          id: action,
+          label: text.removeAdmin,
+          tone: "danger",
+          icon: <ShieldMinus aria-hidden="true" size={15} />,
+          onSelect: () => onModerate({ kind: "removeAdmin", accountId }, view.name),
+        });
+        break;
+    }
+  }
+  if (!roles && items.length === 0) return null;
+  const menuLabel = text.memberActions(view.name);
+  return (
+    <span data-scope="space-members" data-part="tools">
+      {roles && (
+        <ScopedMemberRolesControl
+          spaceId={context.spaceId}
+          member={member}
+          name={view.name}
+          rolesEntry={context.rolesEntry}
+          held={context.held}
+          tabIndex={tabIndex}
+        />
+      )}
+      {items.length > 0 && (
+        <HubMenu
+          label={menuLabel}
+          items={items}
+          trigger={{
+            kind: "custom",
+            render: (props) => (
+              <button
+                {...props}
+                tabIndex={tabIndex}
+                className="hub-icon-button"
+                data-scope="icon-button"
+                data-part="root"
+                data-size="sm"
+                data-tone="neutral"
+                data-member-part="more"
+                aria-label={menuLabel}
+              >
+                <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+                  <MoreHorizontal size={15} />
+                </span>
+              </button>
+            ),
+          }}
+        />
+      )}
+    </span>
+  );
+}

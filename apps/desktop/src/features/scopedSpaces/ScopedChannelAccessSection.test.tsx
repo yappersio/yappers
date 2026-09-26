@@ -4,10 +4,13 @@ import { describe, expect, it } from "vitest";
 import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { enCatalog } from "../../i18n/catalogs/en";
 import { I18nProvider } from "../../i18n/I18nProvider";
 
-import { ScopedChannelAccessRevokeDialog } from "./ScopedChannelAccessRevokeDialog";
+import { granteeChoices } from "./ScopedChannelAccessAddForm";
+import { scopedRevokeRequest } from "./ScopedChannelAccessRevokeDialog";
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
+import { scopedGranteeName } from "./scopedChannelAccessModel";
 import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
 import type { ScopedChannelAccessEntry, ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
@@ -101,11 +104,15 @@ function render(entry: ScopedQueryEntry | null) {
   );
 }
 
-/** The markup of the add form's grantee picker. */
-function granteePicker(html: string): string {
-  const picker = html.split("Choose who")[1]?.split("</select>")[0];
-  if (picker === undefined) throw new Error("no grantee picker");
-  return picker;
+/** The add form's grantee labels for a list of grants. */
+function granteeLabels(grants: ScopedChannelAccessGrant[]): string[] {
+  return granteeChoices(
+    grants,
+    MEMBERS,
+    ROLES,
+    (grantee) => scopedGranteeName(grantee, MEMBERS, ROLES, enCatalog.scopedSpaces),
+    (grantee) => enCatalog.spaceAdmin.granteeKinds[grantee.kind],
+  ).map((choice) => choice.label);
 }
 
 describe("ScopedChannelAccessSection", () => {
@@ -143,17 +150,14 @@ describe("ScopedChannelAccessSection", () => {
     const html = render(accessEntry([FOUNDING, WRITERS_GRANT, ALICE_GRANT]));
     expect(html).toContain("Add access");
     expect(html).toContain("Member or role");
-    const picker = granteePicker(html);
-    expect(picker).toContain(">Everyone<");
-    expect(picker).toContain(">Readers<");
-    expect(picker).toContain(`>${"4".repeat(12)}<`);
-    // Already granted, or the owner, who reads every channel.
-    expect(picker).not.toContain(">Writers<");
-    expect(picker).not.toContain(`>${"2".repeat(12)}<`);
-    expect(picker).not.toContain(`>${"1".repeat(12)}`);
+    expect(granteeLabels([FOUNDING, WRITERS_GRANT, ALICE_GRANT])).toEqual([
+      "Everyone",
+      "Readers",
+      "4".repeat(12),
+    ]);
+    // The mode select shows its choice; the combobox lists the grantees once opened.
     expect(html).toContain("Permission");
-    expect(html).toContain('<option value="read_write" selected="">Read and write</option>');
-    expect(html).toContain('<option value="read_only">Read only</option>');
+    expect(html).toContain("Read and write");
     expect(html).toContain(">Add<");
     // The history choice (ADR 0055 plan slice S35d, owner decision 55):
     // shown while no grantee is picked yet, checked by default -- the
@@ -205,37 +209,18 @@ describe("ScopedChannelAccessSection", () => {
   });
 });
 
-describe("ScopedChannelAccessRevokeDialog", () => {
-  it("names the grantee a revocation would end, with Cancel beside the confirmation", () => {
-    const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedChannelAccessRevokeDialog
-          spaceId={SPACE_ID}
-          channelId={CHANNEL_ID}
-          target={{ grantId: WRITERS_GRANT.grantId, name: "Writers" }}
-          onClose={() => {}}
-        />
-      </I18nProvider>,
+describe("scopedRevokeRequest", () => {
+  it("names the grantee a revocation would end, as a danger confirmation", async () => {
+    const request = scopedRevokeRequest(
+      { grantId: WRITERS_GRANT.grantId, name: "Writers" },
+      enCatalog.scopedSpaces,
+      async () => ({ ok: true }),
     );
-    expect(html).toContain("Remove access for Writers?");
-    expect(html).toContain("They stop reading this channel unless");
-    expect(html).toContain(">Remove<");
-    expect(html).toContain(">Cancel<");
-  });
-
-  it("holds no confirmation while no grant is chosen", () => {
-    const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedChannelAccessRevokeDialog
-          spaceId={SPACE_ID}
-          channelId={CHANNEL_ID}
-          target={null}
-          onClose={() => {}}
-        />
-      </I18nProvider>,
-    );
-    expect(html).toContain("<dialog");
-    expect(html).not.toContain("Remove access for");
+    expect(request.title).toBe("Remove access for Writers?");
+    expect(request.description).toContain("They stop reading this channel unless");
+    expect(request.confirmLabel).toBe("Remove");
+    expect(request.tone).toBe("danger");
+    await expect(request.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
   });
 });
 

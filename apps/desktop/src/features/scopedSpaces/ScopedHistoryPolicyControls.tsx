@@ -8,6 +8,8 @@ import {
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
 
@@ -39,17 +41,16 @@ export async function setScopedHistoryPolicyAction(
 }
 
 /**
- * The Space's history policy for new members (ADR 0055 plan slice S35d,
- * owner decision 55): a single toggle, "New members see earlier messages",
- * on (`all_retained`) by default. Modelled on `ScopedJoinPolicyControls.tsx`:
- * the current policy is fetched directly from the bridge into local state on
- * mount, guarded by a request generation so a stale response from a
- * previous `spaceId` can never land. Shown only to an account that may
- * change it -- the owner, or one holding `manage_space` -- matching
- * `set_history_policy`'s own standing
- * (`crates/hub-app/src/scoped_room/history.rs`); renders nothing otherwise,
- * so `ScopedSpaceSettingsPanel.tsx` can render this unconditionally rather
- * than repeating that check itself.
+ * The Space's history policy for new members (design-system 10.5, ADR 0055
+ * plan slice S35d, owner decision 55): one switch, "New members see earlier
+ * messages" (`all_retained`, the default), with its hint; busy while a
+ * change round-trips, snapping back on a refusal shown in the reserved
+ * line. The policy is read straight from the bridge into local state on
+ * mount, guarded by a request generation so an answer for an earlier Space
+ * never lands. Shown only to an account that may change it -- the owner, or
+ * one holding `manage_space` (`set_history_policy`'s own standing in
+ * `crates/hub-app/src/scoped_room/history.rs`) -- and renders nothing
+ * otherwise.
  */
 export function ScopedHistoryPolicyControls({
   spaceId,
@@ -108,27 +109,35 @@ export function ScopedHistoryPolicyControls({
   const text = messages.scopedSpaces;
 
   return (
-    <section className="scoped-settings-section scoped-history-policy-controls">
-      <h3>{text.historyPolicyHeading}</h3>
+    <div data-scope="space-history" data-part="root" aria-label={text.historyPolicyHeading} role="group">
       {policy === null && loadErrorCode === null && (
-        <p role="status">{text.historyPolicyLoading}</p>
+        <div data-scope="space-history" data-part="loading" role="status" aria-label={text.historyPolicyLoading}>
+          <HubSkeleton shape="line" width="long" />
+        </div>
       )}
-      {loadErrorCode !== null && <p role="alert">{text.errorMessage(loadErrorCode)}</p>}
+      {loadErrorCode !== null && (
+        <p data-scope="space-history" data-part="message" role="alert">
+          {text.errorMessage(loadErrorCode)}
+        </p>
+      )}
       {policy !== null && (
         <>
-          <label className="scoped-member-role-option">
-            <input
-              type="checkbox"
-              checked={policy === "all_retained"}
-              disabled={saving}
-              onChange={() => void toggle()}
-            />
-            {text.historyPolicyLabel}
-          </label>
-          <p className="scoped-channel-access-hint">{text.historyPolicyHint}</p>
+          <HubSwitch
+            checked={policy === "all_retained"}
+            busy={saving}
+            label={text.historyPolicyLabel}
+            description={text.historyPolicyHint}
+            onCheckedChange={() => void toggle()}
+          />
+          <p
+            data-scope="space-history"
+            data-part="message"
+            role={saveErrorCode !== null ? "alert" : undefined}
+          >
+            {saveErrorCode !== null ? text.errorMessage(saveErrorCode) : null}
+          </p>
         </>
       )}
-      {saveErrorCode !== null && <p role="alert">{text.errorMessage(saveErrorCode)}</p>}
-    </section>
+    </div>
   );
 }

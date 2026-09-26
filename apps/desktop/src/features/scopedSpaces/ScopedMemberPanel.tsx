@@ -1,68 +1,85 @@
-import {
-  Ban,
-  Crown,
-  Laptop,
-  LogOut,
-  MoreHorizontal,
-  ShieldCheck,
-  ShieldMinus,
-  ShieldPlus,
-  UserMinus,
-  UsersRound,
-} from "lucide-react";
-import { useState } from "react";
+import { RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
 
+import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
-import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { SolidSurface } from "../../shared/ui/material/Surfaces";
-import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { useDecor, type LinkEdge, type LinkNode } from "../../shared/theme/decorSlots";
+import type { ExperienceId } from "../../shared/theme/experiences";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { spaceCodes } from "../../shared/ui/art/spaceCode";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubMenu, type HubMenuItem } from "../../shared/ui/primitive/HubMenu";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedBannedList } from "./ScopedBannedList";
 import { ScopedInvitePanel } from "./ScopedInvitePanel";
-import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
-import { ScopedModerationDialog } from "./ScopedModerationDialog";
-import type { ScopedModerationTarget } from "./scopedModerationActions";
+import type { MemberRowContext } from "./ScopedMemberRow";
+import { ScopedMemberSections } from "./ScopedMemberSections";
+import { useScopedModeration } from "./ScopedModerationDialog";
 import {
-  canManageScopedMemberRoles,
-  scopedMemberMenuActions,
-  scopedMemberRoles,
-  type ScopedLocalStanding,
-} from "./scopedRoleModel";
+  createMemberViewCache,
+  filterMemberViews,
+  MEMBER_METRICS,
+  memberListItems,
+  memberSections,
+  memberTally,
+  MEMBER_DIALECTS,
+  type MembersDialect,
+  type MemberSectionId,
+  type MemberTally,
+  type MemberView,
+} from "./memberSections";
+import type { ScopedLocalStanding } from "./scopedRoleModel";
 import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
-import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
-import { scopedAccountIdPrefix, scopedListPhase } from "./scopedSpaceViewModel";
+import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { scopedListPhase } from "./scopedSpaceViewModel";
+import { voiceDeviceCode } from "./voiceStageModel";
+
+const NO_CONTACTS: readonly ContactSnapshot[] = [];
+/** Skeleton rows while the member list loads. */
+const SKELETON_ROWS = 6;
+/** Faces on Open Sky's offline card. */
+const OFFLINE_FACES = 3;
+
+/** The Space id as Aperture prints it: its first twelve characters in groups of four. */
+function spaceIdGroups(spaceId: string): string {
+  return (spaceId.slice(0, 12).toUpperCase().match(/.{1,4}/g) ?? []).join(" ");
+}
+
+function pad2(count: number): string {
+  return String(count).padStart(2, "0");
+}
 
 /**
- * The selected Space's member list, opened like the legacy member rail --
- * a toggled `<aside>` owned by the route, not a global Utility Layer
- * inspector (ADR 0055 plan slice S7b2c, brief item 1). Owner and local
- * account are marked from the member row's own `isOwner`/`isLocal` fields;
- * for the owner, the targeted-invite surface (brief item 2) renders below
- * the list.
+ * A Space's members in the context column beside a text channel
+ * (design-system 10.4, plan 7.10), drawn as the applied experience's
+ * concept draws it (`MEMBER_DIALECTS`). Names are friends' display names, "You"
+ * (or the reader's own name) and otherwise the account id's 12-character
+ * prefix; presence (online, last seen, the reader's own opt-out) comes from
+ * `useSpacePresence`, and a path or a round trip shows only for a member
+ * this device holds a live session with. Night Transit and Relay show a
+ * Peers panel: the pack's `LinkMap` of those sessions, and Night Transit's
+ * service card (`ContextCard`) at the foot.
  *
- * ADR 0055 plan slice S36a adds moderation, driven by `moderationEntry`, the
- * local account's standing the route fetches beside the member list: another
- * member's row -- never the owner's -- gets a menu to remove or ban them when
- * that standing allows either, the local account's own row offers "Leave
- * Space" to anyone but the owner, and an account that may unban sees the
- * "Banned" section. Each removal runs behind `ScopedModerationDialog`'s
- * confirmation. Until the standing is known, no row offers anything.
- *
- * ADR 0055 plan slice S36b adds roles and the Admin class: every row shows
- * an Admin badge and the roles the member holds (named from `rolesEntry`),
- * an account holding `manage_roles` gets "Manage roles" on every row but its
- * own, the owner's and an Admin's, and the owner's menu on every other row
- * gains "Make Admin" or "Remove Admin", behind the same confirmation. Kick
- * and ban are offered on an Admin's row to the owner only. `permissions` is
- * the local account's own, from the Space summary, which "Manage roles"
- * follows without waiting for the standing; the menu still waits for it.
+ * The rows (`ScopedMemberSections`) window above `LIST_ANIMATE_MAX`. A row's
+ * tools follow ADR 0055 plan slices S36a and S36b: Manage roles, and More
+ * with remove, ban and the owner's Admin changes, or Leave Space on the
+ * reader's own row, each behind its confirmation (`useScopedModeration`);
+ * nothing before the reader's standing is known. An account that may unban
+ * sees the banned list after the members; the owner invites from the
+ * header (`ScopedInvitePanel` in a popover) where the concept draws that
+ * action, else from Space settings' Invite entry of the Space menu.
  */
 export function ScopedMemberPanel({
   spaceId,
@@ -85,225 +102,637 @@ export function ScopedMemberPanel({
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
 }) {
-  const { messages } = useI18n();
-  const [moderationTarget, setModerationTarget] = useState<ScopedModerationTarget | null>(null);
+  const { messages, localeTag } = useI18n();
+  const text = messages.scopedSpaces;
+  const admin = messages.spaceAdmin;
+  const effective = useStore(appliedAppearanceStore, (state) => state.effective);
+  const experience = effective.experience;
+  const dialect = MEMBER_DIALECTS[experience];
+  const metrics = MEMBER_METRICS[experience];
+  const accountId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId
+      : "",
+  );
+  const localName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
+      : null,
+  );
+  const presence = useSpacePresence(accountId, spaceId);
+  const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const spaces = list?.kind === "spaceList" ? list.spaces : null;
+  const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
+  const moderate = useScopedModeration(spaceId);
+  const [expanded, setExpanded] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState("");
+
   const data = entry?.kind === "members" ? entry : null;
   const members = data?.members ?? [];
   const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
   const moderation = moderationData?.moderation ?? null;
-  const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : [];
-  const standing: ScopedLocalStanding = { isOwner, permissions };
+  const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
+  const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
+
+  const viewsOf = useMemo(() => createMemberViewCache(), []);
+  const views = useMemo(
+    () =>
+      viewsOf(
+        members,
+        presence,
+        { localAccountId: accountId, localName, youLabel: text.authorYou, contacts: friends },
+        roles,
+      ),
+    [accountId, friends, localName, members, presence, roles, text.authorYou, viewsOf],
+  );
+  const tally = useMemo(() => memberTally(views), [views]);
+  const collapsed = dialect.collapsible && !expanded && tally.online !== null;
+  const items = useMemo(() => {
+    const sections = memberSections(filterMemberViews(views, finding ? query : ""), dialect.grouping, localeTag);
+    return collapsed
+      ? memberListItems(
+          sections.filter((section) => section.id === "online"),
+          false,
+        )
+      : memberListItems(sections);
+  }, [collapsed, dialect.grouping, finding, localeTag, query, views]);
+
+  // Presence changes re-render with a fresh clock for "last seen".
+  const nowMs = useMemo(() => Date.now(), [presence]);
+  const standing = useMemo<ScopedLocalStanding>(() => ({ isOwner, permissions }), [isOwner, permissions]);
+  const context = useMemo<Omit<MemberRowContext, "register">>(
+    () => ({
+      spaceId,
+      standing,
+      moderation,
+      rolesEntry,
+      held: permissions,
+      hidingSelf: presence !== null && !presence.sharing,
+      nowMs,
+      onModerate: moderate,
+    }),
+    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing],
+  );
+
+  const title =
+    dialect.kind === "peers" ? admin.peersTitle : collapsed ? admin.hereNowTitle : admin.membersTitle;
+  const action =
+    dialect.action === "invite" && !isOwner ? "close" : dialect.action;
 
   return (
-    <SolidSurface
-      as="aside"
-      className="scoped-member-panel"
-      aria-label={messages.scopedSpaces.memberPanelTitle}
+    <section
+      data-scope="space-members"
+      data-part="root"
+      data-kind={dialect.kind}
+      data-collapsed={collapsed ? "" : undefined}
+      aria-label={title}
     >
-      <header className="scoped-side-panel-header">
-        <h2>
-          <UsersRound aria-hidden="true" size={16} />
-          {messages.scopedSpaces.memberPanelTitle}
-        </h2>
-        <HubIconButton label={messages.scopedSpaces.closePanel} size="compact" onClick={onClose}>
-          <CloseIcon aria-hidden="true" size={15} />
-        </HubIconButton>
+      <header data-scope="space-members" data-part="header">
+        <div data-scope="space-members" data-part="heading">
+          {experience === "relay" && spaceName !== "" && <SpaceKicker name={spaceName} />}
+          <h2 data-scope="space-members" data-part="title">
+            {title}
+          </h2>
+          {phase === "ready" && <MembersCount experience={experience} tally={tally} />}
+        </div>
+        {action === "invite" && (
+          <InvitePopover spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />
+        )}
+        {action === "find" && (
+          <HubIconButton
+            label={finding ? admin.findClose : admin.findMember}
+            size="sm"
+            pressed={finding}
+            data-member-part="find"
+            icon={<Search aria-hidden="true" size={16} />}
+            onClick={() => {
+              setFinding((open) => !open);
+              setQuery("");
+            }}
+          />
+        )}
+        {action === "close" && (
+          <HubIconButton
+            label={text.closePanel}
+            size="sm"
+            data-member-part="close"
+            icon={<X aria-hidden="true" size={18} />}
+            onClick={onClose}
+          />
+        )}
       </header>
 
+      {finding && (
+        <div data-scope="space-members" data-part="find">
+          <HubSearchField
+            value={query}
+            onValueChange={setQuery}
+            clearLabel={admin.findClear}
+            label={admin.findMember}
+            placeholder={admin.findPlaceholder}
+          />
+        </div>
+      )}
+
+      {dialect.kind === "peers" && phase === "ready" && tally.online !== null && (
+        <PeersMap views={views} tally={tally} />
+      )}
+
+      {experience === "relay" && phase === "ready" && tally.online === 1 && (
+        <p data-scope="space-members" data-part="note">
+          <b>{admin.waitingForPeers}</b> {admin.waitingForPeersDetail(spaceName)}
+        </p>
+      )}
+
+      {phase === "ready" && moderationData?.status === "error" && (
+        <div data-scope="space-members" data-part="notice">
+          <HubCallout tone="danger" icon={<TriangleAlert size={16} />} title={admin.moderationUnavailable}>
+            {text.errorMessage(moderationData.errorCode)}
+          </HubCallout>
+        </div>
+      )}
+
       {phase === "loading" && (
-        <div role="status" aria-label={messages.scopedSpaces.memberPanelLoading}>
-          <HubSkeleton shape="line" width="medium" />
-          <HubSkeleton shape="line" width="short" />
+        <div data-scope="space-members" data-part="skeleton" role="status" aria-label={text.memberPanelLoading}>
+          {Array.from({ length: SKELETON_ROWS }, (_unused, index) => (
+            <div key={index} data-scope="space-members" data-part="skeleton-row" style={{ height: metrics.row }}>
+              <HubSkeleton shape="circle" />
+              <HubSkeleton shape="line" width={index % 2 === 0 ? "medium" : "short"} />
+            </div>
+          ))}
         </div>
       )}
 
       {phase === "error" && (
         <HubEmptyState
-          title={messages.scopedSpaces.memberPanelErrorTitle}
-          description={messages.scopedSpaces.errorMessage(entry?.errorCode ?? null)}
-        >
-          <HubIconButton
-            label={messages.scopedSpaces.retry}
-            size="compact"
-            onClick={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
-          >
-            <UsersRound aria-hidden="true" size={15} />
-          </HubIconButton>
-        </HubEmptyState>
+          kind="error"
+          title={text.memberPanelErrorTitle}
+          description={text.errorMessage(entry?.errorCode ?? null)}
+          actions={
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
+            >
+              {text.retry}
+            </HubButton>
+          }
+        />
       )}
 
-      {phase === "empty" && (
-        <HubEmptyState description={messages.scopedSpaces.memberPanelEmpty} />
+      {phase === "empty" && <HubEmptyState description={text.memberPanelEmpty} />}
+
+      {phase === "ready" && (
+        <ScopedMemberSections
+          items={items}
+          metrics={metrics}
+          experience={experience}
+          reducedMotion={effective.motion === "reduced"}
+          label={title}
+          headLabel={(section, count) => <SectionHead experience={experience} section={section} count={count} />}
+          context={context}
+          after={
+            <>
+              {finding && items.length === 0 && (
+                <p data-scope="space-members" data-part="alone">
+                  {admin.findNone}
+                </p>
+              )}
+              {!finding && members.length === 1 && (
+                <p data-scope="space-members" data-part="alone">
+                  {admin.onlyYou}
+                </p>
+              )}
+              {moderation !== null && moderation.canUnban && moderation.bans.length > 0 && (
+                <ScopedBannedList
+                  spaceId={spaceId}
+                  bans={moderation.bans}
+                  metrics={metrics}
+                  naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts: friends }}
+                />
+              )}
+            </>
+          }
+        />
       )}
 
       {phase === "ready" && (
-        <ul className="scoped-member-list">
-          {members.map((member) => {
-            const memberRoles = scopedMemberRoles(member, roles);
-            return (
-              <li key={member.accountId}>
-                <span className="scoped-member-identity">
-                  {scopedAccountIdPrefix(member.accountId)}
-                </span>
-                <span className="scoped-member-badges">
-                  {member.isOwner && (
-                    <span className="scoped-member-badge scoped-member-badge-owner">
-                      <Crown aria-hidden="true" size={12} />
-                      {messages.scopedSpaces.ownerBadge}
-                    </span>
-                  )}
-                  {member.isAdmin && (
-                    <span className="scoped-member-badge scoped-member-badge-admin">
-                      <ShieldCheck aria-hidden="true" size={12} />
-                      {messages.scopedSpaces.adminBadge}
-                    </span>
-                  )}
-                  {member.isLocal && (
-                    <span className="scoped-member-badge scoped-member-badge-local">
-                      <Laptop aria-hidden="true" size={12} />
-                      {messages.scopedSpaces.localAccountBadge}
-                    </span>
-                  )}
-                </span>
-                {canManageScopedMemberRoles(standing, member) && (
-                  <ScopedMemberRolesControl
-                    spaceId={spaceId}
-                    member={member}
-                    rolesEntry={rolesEntry}
-                    held={permissions}
-                  />
-                )}
-                <ScopedMemberActions
-                  member={member}
-                  moderation={moderation}
-                  standing={standing}
-                  onChoose={setModerationTarget}
-                />
-                {memberRoles.length > 0 && (
-                  <span
-                    className="scoped-member-roles"
-                    role="list"
-                    aria-label={messages.scopedSpaces.memberRolesLabel(
-                      scopedAccountIdPrefix(member.accountId),
-                    )}
-                  >
-                    {memberRoles.map((role) => (
-                      <span
-                        key={role.roleId}
-                        role="listitem"
-                        className="scoped-member-badge scoped-member-badge-role"
-                      >
-                        {role.name}
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <MembersFoot
+          dialect={dialect}
+          spaceId={spaceId}
+          spaces={spaces}
+          views={views}
+          tally={tally}
+          collapsed={collapsed}
+          onToggle={dialect.collapsible && tally.online !== null ? () => setExpanded((open) => !open) : null}
+        />
       )}
-
-      {phase === "ready" && moderationData?.status === "error" && (
-        <p className="scoped-member-moderation-error" role="alert">
-          {messages.scopedSpaces.errorMessage(moderationData.errorCode)}
-        </p>
-      )}
-
-      {moderation !== null && moderation.canUnban && (
-        <ScopedBannedList spaceId={spaceId} bans={moderation.bans} />
-      )}
-
-      {isOwner && (
-        <ScopedInvitePanel spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />
-      )}
-
-      <ScopedModerationDialog
-        spaceId={spaceId}
-        target={moderationTarget}
-        onClose={() => setModerationTarget(null)}
-      />
-    </SolidSurface>
+    </section>
   );
 }
 
-/** One member row's moderation control: "Leave Space" on the local account's own row, and on another member's a menu of `scopedMemberMenuActions` -- remove and ban where the local account's standing allows them and the row is no Admin's but to the owner, and (S36b) "Make Admin" or "Remove Admin" to the owner -- and nothing on the owner's row or before the local account's standing is known. */
-function ScopedMemberActions({
-  member,
-  moderation,
-  standing,
-  onChoose,
+/** Relay's kicker above the title: "SPACE // <name>". */
+function SpaceKicker({ name }: { name: string }) {
+  const { messages } = useI18n();
+  return (
+    <p data-scope="space-members" data-part="kicker" aria-hidden="true">
+      <span>{messages.spaceAdmin.spaceKicker}</span>
+      <span data-scope="space-members" data-part="kicker-sep">
+        //
+      </span>
+      <span lang={userTextLang(name)}>{name}</span>
+    </p>
+  );
+}
+
+/** The header's count as each concept prints it; online only once presence answered. */
+function MembersCount({ experience, tally }: { experience: ExperienceId; tally: MemberTally }) {
+  const { messages } = useI18n();
+  const admin = messages.spaceAdmin;
+  const { online, total } = tally;
+  let content: ReactNode;
+  switch (experience) {
+    case "sky":
+      content = online === null ? String(total) : admin.onlineOf(online, total);
+      break;
+    case "horizon":
+      content = online === null ? admin.totalCount(total) : admin.onlineAndTotal(online, total);
+      break;
+    case "night":
+      content =
+        online === null ? (
+          admin.membersCount(total)
+        ) : (
+          <>
+            <b data-numeric="">{online}</b> {admin.ofTotalOnline(total)}
+          </>
+        );
+      break;
+    case "relay":
+      content =
+        online === null ? (
+          <>
+            <b data-numeric="">{pad2(total)}</b>
+            {admin.membersCaps}
+          </>
+        ) : (
+          <>
+            <b data-numeric="">
+              {pad2(online)}
+              <span>/{total}</span>
+            </b>
+            {admin.onlineCaps}
+          </>
+        );
+      break;
+    default:
+      content = String(total);
+  }
+  return (
+    <span
+      data-scope="space-members"
+      data-part="count"
+      data-numeric=""
+      aria-label={online === null ? admin.membersCount(total) : admin.onlineAndTotal(online, total)}
+    >
+      {content}
+    </span>
+  );
+}
+
+/** A group's heading in each concept's words: "Here now · 5", "Online — 7", "DIRECT 4", "ONLINE ── 07". */
+function SectionHead({
+  experience,
+  section,
+  count,
 }: {
-  member: ScopedSpaceMember;
-  moderation: ScopedSpaceModeration | null;
-  standing: ScopedLocalStanding;
-  onChoose(target: ScopedModerationTarget): void;
+  experience: ExperienceId;
+  section: MemberSectionId;
+  count: number;
 }) {
   const { messages } = useI18n();
-  if (moderation === null || member.isOwner) return null;
-
-  if (member.isLocal) {
-    if (!moderation.canLeave) return null;
-    return (
-      <HubButton
-        type="button"
-        variant="quiet"
-        size="compact"
-        className="scoped-member-leave"
-        onClick={() => onChoose({ kind: "leave" })}
-      >
-        <LogOut aria-hidden="true" size={13} />
-        {messages.scopedSpaces.leaveSpace}
-      </HubButton>
-    );
-  }
-
-  const accountId = member.accountId;
-  const items: HubMenuItem[] = scopedMemberMenuActions(standing, moderation, member).map(
-    (action): HubMenuItem => {
-      switch (action) {
-        case "kick":
-          return {
-            id: action,
-            label: messages.scopedSpaces.removeMember,
-            icon: <UserMinus aria-hidden="true" size={15} />,
-            onSelect: () => onChoose({ kind: "kick", accountId }),
-          };
-        case "ban":
-          return {
-            id: action,
-            label: messages.scopedSpaces.banMember,
-            icon: <Ban aria-hidden="true" size={15} />,
-            onSelect: () => onChoose({ kind: "ban", accountId }),
-          };
-        case "appointAdmin":
-          return {
-            id: action,
-            label: messages.scopedSpaces.makeAdmin,
-            icon: <ShieldPlus aria-hidden="true" size={15} />,
-            onSelect: () => onChoose({ kind: "appointAdmin", accountId }),
-          };
-        case "removeAdmin":
-          return {
-            id: action,
-            label: messages.scopedSpaces.removeAdmin,
-            icon: <ShieldMinus aria-hidden="true" size={15} />,
-            onSelect: () => onChoose({ kind: "removeAdmin", accountId }),
-          };
-      }
-    },
-  );
-  if (items.length === 0) return null;
+  const words = messages.spaceAdmin.sections;
+  const hereNow = experience === "lens" || experience === "pixel";
+  const word =
+    section === "online" && hereNow
+      ? words.hereNow
+      : section === "offline" && experience === "lens"
+        ? words.away
+        : words[section];
   return (
-    <HubMenu
-      label={messages.scopedSpaces.memberActions(scopedAccountIdPrefix(member.accountId))}
-      items={items}
+    <>
+      <span data-scope="space-members" data-part="head-glyph" data-section={section} aria-hidden="true" />
+      <span data-scope="space-members" data-part="head-text">
+        {word}
+      </span>
+      <span data-scope="space-members" data-part="head-rule" aria-hidden="true" />
+      <span data-scope="space-members" data-part="head-count" data-numeric="">
+        {experience === "relay" ? pad2(count) : count}
+      </span>
+    </>
+  );
+}
+
+/** The reader's live sessions as the pack's link map: you, and each member reached directly or through a relay. */
+function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: MemberTally }) {
+  const { messages } = useI18n();
+  const LinkMap = useDecor("LinkMap");
+  const you = messages.spaceAdmin.you;
+  const map = useMemo(() => {
+    const nodes: LinkNode[] = [{ id: "self", kind: "self", label: you }];
+    const edges: LinkEdge[] = [];
+    for (const view of views) {
+      if (view.path !== "direct" && view.path !== "relayed") continue;
+      const first = view.name.trim().split(/\s+/)[0] ?? view.name;
+      nodes.push({ id: view.accountId, kind: "peer", label: first, path: view.path });
+      edges.push({ from: "self", to: view.accountId, path: view.path, live: false });
+    }
+    return { nodes, edges };
+  }, [views, you]);
+  return (
+    <div
+      data-scope="space-members"
+      data-part="map"
+      data-direct={tally.direct}
+      data-relayed={tally.relayed}
+    >
+      <LinkMap nodes={map.nodes} edges={map.edges} focusId="self" />
+    </div>
+  );
+}
+
+/** The foot each concept ends the panel with (`MembersDialect.foot`). */
+function MembersFoot({
+  dialect,
+  spaceId,
+  spaces,
+  views,
+  tally,
+  collapsed,
+  onToggle,
+}: {
+  dialect: MembersDialect;
+  spaceId: string;
+  spaces: readonly ScopedSpaceSummary[] | null;
+  views: readonly MemberView[];
+  tally: MemberTally;
+  collapsed: boolean;
+  onToggle: (() => void) | null;
+}) {
+  const { messages } = useI18n();
+  const admin = messages.spaceAdmin;
+  const linked = tally.direct + tally.relayed;
+  switch (dialect.foot) {
+    case "offline": {
+      const offline = views.filter((view) => view.presence === "offline");
+      return (
+        <footer data-scope="space-members" data-part="foot" data-foot="offline">
+          {collapsed && offline.length > 0 && (
+            <div data-scope="space-members" data-part="offline-card">
+              <span data-scope="space-members" data-part="offline-faces" aria-hidden="true">
+                {offline.slice(0, OFFLINE_FACES).map((view) => (
+                  <HubAvatar key={view.accountId} seed={view.accountId} name={view.name} size="md" standalone={false} />
+                ))}
+              </span>
+              <span data-scope="space-members" data-part="offline-text">
+                <b>{admin.offlineCount(offline.length)}</b>
+                {admin.offlineReach}
+              </span>
+            </div>
+          )}
+          {onToggle !== null && (
+            <HubButton type="button" variant="ghost" size="sm" data-member-part="show-all" onClick={onToggle}>
+              {collapsed ? admin.showAll(tally.total) : admin.showHereNow}
+            </HubButton>
+          )}
+        </footer>
+      );
+    }
+    case "facts":
+      return (
+        <footer data-scope="space-members" data-part="foot" data-foot="facts">
+          <p data-scope="space-members" data-part="foot-row" data-row="e2ee">
+            <ShieldCheck aria-hidden="true" size={14} />
+            <span>{admin.endToEnd}</span>
+          </p>
+          <p data-scope="space-members" data-part="foot-row" data-row="space-id">
+            <span>{admin.spaceIdLabel}</span>
+            <span data-scope="space-members" data-part="foot-mono" aria-label={spaceId}>
+              {spaceIdGroups(spaceId)}
+            </span>
+          </p>
+        </footer>
+      );
+    case "mesh":
+      if (tally.online === null) return null;
+      return (
+        <footer data-scope="space-members" data-part="foot" data-foot="mesh">
+          <section data-scope="space-members" data-part="sync-card" aria-label={admin.linkedPeers(linked)}>
+            <MeshArt direct={tally.direct} relayed={tally.relayed} />
+            <div data-scope="space-members" data-part="sync-body">
+              <p data-scope="space-members" data-part="sync-title">
+                {admin.linkedPeers(linked)}
+              </p>
+              <p data-scope="space-members" data-part="sync-line">
+                <Zap aria-hidden="true" size={12} />
+                {admin.directCount(tally.direct)}
+              </p>
+              {tally.relayed > 0 ? (
+                <p data-scope="space-members" data-part="sync-line" data-tone="relay">
+                  <TriangleAlert aria-hidden="true" size={12} />
+                  {admin.relayedCount(tally.relayed)}
+                </p>
+              ) : (
+                <p data-scope="space-members" data-part="sync-line">
+                  <ShieldCheck aria-hidden="true" size={12} />
+                  {admin.endToEnd}
+                </p>
+              )}
+            </div>
+          </section>
+        </footer>
+      );
+    case "shelf":
+      if (tally.online === null) return null;
+      return (
+        <footer data-scope="space-members" data-part="foot" data-foot="shelf">
+          <section data-scope="space-members" data-part="sync-card" aria-label={admin.linkedPeers(linked)}>
+            <p data-scope="space-members" data-part="sync-title">
+              <RefreshCw aria-hidden="true" size={14} />
+              <span>{admin.linkedPeers(linked)}</span>
+            </p>
+            <p data-scope="space-members" data-part="sync-line">
+              {admin.shelfNote(tally.direct, tally.relayed)}
+            </p>
+          </section>
+        </footer>
+      );
+    case "service":
+      return <ServiceFoot />;
+    case "node":
+      return <NodeFoot spaceId={spaceId} spaces={spaces} />;
+  }
+}
+
+/** Night Transit's service card: the pack's `ContextCard` with the real network facts. */
+function ServiceFoot() {
+  const ContextCard = useDecor("ContextCard");
+  const network = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" ? state.loadState.snapshot.backend.network.state : "starting",
+  );
+  const mailbox = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" ? state.loadState.snapshot.backend.mailbox.state : "starting",
+  );
+  const storageDegraded = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" ? state.loadState.snapshot.backend.contentStorageDegraded : false,
+  );
+  const deviceList = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.devices.items
+      : null,
+  );
+  const devices = useMemo(
+    () =>
+      (deviceList ?? []).map((device) => ({
+        id: device.deviceId,
+        label: voiceDeviceCode(device.deviceId),
+        state: device.status,
+        local: device.isLocal,
+      })),
+    [deviceList],
+  );
+  const summary = useMemo(() => ({ network, mailbox, storageDegraded }), [mailbox, network, storageDegraded]);
+  return (
+    <footer data-scope="space-members" data-part="foot" data-foot="service">
+      <ContextCard network={summary} voiceLinks={null} devices={devices} />
+    </footer>
+  );
+}
+
+/** Relay's foot: the Space's code and this device's node, with the seeded barcode. */
+function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly ScopedSpaceSummary[] | null }) {
+  const { messages } = useI18n();
+  const Texture = useDecor("Texture");
+  const deviceId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.deviceId
+      : null,
+  );
+  const code = useMemo(
+    () =>
+      spaces === null
+        ? null
+        : (spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name }))).get(spaceId) ?? null),
+    [spaceId, spaces],
+  );
+  return (
+    <footer data-scope="space-members" data-part="foot" data-foot="node">
+      <span data-scope="space-members" data-part="foot-node" data-numeric="">
+        <span>{messages.spaceAdmin.relayBrand}</span>
+        {code !== null && (
+          <>
+            <span data-scope="space-members" data-part="kicker-sep">
+              //
+            </span>
+            <span>{code}</span>
+          </>
+        )}
+        {deviceId !== null && (
+          <>
+            <span data-scope="space-members" data-part="kicker-sep">
+              //
+            </span>
+            <span>{messages.voice.nodeLabel(voiceDeviceCode(deviceId))}</span>
+          </>
+        )}
+      </span>
+      <Texture kind="barcode" seed={`space-${spaceId}`} width={64} height={14} />
+    </footer>
+  );
+}
+
+/**
+ * Horizon's sync mesh (the mockup's `meshSVG`, still): you at the centre and
+ * one node per live session around you, a relayed one dashed in the relay
+ * colour. Decorative; the card's text says the same.
+ */
+function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
+  const count = Math.min(direct + relayed, 12);
+  const nodes = Array.from({ length: count }, (_unused, index) => {
+    const angle = -Math.PI / 2 + (index / count) * Math.PI * 2 + 0.35;
+    return {
+      x: Math.round((50 + 38 * Math.cos(angle)) * 10) / 10,
+      y: Math.round((52 + 38 * Math.sin(angle) * 0.86) * 10) / 10,
+      relay: index >= count - Math.min(relayed, count),
+    };
+  });
+  return (
+    <svg data-scope="space-members" data-part="mesh" viewBox="0 0 100 104" aria-hidden="true" focusable="false">
+      {nodes.map((node, index) => (
+        <path
+          key={`edge-${index}`}
+          d={`M50 52 L${node.x} ${node.y}`}
+          data-part="mesh-edge"
+          data-relay={node.relay ? "" : undefined}
+        />
+      ))}
+      {nodes.map((node, index) => (
+        <circle
+          key={`node-${index}`}
+          cx={node.x}
+          cy={node.y}
+          r={node.relay ? 4 : 4.5}
+          data-part="mesh-node"
+          data-relay={node.relay ? "" : undefined}
+        />
+      ))}
+      <circle cx={50} cy={52} r={11} data-part="mesh-halo" />
+      <circle cx={50} cy={52} r={6.5} data-part="mesh-you" />
+      <circle cx={50} cy={52} r={2.6} data-part="mesh-core" />
+    </svg>
+  );
+}
+
+/** The owner's invite from the header: `ScopedInvitePanel` in a popover. */
+function InvitePopover({
+  spaceId,
+  contacts,
+  onSnapshot,
+}: {
+  spaceId: string;
+  contacts: readonly ContactSnapshot[];
+  onSnapshot(snapshot: AppSnapshot): void;
+}) {
+  const { messages } = useI18n();
+  const label = messages.scopedSpaces.invitePeople;
+  return (
+    <HubPopover
+      label={label}
+      title={messages.scopedSpaces.inviteHeading}
+      closeLabel={messages.scopedSpaces.close}
+      size="md"
       trigger={{
-        kind: "icon",
-        icon: <MoreHorizontal aria-hidden="true" size={14} />,
-        size: "compact",
+        render: (props) => (
+          <button
+            {...props}
+            className="hub-icon-button"
+            data-scope="icon-button"
+            data-part="root"
+            data-size="sm"
+            data-tone="neutral"
+            data-member-part="invite"
+            aria-label={label}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+              <UserPlus size={18} />
+            </span>
+          </button>
+        ),
       }}
+      renderContent={() => <ScopedInvitePanel spaceId={spaceId} contacts={contacts} onSnapshot={onSnapshot} />}
     />
   );
 }

@@ -3,7 +3,9 @@ import { useState } from "react";
 
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
 import {
@@ -13,7 +15,14 @@ import {
 } from "./scopedAvatarActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-/** The owner's Space avatar controls (ADR 0055 plan slice S7b2c, brief item 4, owner decision 22): a preview plus set-from-file and clear. Set/clear always re-run through the Space list's own generation-guarded fetch (`scopedAvatarActions.ts`), so the preview only ever shows what the backend confirmed. */
+/**
+ * The owner's Space avatar (design-system 10.5, ADR 0055 plan slice S7b2c,
+ * owner decision 22): a large preview, Set avatar (a PNG or JPEG file; busy
+ * while it uploads), Remove behind a confirmation, and the error line in the
+ * editor's reserved message area. Set and remove re-run through the Space
+ * list's own generation-guarded fetch (`scopedAvatarActions.ts`), so the
+ * preview only ever shows what the backend confirmed.
+ */
 export function ScopedSpaceAvatarEditor({
   spaceId,
   spaceName,
@@ -24,13 +33,14 @@ export function ScopedSpaceAvatarEditor({
   avatar: ScopedSpaceAvatarSummary | null;
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const admin = messages.spaceAdmin;
+  const confirm = useConfirm();
   const [pending, setPending] = useState(false);
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
   async function chooseAvatar(file: File | undefined) {
     if (file === undefined || pending) return;
-    setConfirmingRemove(false);
     const encoding = encodeScopedSpaceAvatar(new Uint8Array(await file.arrayBuffer()), file.type);
     if (encoding.kind !== "valid") {
       setErrorCode(
@@ -49,59 +59,52 @@ export function ScopedSpaceAvatarEditor({
     if (!result.ok) setErrorCode(result.errorCode);
   }
 
-  async function removeAvatar() {
+  function removeAvatar() {
     if (pending) return;
-    if (!confirmingRemove) {
-      setConfirmingRemove(true);
-      setErrorCode(null);
-      return;
-    }
-    setPending(true);
     setErrorCode(null);
-    const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
-    setPending(false);
-    setConfirmingRemove(false);
-    if (!result.ok) setErrorCode(result.errorCode);
+    void confirm({
+      title: admin.removeAvatarTitle,
+      description: admin.removeAvatarDetail,
+      confirmLabel: text.removeAvatar,
+      tone: "danger",
+      action: async () => {
+        const result = await clearScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId);
+        return result.ok ? { ok: true } : { ok: false, message: text.errorMessage(result.errorCode) };
+      },
+    });
   }
 
   return (
-    <div className="scoped-space-avatar-editor">
+    <div data-scope="space-avatar-editor" data-part="root" aria-busy={pending || undefined}>
       <ScopedSpaceAvatar spaceId={spaceId} name={spaceName} avatar={avatar} size="large" />
-      <div className="scoped-space-avatar-actions">
-        <label className="scoped-space-avatar-choose" aria-disabled={pending}>
-          <ImagePlus aria-hidden="true" size={14} />
-          {messages.scopedSpaces.setAvatar}
-          <input
-            type="file"
+      <div data-scope="space-avatar-editor" data-part="body">
+        <b data-scope="space-avatar-editor" data-part="label">
+          {text.spaceAvatarLabel(spaceName)}
+        </b>
+        <div data-scope="space-avatar-editor" data-part="actions">
+          <HubFileTrigger
+            label={text.setAvatar}
+            icon={<ImagePlus aria-hidden="true" size={14} />}
+            size="sm"
             accept="image/png,image/jpeg"
-            disabled={pending}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              void chooseAvatar(file);
-            }}
-          />
-        </label>
-        {avatar !== null && (
-          <HubButton
-            type="button"
-            variant="quiet"
-            size="compact"
             busy={pending}
-            onClick={() => void removeAvatar()}
-          >
-            <Trash2 aria-hidden="true" size={14} />
-            {confirmingRemove
-              ? messages.scopedSpaces.confirmRemoveAvatar
-              : messages.scopedSpaces.removeAvatar}
-          </HubButton>
-        )}
-      </div>
-      {errorCode !== null && (
-        <p className="scoped-space-avatar-error" role="alert">
-          {messages.scopedSpaces.errorMessage(errorCode)}
+            onFiles={(files) => void chooseAvatar(files[0])}
+          />
+          {avatar !== null && (
+            <HubButton type="button" variant="quiet" size="sm" disabled={pending} onClick={removeAvatar}>
+              <Trash2 aria-hidden="true" size={14} />
+              {text.removeAvatar}
+            </HubButton>
+          )}
+        </div>
+        <p
+          data-scope="space-avatar-editor"
+          data-part="message"
+          role={errorCode !== null ? "alert" : undefined}
+        >
+          {errorCode !== null ? text.errorMessage(errorCode) : admin.avatarHint}
         </p>
-      )}
+      </div>
     </div>
   );
 }

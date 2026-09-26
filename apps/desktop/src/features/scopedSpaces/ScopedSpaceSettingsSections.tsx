@@ -1,0 +1,145 @@
+import { FolderTree, History, ImageIcon, Inbox, LogIn, ShieldCheck } from "lucide-react";
+import { useState, type ReactNode } from "react";
+
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import type {
+  ScopedCategorySummary,
+  ScopedChannelSummary,
+  ScopedSpaceAvatarSummary,
+} from "../../bridge/scopedSpacesBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubAccordion, type HubAccordionItem } from "../../shared/ui/primitive/HubAccordion";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+
+import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
+import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
+import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
+import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
+import { ScopedRolesSection } from "./ScopedRolesSection";
+import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
+import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
+import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+
+export type SpaceSettingsSectionId = "space" | "categories" | "joining" | "requests" | "history" | "roles";
+
+/**
+ * The Space settings sections an account may open, in order (pure,
+ * design-system 10.5; the gating of ADR 0055 plan slices S7b2c, S35d and
+ * S36b): the owner's Space (avatar, backdrop), Categories, Joining and Join
+ * requests; History for the owner or a `manage_space` holder; Roles for a
+ * `manage_roles` holder. Anyone else sees only Space's device-local
+ * backdrop.
+ */
+export function spaceSettingsSections(isOwner: boolean, permissions: readonly ScopedPermission[]): SpaceSettingsSectionId[] {
+  const sections: SpaceSettingsSectionId[] = ["space"];
+  if (isOwner) sections.push("categories", "joining", "requests");
+  if (isOwner || permissions.includes("manage_space")) sections.push("history");
+  if (permissions.includes("manage_roles")) sections.push("roles");
+  return sections;
+}
+
+const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
+  space: <ImageIcon aria-hidden="true" size={16} />,
+  categories: <FolderTree aria-hidden="true" size={16} />,
+  joining: <LogIn aria-hidden="true" size={16} />,
+  requests: <Inbox aria-hidden="true" size={16} />,
+  history: <History aria-hidden="true" size={16} />,
+  roles: <ShieldCheck aria-hidden="true" size={16} />,
+};
+
+/**
+ * Space settings' sections as accordion groups (design-system 10.5), any
+ * number open at once, Space open first: the avatar editor and the
+ * device-local backdrop; "Manage categories" opening the category manager;
+ * the join policy cards and the join link; the pending join requests; the
+ * history switch; the roles with their dialogs.
+ */
+export function ScopedSpaceSettingsSections({
+  spaceId,
+  spaceName,
+  avatar,
+  isOwner,
+  permissions,
+  channels,
+  categories,
+  requestsEntry,
+  rolesEntry,
+}: {
+  spaceId: string;
+  spaceName: string;
+  avatar: ScopedSpaceAvatarSummary | null;
+  isOwner: boolean;
+  permissions: readonly ScopedPermission[];
+  channels: readonly ScopedChannelSummary[];
+  categories: readonly ScopedCategorySummary[];
+  requestsEntry: ScopedQueryEntry | null;
+  rolesEntry: ScopedQueryEntry | null;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const admin = messages.spaceAdmin;
+  const [open, setOpen] = useState<readonly string[]>(["space"]);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [backdropOpen, setBackdropOpen] = useState(false);
+
+  const content: Record<SpaceSettingsSectionId, ReactNode> = {
+    space: (
+      <div data-scope="space-settings" data-part="section-body">
+        {isOwner && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        <div data-scope="space-settings" data-part="setting">
+          <span data-scope="space-settings" data-part="setting-text">
+            <b>{admin.backdropLabel}</b>
+            <span>{admin.backdropHint}</span>
+          </span>
+          <HubButton type="button" variant="secondary" size="sm" onClick={() => setBackdropOpen(true)}>
+            {text.changeBackdrop}
+          </HubButton>
+        </div>
+      </div>
+    ),
+    categories: (
+      <div data-scope="space-settings" data-part="section-body">
+        <div data-scope="space-settings" data-part="setting">
+          <span data-scope="space-settings" data-part="setting-text">
+            <span>{admin.categoriesCount(categories.length)}</span>
+          </span>
+          <HubButton type="button" variant="secondary" size="sm" onClick={() => setCategoriesOpen(true)}>
+            {text.manageCategories}
+          </HubButton>
+        </div>
+      </div>
+    ),
+    joining: <ScopedJoinPolicyControls spaceId={spaceId} />,
+    requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
+    history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
+    roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
+  };
+
+  const items: HubAccordionItem[] = spaceSettingsSections(isOwner, permissions).map((id) => ({
+    id,
+    trigger: (
+      <span data-scope="space-settings" data-part="section-trigger">
+        {SECTION_ICONS[id]}
+        {admin.sectionTitles[id]}
+      </span>
+    ),
+    content: content[id],
+    heavy: id === "roles" || id === "requests",
+  }));
+
+  return (
+    <>
+      <HubAccordion mode="multiple" items={items} value={open} onValueChange={setOpen} />
+      {isOwner && (
+        <ScopedCategoryManagerDialog
+          spaceId={spaceId}
+          categories={categories}
+          channels={channels}
+          open={categoriesOpen}
+          onClose={() => setCategoriesOpen(false)}
+        />
+      )}
+      <SpaceBackdropDialog spaceId={spaceId} spaceName={spaceName} open={backdropOpen} onClose={() => setBackdropOpen(false)} />
+    </>
+  );
+}

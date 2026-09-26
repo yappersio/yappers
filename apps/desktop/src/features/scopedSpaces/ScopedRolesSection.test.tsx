@@ -1,12 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 
 import { ScopedRolesSection } from "./ScopedRolesSection";
-import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { spaceSettingsSections } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry, ScopedSpaceRolesEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
@@ -36,29 +35,9 @@ function renderSection(entry: ScopedQueryEntry | null) {
   );
 }
 
-function renderSettings(isOwner: boolean, permissions: readonly ScopedPermission[]) {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <ScopedSpaceSettingsPanel
-        spaceId={SPACE_ID}
-        spaceName="Design"
-        avatar={null}
-        isOwner={isOwner}
-        permissions={permissions}
-        channels={[]}
-        categories={[]}
-        requestsEntry={null}
-        rolesEntry={ROLES}
-        onClose={() => {}}
-      />
-    </I18nProvider>,
-  );
-}
-
 describe("ScopedRolesSection", () => {
   it("lists every role with a short permission summary and its member count", () => {
     const html = renderSection(ROLES);
-    expect(html).toContain(">Roles<");
     expect(html).toContain(">Moderators<");
     // Display order: kick, ban, unban -- two named, the rest counted.
     expect(html).toContain("Remove members, Ban members +1 more");
@@ -76,11 +55,11 @@ describe("ScopedRolesSection", () => {
     expect(html).toContain('aria-label="Delete Greeters"');
     // No confirmation or form is open until one is chosen.
     expect(html).not.toContain("Delete the Moderators role?");
-    expect(html).not.toContain("Create a role");
+    expect(html).not.toContain("Role name");
   });
 
   it("shows loading, empty and error states", () => {
-    expect(renderSection(null)).toContain("Loading roles…");
+    expect(renderSection(null)).toContain('aria-label="Loading roles…"');
     expect(renderSection({ ...ROLES, roles: [] })).toContain("No roles yet.");
     const failed = renderSection({
       ...ROLES,
@@ -93,26 +72,27 @@ describe("ScopedRolesSection", () => {
   });
 });
 
-describe("ScopedSpaceSettingsPanel roles gating", () => {
-  it("gives the owner its own sections and the Roles section", () => {
-    const html = renderSettings(true, SCOPED_PERMISSIONS);
-    expect(html).toContain("Manage categories");
-    expect(html).toContain("Who can join");
-    expect(html).toContain(">Roles<");
+describe("spaceSettingsSections", () => {
+  it("gives the owner every section", () => {
+    expect(spaceSettingsSections(true, SCOPED_PERMISSIONS)).toEqual([
+      "space",
+      "categories",
+      "joining",
+      "requests",
+      "history",
+      "roles",
+    ]);
   });
 
-  it("gives a member holding manage_roles only the Roles section", () => {
-    const html = renderSettings(false, ["manage_roles", "send_message", "view_channel"]);
-    expect(html).toContain(">Roles<");
-    expect(html).toContain(">Moderators<");
-    expect(html).not.toContain("Manage categories");
-    expect(html).not.toContain("Who can join");
-    expect(html).not.toContain("Pending requests");
+  it("gives a member holding manage_roles only the Space's backdrop and Roles", () => {
+    expect(spaceSettingsSections(false, ["manage_roles", "send_message", "view_channel"])).toEqual([
+      "space",
+      "roles",
+    ]);
   });
 
-  it("shows no Roles section to an account without manage_roles", () => {
-    const html = renderSettings(false, ["send_message", "view_channel"]);
-    expect(html).not.toContain(">Roles<");
-    expect(html).not.toContain("Moderators");
+  it("gives a manage_space holder the history switch, and no Roles without manage_roles", () => {
+    expect(spaceSettingsSections(false, ["manage_space", "send_message"])).toEqual(["space", "history"]);
+    expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space"]);
   });
 });

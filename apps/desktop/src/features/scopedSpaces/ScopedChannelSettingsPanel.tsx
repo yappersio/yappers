@@ -1,20 +1,18 @@
-import { Settings } from "lucide-react";
+import { X } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { SolidSurface } from "../../shared/ui/material/Surfaces";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
- * The open channel's settings (ADR 0055 plan slice S36c), for an account
- * holding `manage_channels`: today its "Access" section alone. One toggled
- * `<aside>` owned by the route beside `ScopedSpaceSettingsPanel.tsx` and
- * `ScopedMemberPanel.tsx`, so opening it replaces either rather than stacking
- * a second rail. The route keys it by channel, so nothing picked or pending
- * for one channel carries over to the next.
+ * The open channel's settings in the context column (design-system 10.6,
+ * ADR 0055 plan slice S36c), for an account holding `manage_channels`: the
+ * header "#name settings" with close, then the Access section. The route
+ * keys it by channel, so nothing picked or pending for one channel carries
+ * over to the next.
  */
 export function ScopedChannelSettingsPanel({
   spaceId,
@@ -39,28 +37,27 @@ export function ScopedChannelSettingsPanel({
   const title = messages.scopedSpaces.channelSettingsTitle(channelName);
 
   return (
-    <SolidSurface
-      as="aside"
-      className="scoped-space-settings-panel scoped-channel-settings-panel"
-      aria-label={title}
-    >
-      <header className="scoped-side-panel-header">
-        <h2>
-          <Settings aria-hidden="true" size={16} />
+    <section data-scope="space-channel-settings" data-part="root" aria-label={title}>
+      <header data-scope="space-channel-settings" data-part="header">
+        <h2 data-scope="space-channel-settings" data-part="title" lang={userTextLang(channelName)}>
           {title}
         </h2>
-        <HubIconButton label={messages.scopedSpaces.closePanel} size="compact" onClick={onClose}>
-          <CloseIcon aria-hidden="true" size={15} />
-        </HubIconButton>
+        <HubIconButton
+          label={messages.scopedSpaces.closePanel}
+          size="sm"
+          icon={<X aria-hidden="true" size={18} />}
+          onClick={onClose}
+        />
       </header>
-
-      <ScopedChannelAccessSection
-        spaceId={spaceId}
-        channelId={channelId}
-        entry={accessEntry}
-        members={members}
-        roles={roles}
-      />
-    </SolidSurface>
+      <div data-scope="space-channel-settings" data-part="body">
+        <ScopedChannelAccessSection
+          spaceId={spaceId}
+          channelId={channelId}
+          entry={accessEntry}
+          members={members}
+          roles={roles}
+        />
+      </div>
+    </section>
   );
 }

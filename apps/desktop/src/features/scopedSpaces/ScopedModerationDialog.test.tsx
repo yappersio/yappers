@@ -1,66 +1,69 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { I18nProvider } from "../../i18n/I18nProvider";
+import { enCatalog } from "../../i18n/catalogs/en";
 
-import { ScopedModerationDialog } from "./ScopedModerationDialog";
+import { scopedModerationRequest } from "./ScopedModerationDialog";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 
-const SPACE_ID = "a".repeat(64);
 const MEMBER_ACCOUNT_ID = "b".repeat(64);
-const MEMBER_NAME = MEMBER_ACCOUNT_ID.slice(0, 12);
+const NAME = "Aiko Tanaka";
 
-function render(target: ScopedModerationTarget | null) {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <ScopedModerationDialog spaceId={SPACE_ID} target={target} onClose={() => {}} />
-    </I18nProvider>,
-  );
+function request(target: ScopedModerationTarget) {
+  return scopedModerationRequest(target, NAME, enCatalog.scopedSpaces, enCatalog.spaceAdmin, async () => ({
+    ok: true,
+  }));
 }
 
-describe("ScopedModerationDialog", () => {
-  it("names the member a kick would remove, with Cancel beside the confirmation", () => {
-    const html = render({ kind: "kick", accountId: MEMBER_ACCOUNT_ID });
-    expect(html).toContain(`Remove ${MEMBER_NAME} from this Space?`);
-    expect(html).toContain(">Remove from Space<");
-    expect(html).toContain(">Cancel<");
+describe("scopedModerationRequest", () => {
+  it("names the member a kick would remove, as a danger confirmation that runs the action", async () => {
+    const kick = request({ kind: "kick", accountId: MEMBER_ACCOUNT_ID });
+    expect(kick.title).toBe(`Remove ${NAME} from this Space?`);
+    expect(kick.confirmLabel).toBe("Remove from Space");
+    expect(kick.tone).toBe("danger");
+    expect(kick.typeToConfirm).toBeUndefined();
+    await expect(kick.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
   });
 
-  it("names the member a ban would ban", () => {
-    const html = render({ kind: "ban", accountId: MEMBER_ACCOUNT_ID });
-    expect(html).toContain(`Ban ${MEMBER_NAME}?`);
-    expect(html).toContain("until they&#x27;re unbanned");
-    expect(html).toContain(">Ban<");
+  it("makes a ban wait for the member's name typed exactly", () => {
+    const ban = request({ kind: "ban", accountId: MEMBER_ACCOUNT_ID });
+    expect(ban.title).toBe(`Ban ${NAME}?`);
+    expect(ban.description).toContain("until they're unbanned");
+    expect(ban.typeToConfirm).toEqual({ expected: NAME, prompt: `Type ${NAME} to ban them.` });
   });
 
-  it("asks the local account to confirm its own leave", () => {
-    const html = render({ kind: "leave" });
-    expect(html).toContain("Leave this Space?");
-    expect(html).toContain(">Leave Space<");
-    expect(html).not.toContain(MEMBER_NAME);
-  });
-
-  it("holds no confirmation while nothing is chosen", () => {
-    const html = render(null);
-    expect(html).toContain("<dialog");
-    expect(html).not.toContain("Remove from Space");
-    expect(html).not.toContain("Leave Space");
+  it("asks the reader to confirm its own leave without naming anyone", () => {
+    const leave = request({ kind: "leave" });
+    expect(leave.title).toBe("Leave this Space?");
+    expect(leave.confirmLabel).toBe("Leave Space");
+    expect(leave.title).not.toContain(NAME);
   });
 
   // ADR 0055 plan slice S36b: the owner's Admin appointment and removal.
-  it("names the member the owner would make an Admin", () => {
-    const html = render({ kind: "appointAdmin", accountId: MEMBER_ACCOUNT_ID });
-    expect(html).toContain(`Make ${MEMBER_NAME} an Admin?`);
-    expect(html).toContain("Admins hold every permission in this Space.");
-    expect(html).toContain(">Make Admin<");
-    expect(html).toContain("hub-button-primary");
-    expect(html).toContain(">Cancel<");
+  it("makes someone an Admin as a neutral confirmation naming them", () => {
+    const appoint = request({ kind: "appointAdmin", accountId: MEMBER_ACCOUNT_ID });
+    expect(appoint.title).toBe(`Make ${NAME} an Admin?`);
+    expect(appoint.description).toContain("Admins hold every permission in this Space.");
+    expect(appoint.tone).toBe("neutral");
   });
 
-  it("names the Admin the owner would remove", () => {
-    const html = render({ kind: "removeAdmin", accountId: MEMBER_ACCOUNT_ID });
-    expect(html).toContain(`Remove ${MEMBER_NAME} as an Admin?`);
-    expect(html).toContain(">Remove Admin<");
-    expect(html).toContain("hub-button-danger");
+  it("removes an Admin as a danger confirmation naming them", () => {
+    const remove = request({ kind: "removeAdmin", accountId: MEMBER_ACCOUNT_ID });
+    expect(remove.title).toBe(`Remove ${NAME} as an Admin?`);
+    expect(remove.confirmLabel).toBe("Remove Admin");
+    expect(remove.tone).toBe("danger");
+  });
+
+  it("hands the action's typed refusal to the dialog's feedback line", async () => {
+    const refused = scopedModerationRequest(
+      { kind: "kick", accountId: MEMBER_ACCOUNT_ID },
+      NAME,
+      enCatalog.scopedSpaces,
+      enCatalog.spaceAdmin,
+      async () => ({ ok: false, message: "The Space rejected this action." }),
+    );
+    await expect(refused.action?.(new AbortController().signal)).resolves.toEqual({
+      ok: false,
+      message: "The Space rejected this action.",
+    });
   });
 });

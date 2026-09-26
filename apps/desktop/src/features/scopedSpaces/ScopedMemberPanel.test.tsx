@@ -1,18 +1,63 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
+import type { ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import type { ExperienceId } from "../../shared/theme/experiences";
 
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
+import { ScopedMemberSections } from "./ScopedMemberSections";
+import {
+  MEMBER_DIALECTS,
+  MEMBER_METRICS,
+  memberListItems,
+  memberSections,
+  memberViews,
+} from "./memberSections";
 import type {
   ScopedSpaceMembersEntry,
   ScopedSpaceModerationEntry,
   ScopedSpaceRolesEntry,
 } from "./scopedSpaceQueryStore";
+
+// A static render reads a store's initial state, so the applied experience
+// and the Space's presence are stubbed: each test picks the look and the
+// presence answer it renders with (Open Sky and no answer by default).
+const stub = vi.hoisted(() => ({
+  experience: "sky" as ExperienceId,
+  presence: null as ScopedSpacePresence | null,
+}));
+
+vi.mock("../../shared/theme/applyAppearance", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared/theme/applyAppearance")>();
+  const real = actual.appliedAppearanceStore;
+  const states = new Map<ExperienceId, ReturnType<typeof real.getState>>();
+  const current = () => {
+    let state = states.get(stub.experience);
+    if (state === undefined) {
+      const base = real.getState();
+      state = { ...base, effective: { ...base.effective, experience: stub.experience } };
+      states.set(stub.experience, state);
+    }
+    return state;
+  };
+  return { ...actual, appliedAppearanceStore: { ...real, getState: current, getInitialState: current } };
+});
+
+vi.mock("../../app/shell/spacePresence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../app/shell/spacePresence")>();
+  return { ...actual, useSpacePresence: () => stub.presence };
+});
+
+afterEach(() => {
+  stub.experience = "sky";
+  stub.presence = null;
+});
 
 const SPACE_ID = "a".repeat(64);
 const OWNER_ACCOUNT_ID = "b".repeat(64);
@@ -118,32 +163,61 @@ function render(
   );
 }
 
-function memberActionsLabel(accountId: string) {
-  return `aria-label="Member actions for ${accountId.slice(0, 12)}"`;
+/** The name the panel gives an account: "You" on the reader's own row, else the id prefix (no friends here). */
+function nameOf(accountId: string, localAccountId: string) {
+  return accountId === localAccountId ? "You" : accountId.slice(0, 12);
 }
 
-function manageRolesLabel(accountId: string) {
-  return `aria-label="Manage roles for ${accountId.slice(0, 12)}"`;
+function memberActionsLabel(accountId: string, localAccountId: string) {
+  return `aria-label="Member actions for ${nameOf(accountId, localAccountId)}"`;
+}
+
+function manageRolesLabel(accountId: string, localAccountId: string) {
+  return `aria-label="Manage roles for ${nameOf(accountId, localAccountId)}"`;
+}
+
+/** The markup of the one row naming `name`. */
+function rowOf(html: string, name: string): string {
+  const row = html.split('data-part="row"').find((part) => part.includes(`>${name}</span>`));
+  if (row === undefined) throw new Error(`no row names ${name}`);
+  return row;
 }
 
 describe("ScopedMemberPanel", () => {
-  it("marks the owner and the local account among the member list", () => {
+  it("names every member, marks the owner, and the reader's own row as You on this device", () => {
     const html = render(false);
     expect(html).toContain(OWNER_ACCOUNT_ID.slice(0, 12));
-    expect(html).toContain(LOCAL_ACCOUNT_ID.slice(0, 12));
     expect(html).toContain(OTHER_ACCOUNT_ID.slice(0, 12));
-    expect(html).toContain("Owner");
-    expect(html).toContain("This device");
+    expect(html).not.toContain(`>${LOCAL_ACCOUNT_ID.slice(0, 12)}<`);
+    expect(rowOf(html, OWNER_ACCOUNT_ID.slice(0, 12))).toContain('data-role="owner">Owner<');
+    const own = rowOf(html, "You");
+    expect(own).toContain("(you)");
+    expect(own).toContain("This device");
   });
 
-  it("hides the invite-creation surface for a member who is not the owner", () => {
+  it("claims no one online before presence answers: one Members group, no presence dots", () => {
     const html = render(false);
-    expect(html).not.toContain("Invite someone");
+    expect(html).toContain('data-section="all"');
+    expect(html).not.toContain('data-section="online"');
+    expect(html).not.toContain('data-part="presence"');
+    expect(html).not.toContain(">Online<");
   });
 
-  it("shows the invite-creation surface for the owner", () => {
-    const html = render(true);
-    expect(html).toContain("Invite someone");
+  // A static render reads the applied experience's initial state: Open Sky.
+  it("gives the owner the invite in the header where the concept draws it, and nobody else", () => {
+    expect(render(true)).toContain('aria-label="Invite people"');
+    const member = render(false);
+    expect(member).not.toContain('aria-label="Invite people"');
+    expect(member).toContain('aria-label="Close panel"');
+  });
+
+  it("draws a Peers panel in Night Transit and Relay, a Members panel elsewhere", () => {
+    expect(MEMBER_DIALECTS.night).toMatchObject({ kind: "peers", grouping: "path", foot: "service" });
+    expect(MEMBER_DIALECTS.relay).toMatchObject({ kind: "peers", grouping: "presence", foot: "node" });
+    for (const experience of ["sky", "lens", "horizon", "pixel"] as const) {
+      expect(MEMBER_DIALECTS[experience].kind).toBe("members");
+    }
+    expect(MEMBER_DIALECTS.sky.collapsible).toBe(true);
   });
 
   it("shows the loading state before any members entry is cached", () => {
@@ -166,26 +240,25 @@ describe("ScopedMemberPanel moderation", () => {
   it("offers no moderation control before the local account's standing is known", () => {
     const html = render(false, readyEntry, null);
     expect(html).not.toContain("Member actions for");
-    expect(html).not.toContain("Leave Space");
-    expect(html).not.toContain("Banned");
+    expect(html).not.toContain(">Banned<");
   });
 
   it("gives an account that may kick or ban a menu on every other member but the owner", () => {
     const html = render(true, ownerViewEntry, moderationEntry(ownerStanding));
-    expect(html).toContain(memberActionsLabel(LOCAL_ACCOUNT_ID));
-    expect(html).toContain(memberActionsLabel(OTHER_ACCOUNT_ID));
-    expect(html).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID));
-    // The owner never leaves its own Space.
-    expect(html).not.toContain("Leave Space");
+    expect(html).toContain(memberActionsLabel(LOCAL_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).toContain(memberActionsLabel(OTHER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    // The owner's own row: nothing, since the owner never leaves its own Space.
+    expect(html).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
   });
 
-  it("offers a member without kick or ban only Leave Space, on its own row", () => {
+  it("offers a member without kick or ban a menu on its own row only (Leave Space)", () => {
     const html = render(false, readyEntry, moderationEntry(memberStanding));
-    expect(html).toContain(">Leave Space<");
-    expect(html).not.toContain("Member actions for");
+    expect(html).toContain(memberActionsLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).not.toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
-  it("shows the Banned section with Unban only to an account that may unban", () => {
+  it("shows who is banned, with Unban, only to an account that may unban", () => {
     const owner = render(true, ownerViewEntry, moderationEntry(ownerStanding));
     expect(owner).toContain(">Banned<");
     expect(owner).toContain(BANNED_ACCOUNT_ID.slice(0, 12));
@@ -196,13 +269,12 @@ describe("ScopedMemberPanel moderation", () => {
     expect(member).not.toContain("Unban");
   });
 
-  it("tells an unbanner when no one is banned", () => {
+  it("leaves the banned group out while no one is banned", () => {
     const html = render(true, ownerViewEntry, moderationEntry({ ...ownerStanding, bans: [] }));
-    expect(html).toContain(">Banned<");
-    expect(html).toContain("No one is banned.");
+    expect(html).not.toContain(">Banned<");
   });
 
-  it("shows the standing's own error beside the list when it could not be read", () => {
+  it("shows the standing's own error in the panel's notice when it could not be read", () => {
     const html = render(false, readyEntry, {
       kind: "moderation",
       status: "error",
@@ -211,8 +283,9 @@ describe("ScopedMemberPanel moderation", () => {
       spaceId: SPACE_ID,
       moderation: null,
     });
+    expect(html).toContain("Member actions are unavailable");
     expect(html).toContain("Local storage is unavailable on this device right now.");
-    expect(html).not.toContain("Leave Space");
+    expect(html).not.toContain("Member actions for");
   });
 });
 
@@ -277,7 +350,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
     bans: [],
   };
 
-  it("badges an Admin and every role a member holds, by the role's name", () => {
+  it("tags an Admin, and a member by the first role they hold", () => {
     const html = render(
       true,
       membersSeenBy(OWNER_ACCOUNT_ID),
@@ -285,13 +358,11 @@ describe("ScopedMemberPanel roles and Admins", () => {
       SCOPED_PERMISSIONS,
       rolesEntry,
     );
-    expect(html).toContain("scoped-member-badge-admin");
-    expect(html).toContain(">Admin<");
-    expect(html).toContain(`aria-label="Roles held by ${LOCAL_ACCOUNT_ID.slice(0, 12)}"`);
-    expect(html).toContain(">Moderators<");
+    expect(rowOf(html, ADMIN_ACCOUNT_ID.slice(0, 12))).toContain('data-role="admin">Admin<');
+    expect(rowOf(html, LOCAL_ACCOUNT_ID.slice(0, 12))).toContain(">Moderators<");
     // Nobody holds Helpers, so no row names it.
-    expect(html).not.toContain("Helpers");
-    expect(html).not.toContain(`Roles held by ${OTHER_ACCOUNT_ID.slice(0, 12)}`);
+    expect(html).not.toContain(">Helpers<");
+    expect(rowOf(html, OTHER_ACCOUNT_ID.slice(0, 12))).not.toContain('data-part="role"');
   });
 
   it("names no role before the Space's roles are known", () => {
@@ -302,7 +373,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
       SCOPED_PERMISSIONS,
       null,
     );
-    expect(html).not.toContain("Roles held by");
+    expect(html).not.toContain(">Moderators<");
     expect(html).toContain(">Admin<");
   });
 
@@ -314,10 +385,10 @@ describe("ScopedMemberPanel roles and Admins", () => {
       moderatorPermissions,
       rolesEntry,
     );
-    expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(LOCAL_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
   it("offers the owner Manage roles on every row but its own and an Admin's", () => {
@@ -328,10 +399,10 @@ describe("ScopedMemberPanel roles and Admins", () => {
       SCOPED_PERMISSIONS,
       rolesEntry,
     );
-    expect(html).toContain(manageRolesLabel(LOCAL_ACCOUNT_ID));
-    expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID));
-    expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(LOCAL_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).toContain(manageRolesLabel(OTHER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(OWNER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+    expect(html).not.toContain(manageRolesLabel(ADMIN_ACCOUNT_ID, OWNER_ACCOUNT_ID));
   });
 
   it("offers no role control to a member without manage_roles", () => {
@@ -354,9 +425,9 @@ describe("ScopedMemberPanel roles and Admins", () => {
       moderatorPermissions,
       rolesEntry,
     );
-    expect(moderator).not.toContain(memberActionsLabel(ADMIN_ACCOUNT_ID));
-    expect(moderator).toContain(memberActionsLabel(OTHER_ACCOUNT_ID));
-    expect(moderator).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID));
+    expect(moderator).not.toContain(memberActionsLabel(ADMIN_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(moderator).toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(moderator).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
 
     const owner = render(
       true,
@@ -365,6 +436,111 @@ describe("ScopedMemberPanel roles and Admins", () => {
       SCOPED_PERMISSIONS,
       rolesEntry,
     );
-    expect(owner).toContain(memberActionsLabel(ADMIN_ACCOUNT_ID));
+    expect(owner).toContain(memberActionsLabel(ADMIN_ACCOUNT_ID, OWNER_ACCOUNT_ID));
+  });
+});
+
+// The per-look paths, with presence answered: owner direct, the other member through a relay.
+describe("ScopedMemberPanel in each concept", () => {
+  const presence: ScopedSpacePresence = {
+    sharing: true,
+    members: [
+      { accountId: OWNER_ACCOUNT_ID, online: true, lastSeenMs: null, link: { path: "direct", rttMs: 24 } },
+      { accountId: LOCAL_ACCOUNT_ID, online: true, lastSeenMs: null, link: null },
+      { accountId: OTHER_ACCOUNT_ID, online: true, lastSeenMs: null, link: { path: "relayed", rttMs: 148 } },
+    ],
+  };
+
+  it("draws Night Transit's Peers panel: the link map, the path groups and the service foot", () => {
+    stub.experience = "night";
+    stub.presence = presence;
+    const html = render(false);
+    expect(html).toContain('data-kind="peers"');
+    expect(html).toContain(">Peers<");
+    expect(html).toContain('data-part="map"');
+    expect(html).toContain('data-section="direct"');
+    expect(html).toContain('data-section="relayed"');
+    expect(html).toContain('data-section="reachable"');
+    expect(html).toContain('data-foot="service"');
+    expect(html).toContain("24 ms");
+  });
+
+  it("draws Relay's Peers panel: the link map, the online count and the path column, the node foot", () => {
+    stub.experience = "relay";
+    stub.presence = presence;
+    const html = render(false);
+    expect(html).toContain('data-kind="peers"');
+    expect(html).toContain('data-part="map"');
+    expect(html).toContain('data-section="online"');
+    expect(html).toContain('data-foot="node"');
+    expect(html).toMatch(/data-part="count"[^>]*>.*03.*\/3/);
+    expect(html).toContain("<b>Direct</b>");
+    expect(html).toContain("<b>Relay</b>");
+  });
+
+  it("draws a Members panel elsewhere: no map, grouped by presence, the concept's foot", () => {
+    stub.experience = "horizon";
+    stub.presence = presence;
+    const html = render(false);
+    expect(html).toContain('data-kind="members"');
+    expect(html).not.toContain('data-part="map"');
+    expect(html).toContain('data-section="online"');
+    expect(html).toContain('data-foot="mesh"');
+    expect(html).toContain("Linked with 2 peers");
+  });
+
+  it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {
+    stub.presence = presence;
+    const html = render(false);
+    expect(html).toContain("data-collapsed");
+    expect(html).toContain(">Here now<");
+    expect(html).not.toContain('data-part="head"');
+    expect(html).toContain("Show all 3 members");
+  });
+});
+
+describe("ScopedMemberSections windowing", () => {
+  it("windows 200 members: a first window of rows in a list as tall as all of them", () => {
+    const members: ScopedSpaceMember[] = Array.from({ length: 200 }, (_unused, index) => ({
+      accountId: index.toString(16).padStart(64, "0"),
+      isOwner: index === 0,
+      isLocal: false,
+      membershipOperationId: index.toString(16).padStart(64, "1"),
+      isAdmin: false,
+      roleIds: [],
+    }));
+    const naming = { localAccountId: LOCAL_ACCOUNT_ID, localName: null, youLabel: "You", contacts: [] };
+    const items = memberListItems(memberSections(memberViews(members, null, naming, []), "presence", "en"));
+    const metrics = MEMBER_METRICS.lens;
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedMemberSections
+          items={items}
+          metrics={metrics}
+          experience="lens"
+          reducedMotion={false}
+          label="Members"
+          headLabel={(section, count) => `${section} ${count}`}
+          context={{
+            spaceId: SPACE_ID,
+            standing: { isOwner: false, permissions: MEMBER_PERMISSIONS },
+            moderation: null,
+            rolesEntry: null,
+            held: MEMBER_PERMISSIONS,
+            hidingSelf: false,
+            nowMs: 0,
+            onModerate: () => {},
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(items).toHaveLength(201);
+    expect(html).toContain("data-windowed");
+    expect(html).toContain(`height:${metrics.head + 200 * metrics.row}px`);
+    const rows = html.split('data-part="row"').length - 1;
+    expect(rows).toBeGreaterThan(10);
+    expect(rows).toBeLessThan(40);
+    // Placed by transform from the model's offsets, not in flow.
+    expect(html).toContain(`transform:translateY(${metrics.head}px)`);
   });
 });

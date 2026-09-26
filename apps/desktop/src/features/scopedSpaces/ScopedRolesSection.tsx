@@ -1,11 +1,14 @@
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 
-import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
-import { ScopedRoleDeleteDialog } from "./ScopedRoleDeleteDialog";
+import { useScopedRoleDelete } from "./ScopedRoleDeleteDialog";
 import { ScopedRoleDialog, type ScopedRoleDialogTarget } from "./ScopedRoleDialog";
 import { scopedRolePermissionSummary } from "./scopedRoleModel";
 import { fetchScopedSpaceRoles } from "./scopedSpaceQueries";
@@ -13,14 +16,13 @@ import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQuery
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
 /**
- * The Space settings "Roles" section (ADR 0055 plan slice S36b), shown to an
- * account holding `manage_roles`: every role with its name, a short summary
- * of its permissions and how many members hold it, "Create role" and each
- * role's "Edit" in `ScopedRoleDialog`, and "Delete" behind
- * `ScopedRoleDeleteDialog`'s confirmation naming the role. `entry` is the
- * Space's roles entry, which `ScopedSpacesRoute` fetches while the settings
- * panel is open and every `space` invalidation refetches; `held` is the
- * local account's own permissions, from the Space summary.
+ * Space settings' Roles (design-system 10.5, ADR 0055 plan slice S36b), for
+ * an account holding `manage_roles`: Create role, then each role with its
+ * name, how many members hold it and a short summary of its permissions
+ * ("Send messages, Speak +3 more"), Edit in `ScopedRoleDialog` and Delete
+ * behind its confirmation (`useScopedRoleDelete`). `entry` is the Space's
+ * roles entry, which every `space` invalidation refetches; `held` is the
+ * local account's own permissions.
  */
 export function ScopedRolesSection({
   spaceId,
@@ -32,109 +34,94 @@ export function ScopedRolesSection({
   held: readonly ScopedPermission[];
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   const [dialogTarget, setDialogTarget] = useState<ScopedRoleDialogTarget | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<ScopedRoleSummary | null>(null);
+  const deleteRole = useScopedRoleDelete(spaceId);
   const data = entry?.kind === "roles" ? entry : null;
   const roles = data?.roles ?? [];
   const phase = scopedListPhase(entry, roles.length);
-  const text = messages.scopedSpaces;
 
   return (
-    <section className="scoped-settings-section scoped-roles-section">
-      <div className="scoped-roles-section-header">
-        <h3>{text.rolesHeading}</h3>
-        <HubButton
-          type="button"
-          variant="secondary"
-          size="compact"
-          onClick={() => setDialogTarget({ kind: "create" })}
-        >
-          <Plus aria-hidden="true" size={13} />
+    <div data-scope="space-roles" data-part="root">
+      <div data-scope="space-roles" data-part="toolbar">
+        <HubButton type="button" variant="secondary" size="sm" onClick={() => setDialogTarget({ kind: "create" })}>
+          <Plus aria-hidden="true" size={14} />
           {text.createRole}
         </HubButton>
       </div>
 
-      {phase === "loading" && <p role="status">{text.rolesLoading}</p>}
-
-      {phase === "error" && (
-        <div className="scoped-roles-error" role="alert">
-          <p>{text.errorMessage(entry?.errorCode ?? null)}</p>
-          <HubButton
-            type="button"
-            variant="quiet"
-            size="compact"
-            onClick={() => void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId)}
-          >
-            {text.retry}
-          </HubButton>
+      {phase === "loading" && (
+        <div data-scope="space-roles" data-part="loading" role="status" aria-label={text.rolesLoading}>
+          <HubSkeleton shape="line" width="medium" />
+          <HubSkeleton shape="line" width="long" />
         </div>
       )}
 
-      {phase === "empty" && <p className="scoped-roles-empty">{text.rolesEmpty}</p>}
+      {phase === "error" && (
+        <HubEmptyState
+          kind="error"
+          description={text.errorMessage(entry?.errorCode ?? null)}
+          actions={
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId)}
+            >
+              {text.retry}
+            </HubButton>
+          }
+        />
+      )}
+
+      {phase === "empty" && <HubEmptyState description={text.rolesEmpty} />}
 
       {phase === "ready" && data?.status === "error" && (
-        <p className="scoped-roles-error" role="alert">
+        <p data-scope="space-roles" data-part="message" role="alert">
           {text.errorMessage(data.errorCode)}
         </p>
       )}
 
       {phase === "ready" && (
-        <ul className="scoped-roles-list">
+        <ul data-scope="space-roles" data-part="list">
           {roles.map((role) => {
             const summary = scopedRolePermissionSummary(role.permissions);
             return (
-              <li key={role.roleId}>
-                <div className="scoped-role-row-main">
-                  <span className="scoped-role-name">{role.name}</span>
-                  <span className="scoped-role-member-count">
-                    {text.roleMemberCount(role.memberCount)}
+              <li key={role.roleId} data-scope="space-roles" data-part="row">
+                <span data-scope="space-roles" data-part="text">
+                  <span data-scope="space-roles" data-part="name">
+                    <b lang={userTextLang(role.name)}>{role.name}</b>
+                    <span data-scope="space-roles" data-part="count" data-numeric="">
+                      {text.roleMemberCount(role.memberCount)}
+                    </span>
                   </span>
-                </div>
-                <p className="scoped-role-permissions">
-                  {text.rolePermissionSummary(
-                    summary.named.map((permission) => text.permissionLabel(permission)),
-                    summary.more,
-                  )}
-                </p>
-                <div className="scoped-role-actions">
-                  <HubButton
-                    type="button"
-                    variant="quiet"
-                    size="compact"
-                    aria-label={text.editRoleLabel(role.name)}
-                    onClick={() => setDialogTarget({ kind: "edit", role })}
-                  >
-                    <Pencil aria-hidden="true" size={13} />
-                    {text.editRole}
-                  </HubButton>
-                  <HubButton
-                    type="button"
-                    variant="danger"
-                    size="compact"
-                    aria-label={text.deleteRoleLabel(role.name)}
-                    onClick={() => setDeleteTarget(role)}
-                  >
-                    <Trash2 aria-hidden="true" size={13} />
-                    {text.deleteRole}
-                  </HubButton>
-                </div>
+                  <span data-scope="space-roles" data-part="summary">
+                    {text.rolePermissionSummary(
+                      summary.named.map((permission) => text.permissionLabel(permission)),
+                      summary.more,
+                    )}
+                  </span>
+                </span>
+                <HubIconButton
+                  label={text.editRoleLabel(role.name)}
+                  size="sm"
+                  icon={<Pencil aria-hidden="true" size={14} />}
+                  onClick={() => setDialogTarget({ kind: "edit", role })}
+                />
+                <HubIconButton
+                  label={text.deleteRoleLabel(role.name)}
+                  size="sm"
+                  tone="danger"
+                  icon={<Trash2 aria-hidden="true" size={14} />}
+                  onClick={() => deleteRole(role)}
+                />
               </li>
             );
           })}
         </ul>
       )}
 
-      <ScopedRoleDialog
-        spaceId={spaceId}
-        target={dialogTarget}
-        held={held}
-        onClose={() => setDialogTarget(null)}
-      />
-      <ScopedRoleDeleteDialog
-        spaceId={spaceId}
-        role={deleteTarget}
-        onClose={() => setDeleteTarget(null)}
-      />
-    </section>
+      <ScopedRoleDialog spaceId={spaceId} target={dialogTarget} held={held} onClose={() => setDialogTarget(null)} />
+    </div>
   );
 }

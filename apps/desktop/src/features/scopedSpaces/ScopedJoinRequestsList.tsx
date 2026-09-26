@@ -3,71 +3,66 @@ import { useState } from "react";
 import type { ScopedJoinRequestSummary } from "../../bridge/scopedJoinBridge";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
-import {
-  approveScopedJoinRequestAction,
-  denyScopedJoinRequestAction,
-} from "./scopedSpaceSettingsActions";
+import { approveScopedJoinRequestAction, denyScopedJoinRequestAction } from "./scopedSpaceSettingsActions";
 import { fetchScopedJoinRequests } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 
-/** Pending join requests under an approval policy, with approve/deny actions (ADR 0055 plan slice S7b2c, brief item 3). `entry` is read by `ScopedSpacesRoute` (`scopedJoinRequestsKey`) and passed down, matching every other list in this feature; its own refetch on the Space's `space` invalidation scope is already wired in `scopedSpaceInvalidation.ts`. */
-export function ScopedJoinRequestsList({
-  spaceId,
-  entry,
-}: {
-  spaceId: string;
-  entry: ScopedQueryEntry | null;
-}) {
+/**
+ * Pending join requests under Ask to join (design-system 10.5, ADR 0055 plan
+ * slice S7b2c): each by the name the requester gave ("unnamed" without one)
+ * and when they asked, with Approve and Deny and the row's reserved error
+ * line; loading, error with Retry, and empty. `entry` is the route's
+ * `scopedJoinRequestsKey` entry, refetched on the Space's `space`
+ * invalidation.
+ */
+export function ScopedJoinRequestsList({ spaceId, entry }: { spaceId: string; entry: ScopedQueryEntry | null }) {
   const { localeTag, messages } = useI18n();
+  const text = messages.scopedSpaces;
   const data = entry?.kind === "joinRequests" ? entry : null;
   const requests = data?.requests ?? [];
   const phase = scopedListPhase(entry, requests.length);
 
-  return (
-    <div className="scoped-join-requests">
-      <h3>{messages.scopedSpaces.joinRequestsHeading}</h3>
-
-      {phase === "loading" && (
-        <div role="status" aria-label={messages.scopedSpaces.joinRequestsLoading}>
-          <HubSkeleton shape="line" width="medium" />
-        </div>
-      )}
-
-      {phase === "error" && (
-        <HubEmptyState
-          title={messages.scopedSpaces.joinRequestsErrorTitle}
-          description={messages.scopedSpaces.errorMessage(entry?.errorCode ?? null)}
-        >
+  if (phase === "loading") {
+    return (
+      <div data-scope="space-join-requests" data-part="loading" role="status" aria-label={text.joinRequestsLoading}>
+        <HubSkeleton shape="line" width="medium" />
+        <HubSkeleton shape="line" width="short" />
+      </div>
+    );
+  }
+  if (phase === "error") {
+    return (
+      <HubEmptyState
+        kind="error"
+        title={text.joinRequestsErrorTitle}
+        description={text.errorMessage(entry?.errorCode ?? null)}
+        actions={
           <HubButton
             type="button"
-            size="compact"
+            variant="secondary"
+            size="sm"
             onClick={() => void fetchScopedJoinRequests(scopedSpaceQueryStore, spaceId)}
           >
-            {messages.scopedSpaces.retry}
+            {text.retry}
           </HubButton>
-        </HubEmptyState>
-      )}
-
-      {phase === "empty" && <HubEmptyState description={messages.scopedSpaces.joinRequestsEmpty} />}
-
-      {phase === "ready" && (
-        <ul className="scoped-join-requests-list">
-          {requests.map((request) => (
-            <ScopedJoinRequestRow
-              key={request.requesterAccountId}
-              spaceId={spaceId}
-              request={request}
-              localeTag={localeTag}
-            />
-          ))}
-        </ul>
-      )}
-    </div>
+        }
+      />
+    );
+  }
+  if (phase === "empty") return <HubEmptyState description={text.joinRequestsEmpty} />;
+  return (
+    <ul data-scope="space-join-requests" data-part="list">
+      {requests.map((request) => (
+        <ScopedJoinRequestRow key={request.requesterAccountId} spaceId={spaceId} request={request} localeTag={localeTag} />
+      ))}
+    </ul>
   );
 }
 
@@ -81,8 +76,10 @@ function ScopedJoinRequestRow({
   localeTag: string;
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   const [busy, setBusy] = useState<"idle" | "approving" | "denying">("idle");
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const name = request.displayName ?? text.joinRequestUnnamed;
 
   async function respond(action: "approve" | "deny") {
     setBusy(action === "approve" ? "approving" : "denying");
@@ -97,38 +94,41 @@ function ScopedJoinRequestRow({
   }
 
   return (
-    <li>
-      <div className="scoped-join-request-identity">
-        <strong>{request.displayName ?? messages.scopedSpaces.joinRequestUnnamed}</strong>
-        <span>{formatDateTime(request.requestedAtMs, localeTag)}</span>
-      </div>
-      <div className="scoped-join-request-actions">
+    <li data-scope="space-join-requests" data-part="row">
+      <HubAvatar seed={request.requesterAccountId} name={name} size="lg" standalone={false} />
+      <span data-scope="space-join-requests" data-part="text">
+        <b lang={userTextLang(name)}>{name}</b>
+        <span data-numeric="">{formatDateTime(request.requestedAtMs, localeTag)}</span>
+      </span>
+      <span data-scope="space-join-requests" data-part="actions">
         <HubButton
           type="button"
           variant="primary"
-          size="compact"
+          size="sm"
           busy={busy === "approving"}
           disabled={busy !== "idle"}
           onClick={() => void respond("approve")}
         >
-          {messages.scopedSpaces.approveRequest}
+          {text.approveRequest}
         </HubButton>
         <HubButton
           type="button"
-          variant="danger"
-          size="compact"
+          variant="secondary"
+          size="sm"
           busy={busy === "denying"}
           disabled={busy !== "idle"}
           onClick={() => void respond("deny")}
         >
-          {messages.scopedSpaces.denyRequest}
+          {text.denyRequest}
         </HubButton>
-      </div>
-      {errorCode !== null && (
-        <p className="scoped-join-request-error" role="alert">
-          {messages.scopedSpaces.errorMessage(errorCode)}
-        </p>
-      )}
+      </span>
+      <p
+        data-scope="space-join-requests"
+        data-part="message"
+        role={errorCode !== null ? "alert" : undefined}
+      >
+        {errorCode !== null ? text.errorMessage(errorCode) : null}
+      </p>
     </li>
   );
 }

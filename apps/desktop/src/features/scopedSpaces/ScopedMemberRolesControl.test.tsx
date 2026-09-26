@@ -102,11 +102,11 @@ describe("ScopedMemberRolesList", () => {
     expect(keepers).not.toContain("you don&#x27;t hold");
   });
 
-  it("disables every role while one toggle runs, and marks the one running", () => {
+  it("disables every other role while one toggle runs, and marks the one running busy", () => {
     const html = renderList({ pendingRoleId: HELPERS_ROLE_ID });
     expect(roleRow(html, "Moderators")).toContain('disabled=""');
     const helpers = roleRow(html, "Helpers");
-    expect(helpers).toContain('disabled=""');
+    expect(helpers).toContain('aria-disabled="true"');
     expect(helpers).toContain('aria-busy="true"');
     expect(helpers).toContain("Saving…");
     expect(roleRow(html, "Moderators")).not.toContain("Saving…");
@@ -137,10 +137,17 @@ describe("ScopedMemberRolesControl", () => {
   it("renders a closed Manage roles trigger naming the member", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedMemberRolesControl spaceId={SPACE_ID} member={MEMBER} rolesEntry={ROLES} held={HELD} />
+        <ScopedMemberRolesControl
+          spaceId={SPACE_ID}
+          member={MEMBER}
+          name="Aiko Tanaka"
+          rolesEntry={ROLES}
+          held={HELD}
+          tabIndex={0}
+        />
       </I18nProvider>,
     );
-    expect(html).toContain(`aria-label="Manage roles for ${MEMBER.accountId.slice(0, 12)}"`);
+    expect(html).toContain('aria-label="Manage roles for Aiko Tanaka"');
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).toContain('aria-expanded="false"');
     // Closed: no role is listed until it opens.

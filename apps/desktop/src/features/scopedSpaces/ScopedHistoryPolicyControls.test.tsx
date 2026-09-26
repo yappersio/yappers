@@ -53,7 +53,7 @@ describe("setScopedHistoryPolicyAction", () => {
 
 // `renderToStaticMarkup` runs no effect, so these only reach the state a
 // mount holds before `scopedHistoryPolicy` resolves -- exactly the "unknown"
-// state the checkbox and this component's own loading line describe, not
+// state the switch and this component's own loading line describe, not
 // the fetched policy itself. Combined with the two `describe` blocks above
 // (the toggle direction and the bridge call + typed refusal the toggle
 // handler delegates to), this covers what this project's vitest tier -- no
@@ -72,11 +72,11 @@ describe("ScopedHistoryPolicyControls", () => {
     expect(render(false, NO_PERMISSIONS)).toBe("");
   });
 
-  it("renders its heading and the loading state for the owner, before the read settles", () => {
+  it("names its group and shows the loading state for the owner, before the read settles", () => {
     const html = render(true, NO_PERMISSIONS);
-    expect(html).toContain("Message history");
+    expect(html).toContain('aria-label="Message history"');
     expect(html).toContain("Loading history setting");
-    // The checkbox only appears once the mount fetch resolves, which never
+    // The switch only appears once the mount fetch resolves, which never
     // happens in a single static render (no effect runs).
     expect(html).not.toContain("New members see earlier messages");
   });

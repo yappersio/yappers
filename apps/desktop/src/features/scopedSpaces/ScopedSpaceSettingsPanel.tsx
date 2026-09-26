@@ -1,6 +1,6 @@
-import { Settings } from "lucide-react";
-import { useState } from "react";
+import { useEffect } from "react";
 
+import { useSuspendContextColumn } from "../../app/shell/RegionSlots";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type {
   ScopedCategorySummary,
@@ -8,33 +8,23 @@ import type {
   ScopedSpaceAvatarSummary,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { SolidSurface } from "../../shared/ui/material/Surfaces";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 
-import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
-import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
-import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
-import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
-import { ScopedRolesSection } from "./ScopedRolesSection";
-import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
+import { ScopedSpaceSettingsSections } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
- * The Space settings surface (ADR 0055 plan slice S7b2c, brief items 3-5):
- * for the owner, the avatar editor, category management (via a nested
- * dialog), join policy and the join link, and the pending-requests
- * inspector -- one toggled `<aside>` owned by the route, the same
- * non-Utility-Layer local pattern `ScopedMemberPanel.tsx` uses, so opening
- * this and opening the member panel replace each other in one place
- * instead of stacking two independent rails. ADR 0055 plan slice S36b adds
- * the Roles section for an account holding `manage_roles` -- the owner, an
- * Admin, or a member one of whose roles carries it -- which is also what
- * opens this panel to anyone but the owner; the owner's own sections stay
- * the owner's. ADR 0055 plan slice S35d (owner decision 55) adds the history
- * policy toggle for the owner or a `manage_space` holder -- rendered
- * unconditionally here since `ScopedHistoryPolicyControls` itself decides
- * whether that account may see it.
+ * Space settings (design-system 10.5): an overlay sheet 480 px wide from the
+ * end edge, non-modal with light dismiss, open while this is mounted; focus
+ * moves to its title and returns to the opener, and Escape, the close button
+ * or a click outside calls `onClose`. Its sections
+ * (`ScopedSpaceSettingsSections`) are gated as ADR 0055 plan slices S7b2c,
+ * S35d and S36b gate them. Every form that could hold typed input opens in
+ * its own dialog, so the sheet itself never turns modal.
+ *
+ * The route still mounts this in the context slot, where it leaves nothing
+ * to show: while it is open the context column is suspended (the reader's
+ * choice kept), and it comes back as it was when the sheet closes.
  */
 export function ScopedSpaceSettingsPanel({
   spaceId,
@@ -61,66 +51,49 @@ export function ScopedSpaceSettingsPanel({
   onClose(): void;
 }) {
   const { messages } = useI18n();
-  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
-  const canManageRoles = permissions.includes("manage_roles");
-
+  useSuspendContextColumn(true);
+  const menuLabel =
+    spaceName.length > 0 ? messages.scopedSpaces.spaceMenu(spaceName) : messages.scopedSpaces.spaceMenuUnnamed;
+  // The sheet opens from a menu item that is gone by then, so the layer's own
+  // return lands on the route's fallback: once the sheet has gone, the Space
+  // menu's trigger (or the Space header) takes focus back, unless the reader
+  // already moved it somewhere else (a light dismiss by a click elsewhere).
+  useEffect(
+    () => () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        const lost = active === null || active === document.body || active.matches("[data-route-focus-fallback]");
+        if (!lost) return;
+        const trigger =
+          document.querySelector<HTMLElement>(`[aria-haspopup="menu"][aria-label="${CSS.escape(menuLabel)}"]`) ??
+          document.querySelector<HTMLElement>('[data-scope="space-header"] :is(button, a[href])');
+        trigger?.focus();
+      });
+    },
+    [menuLabel],
+  );
   return (
-    <SolidSurface
-      as="aside"
-      className="scoped-space-settings-panel"
-      aria-label={messages.scopedSpaces.settingsPanelTitle}
+    <HubSheet
+      presentation="overlay"
+      open
+      onClose={onClose}
+      title={messages.scopedSpaces.settingsPanelTitle}
+      description={spaceName}
+      closeLabel={messages.scopedSpaces.closePanel}
+      width={480}
+      contentProps={{ "data-space-settings": "" }}
     >
-      <header className="scoped-side-panel-header">
-        <h2>
-          <Settings aria-hidden="true" size={16} />
-          {messages.scopedSpaces.settingsPanelTitle}
-        </h2>
-        <HubIconButton label={messages.scopedSpaces.closePanel} size="compact" onClick={onClose}>
-          <CloseIcon aria-hidden="true" size={15} />
-        </HubIconButton>
-      </header>
-
-      {isOwner && (
-        <>
-          <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />
-
-          <section className="scoped-settings-section">
-            <h3>{messages.scopedSpaces.categoriesHeading}</h3>
-            <HubButton
-              type="button"
-              variant="secondary"
-              size="compact"
-              onClick={() => setCategoryDialogOpen(true)}
-            >
-              {messages.scopedSpaces.manageCategories}
-            </HubButton>
-          </section>
-
-          <section className="scoped-settings-section">
-            <ScopedJoinPolicyControls spaceId={spaceId} />
-          </section>
-
-          <section className="scoped-settings-section">
-            <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />
-          </section>
-        </>
-      )}
-
-      <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />
-
-      {canManageRoles && (
-        <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />
-      )}
-
-      {isOwner && (
-        <ScopedCategoryManagerDialog
-          spaceId={spaceId}
-          categories={categories}
-          channels={channels}
-          open={categoryDialogOpen}
-          onClose={() => setCategoryDialogOpen(false)}
-        />
-      )}
-    </SolidSurface>
+      <ScopedSpaceSettingsSections
+        spaceId={spaceId}
+        spaceName={spaceName}
+        avatar={avatar}
+        isOwner={isOwner}
+        permissions={permissions}
+        channels={channels}
+        categories={categories}
+        requestsEntry={requestsEntry}
+        rolesEntry={rolesEntry}
+      />
+    </HubSheet>
   );
 }
