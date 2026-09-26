@@ -4,6 +4,8 @@ import { useRef, useState, type ReactNode } from "react";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useDecor } from "../../shared/theme/decorSlots";
+import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -37,6 +39,12 @@ export function scopedFileKind(fileName: string, mediaType: string): string {
  * plain text, drops bidi controls and keeps the extension visible. Only a
  * newer action drops an older one's result: a card hidden with its Space
  * still finishes what it started.
+ *
+ * Relay's mockup also wears the file's kind as a small tag on the icon's
+ * corner and a seeded barcode before the download rail (batch-A gate
+ * P3-V-5); the barcode is the pack's own Texture slot (`useDecor("Texture")`,
+ * `kind: "barcode"`), seeded from the attachment's origin operation id so it
+ * never changes while the attachment does not. Other looks draw neither.
  */
 export function ScopedMessageAttachmentView({
   spaceId,
@@ -51,6 +59,8 @@ export function ScopedMessageAttachmentView({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
+  const { effective } = useAppearance();
+  const Texture = useDecor("Texture");
   const [busy, setBusy] = useState<Busy>("idle");
   const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
   const generation = useRef(0);
@@ -140,6 +150,15 @@ export function ScopedMessageAttachmentView({
         action={action}
         message={note}
       />
+      {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
+      {effective.experience === "relay" && kind.length > 0 && (
+        <span data-scope="space-attachment" data-part="kind-tag" aria-hidden="true">
+          {kind}
+        </span>
+      )}
+      {effective.experience === "relay" && (
+        <Texture kind="barcode" seed={attachment.originOperationId} width={44} height={24} />
+      )}
     </div>
   );
 }

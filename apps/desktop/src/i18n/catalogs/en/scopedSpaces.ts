@@ -476,7 +476,6 @@ export const scopedSpacesMessages = {
   searchJumpMissing: "This message is no longer in the channel's history.",
   searchJumpFailed: "Couldn't load older messages. Try again.",
   spaceMenuUnnamed: "Space menu",
-  memberCount: (display: string) => `${display} members`,
   channelMoved: (channelName: string) => `Moved #${channelName}`,
   emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,
   emptyChannelText: "This is the start of the channel. Everything here syncs straight between members' devices.",

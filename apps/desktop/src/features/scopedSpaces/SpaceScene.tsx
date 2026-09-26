@@ -15,7 +15,7 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { ChevronDown, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
+import { ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
 import {
   createContext,
   memo,
@@ -30,8 +30,21 @@ import {
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
-import { ContextSlot, NavSlot, RegionHostsContext, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import {
+  ContextSlot,
+  NavSlot,
+  RegionHostsContext,
+  StageHeaderSlot,
+  useContextColumn,
+} from "../../app/shell/RegionSlots";
+import {
+  captureHostState,
+  moveHost,
+  restoreHostState,
+  type HostState,
+} from "../../app/shell/hostMove";
 import { registerShortcut } from "../../app/shell/shortcuts";
+import { useSpaceHeaderFacts } from "../../app/shell/spacePresence";
 import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
@@ -41,7 +54,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 
@@ -65,6 +77,7 @@ import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
+  fetchScopedSpaceChannels,
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
@@ -200,49 +213,7 @@ function useSceneHosts(): SceneHosts | null {
   return hosts;
 }
 
-/** What a host holds that a move into the hidden parking holder loses. */
-interface HostState {
-  focus: HTMLElement | null;
-  scrolls: readonly (readonly [Element, number, number])[];
-}
-
 const parkedState = new WeakMap<HTMLElement, HostState>();
-
-function captureHostState(host: HTMLElement): HostState {
-  const active = host.ownerDocument.activeElement;
-  const scrolls = [...host.querySelectorAll("*")]
-    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
-    .map((element) => [element, element.scrollTop, element.scrollLeft] as const);
-  return { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls };
-}
-
-function restoreHostState(state: HostState): void {
-  for (const [element, top, left] of state.scrolls) {
-    if (!element.isConnected) continue;
-    element.scrollTop = top;
-    element.scrollLeft = left;
-  }
-  // Focus comes back only where nothing else took it (the travel's own focus wins).
-  const focus = state.focus;
-  const current = focus?.ownerDocument.activeElement ?? null;
-  if (focus !== null && focus.isConnected && (current === null || current === focus.ownerDocument.body)) {
-    focus.focus({ preventScroll: true });
-  }
-}
-
-/** Moves `host` into `parent`, keeping focus with `moveBefore` where both places are connected. */
-function moveHost(parent: HTMLElement, host: HTMLElement): void {
-  const move = (parent as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
-  if (typeof move === "function" && parent.isConnected && host.isConnected) {
-    try {
-      move.call(parent, host, null);
-      return;
-    } catch {
-      // A move across roots: fall back to an insertion.
-    }
-  }
-  parent.append(host);
-}
 
 /**
  * Moves a scene host into the slot that renders this element, restoring
@@ -298,13 +269,14 @@ export const SpaceScene = memo(function SpaceScene({
   localName,
   onSnapshot,
 }: SpaceSceneProps) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
   const travel = useSpaceTravel();
   const hosts = useSceneHosts();
   const SpaceHeader = useDecor("SpaceHeader");
   const place = useSpaceArt(spaceId);
+  const facts = useSpaceHeaderFacts(accountId, spaceId);
 
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
   const channels = useMemo(() => (channelsEntry?.kind === "channels" ? channelsEntry.channels : []), [channelsEntry]);
@@ -341,6 +313,12 @@ export const SpaceScene = memo(function SpaceScene({
   const searchOpen = shownId !== null && searchOpenFor === shownId;
   const voiceContext = useVoiceContextMode();
   const resolved = resolveScenePanel(panel, channel?.channelType ?? null, voiceContext);
+  // Relay hides the shell's own toggle while the column is docked
+  // (--hub-context-toggle: overlay), so this button is the only way to show
+  // or hide it there; every look shares the wiring, which also clears a
+  // column left hidden by an earlier, unrelated visit.
+  const contextColumn = useContextColumn();
+  const membersShown = resolved === "members" && contextColumn.shown;
 
   // A search belongs to its channel; channel settings close once their channel leaves the list.
   useEffect(() => {
@@ -357,8 +335,14 @@ export const SpaceScene = memo(function SpaceScene({
   }, [channels, channelsPhase, panel, shownId, spaceId]);
 
   const toggleMembers = useCallback(() => {
-    setPanel(resolved === "members" ? { kind: "none" } : { kind: "members" });
-  }, [resolved]);
+    if (membersShown) {
+      setPanel({ kind: "none" });
+      contextColumn.hide();
+    } else {
+      setPanel({ kind: "members" });
+      contextColumn.reveal();
+    }
+  }, [contextColumn, membersShown]);
 
   // -- search, jump and highlight ------------------------------------------------
   const searchRef = useRef<ScopedChannelSearchFieldHandle>(null);
@@ -525,6 +509,9 @@ export const SpaceScene = memo(function SpaceScene({
   );
   const createChannel = useCallback(() => setCreateChannelOpen(true), []);
   const openMembers = useCallback(() => setPanel({ kind: "members" }), []);
+  const retryChannels = useCallback(() => {
+    void fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
+  }, [spaceId]);
 
   // -- region content --------------------------------------------------------------
   const menuEntries: HubMenuEntry[] = [];
@@ -559,16 +546,20 @@ export const SpaceScene = memo(function SpaceScene({
         : channelsEntry.status === "error"
           ? "error"
           : "ready";
-  const memberCount = membersEntry?.kind === "members" ? membersEntry.members.length : null;
 
   const navHeader = (
     <div data-scope="space-nav" data-part="header">
-      <SpaceHeader space={{ id: spaceId, name, code }} place={place} status={status} />
-      {memberCount !== null && memberCount > 0 && (
-        <p data-scope="space-nav" data-part="count" data-type="meta" data-numeric="">
-          {text.memberCount(new Intl.NumberFormat(localeTag).format(memberCount))}
-        </p>
-      )}
+      <SpaceHeader
+        space={{ id: spaceId, name, code }}
+        place={place}
+        status={status}
+        facts={facts}
+        onRetry={retryChannels}
+        menu={{
+          label: name.length > 0 ? text.spaceMenu(name) : text.spaceMenuUnnamed,
+          items: menuEntries,
+        }}
+      />
       <div data-scope="space-nav" data-part="actions">
         {canInvite && (
           <HubIconButton
@@ -578,11 +569,6 @@ export const SpaceScene = memo(function SpaceScene({
             onClick={openMembers}
           />
         )}
-        <HubMenu
-          label={name.length > 0 ? text.spaceMenu(name) : text.spaceMenuUnnamed}
-          items={menuEntries}
-          trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={18} /> }}
-        />
       </div>
     </div>
   );
@@ -614,7 +600,7 @@ export const SpaceScene = memo(function SpaceScene({
         categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
         position={position}
         place={place}
-        membersOpen={resolved === "members"}
+        membersOpen={membersShown}
         onToggleMembers={toggleMembers}
         searchOpen={searchOpen}
         onSearchOpenChange={(open) => {

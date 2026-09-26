@@ -458,7 +458,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   searchJumpMissing: "Bu mesaj artık kanalın geçmişinde yok.",
   searchJumpFailed: "Eski mesajlar yüklenemedi. Yeniden dene.",
   spaceMenuUnnamed: "Space menüsü",
-  memberCount: (display: string) => `${display} üye`,
   channelMoved: (channelName: string) => `#${channelName} taşındı`,
   emptyChannelWelcome: (channelName: string) => `#${channelName} kanalına hoş geldin`,
   emptyChannelText: "Kanalın başlangıcı burası. Buradaki her şey doğrudan üyelerin cihazları arasında eşitlenir.",
