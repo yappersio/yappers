@@ -3,7 +3,6 @@ import { useRef } from "react";
 import { useNavigate } from "react-router";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { ConversationProfileDrawer } from "../../features/messages/ConversationProfileDrawer";
-import { MessagesAppearanceInspector } from "../../features/messages/appearance/MessagesAppearanceInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import {
   canonicalStore,
@@ -18,7 +17,6 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { HubSheet, SheetHostContext, type SheetPresentation } from "../ui/overlay/HubSheet";
 
 /** Each inspector's own title, which names the sheet around it. */
@@ -26,7 +24,6 @@ const INSPECTOR_TITLE_IDS = {
   "network-activity": "activity-sidebar-title",
   "device-detail": "device-inspector-title",
   "conversation-profile": "conversation-profile-title",
-  "messages-appearance": "messages-appearance-title",
 } as const;
 
 /**
@@ -42,7 +39,6 @@ export function InspectorHost({ presentation = "overlay" }: { presentation?: She
   const closeInspector = useUtilityStore((state) => state.closeInspector);
   const openFloating = useUtilityStore((state) => state.openFloating);
   const loadState = useCanonicalStore((state) => state.loadState);
-  const layoutDocument = useUiLayoutStore((state) => state.document);
   // The last open inspector, drawn while the sheet plays its exit.
   const last = useRef<{ descriptor: InspectorDescriptor; sessionId: number } | null>(null);
   if (inspector.status === "open") {
@@ -62,9 +58,7 @@ export function InspectorHost({ presentation = "overlay" }: { presentation?: She
       ? descriptor.target.scope
       : descriptor.kind === "device-detail"
         ? `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`
-        : descriptor.kind === "conversation-profile"
-          ? descriptor.target.peerAccountId
-          : descriptor.target.scope;
+        : descriptor.target.peerAccountId;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -115,14 +109,6 @@ export function InspectorHost({ presentation = "overlay" }: { presentation?: She
             projection={projectReadyDevices(loadState.snapshot.account)!}
             target={descriptor.target}
             sessionId={sessionId}
-            onClose={() => void closeInspector(sessionId)}
-          />
-        ) : descriptor.kind === "messages-appearance" &&
-          layoutDocument?.accountId === accountId ? (
-          <MessagesAppearanceInspector
-            document={layoutDocument}
-            sessionId={sessionId}
-            target={descriptor.target}
             onClose={() => void closeInspector(sessionId)}
           />
         ) : descriptor.kind === "conversation-profile" ? (
