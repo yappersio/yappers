@@ -25,6 +25,8 @@ interface TimelineItemProps<G> {
   renderGroup(group: G, info: TimelineGroupInfo): ReactNode;
   highlightedKey: string | null;
   dayLabel: string | null;
+  /** The date written out beside the day's label, when the owner gives one. */
+  dayDetail: string | null;
   newDivider: { label: string; read: boolean } | null;
   /** The arrival animation's name (`group-a`, `tail-b`, ...), or null. */
   arriving: string | null;
@@ -41,6 +43,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
   renderGroup,
   highlightedKey,
   dayLabel,
+  dayDetail,
   newDivider,
   arriving,
   arrivalToken,
@@ -67,10 +70,20 @@ export const TimelineItem = memo(function TimelineItem<G>({
       aria-setsize={setSize}
     >
       {dayLabel !== null && (
-        <div data-scope="timeline" data-part="date-divider" role="separator" aria-label={dayLabel}>
+        <div
+          data-scope="timeline"
+          data-part="date-divider"
+          role="separator"
+          aria-label={dayDetail === null ? dayLabel : `${dayLabel}, ${dayDetail}`}
+        >
           <span data-scope="timeline" data-part="divider-label" data-type="meta" aria-hidden="true">
             {dayLabel}
           </span>
+          {dayDetail !== null && (
+            <span data-scope="timeline" data-part="divider-detail" data-type="meta" aria-hidden="true">
+              {dayDetail}
+            </span>
+          )}
         </div>
       )}
       {newDivider !== null && (

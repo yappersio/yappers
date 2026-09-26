@@ -4,7 +4,8 @@
 // an overlay at the row's top-end corner and takes no space; the gutter (the
 // group's avatar column) shows a continuation row's time on hover and the
 // meta column holds the delivery tick, both in fixed boxes, so no state
-// change moves the text. Own-message actions live only in the toolbar
+// change moves the text. With `metaPlacement="inline"` the tick instead
+// follows the text (after the edited marker), as some concepts draw it. Own-message actions live only in the toolbar
 // and the context menu, both supplied by the owner.
 //
 // Accessible name and description, after the article pattern of the APG
@@ -35,6 +36,8 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   own: boolean;
   /** A `HubDeliveryTick`, or nothing. */
   tick?: ReactNode;
+  /** Where the tick sits: its own column at the row's end (default), or inline after the text. */
+  metaPlacement?: "end" | "inline";
   /** A `HubToolbar` of message actions, shown on hover and focus. */
   toolbar?: ReactNode;
   /** The message is being edited in the composer (a static ring). */
@@ -51,6 +54,7 @@ export function HubMessageRow({
   edited,
   own,
   tick,
+  metaPlacement = "end",
   toolbar,
   editing = false,
   highlighted = false,
@@ -64,6 +68,12 @@ export function HubMessageRow({
   const nameIds = [group?.authorId, time !== undefined ? timeId : group?.timeId].filter(
     (id): id is string => id !== undefined,
   );
+  const inlineMeta =
+    metaPlacement === "inline" && tick !== undefined && tick !== null ? (
+      <span id={metaId} data-scope="message-row" data-part="meta" data-placement="inline">
+        {tick}
+      </span>
+    ) : null;
   return (
     <article
       tabIndex={0}
@@ -77,6 +87,7 @@ export function HubMessageRow({
       data-own={own ? "" : undefined}
       data-editing={editing ? "" : undefined}
       data-highlighted={highlighted ? "" : undefined}
+      data-meta={metaPlacement === "inline" ? "inline" : undefined}
     >
       <div data-scope="message-row" data-part="gutter">
         {time !== undefined && (
@@ -86,11 +97,13 @@ export function HubMessageRow({
         )}
       </div>
       <div id={mainId} data-scope="message-row" data-part="main">
-        <MessageRowBody content={content} edited={edited} />
+        <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />
       </div>
-      <div id={metaId} data-scope="message-row" data-part="meta">
-        {tick}
-      </div>
+      {metaPlacement === "end" && (
+        <div id={metaId} data-scope="message-row" data-part="meta">
+          {tick}
+        </div>
+      )}
       {toolbar !== undefined && (
         <div data-scope="message-row" data-part="toolbar">
           {toolbar}
@@ -100,7 +113,16 @@ export function HubMessageRow({
   );
 }
 
-function MessageRowBody({ content, edited }: { content: MessageRowContent; edited: string | undefined }) {
+function MessageRowBody({
+  content,
+  edited,
+  inlineMeta,
+}: {
+  content: MessageRowContent;
+  edited: string | undefined;
+  /** The inline tick, after the text (or after the attachments without text). */
+  inlineMeta: ReactNode;
+}) {
   const editedMarker =
     edited === undefined ? null : (
       // UI text inside a user-text paragraph: isolated, so it never sets or joins the text's direction.
@@ -119,6 +141,8 @@ function MessageRowBody({ content, edited }: { content: MessageRowContent; edite
               {/* A real space, so the text and the marker never run together when read out. */}
               {editedMarker === null ? null : " "}
               {editedMarker}
+              {inlineMeta === null ? null : " "}
+              {inlineMeta}
             </p>
           )}
           {content.attachments !== undefined && (
@@ -132,6 +156,7 @@ function MessageRowBody({ content, edited }: { content: MessageRowContent; edite
             </p>
           )}
           {!hasText && editedMarker}
+          {!hasText && inlineMeta}
         </>
       );
     }

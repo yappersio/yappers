@@ -115,6 +115,10 @@ export interface HubComposerProps {
   /** A hint in the footer line (Relay's "Enter to send"). */
   hint?: ReactNode;
   inputRef?: Ref<HTMLTextAreaElement>;
+  /** The attach button's glyph (default: a paperclip), where a concept draws another. */
+  attachIcon?: ReactNode;
+  /** The send glyph (default: a paper plane); an edit always saves with a check. */
+  sendIcon?: ReactNode;
 }
 
 export function HubComposer({
@@ -137,6 +141,8 @@ export function HubComposer({
   labels,
   hint,
   inputRef,
+  attachIcon,
+  sendIcon,
 }: HubComposerProps) {
   const feedbackId = useId();
   const counterId = useId();
@@ -315,7 +321,7 @@ export function HubComposer({
           <span data-scope="composer" data-part="leading">
             <HubIconButton
               label={labels.attach ?? ""}
-              icon={<Paperclip focusable={false} />}
+              icon={attachIcon ?? <Paperclip focusable={false} />}
               aria-disabled={readOnly || sending || attachBusy || undefined}
               aria-busy={attachBusy || undefined}
               onClick={() => {
@@ -354,7 +360,7 @@ export function HubComposer({
             aria-disabled={activatable ? undefined : true}
           >
             <span data-scope="composer" data-part="send-glyph" aria-hidden="true">
-              {editing ? <Check focusable={false} /> : <SendHorizontal focusable={false} />}
+              {editing ? <Check focusable={false} /> : (sendIcon ?? <SendHorizontal focusable={false} />)}
             </span>
             <svg
               data-scope="composer"

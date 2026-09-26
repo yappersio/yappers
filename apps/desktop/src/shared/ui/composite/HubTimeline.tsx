@@ -116,8 +116,12 @@ export interface HubTimelineProps<G> {
   messageKeys?(group: G): readonly string[];
   /** The group holds the reader's own messages: its arrival follows to the bottom. */
   isOwn?(group: G): boolean;
-  /** The group's calendar day; a date divider opens every new day. */
-  dayOf?(group: G): { key: string; label: string };
+  /**
+   * The group's calendar day; a date divider opens every new day. `detail`
+   * is the date written out beside a relative label ("Today" and "Thu 25
+   * Sep"), for the dialects that print both.
+   */
+  dayOf?(group: G): { key: string; label: string; detail?: string };
   /** The "New messages" divider's text; `read` fades it but keeps its space. */
   newDivider?: { label: string; read: boolean };
   /** The older-page band's copy. */
@@ -687,8 +691,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                 const key = groupKey(group);
                 const previous = slice.index > 0 ? groups[slice.index - 1] : undefined;
                 const day = dayOf?.(group);
-                const dayLabel =
-                  day !== undefined && (previous === undefined || dayOf?.(previous).key !== day.key) ? day.label : null;
+                const opensDay = day !== undefined && (previous === undefined || dayOf?.(previous).key !== day.key);
+                const dayLabel = opensDay ? day.label : null;
+                const dayDetail = opensDay ? (day.detail ?? null) : null;
                 const arriving =
                   arrival === null || settledArrivals.current.has(`${arrival.token}:${key}`)
                     ? null
@@ -707,6 +712,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                     renderGroup={renderGroup}
                     highlightedKey={highlight !== null && highlight.groupKey === key ? highlight.key : null}
                     dayLabel={dayLabel}
+                    dayDetail={dayDetail}
                     newDivider={newDividerKey === key && newDivider !== undefined ? newDivider : null}
                     arriving={arriving}
                     arrivalToken={arriving === null || arrival === null ? 0 : arrival.token}

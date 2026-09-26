@@ -161,6 +161,12 @@
   white-space: nowrap;
 }
 
+/* The written-out date beside a relative label: only the dialects that print both show it. */
+[data-scope="timeline"][data-part="divider-detail"] {
+  display: none;
+  white-space: nowrap;
+}
+
 /* The older-page band: reserved space above the oldest message, three message shapes tall. */
 [data-scope="timeline"][data-part="older"] {
   --hub-timeline-older-row: calc(var(--hub-layout-msg-avatar) + var(--hub-space-4));
@@ -511,6 +517,17 @@
   display: flex;
   justify-content: center;
   padding-block-start: var(--hub-space-1);
+}
+
+/* The inline tick (`metaPlacement="inline"`): no end column; the tick follows the text. */
+[data-scope="message-row"][data-part="row"][data-meta="inline"] {
+  grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
+}
+
+[data-scope="message-row"][data-part="meta"][data-placement="inline"] {
+  display: inline-flex;
+  vertical-align: middle;
+  padding-block-start: 0;
 }
 
 /* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */
