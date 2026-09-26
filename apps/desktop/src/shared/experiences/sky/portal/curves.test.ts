@@ -92,7 +92,6 @@ function fakeContext(): PortalContext {
   const rect = { x: 0, y: 0, width: 0, height: 0 } as DOMRect;
   return {
     root: element("root"),
-    keep: element("keep"),
     world: {
       slotA: () => element("slotA"),
       slotB: () => element("slotB"),

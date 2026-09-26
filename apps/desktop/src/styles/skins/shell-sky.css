@@ -1196,12 +1196,63 @@
     display: contents;
   }
 
-  [data-scope="space-header"][data-part="name"] {
+  /* `.space-head__title`: the name is the Space menu, its chevron beside it. */
+  [data-scope="space-header"][data-part="title"] {
     grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hub-space-1-5);
+    min-width: 0;
+    border: 0;
+    border-radius: var(--hub-radius-md);
+    padding: 2px 4px 2px 0;
+    background: none;
+    font: inherit;
+    text-align: start;
+  }
+
+  button[data-scope="space-header"][data-part="title"]:hover {
+    background: var(--hub-surface-raised);
+  }
+
+  [data-scope="space-header"][data-part="name"] {
     min-width: 0;
     color: var(--hub-text-primary);
     font: var(--hub-type-space-title);
     letter-spacing: var(--hub-type-space-title-tracking);
+  }
+
+  [data-scope="space-header"][data-part="chevron"] {
+    flex: none;
+    margin-top: 2px;
+    color: var(--hub-text-tertiary);
+  }
+
+  /* `.space-head__meta`: the online dot and the online, member and syncing facts the app can
+     prove, under the title. */
+  [data-scope="space-header"][data-part="meta"] {
+    grid-area: 2 / 1 / auto / span 2;
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-1-5);
+    min-width: 0;
+    color: var(--hub-text-tertiary);
+    font: 400 12px / 1.35 var(--hub-font-ui);
+  }
+
+  [data-scope="space-header"][data-part="online"] {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hub-space-1-5);
+  }
+
+  [data-scope="space-header"][data-part="online-dot"] {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: var(--hub-radius-avatar);
+    background: var(--hub-positive);
+    box-shadow: var(--sky-online-halo);
   }
 
   /* The sync strip (`.sync`): 34 px under the header, 12 px in from the sheet's sides (the

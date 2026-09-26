@@ -7,7 +7,7 @@
 // moves glide to their new places on the spring (FLIP). A Space with mentions
 // carries a terra count, one with unread messages a white dot, one that is
 // refreshing a dashed ring turning around it; live voice is a green dot.
-// People, devices and groups are round windows too; `+` creates, the link
+// Groups are round windows too; `+` creates, the link
 // window joins, "+N" opens the hidden ones.
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
@@ -17,7 +17,7 @@
 // flexible gap and status cell, which never changes as items hide), keeps a
 // prefix and the current Space, and reports the rest.
 
-import { Folder, Laptop, Link2, Plus, RotateCcw } from "lucide-react";
+import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
@@ -36,11 +36,9 @@ import { pictureUrls } from "../../../ui/art/useAvatarArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { portalStore } from "../../../ui/portal/portalStore";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
-import { HubAvatar } from "../../../ui/primitive/HubAvatar";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { shortId } from "../../../format/shortId";
 import { SCENE_H, SCENE_W, placeFraming, renderPlaceRegion, type Framing } from "../art/renderPlace";
 import { followLayer, gradeCanvasDusk, spinAnimation, viewPanAnimation } from "../portal/layers";
 
@@ -304,32 +302,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </HubHoverCard>
       );
     }
-    case "person": {
-      const name = item.name ?? shortId(item.accountId);
-      return (
-        <HubTooltip content={<span lang={userTextLang(name)}>{name}</span>}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb">
-                <HubAvatar seed={item.accountId} name={name} size="compact" standalone={false} />
-              </span>
-            </span>
-          </button>
-        </HubTooltip>
-      );
-    }
-    case "device":
-      return (
-        <HubTooltip content={item.isLocal ? messages.shell.identity.thisDevice : shortId(item.deviceId)}>
-          <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-            <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-              <span data-scope="switcher" data-part="thumb" data-glyph="">
-                <Laptop size={18} />
-              </span>
-            </span>
-          </button>
-        </HubTooltip>
-      );
     case "group":
       return (
         <HubTooltip content={<span lang={userTextLang(item.label)}>{item.label}</span>}>
