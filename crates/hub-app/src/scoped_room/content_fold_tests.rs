@@ -545,6 +545,50 @@ fn a_second_device_of_the_reactor_opens_its_lane_after_the_first_reacted() {
     import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
 }
 
+/// ADR 0055 plan slice S37d: the test above in its original order. The owner
+/// learns the member's newer manifest -- a second device paired -- before it
+/// ever sees the reaction the first device signed under the older one; the
+/// reaction is judged by the historical signer check against the member's
+/// manifest history, which its authority carries, and is admitted at once
+/// rather than left waiting for a fetch that only ever returns the newest
+/// manifest.
+#[test]
+fn a_reaction_signed_under_an_older_manifest_admits_once_the_newer_one_is_known() {
+    let owner = TestAccount::create("s37d-older-manifest-owner");
+    let member = TestAccount::create("s37d-older-manifest-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "react to me", 1_100);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    react(&member, message, 1_200);
+
+    let second = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("generate a device");
+    authorize_device(&member, &second);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&second, room_id, channel_id, 1_300)
+        .expect("the second device opens its lane");
+
+    // The owner learns the member's new device first, then admits all of it:
+    // `import_lanes_of` refuses anything left pending.
+    owner.app.scoped_rooms().register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("the member's authority"),
+    );
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    assert_eq!(
+        view_of(&owner, message).reactions,
+        vec![ScopedReactionSummary {
+            emoji: THUMBS_UP.to_owned(),
+            count: 1,
+            reacted_by_me: false,
+        }]
+    );
+}
+
 /// A moderator's tombstone lives in its own lane and names another member's
 /// create: before the fix it left the moderator's lane pending, so its next
 /// message was refused.

@@ -10,7 +10,8 @@
 //! and is commutative, so any delivery order of the same records reduces to
 //! the same directory. When several joined records name one incarnation,
 //! the latest by `(created_at_ms, operation_id)` supplies its bootstrap hints
-//! and join time.
+//! and the earliest `created_at_ms` its join time: when the account first
+//! recorded it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,6 +95,7 @@ fn fold_directory(
     records: impl IntoIterator<Item = DirectoryRecord>,
 ) -> Result<SpaceDirectoryReduction, SpaceDirectoryReduceError> {
     let mut joined = BTreeMap::<Incarnation, (JoinedRank, SpaceDirectoryBootstrap)>::new();
+    let mut first_joined = BTreeMap::<Incarnation, u64>::new();
     let mut left = BTreeSet::new();
     for record in records {
         match record {
@@ -102,6 +104,8 @@ fn fold_directory(
                 rank,
                 bootstrap,
             } => {
+                let first = first_joined.entry(incarnation).or_insert(rank.0);
+                *first = (*first).min(rank.0);
                 let newer = joined
                     .get(&incarnation)
                     .is_none_or(|(current, _)| rank > *current);
@@ -115,15 +119,16 @@ fn fold_directory(
         }
     }
     let mut entries = Vec::new();
-    for ((room_id, membership_operation_id), ((joined_at_ms, _), bootstrap)) in joined {
-        if left.contains(&(room_id, membership_operation_id)) {
+    for (incarnation, (_, bootstrap)) in joined {
+        if left.contains(&incarnation) {
             continue;
         }
+        let (room_id, membership_operation_id) = incarnation;
         entries.push(SpaceDirectoryView {
             room_id,
             membership_operation_id,
             bootstrap,
-            joined_at_ms,
+            joined_at_ms: first_joined.get(&incarnation).copied().unwrap_or_default(),
         });
     }
     if entries.len() > SPACE_DIRECTORY_ROOMS {
@@ -214,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_joined_records_keep_the_latest_hints() {
+    fn duplicate_joined_records_keep_the_latest_hints_and_the_first_join_time() {
         let records = [
             joined(1, 1, 20, 2),
             joined(1, 1, 10, 1),
@@ -223,7 +228,7 @@ mod tests {
         let reduction = fold_directory(records).unwrap();
         assert_eq!(reduction.entries().len(), 1);
         let entry = &reduction.entries()[0];
-        assert_eq!(entry.joined_at_ms, 20);
+        assert_eq!(entry.joined_at_ms, 10);
         assert_eq!(entry.bootstrap.as_slice(), &[hint(2)]);
     }
 

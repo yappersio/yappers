@@ -171,7 +171,7 @@ use hub_room::{
     ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState,
     ScopedVoiceStanding,
 };
-use hub_store::Store;
+use hub_store::{RoomScopedRoomOrigin, Store};
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks};
 
@@ -228,6 +228,34 @@ pub struct ScopedSpaceSummary {
     /// decision 72): its members see it as deleted and remove it by leaving.
     /// The owner's own deleted Space is never listed.
     pub archived: bool,
+}
+
+/// How this device is getting on with a Space the local account's directory
+/// lists under a membership this device has not admitted yet -- one it holds
+/// nothing of, or whose rejoin or acceptance has not reached it (ADR 0055
+/// plan slices S37c and S37f).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedSyncingState {
+    /// A session in the Space is live, or a dial toward one is in flight or
+    /// waits out a retry after fewer than three failed dials.
+    Connecting,
+    /// Three dials failed since one last connected, and no session is live,
+    /// or nothing could be dialed at all, or this device runs no session
+    /// runtime.
+    NoPeerReachable,
+}
+
+/// One Space the local account's directory lists live under a membership
+/// this device has not admitted, and that the Space list does not show (ADR
+/// 0055 plan slices S37c and S37f, owner decision 61): it is being fetched
+/// from the account's other devices or a member. It shows no name, which
+/// only the Space's own state carries. `since_ms` is when the account's
+/// directory first recorded the membership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSyncingSpace {
+    pub room_id: RoomId,
+    pub since_ms: u64,
+    pub state: ScopedSyncingState,
 }
 
 /// The Space's current avatar, summarised for a Space list/detail view (ADR
@@ -867,12 +895,19 @@ impl ScopedRoomUseCases {
     /// operations than the reducer folds at once
     /// (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`) is left out, or not
     /// counted, rather than failing the list.
+    ///
+    /// ADR 0055 plan slice S37c: a Space whose current incarnation the local
+    /// account's directory lists as left -- a leave or removal another device
+    /// of the account recorded -- is left out too, while this device's own
+    /// state still shows the membership (`super::space_directory`). A
+    /// directory this device cannot read hides nothing.
     pub fn list_spaces(&self) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
         let room_ids = store
             .room_scoped_known_rooms()
             .map_err(ScopedRoomError::from)?;
+        let directory = self.space_directory().ok();
         let mut summaries = Vec::new();
         for room_id in room_ids {
             let space = [authoring::space_scope(room_id)];
@@ -884,6 +919,12 @@ impl ScopedRoomUseCases {
                 continue;
             };
             if !state.is_member(local_account_id) {
+                continue;
+            }
+            let hidden = directory.as_deref().is_some_and(|directory| {
+                super::space_directory::space_hidden(directory, &state, local_account_id)
+            });
+            if hidden {
                 continue;
             }
             let owner_account_id = state.owner_account_id();
@@ -941,6 +982,53 @@ impl ScopedRoomUseCases {
             });
         }
         Ok(summaries)
+    }
+
+    /// Every Space the local account's directory lists live under an
+    /// incarnation this device has not admitted, and that [`Self::list_spaces`]
+    /// does not show -- this device holds no genesis of it, or its state shows
+    /// the account no member there, as after a rejoin on another device or
+    /// while its acceptance waits here (ADR 0055 plan slices S37c and S37f,
+    /// `super::space_directory`'s "Needs sync"): the placeholders a Space list
+    /// shows while this device fetches them from the account's other devices
+    /// or the directory's hinted members. Each carries how the session
+    /// runtime is getting on with it, which it reports on every reconcile
+    /// pass; a Space no running runtime reported on has no peer reachable. A
+    /// Space listed under several incarnations shows once, since the earliest
+    /// of them.
+    pub fn syncing_spaces(&self) -> Result<Vec<ScopedSyncingSpace>, ScopedProjectionError> {
+        let directory = self.space_directory()?;
+        let local_account_id = self.local_account_id()?;
+        let mut syncing: Vec<ScopedSyncingSpace> = Vec::new();
+        for entry in directory.entries() {
+            let room_id = entry.room_id;
+            if let Some(listed) = syncing.iter_mut().find(|space| space.room_id == room_id) {
+                listed.since_ms = listed.since_ms.min(entry.joined_at_ms);
+                continue;
+            }
+            let space = [authoring::space_scope(room_id)];
+            let folded = authoring::fetch_state(&self.app, room_id, &space);
+            let state = unless_past_ceiling(folded, room_id, None)?;
+            let shown = state.as_deref().is_some_and(|state| {
+                state.genesis_operation_id().is_some() && state.is_member(local_account_id)
+            });
+            let needs_sync =
+                super::space_directory::space_needs_sync(&directory, room_id, state.as_deref());
+            if shown || !needs_sync {
+                continue;
+            }
+            let state = self
+                .app
+                .scoped_room_runtime
+                .bootstrap_state(room_id)
+                .unwrap_or(ScopedSyncingState::NoPeerReachable);
+            syncing.push(ScopedSyncingSpace {
+                room_id,
+                since_ms: entry.joined_at_ms,
+                state,
+            });
+        }
+        Ok(syncing)
     }
 
     /// `room_id`'s current, active categories (ADR 0055 plan slice S20), in
@@ -1729,6 +1817,15 @@ impl ScopedRoomUseCases {
     /// content fold ([`authoring::fetch_channel_content_state`]) and
     /// `operations` what [`Self::visible_message_operations`] lists from it,
     /// which [`Self::channels`] also counts the channel's pins in.
+    ///
+    /// ADR 0055 plan slice S37d, owner decision 67: in a Space this device
+    /// obtained by syncing it from the account's devices or a member, rather
+    /// than by creating or joining it, every message created before this
+    /// device first admitted the local account's membership there counts as
+    /// read (`hub_store::Store::room_scoped_room_origin`): its account read
+    /// or skipped it elsewhere. The floor compares the author's clock with
+    /// this device's, so a message from an author whose clock lags behind by
+    /// more than the time since that admission counts as read too.
     fn channel_unread_count(
         &self,
         channel_id: RoomChannelId,
@@ -1739,9 +1836,17 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let marker =
             store.room_scoped_read_marker(local_account_id, state.room_id(), channel_id)?;
+        let read_before_ms = match store.room_scoped_room_origin(state.room_id())? {
+            Some(record) if record.origin == RoomScopedRoomOrigin::Synced => {
+                record.first_admitted_ms
+            }
+            _ => 0,
+        };
         let mut count: u32 = 0;
         for operation in operations {
-            if !state.is_effective(operation.unsigned.operation_id) {
+            if !state.is_effective(operation.unsigned.operation_id)
+                || operation.unsigned.id_body.created_at_ms < read_before_ms
+            {
                 continue;
             }
             let position = message_cursor_key(operation);

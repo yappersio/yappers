@@ -1782,3 +1782,49 @@ async fn rotation_keeps_private_channel_cover_and_spares_small_rooms() {
         "a room with outbound dials to spare rotates none"
     );
 }
+
+/// ADR 0055 plan slice S37d: a member account's devices take one place in a
+/// room's session cap and at most two sessions, so an account with many
+/// devices cannot fill the cap and shut every other member out.
+#[test]
+fn a_member_with_four_devices_takes_at_most_two_slots_and_one_place() {
+    use session_runtime::{InboundSlot, RoomSessionSlots, SessionPeer};
+
+    let room_id = RoomId::from_bytes([0x41; 32]);
+    let crowded = AccountId::from_bytes([0x42; 32]);
+    let slots = Arc::new(Mutex::new(RoomSessionSlots::default()));
+    let limit = 3;
+    let crowded_key = (room_id, SessionPeer::Member(crowded));
+
+    let mut admitted = Vec::new();
+    for _ in 0..4 {
+        if let Some(slot) = InboundSlot::admit(&slots, crowded_key, limit) {
+            admitted.push(slot);
+        }
+    }
+    assert_eq!(admitted.len(), 2, "two of its four devices get a session");
+
+    for marker in [0x43, 0x44] {
+        let other = (
+            room_id,
+            SessionPeer::Member(AccountId::from_bytes([marker; 32])),
+        );
+        let slot = InboundSlot::admit(&slots, other, limit);
+        assert!(slot.is_some(), "another member still gets a place");
+        admitted.push(slot.expect("admitted"));
+    }
+    let late = (
+        room_id,
+        SessionPeer::Member(AccountId::from_bytes([0x45; 32])),
+    );
+    assert!(
+        InboundSlot::admit(&slots, late, limit).is_none(),
+        "three accounts fill a cap of three"
+    );
+
+    drop(admitted);
+    assert!(
+        InboundSlot::admit(&slots, late, limit).is_some(),
+        "a dropped admission frees its place"
+    );
+}

@@ -70,6 +70,9 @@ export function spaceHandlers(context) {
         spaces: state.spaces
           .filter((space) => findMember(space, local) !== null)
           .map((space) => spaceSummary(space, local)),
+        // Plan slice S37f: the preview world holds every Space it lists, so
+        // it is fetching none.
+        syncing: [],
       };
     },
     // Not part of `scoped_list_spaces` itself: its frozen bridge parser

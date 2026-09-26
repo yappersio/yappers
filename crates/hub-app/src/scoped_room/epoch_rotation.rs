@@ -87,6 +87,32 @@
 //! member reading from its join or grant on (`FROM_GRANT`) is sealed the
 //! current epoch alone, exactly as before any rotation, and every later one
 //! as a reader.
+//!
+//! # Devices (ADR 0055 plan slice S37e, owner decisions 65 and 66)
+//!
+//! Every rule above counts accounts. An account's devices change on their
+//! own -- a device paired, recovered from the seed or revoked -- and each
+//! such change reaches every device that learns the account's new authority
+//! ([`super::registry::ScopedRoomRuntime::authority_changes`]), whose sweep
+//! then checks that account's devices in every channel it reads
+//! ([`ScopedRoomUseCases::seal_account_devices`]):
+//!
+//! - **Own devices** seal every epoch their account holds, and this device
+//!   can open, to each active device of their account's current manifest no
+//!   grant of it targets: a new sibling reads everything its account reads,
+//!   and nothing more.
+//! - **Other readers** seal the current epoch to each active device of the
+//!   account that lacks it, and a retained epoch only when the account holds
+//!   it on no active device -- after a seed recovery that revoked every old
+//!   device, say, when the account reads the channel's whole history.
+//! - **Rotation.** A `manage_channels` holder rotates a channel whose
+//!   current epoch reached a device its account's governance shows revoked
+//!   ([`reached_revoked_device`]): nothing written there from then on is
+//!   readable to it. A device this device does not know yet is never taken
+//!   for a revoked one.
+//!
+//! Seals and rotations only ever target the account's active devices as
+//! this device knows them, so the account's entitlement never widens.
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -98,7 +124,7 @@ use hub_core::{
     channel_epoch_key_grant::{ChannelEpochKeyGrant, ChannelEpochKeyGrantAad},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::encode_canonical_body,
-    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scoped_control::{
@@ -229,6 +255,104 @@ fn readers_without_key(
             Some((account_id, membership))
         })
         .collect()
+}
+
+/// ADR 0055 plan slice S37e: one account's devices by the authority this
+/// device holds for it -- the active ones of its current manifest, and every
+/// one its governance knows but holds inactive, a revoked device above all.
+pub(super) struct AccountDevices {
+    pub(super) active: BTreeSet<(DeviceId, u32)>,
+    pub(super) inactive: BTreeSet<(DeviceId, u32)>,
+}
+
+impl AccountDevices {
+    pub(super) fn of(authority: &AcceptedRoomAccountAuthority) -> Self {
+        let active: BTreeSet<(DeviceId, u32)> = authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .map(|entry| (entry.device_id, entry.device_generation))
+            .collect();
+        let inactive = authority
+            .governance()
+            .reduction()
+            .devices
+            .iter()
+            .flat_map(|device| {
+                device
+                    .generations
+                    .iter()
+                    .filter(|generation| !generation.active)
+                    .map(|generation| (device.device_id, generation.device_generation))
+            })
+            .filter(|key| !active.contains(key))
+            .collect();
+        Self { active, inactive }
+    }
+}
+
+/// ADR 0055 plan slice S37e: every device each account holds each epoch of
+/// one channel on, by the admitted sealed keys of a state -- gathered in one
+/// pass over the channel's grants, so a sweep checking many accounts reads
+/// them once per channel.
+pub(super) struct EpochDeviceHolders {
+    holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>>,
+    none: BTreeSet<(DeviceId, u32)>,
+}
+
+impl EpochDeviceHolders {
+    /// Every grant of every epoch of `channel_id` in `state`.
+    pub(super) fn of(state: &ScopedSpaceState, channel_id: RoomChannelId) -> Self {
+        let mut holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>> =
+            BTreeMap::new();
+        for epoch in state.channel_key_epochs(channel_id) {
+            for grant in state.channel_epoch_key_grants(epoch.epoch_id) {
+                let aad = &grant.unsigned.aad;
+                holders
+                    .entry((epoch.epoch_id, aad.target_account_id))
+                    .or_default()
+                    .insert((aad.target_device_id, aad.target_device_generation));
+            }
+        }
+        Self {
+            holders,
+            none: BTreeSet::new(),
+        }
+    }
+
+    /// Every device of `account_id` a sealed key of `epoch_id` targets.
+    pub(super) fn devices(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+        account_id: AccountId,
+    ) -> &BTreeSet<(DeviceId, u32)> {
+        self.holders
+            .get(&(epoch_id, account_id))
+            .unwrap_or(&self.none)
+    }
+}
+
+/// ADR 0055 plan slice S37e, owner decision 66: whether `channel_id`'s current
+/// epoch in `state` reached a device of `account_id` that `devices`, its
+/// account's devices by this device, holds inactive -- revoked: the channel
+/// then rotates. `holders` are the channel's grants in `state`. A device this
+/// device does not know at all is never taken for one.
+pub(super) fn reached_revoked_device(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    devices: &AccountDevices,
+    holders: &EpochDeviceHolders,
+) -> bool {
+    let Some(current) = state.channel_key_epoch(channel_id) else {
+        return false;
+    };
+    holders
+        .devices(current.epoch_id, account_id)
+        .iter()
+        .any(|key| devices.inactive.contains(key))
 }
 
 /// One channel epoch this device just authored, not committed yet: the
@@ -644,6 +768,65 @@ impl ScopedRoomUseCases {
         Ok(grants)
     }
 
+    /// ADR 0055 plan slice S37e: the keys the devices of `recipient`'s
+    /// account lack in `channel_id` by `state`, sealed as `author`'s `device`
+    /// (see the module doc's "Devices"): for the local account every epoch
+    /// this device can open to each active own device no grant of it
+    /// targets; for another account the current epoch to each active device
+    /// lacking it, and -- when the account reads the channel's whole history
+    /// -- each retained epoch it holds on no active device. Nothing for an
+    /// account that does not read the channel. `holders` are the channel's
+    /// grants in `state`.
+    pub(super) fn seal_account_devices(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &ScopedSpaceState,
+        channel_id: RoomChannelId,
+        recipient: &AcceptedRoomAccountAuthority,
+        holders: &EpochDeviceHolders,
+    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+        let room_id = state.room_id();
+        let account_id = recipient.account_id();
+        let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(current) = state.channel_key_epoch(channel_id) else {
+            return Ok(Vec::new());
+        };
+        let devices = AccountDevices::of(recipient);
+        let own = account_id == author.account_id();
+        let whole_history = reads_whole_history(state, account_id, channel_id);
+        let mut grants = Vec::new();
+        for epoch in state.channel_key_epochs(channel_id) {
+            let holding = holders.devices(epoch.epoch_id, account_id);
+            if devices.active.iter().all(|key| holding.contains(key)) {
+                continue;
+            }
+            let wanted = own
+                || epoch.epoch_id == current.epoch_id
+                || (whole_history && devices.active.iter().all(|key| !holding.contains(key)));
+            if !wanted {
+                continue;
+            }
+            let Some(epoch_key) =
+                self.resolve_channel_epoch_key(room_id, channel_id, device, epoch.epoch_id)?
+            else {
+                continue;
+            };
+            grants.extend(seal_epoch_to_devices(
+                device,
+                author,
+                epoch.epoch_id,
+                &epoch_key,
+                recipient,
+                membership,
+                holding,
+            )?);
+        }
+        Ok(grants)
+    }
+
     /// [`Self::refresh_channel_epoch`] for a caller that holds no room lock
     /// ([`Self::stage_attachments`], whose encryption must not wait on it):
     /// takes the lock for exactly the refresh.
@@ -698,10 +881,35 @@ pub(super) fn seal_epoch_to_account(
     recipient: &AcceptedRoomAccountAuthority,
     recipient_membership_operation_id: RoomOperationId,
 ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
+    seal_epoch_to_devices(
+        device,
+        grantor,
+        epoch_id,
+        epoch_key,
+        recipient,
+        recipient_membership_operation_id,
+        &BTreeSet::new(),
+    )
+}
+
+/// [`seal_epoch_to_account`] to every current device of `recipient` but those
+/// in `holding`, which hold the epoch already (ADR 0055 plan slice S37e).
+pub(super) fn seal_epoch_to_devices(
+    device: &DeviceKeyBundle,
+    grantor: &AcceptedRoomAccountAuthority,
+    epoch_id: ChannelKeyEpochId,
+    epoch_key: &ChannelEpochKey,
+    recipient: &AcceptedRoomAccountAuthority,
+    recipient_membership_operation_id: RoomOperationId,
+    holding: &BTreeSet<(DeviceId, u32)>,
+) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
     let mut entropy = OsEntropy;
     let manifest = recipient.current_manifest();
     let mut grants = Vec::new();
     for entry in manifest.id_body.active_devices.as_slice() {
+        if holding.contains(&(entry.device_id, entry.device_generation)) {
+            continue;
+        }
         let aad = ChannelEpochKeyGrantAad {
             version: WireVersion::new(),
             epoch_id,

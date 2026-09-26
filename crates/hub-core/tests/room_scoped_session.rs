@@ -940,6 +940,7 @@ fn frame_round_trips_every_tag() {
         presence_request_kind(true),
         presence_request_kind(false),
         typing_kind(),
+        RoomScopedFrameKind::JoinAlreadyMember,
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1668,7 +1669,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 30;
+        unknown[1] = 31;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1981,7 +1982,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 30;
+        unknown[1] = 31;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2132,7 +2133,7 @@ fn ops_admitted_frame_tag_is_twenty_six() {
         value
     );
     let mut unknown = encoded;
-    unknown[1] = 30;
+    unknown[1] = 31;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2239,9 +2240,33 @@ fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 30;
+        unknown[1] = 31;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Plan slice S37f (ADR 0055 owner decision 68): JoinAlreadyMember.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn join_already_member_frame_is_tag_thirty_with_no_body() {
+    let value = frame(RoomScopedFrameKind::JoinAlreadyMember);
+    value.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(encoded, session_vector("join_already_member.frame"));
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        value
+    );
+
+    // A byte after the empty body is refused, and so is the next tag.
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+    let mut unknown = encoded;
+    unknown[1] = 31;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
 #[test]

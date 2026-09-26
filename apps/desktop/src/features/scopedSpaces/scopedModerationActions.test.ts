@@ -166,7 +166,7 @@ describe("unbanScopedMemberAction", () => {
 describe("leaveScopedSpaceAction", () => {
   it("leaves through the bridge, then refetches the Space list only", async () => {
     vi.mocked(scopedLeaveSpace).mockResolvedValue({ operationId: OPERATION_ID });
-    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [] });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
     const store = createScopedSpaceQueryStore();
 
     const result = await leaveScopedSpaceAction(store, SPACE_ID);
@@ -190,7 +190,7 @@ describe("runScopedModerationAction", () => {
     vi.mocked(scopedLeaveSpace).mockResolvedValue({ operationId: OPERATION_ID });
     vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [OWNER] });
     vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
-    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [] });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
     const store = createScopedSpaceQueryStore();
 
     await runScopedModerationAction(store, SPACE_ID, {

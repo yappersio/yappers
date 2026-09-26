@@ -396,9 +396,10 @@ pub use scoped_room::{
     ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
     ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration,
     ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
-    ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
-    ScopedVoiceMediaError, establish_and_join_scoped_session, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
+    spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{

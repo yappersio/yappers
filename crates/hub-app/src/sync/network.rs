@@ -1235,6 +1235,11 @@ impl SelectedDocument {
 struct SyncInvalidationBaseline {
     applied_document: DeviceSyncAppliedDocument,
     checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
+    /// ADR 0055 plan slice S37f: the local account's Space directory before
+    /// an account-core sync, left records included, which the checkpoint
+    /// does not show; `None` for any other document, or when it could not
+    /// be read.
+    directory: Option<std::sync::Arc<hub_viewbase::SpaceDirectoryReduction>>,
 }
 
 impl SyncInvalidationBaseline {
@@ -1242,12 +1247,17 @@ impl SyncInvalidationBaseline {
         app: &HubApp,
         descriptor: &SelectedDocument,
     ) -> Result<Self, AccountViewCheckpointStoreError> {
+        let applied_document = descriptor.applied_document();
+        let directory = (applied_document == DeviceSyncAppliedDocument::AccountCore)
+            .then(|| crate::scoped_room::local_space_directory(app).ok())
+            .flatten();
         Ok(Self {
-            applied_document: descriptor.applied_document(),
+            applied_document,
             checkpoint: app
                 .store()
                 .account_views()
                 .load_current_checkpoint(descriptor.account_id())?,
+            directory,
         })
     }
 
@@ -1262,6 +1272,26 @@ impl SyncInvalidationBaseline {
         }
         report.applied_document = Some(self.applied_document);
         let rebuilt = app.rebuild_account_view(account_id)?;
+        // ADR 0055 plan slice S37f: a changed Space directory changes the
+        // Space list too -- a Space a sibling joined, left or is fetching.
+        // Its left records count, which the checkpoint does not show: a
+        // joined and a left record of one incarnation arriving together
+        // change no live entry, yet hide the Space.
+        let live_changed = self.checkpoint.as_ref().map_or_else(
+            || !rebuilt.snapshot.id_body.space_directory.is_empty(),
+            |checkpoint| {
+                checkpoint.snapshot.id_body.space_directory
+                    != rebuilt.snapshot.id_body.space_directory
+            },
+        );
+        let directory_changed = self.applied_document == DeviceSyncAppliedDocument::AccountCore
+            && match (
+                &self.directory,
+                crate::scoped_room::local_space_directory(app).ok(),
+            ) {
+                (Some(before), Some(after)) => **before != *after,
+                _ => live_changed,
+            };
         let (projection_changed, routes_changed) = match self.applied_document {
             DeviceSyncAppliedDocument::AccountCore => self.checkpoint.as_ref().map_or_else(
                 || {
@@ -1319,6 +1349,9 @@ impl SyncInvalidationBaseline {
             ),
             DeviceSyncAppliedDocument::OtherAccount => (false, false),
         };
+        // The session runtimes read the directory again on the account's
+        // projection changing.
+        let projection_changed = projection_changed || directory_changed;
         if !projection_changed && !routes_changed {
             return Ok(());
         }
@@ -1335,6 +1368,9 @@ impl SyncInvalidationBaseline {
         }
         if routes_changed {
             scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+        }
+        if directory_changed {
+            scopes.push(crate::StateInvalidationScope::SpaceList);
         }
         let _ = app.publish_state_invalidation(account_id, scopes);
         app.notify_legacy_account_state_changed(account_id);

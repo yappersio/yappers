@@ -598,6 +598,8 @@ fn neither_a_join_nor_a_sweep_seals_a_key_of_a_deleted_channel() {
     let target = SweepTarget {
         channels: SweptChannels::Every,
         losses: None,
+        accounts: Some(std::collections::BTreeSet::new()),
+        seal_others: true,
     };
     rooms
         .sweep_channels(device, room_id, &target, 1_300)

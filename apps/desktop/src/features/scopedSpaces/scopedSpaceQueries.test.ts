@@ -95,7 +95,7 @@ describe("fetchScopedSpaceList", () => {
       avatar: null,
       archived: false,
     };
-    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space] });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space], syncing: [] });
     await fetchScopedSpaceList(store);
     const entry = store.getState().entries[SCOPED_SPACE_LIST_KEY];
     expect(entry).toMatchObject({ kind: "spaceList", status: "ready", spaces: [space] });

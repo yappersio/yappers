@@ -74,7 +74,7 @@ beforeEach(() => {
   vi.mocked(scopedSpaceMembers).mockReset();
   vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS] });
   vi.mocked(scopedSpaceMembers).mockResolvedValue({ members: [MEMBER] });
-  vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [] });
+  vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
 });
 
 describe("defineScopedRoleAction", () => {

@@ -1207,6 +1207,16 @@ impl ScopedSpaceState {
         self.membership(account_id).is_some()
     }
 
+    /// Whether the account ever joined the Space by this state: it founded it,
+    /// or an acceptance of an invite of it took effect, whether or not a
+    /// kick, ban or leave ended that membership since (ADR 0055 plan slice
+    /// S37f). One map lookup, for a caller that must tell a removed account
+    /// from a stranger without reading the Space's history.
+    #[must_use]
+    pub fn has_joined(&self, account_id: AccountId) -> bool {
+        self.memberships.contains_key(&account_id)
+    }
+
     /// Every current member and its current membership incarnation, in
     /// ascending account order (see [`ScopedSpaceState::membership`]).
     pub fn members(&self) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {

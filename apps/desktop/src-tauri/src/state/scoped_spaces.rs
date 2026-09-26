@@ -12,7 +12,7 @@ use hub_app::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
     ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError,
     ScopedReactionSummary, ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember,
-    ScopedSpaceSummary,
+    ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::RoomChannelType;
@@ -85,6 +85,28 @@ impl ScopedErrorKind {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceListResponse {
     spaces: Vec<ScopedSpaceSummaryDto>,
+    /// ADR 0055 plan slice S37f: every Space the account's directory lists
+    /// that this device is still fetching, with no name.
+    syncing: Vec<ScopedSyncingSpaceDto>,
+}
+
+/// One Space this device is still fetching from the account's other
+/// devices or a member (ADR 0055 plan slice S37f): its id, when the
+/// account's directory recorded the membership, and whether a device or
+/// member is being reached.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSyncingSpaceDto {
+    space_id: String,
+    since_ms: u64,
+    state: ScopedSyncingStateDto,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ScopedSyncingStateDto {
+    Connecting,
+    NoPeerReachable,
 }
 
 #[derive(Debug, Serialize)]
@@ -336,6 +358,17 @@ enum ScopedAttachmentStateDto {
 enum ScopedMessageDeliveryDto {
     Sent,
     Delivered,
+}
+
+fn scoped_syncing_space_dto(space: ScopedSyncingSpace) -> ScopedSyncingSpaceDto {
+    ScopedSyncingSpaceDto {
+        space_id: encode_id(space.room_id.as_bytes()),
+        since_ms: space.since_ms,
+        state: match space.state {
+            ScopedSyncingState::Connecting => ScopedSyncingStateDto::Connecting,
+            ScopedSyncingState::NoPeerReachable => ScopedSyncingStateDto::NoPeerReachable,
+        },
+    }
 }
 
 fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDto {
@@ -599,7 +632,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::OrderKeyBoundReached { .. }
         | E::UnknownChannelNeighbor { .. }
         | E::ChannelNeighborWrongBucket { .. }
-        | E::PendingBufferOverflow { .. }
         | E::Publication(_)
         | E::Canonical(_)
         | E::Frontier(_)
@@ -639,7 +671,9 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::PhysicalBlob(_)
         | E::AttachmentPermit(_)
         | E::ContentStaging(_)
-        | E::ReactionCache(_) => ScopedErrorKind::StorageUnavailable,
+        | E::ReactionCache(_)
+        | E::SpaceDirectoryUnavailable
+        | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)
@@ -749,13 +783,14 @@ impl DesktopState {
     pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
         let _operation = self.operations.lock().await;
         self.ready_account()?;
-        let spaces = self
-            .app
-            .scoped_rooms()
-            .list_spaces()
-            .map_err(map_scoped_projection_error)?;
+        let rooms = self.app.scoped_rooms();
+        let spaces = rooms.list_spaces().map_err(map_scoped_projection_error)?;
+        // ADR 0055 plan slice S37f: a directory this device cannot read
+        // shows no placeholder rather than failing the whole list.
+        let syncing = rooms.syncing_spaces().unwrap_or_default();
         Ok(ScopedSpaceListResponse {
             spaces: spaces.into_iter().map(scoped_space_summary_dto).collect(),
+            syncing: syncing.into_iter().map(scoped_syncing_space_dto).collect(),
         })
     }
 
@@ -1639,6 +1674,12 @@ mod tests {
         let thumbs_up = "\u{1f44d}".to_owned();
 
         let listed = serde_json::to_value(state.scoped_list_spaces().await.unwrap()).unwrap();
+        // ADR 0055 plan slice S37f: every Space this device created is held,
+        // so none is syncing.
+        let mut list_keys: Vec<&String> = listed.as_object().unwrap().keys().collect();
+        list_keys.sort_unstable();
+        assert_eq!(list_keys, ["spaces", "syncing"]);
+        assert_eq!(listed["syncing"], serde_json::json!([]));
         let mut space_keys: Vec<&String> =
             listed["spaces"][0].as_object().unwrap().keys().collect();
         space_keys.sort_unstable();
