@@ -1,10 +1,13 @@
 import { activityProvider } from "./providers/activity";
+import { appearanceProvider } from "./providers/appearance";
 import { devicesProvider } from "./providers/devices";
 import { messagesProvider } from "./providers/messages";
 import { peopleProvider } from "./providers/people";
 import { placesProvider } from "./providers/places";
 import { settingsProvider } from "./providers/settings";
+import { channelsProvider, spacesProvider } from "./providers/spaces";
 import { textParts } from "./providers/shared";
+import { voiceProvider } from "./providers/voice";
 import type {
   CommandCopy,
   CommandProvider,
@@ -14,40 +17,23 @@ import type {
 import { isFriendInvite } from "../open-intents/parseOpenIntent";
 
 export const commandProviders: readonly CommandProvider[] = [
+  voiceProvider,
+  spacesProvider,
+  channelsProvider,
   placesProvider,
   peopleProvider,
   messagesProvider,
+  appearanceProvider,
   devicesProvider,
   activityProvider,
   settingsProvider,
 ];
 
-const MAX_REGISTRY_RESULTS = 72;
 
 export function buildCommandRegistry(
   context: CommandProviderContext,
   copy: CommandCopy,
 ): CommandResult[] {
-  if (context.mode === "uninitialized") {
-    return [recoveryResult(context, copy)];
-  }
-  if (context.mode === "recovery") {
-    return [recoveryResult(context, copy)];
-  }
-  if (context.mode === "backup-pending") {
-    return [
-      {
-        id: "action:resume-backup",
-        group: "actions",
-        ...textParts(copy.actions.resumeBackup),
-        icon: "recovery",
-        intent: { kind: "resume-backup" },
-        sourceRevision: context.sourceRevision,
-        safeRecentDestination: false,
-      },
-    ];
-  }
-
   const addPerson: CommandResult = {
     id: "action:add-person",
     group: "actions",
@@ -57,12 +43,20 @@ export function buildCommandRegistry(
     sourceRevision: context.sourceRevision,
     safeRecentDestination: false,
   };
+  const shortcuts: CommandResult = {
+    id: "action:shortcuts",
+    group: "actions",
+    ...textParts(copy.actions.shortcuts),
+    icon: "keyboard",
+    intent: { kind: "open-shortcuts" },
+    sourceRevision: context.sourceRevision,
+    safeRecentDestination: false,
+  };
   return [
     addPerson,
-    ...commandProviders.flatMap((provider) =>
-      provider.collect(context, copy).slice(0, provider.maxResults),
-    ),
-  ].slice(0, MAX_REGISTRY_RESULTS);
+    shortcuts,
+    ...commandProviders.flatMap((provider) => provider.collect(context, copy)),
+  ];
 }
 
 export function buildCommandQueryProposals(
@@ -71,7 +65,7 @@ export function buildCommandQueryProposals(
   query: string,
 ): CommandResult[] {
   const code = query.trim();
-  if (context.mode !== "ready" || !isFriendInvite(code)) return [];
+  if (!isFriendInvite(code)) return [];
   return [
     {
       id: "action:add-person-code",
@@ -83,19 +77,4 @@ export function buildCommandQueryProposals(
       safeRecentDestination: false,
     },
   ];
-}
-
-function recoveryResult(
-  context: CommandProviderContext,
-  copy: CommandCopy,
-): CommandResult {
-  return {
-    id: "action:recovery",
-    group: "actions",
-    ...textParts(copy.actions.recovery),
-    icon: "recovery",
-    intent: { kind: "open-recovery" },
-    sourceRevision: context.sourceRevision,
-    safeRecentDestination: false,
-  };
 }

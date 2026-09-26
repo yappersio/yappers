@@ -8,7 +8,7 @@ import { HubCombobox, foldForMatch, matchRange } from "../primitive/HubCombobox"
 import { HubPopover } from "../primitive/HubPopover";
 import { HubTooltip } from "../primitive/HubTooltip";
 import { ConfirmHost } from "./ConfirmHost";
-import { HubDialog } from "./HubDialog";
+import { HubDialog, dialogReturnsFocus } from "./HubDialog";
 import { HubHoverCard } from "./HubHoverCard";
 import { HubScrollArea, thumbGeometry } from "./HubScrollArea";
 import { HubSelect, type SelectOption } from "./HubSelect";
@@ -190,6 +190,19 @@ describe("HubSheet", () => {
   });
 });
 
+describe("dialog focus return", () => {
+  it("returns focus by default and asks a function when the exit has played", () => {
+    let moved = false;
+    const returnFocus = () => !moved;
+    expect(dialogReturnsFocus(undefined)).toBe(true);
+    expect(dialogReturnsFocus(true)).toBe(true);
+    expect(dialogReturnsFocus(false)).toBe(false);
+    expect(dialogReturnsFocus(returnFocus)).toBe(true);
+    moved = true;
+    expect(dialogReturnsFocus(returnFocus)).toBe(false);
+  });
+});
+
 describe("floating specimens", () => {
   it("renders a label tooltip hidden from assistive technology with its shortcut", () => {
     const html = renderToStaticMarkup(
@@ -199,6 +212,23 @@ describe("floating specimens", () => {
     );
     expect(html).toMatch(/role="tooltip" aria-hidden="true"/);
     expect(html).toContain('data-scope="kbd"');
+  });
+
+  it("keeps the anchor and never opens while disabled", () => {
+    const anchor = <button type="button" aria-label="Online" />;
+    const enabled = renderToStaticMarkup(
+      <HubTooltip content="Online" portal={false} defaultOpen>
+        {anchor}
+      </HubTooltip>,
+    );
+    const disabled = renderToStaticMarkup(
+      <HubTooltip content="Online" portal={false} defaultOpen disabled>
+        {anchor}
+      </HubTooltip>,
+    );
+    expect(enabled).toContain('role="tooltip"');
+    expect(disabled).not.toContain('role="tooltip"');
+    expect(disabled).toBe(renderToStaticMarkup(anchor));
   });
 
   it("renders a popover and a hover card as non-modal dialogs", () => {

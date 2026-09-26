@@ -7,7 +7,8 @@
 // `[data-autofocus]`, then the first form field, then (alert dialogs) the
 // least destructive action, then the content. The exiting frame is inert
 // and takes no keys or presses; once the exit has played, focus returns to
-// the opener, else `focusFallback`, else the route's fallback. The
+// the opener, else `focusFallback`, else the route's fallback, unless
+// `returnFocus` says not to (the owner moved focus elsewhere). The
 // feedback slot is reserved whenever `feedback` is given (even `null`);
 // toasts raised while this is the top live dialog land in it and move to the
 // toast deck when the dialog closes.
@@ -56,6 +57,12 @@ export interface HubDialogProps {
   role?: "dialog" | "alertdialog";
   /** Where focus returns when the opener is gone. */
   focusFallback?(): HTMLElement | null;
+  /**
+   * Whether focus returns once the exit has played (default true); a
+   * function is read then, so an owner whose action moved focus into the
+   * page (a navigation, another layer) can keep it there.
+   */
+  returnFocus?: boolean | (() => boolean);
   /** The title's id, for callers that name the dialog elsewhere too. */
   titleId?: string;
   /** Marks the content busy (`aria-busy`). */
@@ -91,6 +98,11 @@ const TONE_ICON = {
   progress: Info,
 } as const;
 
+/** Whether a closing dialog returns focus, read once its exit has played (`returnFocus`, default true). */
+export function dialogReturnsFocus(wanted: HubDialogProps["returnFocus"]): boolean {
+  return typeof wanted === "function" ? wanted() : wanted !== false;
+}
+
 export function HubDialog(props: HubDialogProps) {
   const { open, portal = true } = props;
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -108,7 +120,7 @@ function PortaledDialog(
     status: "initial" | "open" | "close";
   },
 ) {
-  const { onClose, dismissLocked = false, frameRef, contentRef, focusFallback, status } = props;
+  const { onClose, dismissLocked = false, frameRef, contentRef, focusFallback, returnFocus = true, status } = props;
   const closing = status === "close";
   const outer = useModalDepth();
   // The depth is fixed for one opening: one above the enclosing dialog or the stack's top modal.
@@ -119,6 +131,8 @@ function PortaledDialog(
   onCloseRef.current = onClose;
   const focusFallbackRef = useRef(focusFallback);
   focusFallbackRef.current = focusFallback;
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
 
   // Registered until the exit has played, so a waiting experience switch
   // starts only after it (design-system 2.10); while the exit plays the entry
@@ -134,7 +148,7 @@ function PortaledDialog(
     onDismiss: () => {
       if (!lockedRef.current) onCloseRef.current();
     },
-    returnFocus: true,
+    returnFocus: () => dialogReturnsFocus(returnFocusRef.current),
     focusFallback: () => focusFallbackRef.current?.() ?? null,
   });
 

@@ -1,20 +1,93 @@
+import { useEffect, useLayoutEffect } from "react";
+
+import {
+  REVEAL_KIT_BOUND_MS,
+  documentWindowColor,
+  kitsOrBound,
+  paintWindowBackground,
+  revealWindow,
+} from "../bridge/windowChromeBridge";
+import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
+import { loadPackKits } from "../shared/theme/packRegistry";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
 import { OpenIntentGateOwner } from "./open-intents/OpenIntentOwners";
 import { NativeOpenIntentOwner } from "./open-intents/nativeOpenIntents";
-import { CommandSurface } from "./command/CommandSurface";
-import { productRouter } from "./router/router";
+
+/**
+ * The window is created hidden (owner decision D1b, design-system 2.4 step
+ * 5) and shown once the chosen experience is on screen, painted in the
+ * look's window colour. First the active experience's kits load (the pack's
+ * layout and decor replace the default before anyone sees it), waited for at
+ * most `REVEAL_KIT_BOUND_MS`, so a slow or failed kit never holds the window.
+ * Then the swapped frame commits and is presented: a visible document waits
+ * two animation frames; a hidden one -- WebView2 may report the hidden
+ * window so, and runs no animation frames then -- reveals on the next
+ * macrotask (a `MessageChannel`, which hidden pages do not throttle as they
+ * do timers). Either way it runs once. A Rust watchdog shows the window
+ * anyway after 1500 ms.
+ */
+function useRevealWindow() {
+  useLayoutEffect(() => {
+    let done = false;
+    let cancelPresent: () => void = () => undefined;
+    const reveal = () => {
+      if (done) return;
+      done = true;
+      void revealWindow(documentWindowColor(document));
+    };
+    const present = () => {
+      if (done) return;
+      if (document.visibilityState === "visible") {
+        let second = 0;
+        const first = requestAnimationFrame(() => {
+          second = requestAnimationFrame(reveal);
+        });
+        cancelPresent = () => {
+          cancelAnimationFrame(first);
+          cancelAnimationFrame(second);
+        };
+        return;
+      }
+      const channel = new MessageChannel();
+      channel.port1.onmessage = reveal;
+      channel.port2.postMessage(null);
+      cancelPresent = () => channel.port1.close();
+    };
+    const kits = loadPackKits(appliedAppearanceStore.getState().effective.experience);
+    void kitsOrBound(kits, REVEAL_KIT_BOUND_MS).then(present);
+    return () => {
+      done = true;
+      cancelPresent();
+    };
+  }, []);
+}
+
+/** Every applied look change repaints the native window, so resize and maximise gaps match it. */
+function useWindowBackground() {
+  useEffect(() => {
+    let painted = "";
+    return appliedAppearanceStore.subscribe(() => {
+      const color = documentWindowColor(document);
+      const key = `${color.red},${color.green},${color.blue}`;
+      if (key === painted) return;
+      painted = key;
+      void paintWindowBackground(color);
+    });
+  }, []);
+}
 
 export function App() {
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
+  useRevealWindow();
+  useWindowBackground();
 
   return (
     <>
       <OpenIntentGateOwner state={state} />
       <NativeOpenIntentOwner />
       <ShellGate state={state} onSnapshot={acceptSnapshot} />
-      <CommandSurface navigate={productRouter.navigate} />
     </>
   );
 }

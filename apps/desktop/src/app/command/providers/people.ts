@@ -1,12 +1,10 @@
 import type { CommandProvider } from "../types";
-import { boundedStable } from "./shared";
+import { stableById } from "./shared";
 
 export const peopleProvider: CommandProvider = {
   id: "people",
-  maxResults: 12,
   collect(context, copy) {
-    if (context.mode !== "ready") return [];
-    return boundedStable(
+    return stableById(
       context.contacts
         .filter((contact) => contact.state === "accepted")
         .map((contact) => ({
@@ -23,7 +21,6 @@ export const peopleProvider: CommandProvider = {
           sourceRevision: context.sourceRevision,
           safeRecentDestination: true,
         })),
-      12,
     );
   },
 };

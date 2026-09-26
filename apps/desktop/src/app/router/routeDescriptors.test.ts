@@ -10,9 +10,35 @@ import {
   buildSettingsRoute,
   parseBackedProductRoute,
   productLocationState,
+  productSettingsSections,
   readProductLocationAccount,
+  settingsRedirects,
   type BackedProductRoute,
 } from "./routeDescriptors";
+
+describe("settings sections", () => {
+  it("lists every section the navigator shows, in its order (design-system 10.12.1)", () => {
+    expect(productSettingsSections).toEqual([
+      "profile",
+      "privacy",
+      "appearance",
+      "language",
+      "voice",
+      "mailbox",
+      "contribution",
+      "devices",
+      "about",
+    ]);
+    expect(buildSettingsRoute("mailbox")).toBe("/settings/mailbox");
+  });
+
+  it("redirects the retired general and desktop sections (owner decision D13)", () => {
+    expect(settingsRedirects).toEqual({ general: "appearance", desktop: "about" });
+    for (const retired of Object.keys(settingsRedirects)) {
+      expect(productSettingsSections).not.toContain(retired);
+    }
+  });
+});
 
 describe("product route descriptors", () => {
   it.each<BackedProductRoute>([

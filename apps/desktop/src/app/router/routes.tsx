@@ -1,5 +1,5 @@
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { useNavigate } from "react-router";
+import { House } from "lucide-react";
+import { Navigate, useNavigate } from "react-router";
 
 import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRoute";
 import { ActivityRoute } from "../../features/activity/ActivityRoute";
@@ -11,11 +11,14 @@ import { MessagesRoute } from "../../features/messages/MessagesRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import {
+  buildSettingsRoute,
   productLocationState,
   productRoutePaths,
+  type ProductSettingsSection,
 } from "./routeDescriptors";
 
 export function HomeProductRoute() {
@@ -169,10 +172,8 @@ export function SettingsProductRoute() {
   );
 }
 
-export function ProductNotFoundRoute() {
-  const { messages } = useI18n();
-  const navigate = useNavigate();
-  const accountId = useCanonicalStore((state) => {
+function useReadyAccountId(): string | null {
+  return useCanonicalStore((state) => {
     if (
       state.loadState.kind !== "ready" ||
       state.loadState.snapshot.account.state !== "ready"
@@ -181,25 +182,53 @@ export function ProductNotFoundRoute() {
     }
     return state.loadState.snapshot.account.accountId;
   });
+}
+
+/** A retired settings section (owner decision D13) leads to its successor. */
+export function SettingsRedirect({ section }: { section: ProductSettingsSection }) {
+  const accountId = useReadyAccountId();
+  if (accountId === null) return null;
+  return (
+    <Navigate
+      replace
+      to={buildSettingsRoute(section)}
+      state={productLocationState(accountId)}
+    />
+  );
+}
+
+/** Not found (design-system 10.18): "Destination unavailable" with Return Home. */
+export function ProductNotFoundRoute() {
+  const { messages } = useI18n();
+  const navigate = useNavigate();
+  const accountId = useReadyAccountId();
+  const text = messages.shell.notFound;
 
   return (
-    <section className="route-not-found" aria-labelledby="route-not-found-title">
-      <AlertIcon aria-hidden="true" size={28} />
-      <h1 id="route-not-found-title">{messages.app.destinationUnavailable}</h1>
-      <p>{messages.app.destinationUnavailableDetail}</p>
-      {accountId !== null && (
-        <HubButton
-          type="button"
-          onClick={() =>
-            void navigate(productRoutePaths.people, {
-              replace: true,
-              state: productLocationState(accountId),
-            })
-          }
-        >
-          {messages.app.returnToPeople}
-        </HubButton>
-      )}
+    <section data-scope="shell" data-part="route-state" aria-label={text.title} data-stage-heading="" tabIndex={-1}>
+      <HubEmptyState
+        kind="not-found"
+        size="page"
+        title={text.title}
+        description={text.detail}
+        actions={
+          accountId === null ? undefined : (
+            <HubButton
+              variant="primary"
+              icon={<House aria-hidden="true" size={16} />}
+              data-route-focus-fallback=""
+              onClick={() =>
+                void navigate(productRoutePaths.home, {
+                  replace: true,
+                  state: productLocationState(accountId),
+                })
+              }
+            >
+              {text.home}
+            </HubButton>
+          )
+        }
+      />
     </section>
   );
 }

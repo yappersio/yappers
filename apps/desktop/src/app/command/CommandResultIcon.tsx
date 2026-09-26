@@ -1,10 +1,16 @@
 import {
   Activity,
+  AudioLines,
+  Boxes,
+  Hash,
   Home,
+  Keyboard,
   Laptop,
   MessageCircle,
+  MicOff,
+  Palette,
+  PhoneOff,
   Plus,
-  RotateCcw,
   Settings,
   Users,
 } from "lucide-react";
@@ -12,7 +18,7 @@ import {
 import type { CommandIcon } from "./types";
 
 export function CommandResultIcon({ icon }: { icon: CommandIcon }) {
-  const props = { "aria-hidden": true, size: 18 } as const;
+  const props = { "aria-hidden": true, size: 16 } as const;
   switch (icon) {
     case "home":
       return <Home {...props} />;
@@ -28,7 +34,19 @@ export function CommandResultIcon({ icon }: { icon: CommandIcon }) {
       return <Settings {...props} />;
     case "add-person":
       return <Plus {...props} />;
-    case "recovery":
-      return <RotateCcw {...props} />;
+    case "space":
+      return <Boxes {...props} />;
+    case "channel":
+      return <Hash {...props} />;
+    case "voice":
+      return <AudioLines {...props} />;
+    case "voice-leave":
+      return <PhoneOff {...props} />;
+    case "mute":
+      return <MicOff {...props} />;
+    case "appearance":
+      return <Palette {...props} />;
+    case "keyboard":
+      return <Keyboard {...props} />;
   }
 }

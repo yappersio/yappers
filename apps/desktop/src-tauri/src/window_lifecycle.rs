@@ -1,6 +1,6 @@
 use std::{
     future::Future,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
     time::Duration,
 };
 
@@ -8,6 +8,7 @@ use tauri::{
     App, AppHandle, Manager, RunEvent, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    window::Color,
 };
 
 use crate::state::{DesktopShutdownOutcome, DesktopState};
@@ -17,6 +18,10 @@ const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
 const TRAY_ID: &str = "hub-main";
 const QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The main window starts hidden and the frontend reveals it after its first
+/// painted frame (`reveal_main_window`); past this delay it is shown
+/// regardless, unless it was revealed or hidden to the tray meanwhile.
+const REVEAL_WATCHDOG: Duration = Duration::from_millis(1500);
 const CLEAN_EXIT_CODE: i32 = 0;
 const DEGRADED_EXIT_CODE: i32 = 1;
 
@@ -66,8 +71,28 @@ impl QuitCoordinator {
     }
 }
 
+/// Set once the main window has been shown (the frontend's reveal, the
+/// watchdog, the tray, a second launch) or hidden to the tray: from then on
+/// neither the watchdog nor a late reveal shows it.
+#[derive(Default)]
+struct RevealLatch {
+    revealed: AtomicBool,
+}
+
+impl RevealLatch {
+    /// Sets the latch; true for the first caller only.
+    fn claim(&self) -> bool {
+        !self.revealed.swap(true, Ordering::AcqRel)
+    }
+
+    fn mark(&self) {
+        self.revealed.store(true, Ordering::Release);
+    }
+}
+
 pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
+    app.manage(RevealLatch::default());
     let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Hub", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -98,7 +123,77 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    spawn_reveal_watchdog(app.handle().clone());
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    disable_browser_accelerator_keys(app);
     Ok(())
+}
+
+fn spawn_reveal_watchdog(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(REVEAL_WATCHDOG).await;
+        if app.state::<QuitCoordinator>().phase() != QuitPhase::Running
+            || !app.state::<RevealLatch>().claim()
+        {
+            return;
+        }
+        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+            let _ = window.show();
+        }
+    });
+}
+
+/// The frontend's reveal once its first frame is committed (design-system
+/// 2.4): paints the window and its webview in the look's window colour, then
+/// shows the main window the first time only, and only while the app runs.
+#[tauri::command]
+pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.set_background_color(Some(Color(red, green, blue, 255)));
+    if app.state::<QuitCoordinator>().phase() == QuitPhase::Running
+        && app.state::<RevealLatch>().claim()
+    {
+        let _ = window.show();
+    }
+}
+
+/// Paints the main window and its webview in the look's window colour, so a
+/// resize or maximise shows no colour of another look.
+#[tauri::command]
+pub fn set_main_window_background(app: AppHandle, red: u8, green: u8, blue: u8) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.set_background_color(Some(Color(red, green, blue, 255)));
+    }
+}
+
+/// Release builds switch WebView2's browser accelerator keys off (reload,
+/// find, print, zoom, history), behind the frontend's own key guard. Pinch
+/// zoom is already off through `zoomHotkeysEnabled: false`.
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+fn disable_browser_accelerator_keys(app: &App) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.with_webview(|webview| {
+        // SAFETY: WebView2 COM calls on the controller Tauri hands to this
+        // closure, on the thread that owns it.
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let Ok(settings) = core.Settings() else {
+                return;
+            };
+            if let Ok(settings) = settings.cast::<ICoreWebView2Settings3>() {
+                let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
+            }
+        }
+    });
 }
 
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
@@ -109,6 +204,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             ..
         } if should_hide_on_close(&label, app.state::<QuitCoordinator>().phase()) => {
             api.prevent_close();
+            app.state::<RevealLatch>().mark();
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.hide();
             }
@@ -148,6 +244,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     if app.state::<QuitCoordinator>().phase() != QuitPhase::Running {
         return;
     }
+    app.state::<RevealLatch>().mark();
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -203,6 +300,16 @@ const fn shutdown_exit_code(clean: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_reveal_shows_the_window() {
+        let latch = RevealLatch::default();
+        assert!(latch.claim());
+        assert!(!latch.claim());
+        let hidden_to_tray = RevealLatch::default();
+        hidden_to_tray.mark();
+        assert!(!hidden_to_tray.claim());
+    }
 
     #[test]
     fn only_first_explicit_quit_starts_shutdown() {

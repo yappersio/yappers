@@ -12,11 +12,8 @@ import {
   readCommandRecents,
   recordCommandRecent,
 } from "./recents";
-import {
-  buildCommandQueryProposals,
-  buildCommandRegistry,
-  commandProviders,
-} from "./registry";
+import { buildCommandQueryProposals, buildCommandRegistry } from "./registry";
+import { productSettingsSections } from "../router/routeDescriptors";
 import type {
   CommandCopy,
   CommandProviderContext,
@@ -26,7 +23,7 @@ import type {
 const copy = fixtureCopy();
 
 describe("bounded command registry", () => {
-  it("uses deterministic bounded pure providers without backend work", () => {
+  it("uses deterministic pure providers without backend work", () => {
     const context = readyContext();
     const invoke = vi.fn();
     const first = buildCommandRegistry(context, copy);
@@ -34,13 +31,19 @@ describe("bounded command registry", () => {
 
     expect(second).toEqual(first);
     expect(invoke).not.toHaveBeenCalled();
-    expect(first.length).toBeLessThanOrEqual(72);
-    for (const provider of commandProviders) {
-      expect(first.filter((result) => result.group === provider.id).length)
-        .toBeLessThanOrEqual(provider.maxResults);
-    }
     expect(new Set(first.map((result) => result.id)).size).toBe(first.length);
     expect(first.every((result) => result.sourceRevision === 41)).toBe(true);
+  });
+
+  it("finds any member Space by name, however many there are (limits apply after ranking)", () => {
+    const spaces = Array.from({ length: 500 }, (_, index) => ({
+      spaceId: `space-${String(index).padStart(3, "0")}`,
+      name: `Place ${index}`,
+    }));
+    spaces.push({ spaceId: "zz-last-by-id", name: "Film Club" });
+    const results = buildCommandRegistry({ ...readyContext(), spaces }, copy);
+    expect(rankCommandResults(results, "Film Club", [])[0]?.id).toBe("space:zz-last-by-id");
+    expect(rankCommandResults(results, "Place", []).length).toBeLessThanOrEqual(30);
   });
 
   it("hides pending, ignored, and blocked contacts from default search", () => {
@@ -63,25 +66,6 @@ describe("bounded command registry", () => {
     expect(JSON.stringify(results)).not.toContain("blocked-secret");
   });
 
-  it("contracts to recovery-safe actions before product readiness", () => {
-    const base = readyContext();
-    expect(
-      buildCommandRegistry({ ...base, mode: "uninitialized" }, copy).map(
-        (result) => result.id,
-      ),
-    ).toEqual(["action:recovery"]);
-    expect(
-      buildCommandRegistry({ ...base, mode: "recovery" }, copy).map(
-        (result) => result.id,
-      ),
-    ).toEqual(["action:recovery"]);
-    expect(
-      buildCommandRegistry({ ...base, mode: "backup-pending" }, copy).map(
-        (result) => result.id,
-      ),
-    ).toEqual(["action:resume-backup"]);
-  });
-
   it("searches loaded safe Activity metadata only", () => {
     const results = buildCommandRegistry(readyContext(), copy);
     const activity = results.filter((result) => result.group === "activity");
@@ -91,6 +75,26 @@ describe("bounded command registry", () => {
     ]);
     expect(JSON.stringify(activity)).not.toContain("message body secret");
     expect(JSON.stringify(activity)).not.toContain("packet payload secret");
+  });
+
+  it("offers every settings section the navigator shows, and the shortcuts dialog", () => {
+    const results = buildCommandRegistry(readyContext(), copy);
+    const sections = results.filter((result) => result.group === "settings").map((result) => result.id);
+    expect(sections).toEqual(expect.arrayContaining(["settings:language", "settings:voice", "settings:mailbox"]));
+    expect(sections).not.toContain("settings:general");
+    expect(sections).not.toContain("settings:desktop");
+    expect(results.find((result) => result.id === "action:shortcuts")?.intent).toEqual({ kind: "open-shortcuts" });
+  });
+
+  it("lists member Spaces and the experiences not on screen", () => {
+    const results = buildCommandRegistry(
+      { ...readyContext(), spaces: [{ spaceId: "tokyo", name: "Tokyo Crew" }] },
+      copy,
+    );
+    expect(results.find((result) => result.id === "space:tokyo")?.intent).toEqual({ kind: "open-space", spaceId: "tokyo" });
+    const experiences = results.filter((result) => result.group === "appearance");
+    expect(experiences).toHaveLength(5);
+    expect(experiences.some((result) => result.id === "appearance:sky")).toBe(false);
   });
 
   it("recognizes only strict friend codes as memory-only proposals", () => {
@@ -106,13 +110,6 @@ describe("bounded command registry", () => {
     ]);
     expect(
       buildCommandQueryProposals(readyContext(), copy, "hub1-secret"),
-    ).toEqual([]);
-    expect(
-      buildCommandQueryProposals(
-        { ...readyContext(), mode: "recovery" },
-        copy,
-        code,
-      ),
     ).toEqual([]);
   });
 });
@@ -178,7 +175,6 @@ describe("safe command recents", () => {
 
 function readyContext(): CommandProviderContext {
   return {
-    mode: "ready",
     sourceRevision: 41,
     accountId: "account-a",
     contacts: [
@@ -196,6 +192,13 @@ function readyContext(): CommandProviderContext {
     devices: [fixtureDevice()],
     recentActivity: [fixtureActivity()],
     providerActivity: [fixtureProviderActivity()],
+    spaces: [],
+    channels: [],
+    voice: null,
+    appearance: {
+      current: "sky",
+      names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay" },
+    },
   };
 }
 
@@ -262,16 +265,7 @@ function fixtureProviderActivity(): ContentProviderActivitySnapshot {
 function fixtureCopy(): CommandCopy {
   const tuple = (title: string) =>
     [title, `${title} subtitle`, title.toLocaleLowerCase("en")] as const;
-  const sections = [
-    "general",
-    "profile",
-    "appearance",
-    "privacy",
-    "contribution",
-    "desktop",
-    "devices",
-    "about",
-  ] as const satisfies readonly SettingsSectionId[];
+  const sections: readonly SettingsSectionId[] = productSettingsSections;
   return {
     places: {
       home: tuple("Home"),
@@ -291,8 +285,7 @@ function fixtureCopy(): CommandCopy {
     actions: {
       addPerson: tuple("Add a person"),
       addPersonCode: tuple("Add using code"),
-      resumeBackup: tuple("Resume backup"),
-      recovery: tuple("Recovery"),
+      shortcuts: tuple("Keyboard shortcuts"),
     },
     personSubtitle: "Person",
     conversationSubtitle: "Conversation",
@@ -300,6 +293,22 @@ function fixtureCopy(): CommandCopy {
     activitySubtitle: (item) => item.state,
     providerActivityTitle: "Provider activity",
     providerActivitySubtitle: (item) => item.outcome,
+    spaceSubtitle: "Space",
+    channelSubtitle: (spaceName) => spaceName,
+    voice: {
+      join: (channel) => `Join ${channel}`,
+      joinSubtitle: (spaceName) => spaceName,
+      leave: "Leave voice",
+      mute: "Mute",
+      unmute: "Unmute",
+      sessionSubtitle: "Voice",
+      keywords: ["voice"],
+    },
+    appearance: {
+      switchTo: (experience) => `Switch to ${experience}`,
+      subtitle: "Experience",
+      keywords: ["theme"],
+    },
   };
 }
 

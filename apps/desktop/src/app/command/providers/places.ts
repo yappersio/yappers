@@ -1,5 +1,5 @@
 import type { CommandProvider } from "../types";
-import { boundedStable, textParts } from "./shared";
+import { stableById, textParts } from "./shared";
 
 const places = [
   ["home", "home"],
@@ -12,10 +12,8 @@ const places = [
 
 export const placesProvider: CommandProvider = {
   id: "places",
-  maxResults: places.length,
   collect(context, copy) {
-    if (context.mode !== "ready") return [];
-    return boundedStable(
+    return stableById(
       places.map(([id, route]) => ({
         id: `place:${id}`,
         group: "places",
@@ -40,7 +38,6 @@ export const placesProvider: CommandProvider = {
         sourceRevision: context.sourceRevision,
         safeRecentDestination: true,
       })),
-      places.length,
     );
   },
 };

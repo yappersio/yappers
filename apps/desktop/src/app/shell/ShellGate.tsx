@@ -11,10 +11,7 @@ import { RouterProvider } from "react-router/dom";
 import type { AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
 import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
-import {
-  OnboardingHandoff,
-  shouldSkipOnboardingHandoff,
-} from "../../features/onboarding/visual/OnboardingHandoff";
+import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/OnboardingHandoff";
 import {
   IdentityGlass,
   OnboardingStage,
@@ -24,10 +21,14 @@ import {
   isUninitializedOnboardingStage,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import type { LoadState } from "../../state/canonical/canonicalStore";
 import { AppContent } from "../AppStates";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import { activateProductAccount, productRouter } from "../router/router";
+import { HandoffSlot } from "./HandoffSlot";
+import { PreProductChrome, WindowChromeStrip } from "./WindowChromeStrip";
 
 interface ShellGateProps {
   state: LoadState;
@@ -164,10 +165,11 @@ function ProductRouterGate({
 
   if (activeAccountId !== accountId) {
     return (
-      <main className="shell">
+      <main className="shell" data-scope="shell" data-part="activating">
+        <WindowChromeStrip />
         <section className="content" aria-live="polite">
           <div className="status-panel">
-            <span className="spinner" aria-hidden="true" />
+            <HubSpinner size={20} />
             <p>{messages.app.appOpening}</p>
           </div>
         </section>
@@ -178,9 +180,7 @@ function ProductRouterGate({
   return (
     <>
       <RouterProvider router={productRouter} />
-      {!handoffComplete && (
-        <OnboardingHandoff onComplete={completeHandoff} />
-      )}
+      {!handoffComplete && <HandoffSlot onComplete={completeHandoff} />}
     </>
   );
 }
@@ -199,21 +199,19 @@ function GateFrame({
   return (
     <OnboardingStage role={identityRole}>
       <main className="shell onboarding-shell-frame">
-        <header className="topbar">
-          <strong className="brand">{messages.common.appName}</strong>
-          <div className="topbar-actions">
-            <button
-              className="icon-button"
-              type="button"
-              onClick={() => void coordinator.refresh()}
-              aria-label={messages.app.refreshStatus}
-              title={messages.app.refreshStatus}
-              disabled={refreshDisabled}
-            >
-              <RefreshCw aria-hidden="true" size={18} />
-            </button>
-          </div>
-        </header>
+        {/* Refresh shows only where it can act; never a permanently disabled icon. */}
+        <PreProductChrome
+          actions={
+            refreshDisabled ? undefined : (
+              <HubIconButton
+                size="sm"
+                label={messages.app.refreshStatus}
+                icon={<RefreshCw aria-hidden="true" size={18} />}
+                onClick={() => void coordinator.refresh()}
+              />
+            )
+          }
+        />
         <section className="content" aria-live="polite">
           <IdentityGlass role={identityRole}>{children}</IdentityGlass>
         </section>

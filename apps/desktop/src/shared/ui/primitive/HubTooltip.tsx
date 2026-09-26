@@ -7,6 +7,8 @@
 // (the delay group); closes 100 ms after the pointer leaves unless it
 // travels onto the tooltip (WCAG 1.4.13). Escape (through the layer stack),
 // any press and an ancestor scroll close it. Portaled into the tooltip layer.
+// `disabled` keeps the anchor and the tree shape but never opens (a tooltip
+// that applies only in some states must not remount its anchor).
 
 import { FloatingPortal, useMergeRefs } from "@floating-ui/react";
 import {
@@ -67,6 +69,8 @@ export interface HubTooltipProps {
   /** `false`: a static specimen (galleries, markup tests), rendered in place; with `defaultOpen`, open. */
   portal?: boolean;
   defaultOpen?: boolean;
+  /** Never opens while set; an open tooltip closes. The anchor is rendered the same. */
+  disabled?: boolean;
 }
 
 function isClipped(anchor: HTMLElement): boolean {
@@ -84,9 +88,11 @@ export function HubTooltip({
   children,
   portal = true,
   defaultOpen = false,
+  disabled = false,
 }: HubTooltipProps) {
   const staticSpecimen = !portal;
-  const [open, setOpenState] = useState(staticSpecimen && defaultOpen);
+  const [openState, setOpenState] = useState(staticSpecimen && defaultOpen);
+  const open = openState && !disabled;
   const id = useId();
   const anchorRef = useRef<HTMLElement | null>(null);
   const timer = useRef<number | null>(null);
@@ -101,6 +107,7 @@ export function HubTooltip({
 
   function setOpen(next: boolean) {
     clearTimer();
+    if (next && disabled) return;
     if (next && kind === "truncation" && anchorRef.current !== null && !isClipped(anchorRef.current)) return;
     setOpenState(next);
   }
@@ -132,6 +139,10 @@ export function HubTooltip({
   }, [open, staticSpecimen]);
 
   useEffect(() => clearTimer, []);
+
+  useEffect(() => {
+    if (disabled) setOpenState(false);
+  }, [disabled]);
 
   function openAt(at: number) {
     clearTimer();

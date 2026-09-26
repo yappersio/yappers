@@ -1,12 +1,10 @@
 import type { CommandProvider } from "../types";
-import { boundedStable } from "./shared";
+import { stableById } from "./shared";
 
 export const devicesProvider: CommandProvider = {
   id: "devices",
-  maxResults: 12,
   collect(context, copy) {
-    if (context.mode !== "ready") return [];
-    return boundedStable(
+    return stableById(
       context.devices.map((device) => ({
         id: `device:${device.deviceId}:${device.deviceGeneration}`,
         group: "devices",
@@ -26,7 +24,6 @@ export const devicesProvider: CommandProvider = {
         sourceRevision: context.sourceRevision,
         safeRecentDestination: true,
       })),
-      12,
     );
   },
 };

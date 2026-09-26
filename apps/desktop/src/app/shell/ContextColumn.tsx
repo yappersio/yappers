@@ -1,0 +1,98 @@
+// The context column (design-system 7.7, 9.6, 9.8): what a route renders
+// through `ContextSlot`, docked as a column whose width is reserved and never
+// follows its content (the experience's `--hub-layout-aside-w`, then the
+// user's session-only resize), or, below the docking width, an overlay
+// sheet the stage header's toggle opens. Hiding the docked column is an
+// explicit user action. Either way the slot's content lives in one stable
+// host element that moves between the two, so it never remounts. A route
+// without a ContextSlot releases the column.
+
+import { useId, useRef } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubSheet } from "../../shared/ui/overlay/HubSheet";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { mountHost } from "./NavColumn";
+import { useContextSwap } from "./routeTransition";
+
+export type ContextMode = "none" | "docked" | "overlay";
+
+export interface ContextColumnProps {
+  mode: ContextMode;
+  /** The slot's title, naming the column; null when no route renders one. */
+  title: string | null;
+  host: HTMLElement | null;
+  /** Docked: the user hid the column. Overlay: the sheet is closed. */
+  shown: boolean;
+  onShownChange(shown: boolean): void;
+  regionRef(element: HTMLDivElement | null): void;
+}
+
+export function ContextColumn({ mode, title, host, shown, onShownChange, regionRef }: ContextColumnProps) {
+  const { messages } = useI18n();
+  const titleId = useId();
+  const text = messages.shell.context;
+  const label = title ?? text.fallback;
+  const content = useRef<HTMLDivElement | null>(null);
+  useContextSwap(title, content);
+  const heading = (
+    <HubVisuallyHidden id={titleId} as="h2">
+      {label}
+    </HubVisuallyHidden>
+  );
+  const mount = mountHost(host);
+  const body = (
+    <div
+      ref={(element) => {
+        content.current = element;
+        mount(element);
+      }}
+      data-scope="shell"
+      data-part="context-content"
+    />
+  );
+
+  return (
+    <>
+      <div
+        ref={regionRef}
+        data-scope="shell"
+        data-part="context"
+        data-region="context"
+        data-state={mode === "docked" && shown ? "docked" : "released"}
+      >
+        {mode === "docked" && (
+          <HubSheet
+            presentation="docked"
+            open={shown}
+            id="hub-shell-context"
+            header={null}
+            labelledBy={titleId}
+            resizable
+            resizeLabel={text.resize}
+            onClose={() => onShownChange(false)}
+          >
+            {heading}
+            {body}
+          </HubSheet>
+        )}
+      </div>
+      {mode === "overlay" && (
+        <HubSheet
+          presentation="overlay"
+          open={shown}
+          id="hub-shell-context-overlay"
+          title={label}
+          closeLabel={text.close}
+          width="context"
+          inside={(target) =>
+            target instanceof Element && target.closest('[data-shell-part="context-toggle"]') !== null
+          }
+          onClose={() => onShownChange(false)}
+        >
+          {body}
+        </HubSheet>
+      )}
+    </>
+  );
+}

@@ -113,6 +113,10 @@ pub fn run() {
             commands::ignore_contact,
             commands::block_contact,
             commands::update_profile,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            window_lifecycle::reveal_main_window,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            window_lifecycle::set_main_window_background,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_create_space,
             scoped_commands::scoped_space_channels,
@@ -570,5 +574,28 @@ mod tests {
             .expect("Tauri setup closure is present");
         assert!(setup.contains("app.path().resource_dir()"));
         assert!(setup.contains("resource_dir.as_deref()"));
+    }
+
+    /// The hidden-until-painted reveal and the look's window colour go
+    /// through Hub's own window commands, on desktop only.
+    #[test]
+    fn run_registers_the_window_commands_on_desktop() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        let desktop_only = r#"#[cfg(not(any(target_os = "android", target_os = "ios")))]"#;
+        for command in [
+            "window_lifecycle::reveal_main_window",
+            "window_lifecycle::set_main_window_background",
+        ] {
+            let registration = format!("{desktop_only}\n            {command},");
+            assert!(
+                handler.contains(&registration),
+                "missing desktop-only Tauri command registration: {command}"
+            );
+        }
     }
 }

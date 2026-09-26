@@ -1,12 +1,12 @@
 import type { CommandResult } from "../types";
 
-export function boundedStable(
-  results: CommandResult[],
-  limit: number,
-): CommandResult[] {
-  return results
-    .sort((left, right) => left.id.localeCompare(right.id))
-    .slice(0, limit);
+/**
+ * A provider's results in a stable order. Providers return every result
+ * they know (all in memory); the palette limits after ranking, so no cap
+ * decides what a query can find.
+ */
+export function stableById(results: CommandResult[]): CommandResult[] {
+  return results.sort((left, right) => left.id.localeCompare(right.id));
 }
 
 export function textParts(

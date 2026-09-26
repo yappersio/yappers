@@ -16,18 +16,32 @@ export const productRoutePaths = {
 
 export type BackedProductRoute = { kind: BackedRouteKind };
 
+/**
+ * The settings sections, in the navigator's order (design-system 10.12.1).
+ * The removed `general` and `desktop` sections redirect (owner decision D13):
+ * see `settingsRedirects`.
+ */
 export const productSettingsSections = [
-  "general",
   "profile",
-  "appearance",
   "privacy",
+  "appearance",
+  "language",
+  "voice",
+  "mailbox",
   "contribution",
-  "desktop",
   "devices",
   "about",
 ] as const;
 export type ProductSettingsSection =
   (typeof productSettingsSections)[number];
+
+/** Retired settings sections and the section each now leads to (owner decision D13). */
+export const settingsRedirects = {
+  general: "appearance",
+  desktop: "about",
+} as const satisfies Record<string, ProductSettingsSection>;
+
+export type RetiredSettingsSection = keyof typeof settingsRedirects;
 
 export interface ProductLocationState {
   accountId: string;

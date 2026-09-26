@@ -4,15 +4,21 @@ import type {
   ContentProviderActivitySnapshot,
   DeviceSnapshot,
 } from "../../bridge/backend";
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import type { ExperienceId } from "../../shared/theme/experiences";
 import type { ProductSettingsSection } from "../router/routeDescriptors";
 
+/** The palette's groups, in the order it shows them (design-system 7.9). */
 export type CommandGroup =
   | "actions"
+  | "spaces"
+  | "channels"
   | "people"
   | "messages"
+  | "places"
+  | "appearance"
   | "devices"
   | "activity"
-  | "places"
   | "settings";
 
 export type CommandIcon =
@@ -23,7 +29,13 @@ export type CommandIcon =
   | "activity"
   | "settings"
   | "add-person"
-  | "recovery";
+  | "space"
+  | "channel"
+  | "voice"
+  | "voice-leave"
+  | "mute"
+  | "appearance"
+  | "keyboard";
 
 export type CommandIntent =
   | {
@@ -41,8 +53,13 @@ export type CommandIntent =
     }
   | { kind: "open-activity"; deliveryId: string | null }
   | { kind: "add-person"; code: string | null }
-  | { kind: "resume-backup" }
-  | { kind: "open-recovery" };
+  | { kind: "open-space"; spaceId: string }
+  | { kind: "open-channel"; spaceId: string; channelId: string }
+  | { kind: "join-voice"; spaceId: string; channelId: string }
+  | { kind: "leave-voice" }
+  | { kind: "toggle-mute" }
+  | { kind: "switch-experience"; experience: ExperienceId }
+  | { kind: "open-shortcuts" };
 
 export type SettingsSectionId = ProductSettingsSection;
 
@@ -56,6 +73,8 @@ export interface CommandResult {
   intent: CommandIntent;
   sourceRevision: number;
   safeRecentDestination: boolean;
+  /** A user-written name in the title: its own language, for casing (design-system 3.6). */
+  titleLang?: "tr" | "en";
 }
 
 export interface CommandRecent {
@@ -63,20 +82,32 @@ export interface CommandRecent {
   usedAtMs: number;
 }
 
-export type CommandAccountMode =
-  | "uninitialized"
-  | "backup-pending"
-  | "recovery"
-  | "ready";
+/** A Space the account is a member of, as the palette lists it. */
+export interface CommandSpace {
+  spaceId: string;
+  name: string;
+}
+
+/** A Space's cached channel list (only cached lists are searched; nothing is fetched to search). */
+export interface CommandSpaceChannels {
+  spaceId: string;
+  spaceName: string;
+  channels: readonly ScopedChannelSummary[];
+}
 
 export interface CommandProviderContext {
-  mode: CommandAccountMode;
   sourceRevision: number;
   accountId: string | null;
   contacts: readonly ContactSnapshot[];
   devices: readonly DeviceSnapshot[];
   recentActivity: readonly ActivityItemSnapshot[];
   providerActivity: readonly ContentProviderActivitySnapshot[];
+  spaces: readonly CommandSpace[];
+  channels: readonly CommandSpaceChannels[];
+  /** The voice channel this device is in, or null. */
+  voice: { spaceId: string; channelId: string; muted: boolean } | null;
+  /** The experience on screen and every experience's name. */
+  appearance: { current: ExperienceId; names: Readonly<Record<ExperienceId, string>> };
 }
 
 export interface CommandCopy {
@@ -95,12 +126,7 @@ export interface CommandCopy {
       subtitle: string,
       ...keywords: string[],
     ];
-    resumeBackup: readonly [
-      title: string,
-      subtitle: string,
-      ...keywords: string[],
-    ];
-    recovery: readonly [title: string, subtitle: string, ...keywords: string[]];
+    shortcuts: readonly [title: string, subtitle: string, ...keywords: string[]];
   };
   personSubtitle: string;
   conversationSubtitle: string;
@@ -108,10 +134,25 @@ export interface CommandCopy {
   activitySubtitle(item: ActivityItemSnapshot): string;
   providerActivityTitle: string;
   providerActivitySubtitle(item: ContentProviderActivitySnapshot): string;
+  spaceSubtitle: string;
+  channelSubtitle(spaceName: string): string;
+  voice: {
+    join(channel: string): string;
+    joinSubtitle(spaceName: string): string;
+    leave: string;
+    mute: string;
+    unmute: string;
+    sessionSubtitle: string;
+    keywords: readonly string[];
+  };
+  appearance: {
+    switchTo(experience: string): string;
+    subtitle: string;
+    keywords: readonly string[];
+  };
 }
 
 export interface CommandProvider {
   id: CommandGroup;
-  maxResults: number;
   collect(context: CommandProviderContext, copy: CommandCopy): CommandResult[];
 }

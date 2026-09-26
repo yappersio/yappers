@@ -1202,7 +1202,12 @@ mod tests {
                 "core:event:allow-listen",
                 "core:event:allow-unlisten",
                 "core:window:allow-close",
+                "core:window:allow-internal-toggle-maximize",
+                "core:window:allow-is-maximized",
                 "core:window:allow-is-visible",
+                "core:window:allow-minimize",
+                "core:window:allow-start-dragging",
+                "core:window:allow-toggle-maximize",
                 "deep-link:allow-get-current",
                 "global-shortcut:allow-register",
                 "global-shortcut:allow-unregister"

@@ -1,0 +1,790 @@
+// The shell frame (design-system 9.1 to 9.3, 9.8; plan 5.6). It builds the
+// region nodes -- world, wordmark, system navigation, switcher, search,
+// status, window controls, nav column, stage, context column -- and hands
+// them to the active pack's `ShellLayout`, which places them however its
+// experience's mockup needs (grid areas, floating or overlapping regions,
+// wrappers and frames) while the DOM order stays the one of 9.2. Nothing
+// here fixes an arrangement or a size: region sizes come from the
+// experience's tokens and the default layout's grid lives in
+// styles/app/shell.css, which every skin outranks.
+//
+// It also owns what the regions share: the stable hosts the route slots
+// portal into, the width classes of 9.8 (icon-only navigation, the docked
+// or overlay context column, the nav drawer), the portal's region parts and
+// world, the shortcuts the shell answers, and focus after keyboard-initiated
+// route changes. This module registers the shell-level default decor.
+//
+// The nav column, the stage (with the routed view) and the context column
+// render into region hosts created once and handed to the layout as
+// placeholders that adopt them, so a pack's layout replacing the default (at
+// idle after first paint, or in an experience switch) remounts only its own
+// wrappers: route state, drafts, scroll positions and the nav footer stay.
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { Outlet, useLocation, useNavigate } from "react-router";
+
+import type { AppSnapshot, DeviceSnapshot, ProfileSnapshot, ContactSnapshot } from "../../bridge/backend";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { toggleScopedVoiceFlag } from "../../features/scopedSpaces/scopedVoiceActions";
+import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
+import { useI18n } from "../../i18n/I18nProvider";
+
+import { isShort, widthClass } from "../../shared/theme/breakpoints";
+import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
+import type { WorldHandle } from "../../shared/theme/themePack";
+import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
+import { registerPortalWorld } from "../../shared/ui/portal/worldSlots";
+import { useHomePlace, useSpaceArt, type PlaceRef } from "../../state/appearance/spaceArtStore";
+import { CommandSurface, toggleCommandPalette } from "../command/CommandSurface";
+import { buildSettingsRoute, productLocationState } from "../router/routeDescriptors";
+import { ContextColumn, type ContextMode } from "./ContextColumn";
+import { ChannelListDecor } from "./decor-defaults/ChannelListDecor";
+import { ContextCard } from "./decor-defaults/ContextCard";
+import { HomeHero } from "./decor-defaults/HomeHero";
+import { LinkMap } from "./decor-defaults/LinkMap";
+import { OnboardingStage } from "./decor-defaults/OnboardingStage";
+import { ShellLayout } from "./decor-defaults/ShellLayout";
+import { SpaceHeader } from "./decor-defaults/SpaceHeader";
+import { SpacePeek } from "./decor-defaults/SpacePeek";
+import { SpaceSwitcher } from "./decor-defaults/SpaceSwitcher";
+import { VoiceStageDecor } from "./decor-defaults/VoiceStageDecor";
+import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
+import { NavColumn, type NavColumnParts } from "./NavColumn";
+import { NavFooterMirror } from "./NavFooterMirror";
+import { cycleRegion, trackRegionFocus } from "./regionFocus";
+import {
+  RegionHostsContext,
+  ShellDrawerContext,
+  ShellMetricsContext,
+  useSlotLabel,
+  type RegionHosts,
+  type ShellDrawer,
+  shouldDockContext,
+  type ShellMetrics,
+} from "./RegionSlots";
+import { useRouteTransition } from "./routeTransition";
+import { shellRouteLabel, shellRouteOf, type WorldRoute } from "./shellRoute";
+import { registerShortcut } from "./shortcuts";
+import { ShortcutsDialog, openShortcutsDialog } from "./ShortcutsDialog";
+import { focusStageArrival, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
+import { StageFrame } from "./StageFrame";
+import { StatusPill } from "./StatusPill";
+import { SwitcherHost, useSwitcherItems } from "./SwitcherHost";
+import type { SwitcherSpaceItem } from "./switcherModel";
+import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
+import { useSwitcherPrefetch } from "./switcherPrefetch";
+import { SystemNav } from "./SystemNav";
+import { Brand, SearchPill } from "./TitleStrip";
+import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
+import { VoiceChip } from "./VoiceChip";
+import { WindowControls } from "./WindowControls";
+
+// ---------------------------------------------------------------------------
+// The shell-level slot contracts (design-system 2.7), completing P1A's empty
+// interfaces by declaration merging.
+
+export type { WorldRoute };
+
+/** A region a layout may frame: its wrapper then animates with the region through portals. */
+export type ShellRegion = "nav" | "stage" | "context" | "chrome";
+
+/** The network facts a context card may show (only what the backend reports). */
+export interface NetworkSummary {
+  network: AppSnapshot["backend"]["network"]["state"];
+  mailbox: AppSnapshot["backend"]["mailbox"]["state"];
+  storageDegraded: boolean;
+}
+
+/** Voice links of the call this device is in, by path. */
+export interface VoiceLinkSummary {
+  direct: number;
+  relayed: number;
+  connecting: number;
+}
+
+export interface DeviceSummary {
+  id: string;
+  label: string;
+  state: DeviceState;
+  local: boolean;
+}
+
+export interface HomeHeroProfile {
+  accountId: string;
+  displayName: string | null;
+  status: string | null;
+}
+
+declare module "../../shared/theme/decorSlots" {
+  interface ShellLayoutProps {
+    /** Below 900 px the nav drawer's toggle, then the decorative wordmark. */
+    brand: ReactNode;
+    /**
+     * The same, with the wordmark as the Home link (Open Sky, Pixel City,
+     * Horizon): a layout places `home` instead of `brand` and hides the
+     * system navigation's Home entry (`data-destination="home"`).
+     */
+    home: ReactNode;
+    sysnav: ReactNode;
+    switcher: ReactNode;
+    search: ReactNode;
+    /** The status pill, then the compact voice chip. */
+    status: ReactNode;
+    windowControls: ReactNode;
+    nav: ReactNode;
+    stage: ReactNode;
+    context: ReactNode;
+    world: ReactNode;
+    /** The title strip's landmark name; the element carrying it gets `data-region="banner"`. */
+    bannerLabel: string;
+    /**
+     * Registers a wrapper or frame the layout draws around a region, so a
+     * portal animates it with the region: for `stage`, `context` and `chrome`
+     * it stands in for the region; for `nav` it joins the animated parts and
+     * must not contain the nav footer. A layout that dissolves the title
+     * strip's box (`display: contents`) registers its visible chrome here.
+     * `null` unregisters: once the commit has run, frames that left the
+     * document are dropped and the regions are published again.
+     */
+    regionFrame(region: ShellRegion, element: HTMLElement | null): void;
+  }
+  interface WorldBackdropProps {
+    place: PlaceRef;
+    route: WorldRoute;
+    /** Receives the world's A/B slot handle for portals (`null` on unmount). */
+    handleRef(handle: WorldHandle | null): void;
+  }
+  interface SpaceSwitcherProps extends SwitcherProps {}
+  interface SpacePeekProps {
+    item: SwitcherSpaceItem;
+    anchor: HTMLElement | null;
+  }
+  interface SpaceHeaderProps {
+    space: { id: string; name: string; code: string };
+    place: PlaceRef;
+    status: "loading" | "ready" | "refreshing" | "error";
+  }
+  interface OnboardingStageProps {
+    step: string;
+    place: PlaceRef;
+    children: ReactNode;
+  }
+  interface HomeHeroProps {
+    place: PlaceRef;
+    profile: HomeHeroProfile | null;
+    children?: ReactNode;
+  }
+  interface ContextCardProps {
+    network: NetworkSummary;
+    voiceLinks: VoiceLinkSummary | null;
+    devices: DeviceSummary[];
+  }
+}
+
+registerDefaultDecor("ShellLayout", ShellLayout);
+registerDefaultDecor("WorldBackdrop", WorldBackdrop);
+registerDefaultDecor("SpaceSwitcher", SpaceSwitcher);
+registerDefaultDecor("SpacePeek", SpacePeek);
+registerDefaultDecor("SpaceHeader", SpaceHeader);
+registerDefaultDecor("ChannelListDecor", ChannelListDecor);
+registerDefaultDecor("LinkMap", LinkMap);
+registerDefaultDecor("VoiceStageDecor", VoiceStageDecor);
+registerDefaultDecor("OnboardingStage", OnboardingStage);
+registerDefaultDecor("HomeHero", HomeHero);
+registerDefaultDecor("ContextCard", ContextCard);
+
+// ---------------------------------------------------------------------------
+// Hosts and metrics.
+
+function createHosts(): RegionHosts {
+  const host = (name: string) => {
+    const element = document.createElement("div");
+    element.dataset.scope = "shell";
+    element.dataset.part = `${name}-slot`;
+    return element;
+  };
+  return {
+    navHeader: host("nav-header"),
+    nav: host("nav"),
+    stageHeader: host("stage-header"),
+    stageNotice: host("stage-notice"),
+    context: host("context"),
+  };
+}
+
+type ContentRegion = "nav" | "stage" | "context";
+
+/** The stable elements the nav column, the stage and the context column render into. */
+type ContentHosts = Readonly<Record<ContentRegion, HTMLElement>>;
+
+function createContentHosts(): ContentHosts {
+  const host = (region: ContentRegion) => {
+    const element = document.createElement("div");
+    element.dataset.scope = "shell";
+    element.dataset.part = "region-host";
+    element.dataset.host = region;
+    return element;
+  };
+  return { nav: host("nav"), stage: host("stage"), context: host("context") };
+}
+
+/** What a region host holds that a move out of the document would lose. */
+interface HostState {
+  focus: HTMLElement | null;
+  scrolls: readonly (readonly [Element, number, number])[];
+}
+
+function captureHostState(host: HTMLElement): HostState {
+  const active = host.ownerDocument.activeElement;
+  const scrolls = [...host.querySelectorAll("*")]
+    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
+    .map((element) => [element, element.scrollTop, element.scrollLeft] as const);
+  return { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls };
+}
+
+function restoreHostState(state: HostState): void {
+  for (const [element, top, left] of state.scrolls) {
+    if (!element.isConnected) continue;
+    element.scrollTop = top;
+    element.scrollLeft = left;
+  }
+  const focus = state.focus;
+  if (focus !== null && focus.isConnected && focus.ownerDocument.activeElement !== focus) {
+    focus.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Moves `host` into `parent`, with `Element.moveBefore` between two
+ * connected places (it keeps focus and running animations), else by an
+ * insertion. Scroll offsets are lost either way: the caller restores them.
+ */
+function moveHost(parent: HTMLElement, host: HTMLElement): void {
+  const move = (parent as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
+  if (typeof move === "function" && parent.isConnected && host.isConnected) {
+    try {
+      move.call(parent, host, null);
+      return;
+    } catch {
+      // A move across documents or roots: fall back to an insertion.
+    }
+  }
+  parent.append(host);
+}
+
+/** What a parked host held (focus, scroll offsets), restored when it is adopted again. */
+const parkedState = new WeakMap<HTMLElement, HostState>();
+
+/**
+ * The layout's placeholder for a region: it adopts the region's stable host.
+ * When the layout is replaced, React detaches the old placeholder's ref
+ * before removing it: the host is parked in the shell root (still connected)
+ * and adopted by the new placeholder in the same commit. `moveBefore` keeps
+ * focus and animations through both moves; scroll offsets (and, without
+ * `moveBefore`, focus) are saved at parking and restored at adoption.
+ */
+function RegionMount({
+  region,
+  host,
+  holder,
+}: {
+  region: ContentRegion;
+  host: HTMLElement;
+  holder: RefObject<HTMLElement | null>;
+}) {
+  const adopt = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element === null) return undefined;
+      if (host.parentElement !== element) {
+        const saved = parkedState.get(host);
+        parkedState.delete(host);
+        moveHost(element, host);
+        if (saved !== undefined) restoreHostState(saved);
+      }
+      return () => {
+        const park = holder.current;
+        if (park === null || !park.isConnected || !host.isConnected) return;
+        parkedState.set(host, captureHostState(host));
+        moveHost(park, host);
+      };
+    },
+    [holder, host],
+  );
+  return <div ref={adopt} data-scope="shell" data-part="region-mount" data-mount={region} />;
+}
+
+interface MeasuredMetrics extends ShellMetrics {
+  dockContext: boolean;
+}
+
+/** System navigation shows its labels from this width (px), unless the experience always shows them. */
+const SYSNAV_LABELS_FROM = 1600;
+
+function metricsFor(width: number, height: number, dockContext: boolean, labelsAlways: boolean): MeasuredMetrics {
+  const size = widthClass(width);
+  return {
+    width: size,
+    short: isShort(height),
+    compactNav: !labelsAlways && width < SYSNAV_LABELS_FROM,
+    drawer: size === "compact",
+    dockContext,
+  };
+}
+
+function sameMetrics(a: MeasuredMetrics, b: MeasuredMetrics): boolean {
+  return (
+    a.width === b.width && a.short === b.short && a.compactNav === b.compactNav && a.dockContext === b.dockContext
+  );
+}
+
+function cssLength(style: CSSStyleDeclaration, property: string): number {
+  return Number.parseFloat(style.getPropertyValue(property)) || 0;
+}
+
+/**
+ * The width classes of the shell's own box, and whether the context column
+ * docks, judged on the stage's real width (observed, never per frame).
+ */
+function useMeasuredMetrics(
+  root: RefObject<HTMLElement | null>,
+  stage: RefObject<HTMLElement | null>,
+  context: RefObject<HTMLElement | null>,
+): MeasuredMetrics {
+  const [metrics, setMetrics] = useState<MeasuredMetrics>(() =>
+    typeof window === "undefined"
+      ? metricsFor(1440, 900, true, false)
+      : metricsFor(window.innerWidth, window.innerHeight, widthClass(window.innerWidth) !== "wide", false),
+  );
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null) return undefined;
+    let dockedWidth: number | null = null;
+    const update = () => {
+      const style = getComputedStyle(element);
+      const docked = element.dataset.context === "docked";
+      const column = context.current;
+      if (docked && column !== null) dockedWidth = column.getBoundingClientRect().width;
+      const dock = shouldDockContext(
+        widthClass(element.clientWidth),
+        stage.current?.getBoundingClientRect().width ?? element.clientWidth,
+        docked,
+        dockedWidth ?? cssLength(style, "--hub-layout-aside-w"),
+        cssLength(style, "--hub-layout-gap"),
+      );
+      const labelsAlways = style.getPropertyValue("--hub-sysnav-labels").trim() === "always";
+      const next = metricsFor(element.clientWidth, element.clientHeight, dock, labelsAlways);
+      setMetrics((current) => (sameMetrics(current, next) ? current : next));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    if (stage.current !== null) observer.observe(stage.current);
+    if (context.current !== null) observer.observe(context.current);
+    return () => observer.disconnect();
+  }, [context, root, stage]);
+  return metrics;
+}
+
+// ---------------------------------------------------------------------------
+// Shortcuts the shell answers (design-system 8.4).
+
+function useShellShortcuts({
+  accountId,
+  spaces,
+  currentSpaceId,
+}: {
+  accountId: string;
+  spaces: readonly SwitcherSpaceItem[];
+  currentSpaceId: string | null;
+}) {
+  const navigate = useNavigate();
+  const travel = useSpaceTravel();
+  const latest = useRef({ accountId, spaces, currentSpaceId, navigate, travel });
+  latest.current = { accountId, spaces, currentSpaceId, navigate, travel };
+
+  useEffect(() => {
+    const go = (space: SwitcherSpaceItem | null | undefined) => {
+      if (space === null || space === undefined) return false;
+      latest.current.travel({ spaceId: space.spaceId, quick: true, keyboard: true });
+      return true;
+    };
+    const unregister = [
+      registerShortcut({
+        scope: "shell",
+        id: "palette",
+        keys: [{ key: "k", ctrl: true }],
+        editable: true,
+        modal: true,
+        run: () => toggleCommandPalette(null),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "settings",
+        keys: [{ key: ",", ctrl: true }],
+        editable: true,
+        run: () => {
+          void latest.current.navigate(buildSettingsRoute("appearance"), {
+            state: productLocationState(latest.current.accountId),
+          });
+        },
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "shortcuts",
+        keys: [{ key: "/", ctrl: true }],
+        editable: true,
+        run: () => openShortcutsDialog(),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "nextRegion",
+        keys: [{ key: "F6" }],
+        editable: true,
+        run: () => cycleRegion(document, 1),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "previousRegion",
+        keys: [{ key: "F6", shift: true }],
+        editable: true,
+        run: () => cycleRegion(document, -1),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "previousSpace",
+        keys: [{ key: "ArrowUp", ctrl: true, alt: true }],
+        editable: true,
+        run: () => go(adjacentSpace(latest.current.spaces, latest.current.currentSpaceId, -1)),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "nextSpace",
+        keys: [{ key: "ArrowDown", ctrl: true, alt: true }],
+        editable: true,
+        run: () => go(adjacentSpace(latest.current.spaces, latest.current.currentSpaceId, 1)),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "spaceByNumber",
+        keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((key) => ({ key, ctrl: true })),
+        editable: true,
+        run: (_event, keys) => go(latest.current.spaces[Number(keys.key) - 1]),
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "mute",
+        keys: [{ key: "m", ctrl: true, shift: true }],
+        editable: true,
+        modal: true,
+        run: () => {
+          if (scopedVoiceStore.getState().voice?.channel == null) return false;
+          void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute");
+          return true;
+        },
+      }),
+      registerShortcut({
+        scope: "shell",
+        id: "deafen",
+        keys: [{ key: "d", ctrl: true, shift: true }],
+        editable: true,
+        modal: true,
+        run: () => {
+          if (scopedVoiceStore.getState().voice?.channel == null) return false;
+          void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen");
+          return true;
+        },
+      }),
+    ];
+    return () => unregister.forEach((stop) => stop());
+  }, []);
+}
+
+/** Whether the latest input was the keyboard (route changes then move focus to the stage heading, 8.3). */
+function useKeyboardModality(): RefObject<boolean> {
+  const keyboard = useRef(false);
+  useEffect(() => {
+    const onKey = () => {
+      keyboard.current = true;
+    };
+    const onPointer = () => {
+      keyboard.current = false;
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    window.addEventListener("pointerdown", onPointer, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey, { capture: true });
+      window.removeEventListener("pointerdown", onPointer, { capture: true });
+    };
+  }, []);
+  return keyboard;
+}
+
+interface DrawerState {
+  open: boolean;
+  focusVoice: boolean;
+  opener: HTMLElement | null;
+}
+
+const DRAWER_CLOSED: DrawerState = { open: false, focusVoice: false, opener: null };
+
+// ---------------------------------------------------------------------------
+
+export interface ShellFrameProps {
+  accountId: string;
+  profile: ProfileSnapshot | null;
+  contacts: readonly ContactSnapshot[];
+  devices: readonly DeviceSnapshot[];
+  backend: AppSnapshot["backend"];
+  spaces: readonly ScopedSpaceSummary[];
+  /** The Space list query's state, for the switcher's skeleton and error items. */
+  listStatus: SwitcherStatus;
+}
+
+export function ShellFrame({ accountId, profile, contacts, devices, backend, spaces, listStatus }: ShellFrameProps) {
+  const { messages } = useI18n();
+  const location = useLocation();
+  const route = shellRouteOf(location.pathname);
+  const currentSpaceId = spaceIdOfPath(location.pathname);
+  const [hosts] = useState<RegionHosts | null>(() => (typeof document === "undefined" ? null : createHosts()));
+  const [contentHosts] = useState<ContentHosts | null>(() =>
+    typeof document === "undefined" ? null : createContentHosts(),
+  );
+  const root = useRef<HTMLDivElement>(null);
+
+  // -- regions for portals --------------------------------------------------------
+  const nav: NavColumnParts = {
+    surface: useRef<HTMLDivElement>(null),
+    header: useRef<HTMLDivElement>(null),
+    content: useRef<HTMLDivElement>(null),
+    footer: useRef<HTMLDivElement>(null),
+  };
+  const stage = useRef<HTMLElement>(null);
+  const stageContent = useRef<HTMLDivElement>(null);
+  const context = useRef<HTMLDivElement | null>(null);
+  const frames = useRef(new Map<ShellRegion, HTMLElement>());
+  const navFrames = useRef(new Set<HTMLElement>());
+
+  const measured = useMeasuredMetrics(root, stage, context);
+  const metrics = useMemo<ShellMetrics>(
+    () => ({ width: measured.width, short: measured.short, compactNav: measured.compactNav, drawer: measured.drawer }),
+    [measured.compactNav, measured.drawer, measured.short, measured.width],
+  );
+
+  // -- nav drawer (below 900 px) ------------------------------------------------
+  const [drawerState, setDrawerState] = useState<DrawerState>(DRAWER_CLOSED);
+  const drawer = useMemo<ShellDrawer>(
+    () => ({
+      open: drawerState.open,
+      setOpen: (open, focus) =>
+        setDrawerState(
+          open
+            ? {
+                open,
+                focusVoice: focus === "voice",
+                opener: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+              }
+            : DRAWER_CLOSED,
+        ),
+    }),
+    [drawerState.open],
+  );
+  useEffect(() => {
+    setDrawerState(DRAWER_CLOSED);
+  }, [location.pathname]);
+  // Leaving drawer mode closes the drawer, so it never reopens by itself (a
+  // modal trap) when the window narrows again.
+  useEffect(() => {
+    if (!metrics.drawer) setDrawerState(DRAWER_CLOSED);
+  }, [metrics.drawer]);
+
+  // -- context column -------------------------------------------------------------
+  const contextTitle = useSlotLabel("context");
+  const [dockedHidden, setDockedHidden] = useState(false);
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
+  const contextShown = contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen;
+  useEffect(() => {
+    if (contextTitle === null) setOverlayOpen(false);
+  }, [contextTitle]);
+
+  // What the portal engine animates. The content regions are stable; the
+  // title strip and any frame belong to the layout, so the regions are
+  // published again whenever the layout changes, dropping frames it removed.
+  const publishRegions = useCallback(() => {
+    for (const [region, element] of frames.current) if (!element.isConnected) frames.current.delete(region);
+    for (const element of navFrames.current) if (!element.isConnected) navFrames.current.delete(element);
+    const parts = [nav.surface.current, nav.header.current, nav.content.current].filter(
+      (element): element is HTMLDivElement => element !== null,
+    );
+    const stageElement = frames.current.get("stage") ?? stage.current;
+    const contextElement = frames.current.get("context") ?? context.current;
+    const chrome =
+      frames.current.get("chrome") ?? root.current?.querySelector<HTMLElement>('[data-region="banner"]') ?? null;
+    const footer = nav.footer.current;
+    if (stageElement === null || contextElement === null || chrome === null || footer === null) return;
+    setPortalRegions({ nav: [...parts, ...navFrames.current], stage: stageElement, context: contextElement, chrome, footer });
+    // The refs are stable; only the registered frames change what is published.
+  }, []);
+
+  const regionFrame = useCallback(
+    (region: ShellRegion, element: HTMLElement | null) => {
+      if (element === null) {
+        // A ref detaches before its element leaves the document: prune once
+        // the commit has run.
+        if (region !== "nav") frames.current.delete(region);
+        queueMicrotask(publishRegions);
+        return;
+      }
+      if (region === "nav") navFrames.current.add(element);
+      else frames.current.set(region, element);
+      publishRegions();
+    },
+    [publishRegions],
+  );
+
+  const worldRelease = useRef<(() => void) | null>(null);
+  const handleWorld = useCallback((handle: WorldHandle | null) => {
+    worldRelease.current?.();
+    worldRelease.current = handle === null ? null : registerPortalWorld(handle);
+  }, []);
+
+  // -- switcher, prefetch, shortcuts, focus ---------------------------------------
+  const switcher = useSwitcherItems({ accountId, contacts, devices, spaces, listStatus });
+  useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
+  const spaceOrder = useMemo(() => switcherSpaceOrder(switcher.items), [switcher.items]);
+  useShellShortcuts({ accountId, spaces: spaceOrder, currentSpaceId });
+  useEffect(() => trackRegionFocus(document), []);
+
+  const keyboard = useKeyboardModality();
+  const routeKey = `${route}:${currentSpaceId ?? ""}`;
+  useRouteTransition(route, stageContent, nav.content);
+  const lastRouteKey = useRef(routeKey);
+  useLayoutEffect(() => {
+    if (lastRouteKey.current === routeKey) return;
+    lastRouteKey.current = routeKey;
+    // A navigation inside a portal belongs to the travel, which moves focus
+    // once it has arrived (8.3).
+    if (keyboard.current && portalStore.getState().phase === "idle") focusStageArrival(document, false);
+  }, [keyboard, routeKey]);
+
+  // -- world and layout ---------------------------------------------------------------
+  const homePlace = useHomePlace();
+  const spacePlace = useSpaceArt(currentSpaceId ?? "");
+  const World = useDecor("WorldBackdrop");
+  const Layout = useDecor("ShellLayout");
+  const routeLabel = shellRouteLabel(route, messages.shell);
+
+  useLayoutEffect(() => {
+    publishRegions();
+    return () => setPortalRegions(null);
+  }, [Layout, publishRegions]);
+
+  const navNode = (
+    <NavColumn
+      accountId={accountId}
+      profile={profile}
+      spaces={spaces}
+      routeLabel={routeLabel}
+      hosts={{ header: hosts?.navHeader ?? null, content: hosts?.nav ?? null }}
+      parts={nav}
+      focusVoice={drawerState.focusVoice}
+      opener={drawerState.opener}
+    />
+  );
+  const stageNode = (
+    <StageFrame
+      pathname={location.pathname}
+      headerHost={hosts?.stageHeader ?? null}
+      noticeHost={hosts?.stageNotice ?? null}
+      stageRef={stage}
+      contentRef={stageContent}
+      context={{
+        mode: contextMode,
+        shown: contextShown,
+        toggle: () =>
+          contextMode === "docked" ? setDockedHidden((hidden) => !hidden) : setOverlayOpen((open) => !open),
+      }}
+    >
+      <Outlet />
+    </StageFrame>
+  );
+  const contextNode = (
+    <ContextColumn
+      mode={contextMode}
+      title={contextTitle}
+      host={hosts?.context ?? null}
+      shown={contextShown}
+      onShownChange={(shown) => (contextMode === "docked" ? setDockedHidden(!shown) : setOverlayOpen(shown))}
+      regionRef={(element) => {
+        context.current = element;
+      }}
+    />
+  );
+
+  return (
+    <ShellMetricsContext.Provider value={metrics}>
+      <ShellDrawerContext.Provider value={drawer}>
+        <RegionHostsContext.Provider value={hosts}>
+          <div
+            ref={root}
+            data-scope="shell"
+            data-part="root"
+            data-route={route}
+            data-width={metrics.width}
+            data-sysnav={metrics.compactNav ? "icons" : "labels"}
+            data-short={metrics.short ? "" : undefined}
+            data-context={contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released"}
+            data-drawer={metrics.drawer ? (drawer.open ? "open" : "closed") : undefined}
+          >
+            <Layout
+              bannerLabel={messages.shell.regions.banner}
+              regionFrame={regionFrame}
+              world={
+                <World
+                  place={currentSpaceId === null ? homePlace : spacePlace}
+                  route={route}
+                  handleRef={handleWorld}
+                />
+              }
+              brand={<Brand />}
+              home={<Brand homeFor={accountId} />}
+              sysnav={<SystemNav accountId={accountId} />}
+              switcher={<SwitcherHost accountId={accountId} data={switcher} />}
+              search={<SearchPill />}
+              status={
+                <div data-scope="shell" data-part="status">
+                  <StatusPill network={backend.network.state} storageDegraded={backend.contentStorageDegraded} />
+                  {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
+                </div>
+              }
+              windowControls={<WindowControls />}
+              nav={contentHosts === null ? navNode : <RegionMount region="nav" host={contentHosts.nav} holder={root} />}
+              stage={
+                contentHosts === null ? stageNode : <RegionMount region="stage" host={contentHosts.stage} holder={root} />
+              }
+              context={
+                contentHosts === null ? (
+                  contextNode
+                ) : (
+                  <RegionMount region="context" host={contentHosts.context} holder={root} />
+                )
+              }
+            />
+            {contentHosts !== null && (
+              <>
+                {createPortal(navNode, contentHosts.nav, "nav")}
+                {createPortal(stageNode, contentHosts.stage, "stage")}
+                {createPortal(contextNode, contentHosts.context, "context")}
+              </>
+            )}
+          </div>
+          <NavFooterMirror accountId={accountId} profile={profile} spaces={spaces} />
+          <ShortcutsDialog />
+          <CommandSurface />
+        </RegionHostsContext.Provider>
+      </ShellDrawerContext.Provider>
+    </ShellMetricsContext.Provider>
+  );
+}

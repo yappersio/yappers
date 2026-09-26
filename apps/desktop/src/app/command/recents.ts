@@ -5,7 +5,7 @@ const MAX_RECENTS = 20;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
 const STORAGE_PREFIX = "hub.command-recents.v1.";
 const SAFE_DESTINATION =
-  /^(?:place|person|message|device|activity|settings):[A-Za-z0-9._:@-]{1,180}$/u;
+  /^(?:place|person|message|device|activity|settings|space|channel):[A-Za-z0-9._:@-]{1,180}$/u;
 
 interface PersistedRecents {
   version: 1;

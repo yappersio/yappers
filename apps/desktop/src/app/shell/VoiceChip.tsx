@@ -1,0 +1,90 @@
+// Compact voice chip (design-system 9.7): below 900 px, while this device is
+// in a voice channel, the title strip's status slot shows the voice session
+// as a small button group -- the voice waveform (brighter while someone
+// speaks), "channel / Space" (activating it opens the drawer with focus on
+// the voice panel; the name truncates before the chip pushes the window
+// controls away), mute and leave -- through the voice store's existing
+// selectors and actions. It keeps its keyboard place after the status pill.
+// While the drawer is open it stays mounted but hidden and inert (the drawer
+// shows the voice panel), so the strip does not reflow and closing the
+// drawer returns focus to it. P5 skins it.
+
+import { AudioLines, MicOff, Mic, PhoneOff } from "lucide-react";
+
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../../features/scopedSpaces/scopedVoiceActions";
+import { scopedVoiceStore, useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
+import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { useShellDrawer } from "./RegionSlots";
+
+export function VoiceChip({ accountId, spaces }: { accountId: string; spaces: readonly ScopedSpaceSummary[] }) {
+  const { messages } = useI18n();
+  const drawer = useShellDrawer();
+  const channel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
+  const pending = useScopedVoiceStore((state) => state.pending);
+  const speaking = useScopedVoiceStore((state) => state.speakers.speakers.length > 0);
+  const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(channel?.spaceId ?? ""));
+  if (channel === null) return null;
+
+  const channelName =
+    channels?.kind === "channels"
+      ? (channels.channels.find((candidate) => candidate.channelId === channel.channelId)?.name ?? null)
+      : null;
+  const spaceName = spaces.find((space) => space.spaceId === channel.spaceId)?.name ?? null;
+  const place =
+    channelName !== null && spaceName !== null
+      ? messages.voice.channelInSpace(channelName, spaceName)
+      : (channelName ?? spaceName ?? messages.voice.panelLabel);
+  const text = messages.shell.voiceChip;
+
+  return (
+    <div
+      data-scope="voice-chip"
+      data-part="root"
+      data-state={drawer.open ? "hidden" : undefined}
+      role="group"
+      aria-label={messages.voice.panelLabel}
+      inert={drawer.open || undefined}
+    >
+      <span data-scope="voice-chip" data-part="wave" data-speaking={speaking ? "" : undefined} aria-hidden="true">
+        <AudioLines size={14} />
+      </span>
+      <HubTooltip content={place}>
+        <button
+          type="button"
+          data-scope="voice-chip"
+          data-part="name"
+          aria-label={text.open(place)}
+          onClick={() => drawer.setOpen(true, "voice")}
+        >
+          <span data-type="caption" data-truncate="" lang={userTextLang(place)}>
+            {place}
+          </span>
+        </button>
+      </HubTooltip>
+      <HubIconButton
+        size="xs"
+        data-voice-chip="mute"
+        label={channel.muted ? text.unmute : text.mute}
+        pressed={channel.muted}
+        disabled={pending !== null}
+        icon={channel.muted ? <MicOff size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
+        onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")}
+      />
+      <HubIconButton
+        size="xs"
+        tone="danger"
+        data-voice-chip="leave"
+        label={text.leave}
+        disabled={pending !== null}
+        icon={<PhoneOff size={14} aria-hidden="true" />}
+        onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)}
+      />
+    </div>
+  );
+}

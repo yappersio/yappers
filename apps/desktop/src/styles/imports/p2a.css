@@ -2,4 +2,10 @@
  * P2A import manifest (design-system 2.5): the shell core and the command palette.
  * This package's pre-existing stylesheets are imported into hub.legacy by
  * styles/imports/legacy.css; the rule for leaving it is stated there.
+ * styles/app/shell.css and styles/app/command.css were rewritten in place;
+ * importing them here, into hub.features, shadows their hub.legacy copies.
+ * styles/responsive/product-responsive.css keeps only the legacy feature
+ * screens' rules and stays in hub.legacy until their owners rebuild them.
  */
+@import url("../app/shell.css") layer(hub.features);
+@import url("../app/command.css") layer(hub.features);

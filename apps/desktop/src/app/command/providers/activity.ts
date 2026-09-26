@@ -1,11 +1,9 @@
 import type { CommandProvider } from "../types";
-import { boundedStable } from "./shared";
+import { stableById } from "./shared";
 
 export const activityProvider: CommandProvider = {
   id: "activity",
-  maxResults: 10,
   collect(context, copy) {
-    if (context.mode !== "ready") return [];
     const deliveryResults = context.recentActivity.map((item) => ({
       id: `activity:${item.deliveryId}`,
       group: "activity" as const,
@@ -44,6 +42,6 @@ export const activityProvider: CommandProvider = {
       sourceRevision: context.sourceRevision,
       safeRecentDestination: false,
     }));
-    return boundedStable([...deliveryResults, ...providerResults], 10);
+    return stableById([...deliveryResults, ...providerResults]);
   },
 };

@@ -1,49 +1,118 @@
+// The command palette (design-system 7.9, 10.17): a depth-1 dialog holding a
+// combobox. The input keeps focus; the highlighted result is its active
+// descendant. Results are grouped (actions, Spaces, channels, people,
+// messages, places, appearance, devices, activity, settings), each group
+// placed by its best match. An empty query shows recents
+// and suggestions; no match shows "No matches" with the query. A
+// highlighted Space row prepares its portal; Spaces and conversations
+// travel with their portals; "Switch to <experience>" applies the picker
+// model's card input and commits after the palette's exit, because the
+// switch never runs under an open modal. Ctrl+K toggles it from anywhere
+// (the shell's shortcut registry); Escape closes it through the layer
+// stack. Opened from the title strip's search pill, it grows out of the
+// pill (M2). It lives in the product shell only (7.9): before an account is
+// ready there is nothing to search.
+//
+// Focus: closing without running a row returns focus to what opened the
+// palette. A row that navigates, travels or opens another layer keeps focus
+// where that took it (the destination's heading or composer, the next
+// dialog, which returns to the palette's opener in turn); a row that acts in
+// place (mute, leave voice, switch experience), or whose destination is
+// already on screen (nothing moved focus), returns it.
+//
+// The registry is built and ranked only while the palette is open; the
+// last list stays frozen for the exit.
+
 import { Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { NavigateFunction } from "react-router";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
+import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  scopedSpaceQueryStore,
+  useScopedSpaceQueries,
+  useScopedSpaceQuery,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import {
+  joinScopedVoiceChannel,
+  leaveScopedVoiceChannel,
+  toggleScopedVoiceFlag,
+} from "../../features/scopedSpaces/scopedVoiceActions";
+import { scopedVoiceStore, useScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { GlassSurface } from "../../shared/ui/material/Surfaces";
+import { commitSwitch } from "../../shared/theme/experienceSwitch";
+import { EXPERIENCE_IDS, type ExperienceId } from "../../shared/theme/experiences";
+import { PALETTE_EXIT_MS, applyPickerInput, latchFor } from "../../shared/theme/experiencePickerModel";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { portalStore } from "../../shared/ui/portal/portalStore";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { appearanceStore } from "../../state/appearance/appearanceStore";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import {
-  utilityStore,
-  useUtilityStore,
-} from "../../state/utility/utilityStore";
+import { utilityStore, useUtilityStore } from "../../state/utility/utilityStore";
+import { openShortcutsDialog } from "../shell/ShortcutsDialog";
+import { usePrepareSpace } from "../shell/usePortalPrepare";
+import { usePeerTravel, useSpaceTravel } from "../shell/spaceTravel";
 import { CommandResultIcon } from "./CommandResultIcon";
-import { executeCommandIntent } from "./executeCommandIntent";
-import {
-  buildCommandQueryProposals,
-  buildCommandRegistry,
-} from "./registry";
-import { rankCommandResults } from "./rank";
-import {
-  readCommandRecents,
-  recordCommandRecent,
-  clearCommandRecents,
-} from "./recents";
+import { executeCommandIntent, type CommandActions } from "./executeCommandIntent";
+import { prepareCommandResults, rankCommandResults } from "./rank";
+import { clearCommandRecents, readCommandRecents, recordCommandRecent } from "./recents";
+import { buildCommandQueryProposals, buildCommandRegistry } from "./registry";
 import type {
   CommandCopy,
   CommandGroup,
+  CommandIntent,
+  CommandProviderContext,
   CommandResult,
+  CommandSpaceChannels,
 } from "./types";
 
-const groupOrder: readonly CommandGroup[] = [
-  "actions",
-  "people",
-  "messages",
-  "devices",
-  "activity",
-  "places",
-  "settings",
-];
+/** The groups an empty query suggests from, besides recents. */
+const SUGGESTED_GROUPS: ReadonlySet<CommandGroup> = new Set(["actions", "places", "appearance"]);
 
-export function CommandSurface({
-  navigate,
-}: {
-  navigate: NavigateFunction;
-}) {
+/** Rows that act in place: the palette returns focus to its opener after them. */
+const IN_PLACE: ReadonlySet<CommandIntent["kind"]> = new Set(["leave-voice", "toggle-mute", "switch-experience"]);
+
+let origin: HTMLElement | null = null;
+/** What had focus when the palette opened. */
+let opener: HTMLElement | null = null;
+
+/**
+ * Opens the palette, or closes it when it is open. `from` is the control it
+ * grows out of (the search pill), else it opens in place. Returns false when
+ * another dialog holds the screen (the palette never stacks on a dialog).
+ */
+export function toggleCommandPalette(from: HTMLElement | null): boolean {
+  const state = utilityStore.getState();
+  if (state.command.status === "open") return state.closeCommand(state.command.sessionId);
+  if (layerStack.modalDepth() > 0) return false;
+  origin = from;
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  return state.openCommand({ kind: "command", target: { scope: "global" }, origin: "command-shortcut" });
+}
+
+function optionDomId(id: string): string {
+  return `command-option-${id.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+}
+
+/** Commits the experience a palette row names, through the picker model's card input. */
+function switchExperience(experience: ExperienceId): void {
+  const { committed } = appearanceStore.getState();
+  const current = { selection: committed.selection, schemePreference: committed.schemePreference };
+  const next = applyPickerInput(current, { kind: "card", experience }, "settings", latchFor("settings", current));
+  void commitSwitch({ selection: next.selection, schemePreference: next.schemePreference });
+  appearanceStore.getState().pick(next);
+}
+
+export function CommandSurface() {
   const { messages } = useI18n();
+  const navigate = useNavigate();
+  const travel = useSpaceTravel();
+  const peerTravel = usePeerTravel();
+  const prepareSpace = usePrepareSpace();
   const command = useUtilityStore((state) => state.command);
   const updateQuery = useUtilityStore((state) => state.updateCommandQuery);
   const selectResult = useUtilityStore((state) => state.selectCommandResult);
@@ -52,320 +121,335 @@ export function CommandSurface({
   const openModal = useUtilityStore((state) => state.openModal);
   const loadState = useCanonicalStore((state) => state.loadState);
   const recentActivity = useActivityStore((state) => state.recent.items);
-  const providerActivity = useActivityStore(
-    (state) => state.recent.providerItems,
-  );
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const providerActivity = useActivityStore((state) => state.recent.providerItems);
+  const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
+  const { effective } = useAppearance();
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [recentsRevision, setRecentsRevision] = useState(0);
 
-  useEffect(() => {
-    function shortcut(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        const state = utilityStore.getState();
-        if (state.command.status === "open") {
-          event.preventDefault();
-          event.stopPropagation();
-          state.closeCommand(state.command.sessionId);
-          restoreFocus(returnFocusRef.current);
-        }
-        return;
-      }
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const state = utilityStore.getState();
-      if (state.command.status === "open") {
-        state.closeCommand(state.command.sessionId);
-        restoreFocus(returnFocusRef.current);
-        return;
-      }
-      const active =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-      if (
-        state.openCommand({
-          kind: "command",
-          target: { scope: "global" },
-          origin: "command-shortcut",
-        })
-      ) {
-        returnFocusRef.current = active;
-      }
-    }
-    window.addEventListener("keydown", shortcut, true);
-    return () => window.removeEventListener("keydown", shortcut, true);
-  }, []);
-
-  useEffect(() => {
-    if (command.status !== "open") return;
-    if (document.activeElement instanceof HTMLElement) {
-      returnFocusRef.current = document.activeElement;
-    }
-    inputRef.current?.focus({ preventScroll: true });
-  }, [command.status, command.status === "open" ? command.sessionId : 0]);
-
   const account =
-    loadState.kind === "ready" && loadState.snapshot.account.state === "ready"
-      ? loadState.snapshot.account
-      : null;
+    loadState.kind === "ready" && loadState.snapshot.account.state === "ready" ? loadState.snapshot.account : null;
+  const accountId = account?.accountId ?? "";
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const spaces = useMemo(
+    () => (listEntry?.kind === "spaceList" ? listEntry.spaces.filter((space) => space.isMember) : []),
+    [listEntry],
+  );
+  const channelKeys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
+  const channelEntries = useScopedSpaceQueries(accountId, channelKeys);
+  const channels = useMemo(
+    () =>
+      spaces.flatMap((space, index): CommandSpaceChannels[] => {
+        const entry = channelEntries[index];
+        return entry?.kind === "channels" && entry.channels.length > 0
+          ? [{ spaceId: space.spaceId, spaceName: space.name, channels: entry.channels }]
+          : [];
+      }),
+    [channelEntries, spaces],
+  );
+  const experienceNames = useMemo(
+    () =>
+      Object.fromEntries(EXPERIENCE_IDS.map((id) => [id, messages.appearance.experiences[id].name])) as Record<
+        ExperienceId,
+        string
+      >,
+    [messages.appearance.experiences],
+  );
+
   const copy: CommandCopy = messages.command;
-  const providerContext = useMemo(
+  const providerContext = useMemo<CommandProviderContext>(
     () => ({
-      mode:
-        account === null
-          ? ("recovery" as const)
-          : account.backupPending
-            ? ("backup-pending" as const)
-            : ("ready" as const),
-      sourceRevision:
-        loadState.kind === "ready" ? loadState.snapshot.revision : -1,
+      sourceRevision: loadState.kind === "ready" ? loadState.snapshot.revision : -1,
       accountId: account?.accountId ?? null,
       contacts: account?.contacts ?? [],
       devices: account?.devices.items ?? [],
       recentActivity: recentActivity ?? [],
       providerActivity: providerActivity ?? [],
+      spaces: spaces.map((space) => ({ spaceId: space.spaceId, name: space.name })),
+      channels,
+      voice:
+        voiceChannel === null
+          ? null
+          : { spaceId: voiceChannel.spaceId, channelId: voiceChannel.channelId, muted: voiceChannel.muted },
+      appearance: { current: effective.experience, names: experienceNames },
     }),
-    [account, loadState, providerActivity, recentActivity],
+    [account, channels, effective.experience, experienceNames, loadState, providerActivity, recentActivity, spaces, voiceChannel],
   );
-  const registry = useMemo(
-    () => buildCommandRegistry(providerContext, copy),
-    [copy, providerContext],
+  const open = command.status === "open";
+  const liveRegistry = useMemo(
+    () => (open ? prepareCommandResults(buildCommandRegistry(providerContext, copy)) : null),
+    [copy, open, providerContext],
   );
-  const query = command.status === "open" ? command.query : "";
+  const lastRegistry = useRef<readonly CommandResult[]>([]);
+  if (liveRegistry !== null) lastRegistry.current = liveRegistry;
+  const registry = liveRegistry ?? lastRegistry.current;
+  // The last session's query stays on screen while the dialog plays its exit.
+  const lastQuery = useRef("");
+  if (open) lastQuery.current = command.query;
+  const query = lastQuery.current;
   const recents = useMemo(
-    () =>
-      account === null
-        ? []
-        : readCommandRecents(window.localStorage, account.accountId),
-    [account, recentsRevision],
+    () => (account === null ? [] : readCommandRecents(window.localStorage, account.accountId)),
+    // Re-read after Clear recents and at every opening.
+    [account, recentsRevision, open],
   );
-  const queryProposals = useMemo(
-    () => buildCommandQueryProposals(providerContext, copy, query),
-    [copy, providerContext, query],
+  const proposals = useMemo(
+    () => (open ? buildCommandQueryProposals(providerContext, copy, query) : []),
+    [copy, open, providerContext, query],
   );
-  const results = useMemo(
-    () =>
-      rankCommandResults(
-        [...queryProposals, ...registry],
-        query,
-        recents,
-      ),
-    [query, queryProposals, recents, registry],
-  );
+  // Groups follow their best match, so the first row on screen is the best one
+  // and the arrows walk the rows in the order they are shown.
+  // An empty query suggests recents, actions, places and experiences only;
+  // Spaces, channels and voice channels wait for a query.
+  const lastGroups = useRef<[CommandGroup, CommandResult[]][]>([]);
+  const groups = useMemo(() => {
+    if (!open) return lastGroups.current;
+    const recentIds = new Set(recents.map((recent) => recent.destinationId));
+    const pool =
+      query.trim().length > 0
+        ? [...proposals, ...registry]
+        : registry.filter(
+            (result) =>
+              recentIds.has(result.id) ||
+              (SUGGESTED_GROUPS.has(result.group) && result.intent.kind !== "join-voice"),
+          );
+    const ranked = rankCommandResults(pool, query, recents);
+    const byGroup = new Map<CommandGroup, CommandResult[]>();
+    for (const result of ranked) byGroup.set(result.group, [...(byGroup.get(result.group) ?? []), result]);
+    lastGroups.current = [...byGroup.entries()];
+    return lastGroups.current;
+  }, [open, proposals, query, recents, registry]);
+  const results = useMemo(() => groups.flatMap(([, members]) => members), [groups]);
   const selectedId =
-    command.status === "open" &&
-    results.some((result) => result.id === command.selectedResultId)
+    open && results.some((result) => result.id === command.selectedResultId)
       ? command.selectedResultId
-      : results[0]?.id ?? null;
+      : (results[0]?.id ?? null);
 
   useEffect(() => {
-    if (
-      command.status === "open" &&
-      command.selectedResultId !== selectedId
-    ) {
-      selectResult(command.sessionId, selectedId);
-    }
+    if (command.status === "open" && command.selectedResultId !== selectedId) selectResult(command.sessionId, selectedId);
   }, [command, selectResult, selectedId]);
 
-  if (command.status !== "open") return null;
-  const sessionId = command.sessionId;
-  const currentAccount = account;
+  // A highlighted Space row prepares its portal; the highlight stays in view.
+  const selected = results.find((result) => result.id === selectedId) ?? null;
+  useEffect(() => {
+    if (!open || selected === null) return;
+    if (selected.intent.kind === "open-space") prepareSpace(selected.intent.spaceId);
+    listRef.current
+      ?.querySelector<HTMLElement>(`#${CSS.escape(optionDomId(selected.id))}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, prepareSpace, selected]);
+
+  // Whether the row running now was chosen from the keyboard (focus then moves into the destination).
+  const viaKeyboard = useRef(false);
+  const actions: CommandActions = {
+    openSpace: (spaceId, channelId) =>
+      travel({ spaceId, channelId: channelId ?? undefined, keyboard: viaKeyboard.current }),
+    openConversation: (peerAccountId) => peerTravel({ peerAccountId, keyboard: viaKeyboard.current }),
+    joinVoice: (spaceId, channelId) => {
+      void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId);
+      travel({ spaceId, channelId, keyboard: viaKeyboard.current });
+    },
+    leaveVoice: () => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore),
+    toggleMute: () => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute"),
+    switchExperience: (experience) => window.setTimeout(() => switchExperience(experience), PALETTE_EXIT_MS),
+    openShortcuts: () => {
+      const returnTo = opener;
+      window.setTimeout(() => openShortcutsDialog(returnTo), PALETTE_EXIT_MS);
+    },
+  };
+
+  // Whether the row that closed the palette moved focus elsewhere (read once
+  // its exit has played); every palette session starts without.
+  const movedFocus = useRef(false);
+  const sessionId = command.status === "open" ? command.sessionId : null;
+  useEffect(() => {
+    if (sessionId !== null) movedFocus.current = false;
+  }, [sessionId]);
+
+  /**
+   * Focus returns to the opener unless a row moved it: a row whose action
+   * left focus nowhere (the destination was already on screen) returns it
+   * too, once no portal is running.
+   */
+  function returnFocus(): boolean {
+    if (!movedFocus.current) return true;
+    const active = document.activeElement;
+    return (active === null || active === document.body) && portalStore.getState().phase === "idle";
+  }
 
   function close() {
-    closeCommand(sessionId);
-    restoreFocus(returnFocusRef.current);
+    movedFocus.current = false;
+    if (command.status === "open") closeCommand(command.sessionId);
   }
 
-  function moveSelection(delta: number) {
-    if (results.length === 0) return;
+  function move(delta: number | "first" | "last") {
+    if (command.status !== "open" || results.length === 0) return;
     const current = results.findIndex((result) => result.id === selectedId);
     const next =
-      current < 0
+      delta === "first"
         ? 0
-        : (current + delta + results.length) % results.length;
-    selectResult(sessionId, results[next]!.id);
+        : delta === "last"
+          ? results.length - 1
+          : current < 0
+            ? 0
+            : (current + delta + results.length) % results.length;
+    selectResult(command.sessionId, results[next]!.id);
   }
 
-  function run(result: CommandResult) {
-    if (currentAccount === null) {
+  function run(result: CommandResult, keyboard: boolean) {
+    viaKeyboard.current = keyboard;
+    if (command.status !== "open" || account === null) {
       close();
       return;
     }
-    if (result.safeRecentDestination) {
-      recordCommandRecent(
-        window.localStorage,
-        currentAccount.accountId,
-        result.id,
-      );
-    }
-    closeCommand(sessionId);
-    executeCommandIntent(
-      result.intent,
-      currentAccount.accountId,
-      navigate,
-      openInspector,
-      openModal,
-    );
+    if (result.safeRecentDestination) recordCommandRecent(window.localStorage, account.accountId, result.id);
+    movedFocus.current = !IN_PLACE.has(result.intent.kind);
+    closeCommand(command.sessionId);
+    executeCommandIntent(result.intent, account.accountId, navigate, openInspector, openModal, actions);
   }
 
-  return (
-    <div className="command-backdrop" data-command-open="">
-      <GlassSurface
-        as="section"
-        id="command-lens"
-        material="floating"
-        className="command-lens"
-        role="dialog"
-        aria-modal="true"
-        aria-label={messages.command.label}
-      >
-        <label className="command-query">
-          <Search aria-hidden="true" size={20} />
-          <span className="hub-visually-hidden">{messages.command.label}</span>
-          <input
-            ref={inputRef}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded="true"
-            aria-controls="command-results"
-            aria-activedescendant={
-              selectedId === null ? undefined : optionDomId(selectedId)
-            }
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={messages.command.placeholder}
-            value={command.query}
-            onChange={(event) =>
-              updateQuery(sessionId, event.currentTarget.value)
-            }
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                moveSelection(1);
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                moveSelection(-1);
-              } else if (event.key === "Enter") {
-                const selected = results.find(
-                  (result) => result.id === selectedId,
-                );
-                if (selected !== undefined) {
-                  event.preventDefault();
-                  run(selected);
-                }
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                close();
-              }
-            }}
-          />
-          <kbd>{messages.command.shortcut}</kbd>
-        </label>
-        <div
-          id="command-results"
-          className="command-results"
-          role="listbox"
-          aria-label={messages.command.label}
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        move(1);
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        move(-1);
+        return;
+      case "PageDown":
+        event.preventDefault();
+        move(5);
+        return;
+      case "PageUp":
+        event.preventDefault();
+        move(-5);
+        return;
+      case "Enter":
+        if (selected !== null) {
+          event.preventDefault();
+          run(selected, true);
+        }
+        return;
+    }
+  }
+
+  const text = messages.command;
+  const listId = "command-palette-results";
+  // The action's slot is always there, so the footer never changes height;
+  // unavailable, it is hidden and inert. Clearing moves focus back to the input.
+  const canClear = account !== null && recents.length > 0 && query.length === 0;
+  const footer = (
+    <div data-scope="command" data-part="footer">
+      <span data-type="caption">{text.closeHint}</span>
+      <span data-scope="command" data-part="footer-action" data-state={canClear ? undefined : "hidden"} inert={!canClear || undefined}>
+        <HubButton
+          size="xs"
+          variant="ghost"
+          onClick={() => {
+            if (account === null) return;
+            clearCommandRecents(window.localStorage, account.accountId);
+            setRecentsRevision((revision) => revision + 1);
+            inputRef.current?.focus({ preventScroll: true });
+          }}
         >
-          {results.length === 0 ? (
-            <p className="command-empty" role="status">
-              {query.length === 0
-                ? messages.command.emptyQuery
-                : messages.command.empty(query)}
-            </p>
-          ) : (
-            groupOrder.map((group) => {
-              const groupResults = results.filter(
-                (result) => result.group === group,
-              );
-              if (groupResults.length === 0) return null;
-              return (
-                <div
-                  className="command-group"
-                  role="group"
-                  aria-label={messages.command.groups[group]}
-                  key={group}
-                >
-                  <span className="command-group-label">
-                    {messages.command.groups[group]}
-                  </span>
-                  {groupResults.map((result) => (
-                    <button
-                      id={optionDomId(result.id)}
-                      className="command-result"
-                      role="option"
-                      aria-selected={result.id === selectedId}
-                      aria-posinset={
-                        results.findIndex(
-                          (candidate) => candidate.id === result.id,
-                        ) + 1
-                      }
-                      aria-setsize={results.length}
-                      type="button"
-                      key={result.id}
-                      onPointerMove={() =>
-                        selectResult(sessionId, result.id)
-                      }
-                      onClick={() => run(result)}
-                    >
-                      <CommandResultIcon icon={result.icon} />
-                      <span>
-                        <strong>{result.title}</strong>
-                        {result.subtitle !== null && (
-                          <small>{result.subtitle}</small>
-                        )}
-                      </span>
-                      {result.id === selectedId && (
-                        <span className="hub-visually-hidden">
-                          {messages.command.selected}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              );
-            })
-          )}
-        </div>
-        <footer>
-          <span>{messages.command.closeHint}</span>
-          {currentAccount !== null && recents.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                clearCommandRecents(
-                  window.localStorage,
-                  currentAccount.accountId,
-                );
-                setRecentsRevision((revision) => revision + 1);
-              }}
-            >
-              {messages.command.clearRecents}
-            </button>
-          )}
-        </footer>
-      </GlassSurface>
+          {text.clearRecents}
+        </HubButton>
+      </span>
     </div>
   );
-}
 
-function optionDomId(id: string): string {
-  return `command-option-${id.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
-}
-
-function restoreFocus(target: HTMLElement | null) {
-  window.setTimeout(() => {
-    if (target?.isConnected) {
-      target.focus({ preventScroll: true });
-      return;
-    }
-    document
-      .querySelector<HTMLElement>("[data-route-focus-fallback]")
-      ?.focus({ preventScroll: true });
-  }, 0);
+  return (
+    <HubDialog
+      open={open}
+      onClose={close}
+      title={text.label}
+      size="md"
+      closeLabel={messages.common.close}
+      initialFocus={inputRef}
+      morphFrom={open ? origin : null}
+      returnFocus={returnFocus}
+      footer={footer}
+      contentProps={{ "data-command-palette": "" }}
+    >
+      <div data-scope="command" data-part="input-row">
+        <span data-scope="command" data-part="search-icon" aria-hidden="true">
+          <Search size={18} />
+        </span>
+        <input
+          ref={inputRef}
+          id="command-palette"
+          data-scope="command"
+          data-part="input"
+          data-type="body"
+          role="combobox"
+          aria-label={text.label}
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={selected === null ? undefined : optionDomId(selected.id)}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={text.placeholder}
+          value={query}
+          onChange={(event) => {
+            if (command.status === "open") updateQuery(command.sessionId, event.currentTarget.value);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <span data-scope="command" data-part="kbd" aria-hidden="true">
+          <HubKbd keys={[messages.shell.keys.ctrl, messages.shell.keys.names.k]} />
+        </span>
+      </div>
+      <div ref={listRef} id={listId} role="listbox" aria-label={text.label} data-scope="command" data-part="results">
+        {results.length === 0 ? (
+          <p data-scope="command" data-part="empty" data-type="caption" role="status">
+            {query.length === 0 ? text.emptyQuery : text.empty(query)}
+          </p>
+        ) : (
+          groups.map(([group, members]) => {
+            return (
+              <div key={group} role="group" aria-labelledby={`command-group-${group}`} data-scope="command" data-part="group">
+                <span id={`command-group-${group}`} data-scope="command" data-part="group-label" data-type="section-label">
+                  {text.groups[group]}
+                </span>
+                {members.map((result) => (
+                  <div
+                    key={result.id}
+                    id={optionDomId(result.id)}
+                    role="option"
+                    aria-selected={result.id === selectedId}
+                    data-scope="command"
+                    data-part="item"
+                    data-highlighted={result.id === selectedId ? "" : undefined}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onPointerMove={() => {
+                      if (command.status === "open" && result.id !== selectedId) selectResult(command.sessionId, result.id);
+                    }}
+                    onClick={(event) => run(result, event.detail === 0)}
+                  >
+                    <span data-scope="command" data-part="item-icon" aria-hidden="true">
+                      <CommandResultIcon icon={result.icon} />
+                    </span>
+                    <span data-scope="command" data-part="item-text">
+                      <span data-scope="command" data-part="item-title" data-type="nav-item" data-truncate="" lang={result.titleLang}>
+                        {result.title}
+                      </span>
+                      {result.subtitle !== null && (
+                        <span data-scope="command" data-part="item-subtitle" data-type="meta" data-truncate="">
+                          {result.subtitle}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </HubDialog>
+  );
 }

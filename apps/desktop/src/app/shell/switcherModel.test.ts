@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
+import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { defaultSpacePlace } from "../../state/appearance/spaceArtStore";
+import type { DockLayout } from "../../state/layout/schema";
+import {
+  adjacentSpace,
+  buildSwitcherItems,
+  spaceUnread,
+  switcherSpaceOrder,
+  type SpaceFacts,
+  type SwitcherInput,
+} from "./switcherModel";
+
+function space(spaceId: string, name: string, extra: Partial<ScopedSpaceSummary> = {}): ScopedSpaceSummary {
+  return {
+    spaceId,
+    name,
+    ownerAccountId: null,
+    isOwner: false,
+    isMember: true,
+    permissions: [],
+    isAdmin: false,
+    channelCount: 2,
+    avatar: null,
+    ...extra,
+  };
+}
+
+function channel(channelId: string, unreadCount: number, channelType: "text" | "voice" = "text"): ScopedChannelSummary {
+  return { channelId, name: channelId, mode: "read_write", channelType, isPrivate: false, unreadCount, categoryId: null };
+}
+
+const contact: ContactSnapshot = {
+  accountId: "aiko",
+  state: "accepted",
+  requestId: null,
+  profile: { displayName: "Aiko", about: null, status: null, hasAvatar: false, revision: 1 },
+  canAccept: false,
+  canIgnore: false,
+  canBlock: true,
+};
+
+const device: DeviceSnapshot = { deviceId: "d1", deviceGeneration: 2, status: "active", isLocal: false, irohEndpointId: null };
+
+function dock(partial: Partial<DockLayout>): DockLayout {
+  return {
+    pinned: [],
+    order: [],
+    folders: {},
+    preferences: { placement: "left", density: "comfortable" },
+    ...partial,
+  };
+}
+
+function input(partial: Partial<SwitcherInput>): SwitcherInput {
+  return {
+    dock: null,
+    spaces: [],
+    contacts: [contact],
+    devices: [device],
+    facts: new Map(),
+    voiceSpaceId: null,
+    places: defaultSpacePlace,
+    codes: new Map(),
+    ...partial,
+  };
+}
+
+describe("switcher model", () => {
+  const spaces = [space("tokyo", "Tokyo Crew"), space("istanbul", "Istanbul"), space("hikes", "Sunday Hikes")];
+
+  it("puts pins first, then the Dock order with groups, then every other Space, then create and join", () => {
+    const items = buildSwitcherItems(
+      input({
+        spaces,
+        dock: dock({
+          pinned: [{ kind: "space", spaceId: "istanbul" }],
+          order: [
+            { kind: "contact", accountId: "aiko" },
+            { kind: "folder", folderId: "f1" },
+          ],
+          folders: {
+            f1: { label: "Weekend", children: [{ kind: "space", spaceId: "hikes" }, { kind: "device", deviceId: "d1", deviceGeneration: 2 }] },
+          },
+        }),
+      }),
+    );
+    expect(items.map((item) => item.id)).toEqual(["space:istanbul", "contact:aiko", "group:f1", "space:tokyo", "create", "join"]);
+    const group = items[2];
+    expect(group.kind === "group" && group.children.map((child) => child.id)).toEqual(["space:hikes", "device:d1:2"]);
+    expect(items[0]).toMatchObject({ kind: "space", pinned: true, docked: true, folderId: null });
+    expect(items[3]).toMatchObject({ kind: "space", pinned: false, docked: false });
+  });
+
+  it("drops unresolved refs, empty groups and Spaces the account left", () => {
+    const items = buildSwitcherItems(
+      input({
+        spaces: [space("tokyo", "Tokyo Crew"), space("gone", "Gone", { isMember: false })],
+        dock: dock({
+          pinned: [{ kind: "space", spaceId: "gone" }, { kind: "contact", accountId: "stranger" }],
+          order: [{ kind: "folder", folderId: "empty" }],
+          folders: { empty: { label: "Empty", children: [{ kind: "space", spaceId: "gone" }] } },
+        }),
+      }),
+    );
+    expect(items.map((item) => item.id)).toEqual(["space:tokyo", "create", "join"]);
+  });
+
+  it("reports unread totals only for cached channel lists, counting text channels", () => {
+    expect(spaceUnread(null)).toBeNull();
+    expect(spaceUnread([channel("a", 3), channel("b", 4), channel("lounge", 9, "voice")])).toBe(7);
+    const facts = new Map<string, SpaceFacts>([["tokyo", { channels: [channel("a", 2)], refreshing: true }]]);
+    const items = buildSwitcherItems(input({ spaces, facts, voiceSpaceId: "istanbul" }));
+    expect(items.find((item) => item.id === "space:tokyo")).toMatchObject({ unread: 2, refreshing: true, voiceLive: null });
+    expect(items.find((item) => item.id === "space:istanbul")).toMatchObject({ unread: null, voiceLive: true });
+  });
+
+  it("walks Spaces in switcher order, groups included, wrapping", () => {
+    const items = buildSwitcherItems(
+      input({
+        spaces,
+        dock: dock({
+          order: [{ kind: "folder", folderId: "f1" }],
+          folders: { f1: { label: "Weekend", children: [{ kind: "space", spaceId: "hikes" }] } },
+        }),
+      }),
+    );
+    const order = switcherSpaceOrder(items).map((item) => item.spaceId);
+    expect(order).toEqual(["hikes", "tokyo", "istanbul"]);
+    const ordered = switcherSpaceOrder(items);
+    expect(adjacentSpace(ordered, "istanbul", 1)?.spaceId).toBe("hikes");
+    expect(adjacentSpace(ordered, "hikes", -1)?.spaceId).toBe("istanbul");
+    expect(adjacentSpace(ordered, null, -1)?.spaceId).toBe("istanbul");
+    expect(adjacentSpace([], null, 1)).toBeNull();
+  });
+});

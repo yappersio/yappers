@@ -1,34 +1,31 @@
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
-import { Navigate, Outlet, useLocation } from "react-router";
+// The product shell's root route (design-system 9): the account-bound
+// guard, the account's owners (conversations, the Dock document, Space voice
+// on every route, open intents, managed backgrounds), the portal engine's
+// host, the shell frame with its regions, and the Utility Layer.
+
+import { useEffect } from "react";
+import { Navigate, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
-import { HubDock } from "../../features/dock/HubDock";
-import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
-import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
-import { useI18n } from "../../i18n/I18nProvider";
+import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
+import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
-import {
-  hubMotionTransitions,
-  hubShellHandoffAnimation,
-} from "../../shared/ui/motion/motionConfig";
-import Noise from "../../shared/ui/effects/Noise";
+import { PortalHost } from "../../shared/ui/portal/PortalHost";
+import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
-import { PreferenceEffects } from "../../state/preferences/PreferenceEffects";
-import { useUtilityStore } from "../../state/utility/utilityStore";
-import { UtilityLayer } from "../../shared/utility/UtilityLayer";
-import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
+import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
 import {
   productLocationState,
   productRoutePaths,
   readProductLocationAccount,
 } from "../router/routeDescriptors";
-import { GlobalStatusEdge } from "./GlobalStatusEdge";
-import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
+import { ShellFrame } from "./ShellFrame";
+import type { SwitcherStatus } from "./useSwitcherItem";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -56,32 +53,17 @@ export function DesktopShell() {
   );
 }
 
-function ReadyDesktopShell({
-  backend,
-  account,
-  revision,
-}: ReadyDesktopShellProps) {
-  const { messages } = useI18n();
-  const coordinator = useSnapshotCoordinator();
+function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProps) {
   const location = useLocation();
-  const inspector = useUtilityStore((state) => state.inspector);
-  const toggleInspector = useUtilityStore((state) => state.toggleInspector);
-  const openModal = useUtilityStore((state) => state.openModal);
-  const command = useUtilityStore((state) => state.command);
-  const openCommand = useUtilityStore((state) => state.openCommand);
-  const closeCommand = useUtilityStore((state) => state.closeCommand);
-  const activityOpen =
-    inspector.status === "open" &&
-    inspector.descriptor.kind === "network-activity";
-  const inspectorOpen = inspector.status === "open";
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState(false);
-  const [mobileDockCollapsed, setMobileDockCollapsed] = useState(false);
-  const shellRoot = useRef<HTMLElement>(null);
-  const reducedMotion = useReducedMotion() ?? false;
-  const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
   const locationAccountId = readProductLocationAccount(location.state);
   const spaceList = useScopedSpaceListOwner(account.accountId);
+  const listEntry = useScopedSpaceQuery(account.accountId, SCOPED_SPACE_LIST_KEY);
+  const listStatus: SwitcherStatus =
+    spaceList.spaces.length > 0 || listEntry?.status === "ready" || listEntry?.status === "refreshing"
+      ? "ready"
+      : listEntry?.status === "error"
+        ? "error"
+        : "loading";
   // Space voice and its push-to-talk key outlive the Spaces route (plan
   // slice V9): a voice session keeps running on every route.
   useScopedVoiceOwner(account.accountId);
@@ -131,12 +113,6 @@ function ReadyDesktopShell({
     spaceList.authoritativeIds,
   ]);
 
-  useEffect(() => {
-    if (locationAccountId === account.accountId) {
-      shellRoot.current?.focus({ preventScroll: true });
-    }
-  }, [account.accountId, locationAccountId]);
-
   if (locationAccountId !== account.accountId) {
     return (
       <Navigate
@@ -147,123 +123,21 @@ function ReadyDesktopShell({
     );
   }
 
-  async function refreshSnapshot() {
-    if (refreshing) return;
-    setRefreshing(true);
-    setRefreshError(false);
-    try {
-      await coordinator.refresh();
-    } catch {
-      setRefreshError(true);
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
   return (
-    <motion.main
-      ref={shellRoot}
-      className="shell product-root"
-      tabIndex={-1}
-      data-onboarding-shell-handoff=""
-      data-handoff-motion={reducedMotion ? "static" : "bounded"}
-      data-handoff-media="static"
-      initial={false}
-      animate={handoffAnimation.animate}
-      transition={
-        reducedMotion
-          ? { duration: 0 }
-          : hubMotionTransitions.utility
-      }
-    >
-      <Noise />
-      <PreferenceEffects accountId={account.accountId} />
+    <>
       <ManagedBackgroundLifecycleOwner />
-      <OpenIntentDispatcher
+      <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
+      <PortalHost />
+      <ShellFrame
         accountId={account.accountId}
-        revision={revision}
+        profile={account.profile}
+        contacts={account.contacts}
+        devices={account.devices.items}
+        backend={backend}
+        spaces={spaceList.spaces}
+        listStatus={listStatus}
       />
-      <div
-        className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}${
-          mobileDockCollapsed ? " mobile-dock-collapsed" : ""
-        }`}
-      >
-        <GlobalStatusEdge
-          activityOpen={activityOpen}
-          refreshing={refreshing}
-          commandOpen={command.status === "open"}
-          onToggleCommand={() => {
-            if (command.status === "open") {
-              closeCommand(command.sessionId);
-              return;
-            }
-            void openCommand({
-              kind: "command",
-              target: { scope: "global" },
-              origin: "command-shortcut",
-            });
-          }}
-          onToggleActivity={() =>
-            void toggleInspector({
-              kind: "network-activity",
-              target: { scope: "recent" },
-              origin: "activity-trigger",
-            })
-          }
-          onRefresh={() => void refreshSnapshot()}
-          onEditProfile={() =>
-            void openModal({
-              kind: "profile-edit",
-              target: { accountId: account.accountId },
-              origin: "profile-trigger",
-            })
-          }
-        />
-
-        <div className="product-workspace">
-          <HubDock
-            accountId={account.accountId}
-            contacts={account.contacts}
-            devices={account.devices}
-            spaces={spaceList.spaces}
-            activityOpen={activityOpen}
-            collapsed={mobileDockCollapsed}
-            onToggleCollapsed={() =>
-              setMobileDockCollapsed((collapsed) => !collapsed)
-            }
-            onToggleActivity={() =>
-              void toggleInspector({
-                kind: "network-activity",
-                target: { scope: "recent" },
-                origin: "activity-trigger",
-              })
-            }
-          />
-
-          <section className="product-view">
-            {(refreshError ||
-              backend.contentStorageDegraded) && (
-              <div className="product-notices" role="status">
-                {refreshError && (
-                  <span className="product-refresh-error" role="alert">
-                    <AlertIcon aria-hidden="true" size={15} />
-                    {messages.app.refreshFailed}
-                  </span>
-                )}
-                {backend.contentStorageDegraded && (
-                  <span>
-                    <AlertIcon aria-hidden="true" size={15} />
-                    {messages.app.contentStorageDegraded}
-                  </span>
-                )}
-              </div>
-            )}
-            <Outlet />
-          </section>
-        </div>
-
-        <UtilityLayer />
-      </div>
-    </motion.main>
+      <UtilityLayer />
+    </>
   );
 }

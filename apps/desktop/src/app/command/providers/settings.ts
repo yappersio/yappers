@@ -1,23 +1,13 @@
+import { productSettingsSections } from "../../router/routeDescriptors";
 import type { CommandProvider, SettingsSectionId } from "../types";
-import { boundedStable, textParts } from "./shared";
+import { stableById, textParts } from "./shared";
 
-const sections: readonly SettingsSectionId[] = [
-  "general",
-  "profile",
-  "appearance",
-  "privacy",
-  "contribution",
-  "desktop",
-  "devices",
-  "about",
-];
+const sections: readonly SettingsSectionId[] = productSettingsSections;
 
 export const settingsProvider: CommandProvider = {
   id: "settings",
-  maxResults: sections.length,
   collect(context, copy) {
-    if (context.mode !== "ready") return [];
-    return boundedStable(
+    return stableById(
       sections.map((section) => ({
         id: `settings:${section}`,
         group: "settings",
@@ -30,7 +20,6 @@ export const settingsProvider: CommandProvider = {
         sourceRevision: context.sourceRevision,
         safeRecentDestination: true,
       })),
-      sections.length,
     );
   },
 };
