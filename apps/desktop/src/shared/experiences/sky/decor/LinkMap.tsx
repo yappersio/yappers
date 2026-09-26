@@ -1,0 +1,88 @@
+// Open Sky's link map (design-system 2.7, 4.1 "Link map"): flight lines
+// between round windows on a pale sky card. Nodes keep the shared layout
+// (`layoutLinkMap`); edges become arcs, dotted like the places row's route
+// when direct, dashed amber when relayed, faint while connecting. You are
+// the accent window. Static: the drawing never animates. The picture is
+// `aria-hidden`; the same facts are a list for assistive technology.
+
+import type { DecorSlotProps } from "../../../theme/decorSlots";
+import { layoutLinkMap, type PlacedLinkNode } from "../../../theme/linkMapLayout";
+import { userTextLang } from "../../../theme/userTextLang";
+import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
+
+/** The drawing's coordinate box; the SVG scales to its column. */
+const BOX = { w: 264, h: 220 } as const;
+const NODE_R = 8;
+const SELF_R = 11;
+
+function point(placed: readonly PlacedLinkNode[], id: string): { x: number; y: number } | null {
+  const found = placed.find((node) => node.id === id);
+  return found === undefined ? null : { x: found.x, y: found.y };
+}
+
+/** A flight arc from `a` to `b`, bowed upwards like a route on a map. */
+function arc(a: { x: number; y: number }, b: { x: number; y: number }): string {
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2 - Math.hypot(b.x - a.x, b.y - a.y) * 0.18;
+  const f = (value: number) => Math.round(value * 10) / 10;
+  return `M${f(a.x)} ${f(a.y)} Q${f(mx)} ${f(my)} ${f(b.x)} ${f(b.y)}`;
+}
+
+export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
+  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  return (
+    <figure data-scope="link-map" data-part="root">
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
+        <rect data-scope="link-map" data-part="card" x="0" y="0" width={BOX.w} height={BOX.h} rx="14" />
+        {edges.map((edge) => {
+          const from = point(placed, edge.from);
+          const to = point(placed, edge.to);
+          if (from === null || to === null) return null;
+          return (
+            <path
+              key={`${edge.from}-${edge.to}`}
+              data-scope="link-map"
+              data-part="edge"
+              data-path={edge.path}
+              d={arc(from, to)}
+            />
+          );
+        })}
+        {placed.map((node) => {
+          const self = node.kind !== "more" && node.node.kind === "self";
+          const r = self ? SELF_R : NODE_R;
+          return (
+            <g
+              key={node.id}
+              data-scope="link-map"
+              data-part="node"
+              data-kind={node.kind === "more" ? "more" : node.node.kind}
+              data-path={node.kind === "more" ? undefined : node.node.path}
+              data-state={node.kind === "more" ? undefined : node.node.state}
+              data-focused={node.id === focusId ? "" : undefined}
+            >
+              <circle data-part="window" cx={node.x} cy={node.y} r={r} />
+              <circle data-part="crown" cx={node.x} cy={node.y - r * 0.35} r={r * 0.45} />
+              <text
+                x={node.x}
+                y={node.y + r + 12}
+                textAnchor="middle"
+                data-type="micro"
+                lang={node.kind === "more" ? undefined : userTextLang(node.node.label)}
+              >
+                {node.kind === "more" ? `+${node.count}` : node.node.label}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <HubVisuallyHidden as="ul">
+        {nodes.map((node) => (
+          <li key={node.id} lang={userTextLang(node.label)}>
+            {node.label}
+          </li>
+        ))}
+      </HubVisuallyHidden>
+    </figure>
+  );
+}

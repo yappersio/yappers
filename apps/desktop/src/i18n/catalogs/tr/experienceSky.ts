@@ -2,4 +2,14 @@
 
 import type { MessageCatalog } from "../../types";
 
-export const experienceSkyMessages: MessageCatalog["experienceSky"] = {};
+export const experienceSkyMessages: MessageCatalog["experienceSky"] = {
+  header: {
+    refreshing: "Yeti\u015fiyor\u2026",
+    failed: "Yenilenemedi",
+  },
+  channelStart: "#{name} kanal\u0131na ho\u015f geldin",
+  portal: {
+    members: (count: number) => `${count} \u00fcye`,
+    channels: (count: number) => `${count} kanal`,
+  },
+};
