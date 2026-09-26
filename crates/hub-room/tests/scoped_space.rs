@@ -48,12 +48,12 @@ use hub_core::{
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAccessRevokedAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomChannelUpdatedAction, RoomMessagePinnedAction, RoomMessageUnpinnedAction,
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomMessagePinnedAction,
+        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
         RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
         RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
@@ -13448,4 +13448,744 @@ fn a_reaction_to_a_deleted_message_stands_and_one_in_a_cut_lane_has_no_effect() 
         Some(&ScopedRejectReason::AfterDenialCutoff)
     );
     assert_eq!(state.reactions(message_id).count(), 0);
+}
+
+// ADR 0055 plan slice S37g, owner decision 88: device losses.
+
+/// A device loss: `author_key`'s statement, as `author`, that `subject`
+/// revoked `revoked`'s device in manifest `[99; 32]`, cutting that device's
+/// Space-scope chain at `cutoffs`, after `previous` in `author_key`'s Space
+/// chain and naming `causal_parents`.
+#[allow(clippy::too_many_arguments)]
+fn device_loss_operation(
+    author_key: &DeviceKeyBundle,
+    author: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    subject: AccountId,
+    revoked: &DeviceKeyBundle,
+    cutoffs: Vec<RoomScopedChainCutoff>,
+    previous: Option<&SignedRoomScopedOperation>,
+    causal_parents: Vec<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let action = RoomDeviceRevokedAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        device_id: revoked.device_id(),
+        device_generation: revoked.generation(),
+        revoking_manifest_id: ManifestId::from_bytes([99; 32]),
+        cutoffs: sorted_cutoffs(cutoffs),
+    };
+    let control = RoomScopedControlAction::device_revoked(&action).unwrap();
+    space_control_operation(
+        author_key,
+        author,
+        author_manifest,
+        room,
+        &control,
+        previous,
+        causal_parents,
+        created_at_ms,
+    )
+}
+
+/// OWNER's second device writes in the world's channel, its account revokes
+/// it, and it goes on signing under its older manifest: a message, then a
+/// kick of MEMBER. OWNER's first device states the loss, having admitted
+/// nothing of the device's Space chain, and the channel's record keeps its
+/// lane up to its first message: the kick and the later message are admitted
+/// without effect, the earlier message keeps its effect, in whatever order
+/// the operations fold. A fold holding the device's operations but not its
+/// loss -- a peer that has not learned of the revocation -- admits both with
+/// effect, and the loss's arrival recomputes them. While the channel holds no
+/// record of the loss the device's content there waits, and content extends
+/// a fold of the governance exactly.
+#[test]
+fn a_revoked_devices_message_and_kick_after_its_loss_have_no_effect() {
+    let world = build_world();
+    let revoked = device(9);
+    let incarnation = world.owner_incarnation();
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let open = opened_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        1,
+        None,
+        [53; 32],
+        1_090,
+    );
+    let before = message_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        2,
+        Some(open.unsigned.operation_id),
+        [65; 32],
+        1_095,
+        world.epoch_id,
+    );
+    let after = message_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        3,
+        Some(before.unsigned.operation_id),
+        [66; 32],
+        1_120,
+        world.epoch_id,
+    );
+    let kick = denial_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(accept_id),
+        vec![chain_cutoff(None, &world.member_key, 1)],
+        1,
+        None,
+        vec![accept_id],
+        1_125,
+    );
+    let loss = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![],
+        Some(&world.category_op),
+        vec![],
+        1_110,
+    );
+    let loss_id = loss.unsigned.operation_id;
+    let record = revocation_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        loss_id,
+        OWNER,
+        vec![chain_cutoff(Some(incarnation), &revoked, 2)],
+        6,
+        Some(world.placement_op.unsigned.operation_id),
+        vec![],
+        1_115,
+    );
+
+    let unaware =
+        reduce_scoped_space(world.room, &world.with(&[&open, &before, &after, &kick])).unwrap();
+    assert!(!unaware.is_member(MEMBER));
+    assert!(unaware.is_effective(kick.unsigned.operation_id));
+    assert!(unaware.is_effective(after.unsigned.operation_id));
+
+    let ops = world.with(&[&open, &before, &after, &kick, &loss, &record]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    let stated = state.device_loss(loss_id).unwrap();
+    assert_eq!(stated.subject_account_id, OWNER);
+    assert_eq!(
+        (stated.device_id, stated.device_generation),
+        (revoked.device_id(), revoked.generation())
+    );
+    assert!(state.device_lost(OWNER, revoked.device_id(), revoked.generation()));
+    assert!(!state.device_lost(OWNER, world.owner_key.device_id(), 1));
+    assert!(state.is_member(MEMBER));
+    for cut in [&kick, &after] {
+        let operation_id = cut.unsigned.operation_id;
+        assert!(state.is_admitted(operation_id));
+        assert_eq!(
+            state.ineffective_reason(operation_id),
+            Some(&ScopedRejectReason::DeviceRevoked)
+        );
+    }
+    for kept in [
+        &open,
+        &before,
+        &record,
+        &world.owner_message,
+        &world.member_message,
+    ] {
+        assert!(state.is_effective(kept.unsigned.operation_id));
+    }
+    assert!(state.unrecorded_losses(world.channel).is_empty());
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+
+    let waiting = reduce_scoped_space(
+        world.room,
+        &world.with(&[&open, &before, &after, &kick, &loss]),
+    )
+    .unwrap();
+    for held in [&open, &before, &after] {
+        let operation_id = held.unsigned.operation_id;
+        assert!(!waiting.is_admitted(operation_id));
+        assert_eq!(waiting.rejection_reason(operation_id), None);
+    }
+    assert_eq!(
+        authorize_scoped_operation(&waiting, &open),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+    assert_eq!(
+        waiting.unrecorded_losses(world.channel),
+        BTreeSet::from([(loss_id, OWNER)])
+    );
+    assert_eq!(
+        waiting.ineffective_reason(kick.unsigned.operation_id),
+        Some(&ScopedRejectReason::DeviceRevoked)
+    );
+
+    let governance =
+        reduce_scoped_space_extensible(world.room, &world.with(&[&kick, &loss, &record])).unwrap();
+    let extended = extend_scoped_space(&governance, &[open, before, after])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        extended,
+        reduce_scoped_space_extensible(world.room, &ops).unwrap()
+    );
+}
+
+/// Two devices of OWNER state the loss of a third concurrently, each with
+/// the device's chains as it had admitted them: the first had seen both of
+/// its invites, the second only the first, and their records in the channel
+/// keep its lane up to three and two. The losses intersect in the Space scope
+/// and the records in the channel, so the smaller cutoff wins wherever the
+/// operations fold -- and while one loss has no record in the channel, the
+/// device's content there waits for it.
+#[test]
+fn concurrent_device_losses_intersect_to_the_smaller_cutoff() {
+    let world = build_world();
+    let revoked = device(9);
+    let sibling = device(10);
+    let incarnation = world.owner_incarnation();
+    let placement_id = world.placement_op.unsigned.operation_id;
+    let first_invite = invite_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        1,
+        None,
+        vec![world.category_op.unsigned.operation_id],
+        [71; 32],
+        1_090,
+    );
+    let second_invite = invite_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        2,
+        Some(first_invite.unsigned.operation_id),
+        vec![],
+        [72; 32],
+        1_095,
+    );
+    let open = opened_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        1,
+        None,
+        [54; 32],
+        1_090,
+    );
+    let first_message = message_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        2,
+        Some(open.unsigned.operation_id),
+        [67; 32],
+        1_092,
+        world.epoch_id,
+    );
+    let second_message = message_operation(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        incarnation,
+        3,
+        Some(first_message.unsigned.operation_id),
+        [68; 32],
+        1_097,
+        world.epoch_id,
+    );
+    let wide = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![chain_cutoff(None, &revoked, 2)],
+        Some(&world.category_op),
+        vec![second_invite.unsigned.operation_id],
+        1_100,
+    );
+    let narrow = device_loss_operation(
+        &sibling,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![chain_cutoff(None, &revoked, 1)],
+        None,
+        vec![first_invite.unsigned.operation_id],
+        1_100,
+    );
+    let wide_record = revocation_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        wide.unsigned.operation_id,
+        OWNER,
+        vec![chain_cutoff(Some(incarnation), &revoked, 3)],
+        6,
+        Some(placement_id),
+        vec![],
+        1_105,
+    );
+    let narrow_record = revocation_record_operation(
+        &sibling,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        narrow.unsigned.operation_id,
+        OWNER,
+        vec![chain_cutoff(Some(incarnation), &revoked, 2)],
+        1,
+        None,
+        vec![placement_id],
+        1_105,
+    );
+    let extra = [
+        &first_invite,
+        &second_invite,
+        &open,
+        &first_message,
+        &second_message,
+        &wide,
+        &narrow,
+        &wide_record,
+        &narrow_record,
+    ];
+
+    let ops = world.with(&extra);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    for loss in [&wide, &narrow, &wide_record, &narrow_record] {
+        assert!(state.is_effective(loss.unsigned.operation_id));
+    }
+    for kept in [&first_invite, &open, &first_message] {
+        assert!(state.is_effective(kept.unsigned.operation_id));
+    }
+    for cut in [&second_invite, &second_message] {
+        assert_eq!(
+            state.ineffective_reason(cut.unsigned.operation_id),
+            Some(&ScopedRejectReason::DeviceRevoked)
+        );
+    }
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+    let mut rotated = ops.clone();
+    rotated.rotate_left(ops.len() / 2);
+    assert_eq!(reduce_scoped_space(world.room, &rotated).unwrap(), state);
+
+    let without_narrow_record = world.with(&extra[..extra.len() - 1]);
+    let waiting = reduce_scoped_space(world.room, &without_narrow_record).unwrap();
+    for held in [&open, &first_message, &second_message] {
+        let operation_id = held.unsigned.operation_id;
+        assert!(!waiting.is_admitted(operation_id));
+        assert_eq!(waiting.rejection_reason(operation_id), None);
+    }
+    assert_eq!(
+        waiting.unrecorded_losses(world.channel),
+        BTreeSet::from([(narrow.unsigned.operation_id, OWNER)])
+    );
+    assert!(waiting.is_effective(first_invite.unsigned.operation_id));
+}
+
+/// A revoked device forks its chain in a channel's authority scope: a second
+/// placement at a sequence the record of its loss there keeps, which the
+/// record never saw. Only what the record's causal past holds keeps its
+/// effect there, so the fork has none -- as a forged access grant would
+/// not -- in whatever order the operations fold.
+#[test]
+fn a_revoked_devices_fork_in_a_channels_authority_scope_has_no_effect() {
+    let world = build_world();
+    let revoked = device(9);
+    let placement_id = world.placement_op.unsigned.operation_id;
+    let kept = placement_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        None,
+        vec![placement_id],
+        1_090,
+    );
+    let fork = placement_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        None,
+        vec![placement_id],
+        1_120,
+    );
+    let loss = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![],
+        Some(&world.category_op),
+        vec![],
+        1_100,
+    );
+    let record = revocation_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        loss.unsigned.operation_id,
+        OWNER,
+        vec![chain_cutoff(None, &revoked, 1)],
+        6,
+        Some(placement_id),
+        vec![kept.unsigned.operation_id],
+        1_105,
+    );
+
+    let unaware = reduce_scoped_space(world.room, &world.with(&[&kept, &fork])).unwrap();
+    assert_eq!(unaware.ineffective_reason(fork.unsigned.operation_id), None);
+
+    let ops = world.with(&[&kept, &fork, &loss, &record]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_effective(record.unsigned.operation_id));
+    assert_eq!(state.ineffective_reason(kept.unsigned.operation_id), None);
+    assert!(state.is_admitted(fork.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(fork.unsigned.operation_id),
+        Some(&ScopedRejectReason::DeviceRevoked)
+    );
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
+}
+
+/// A device loss names a device of its own author's account, never the
+/// author's own device, and keeps what of that device its causal past holds;
+/// it needs no bit, only an account that ever joined the Space, and has no
+/// effect after an effective loss of the same device. A channel's record of
+/// it lists the revoked device's chains alone, is never the revoked device's
+/// own, and needs `manage_channels` from another account -- which records it
+/// only where the device's account no longer reads.
+#[test]
+fn device_losses_and_their_records_bind_their_account_device_and_causal_past() {
+    let world = build_world();
+    let revoked = device(9);
+    let state = reduce_scoped_space(world.room, &world.operations()).unwrap();
+    let judge = |state: &ScopedSpaceState, operation: &SignedRoomScopedOperation| {
+        authorize_scoped_operation(state, operation)
+    };
+    let loss_of = |subject: AccountId, lost: &DeviceKeyBundle| {
+        device_loss_operation(
+            &world.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            subject,
+            lost,
+            vec![],
+            Some(&world.category_op),
+            vec![],
+            1_100,
+        )
+    };
+    for invalid in [
+        loss_of(MEMBER, &world.member_key),
+        loss_of(OWNER, &world.owner_key),
+    ] {
+        assert_eq!(
+            judge(&state, &invalid),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidDeviceLossContext)
+        );
+    }
+
+    // The loss follows an invite of the device it cuts at 0.
+    let invite = invite_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        1,
+        None,
+        vec![world.category_op.unsigned.operation_id],
+        [73; 32],
+        1_090,
+    );
+    let with_invite = reduce_scoped_space(world.room, &world.with(&[&invite])).unwrap();
+    let below = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![],
+        Some(&world.category_op),
+        vec![invite.unsigned.operation_id],
+        1_100,
+    );
+    assert_eq!(
+        judge(&with_invite, &below),
+        ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast)
+    );
+
+    // An account that never joined, and a member that holds no bit beyond
+    // the default mask.
+    let outsider = device(3);
+    let stranger = device_loss_operation(
+        &outsider,
+        OUTSIDER,
+        OUTSIDER_MANIFEST,
+        world.room,
+        OUTSIDER,
+        &device(13),
+        vec![],
+        None,
+        vec![world.category_op.unsigned.operation_id],
+        1_100,
+    );
+    assert_eq!(
+        judge(&state, &stranger),
+        ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossNotMember)
+    );
+    let member_loss = device_loss_operation(
+        &world.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        world.room,
+        MEMBER,
+        &device(12),
+        vec![],
+        Some(&world.accept_op),
+        vec![],
+        1_100,
+    );
+    assert_eq!(judge(&state, &member_loss), ScopedAuthorization::Admit);
+
+    let loss = loss_of(OWNER, &revoked);
+    let loss_id = loss.unsigned.operation_id;
+    let with_loss = reduce_scoped_space(world.room, &world.with(&[&loss])).unwrap();
+    assert!(with_loss.is_effective(loss_id));
+    let again = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![],
+        Some(&loss),
+        vec![],
+        1_101,
+    );
+    assert_eq!(
+        judge(&with_loss, &again),
+        ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceAlreadyLost)
+    );
+    let placement_id = world.placement_op.unsigned.operation_id;
+    let record_by = |key: &DeviceKeyBundle,
+                     account: AccountId,
+                     manifest: ManifestId,
+                     cutoffs: Vec<RoomScopedChainCutoff>| {
+        revocation_record_operation(
+            key,
+            account,
+            manifest,
+            world.room,
+            world.channel,
+            loss_id,
+            OWNER,
+            cutoffs,
+            1,
+            None,
+            vec![placement_id],
+            1_105,
+        )
+    };
+    let incarnation = world.owner_incarnation();
+    let own_record = record_by(
+        &device(10),
+        OWNER,
+        OWNER_MANIFEST,
+        vec![chain_cutoff(Some(incarnation), &revoked, 1)],
+    );
+    assert_eq!(judge(&with_loss, &own_record), ScopedAuthorization::Admit);
+    for invalid in [
+        record_by(&revoked, OWNER, OWNER_MANIFEST, vec![]),
+        record_by(
+            &device(10),
+            OWNER,
+            OWNER_MANIFEST,
+            vec![chain_cutoff(Some(incarnation), &world.owner_key, 2)],
+        ),
+    ] {
+        assert_eq!(
+            judge(&with_loss, &invalid),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext)
+        );
+    }
+    assert_eq!(
+        judge(
+            &with_loss,
+            &record_by(&world.member_key, MEMBER, MEMBER_MANIFEST, vec![])
+        ),
+        ScopedAuthorization::Reject(ScopedRejectReason::RevocationCutoffPermissionDenied)
+    );
+
+    // OWNER holds `manage_channels`, but records MEMBER's loss of a device
+    // only once MEMBER no longer reads the channel.
+    let member_loss_id = member_loss.unsigned.operation_id;
+    let moderator_record = revocation_record_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        member_loss_id,
+        MEMBER,
+        vec![],
+        6,
+        Some(placement_id),
+        vec![],
+        1_110,
+    );
+    let reading = reduce_scoped_space(world.room, &world.with(&[&member_loss])).unwrap();
+    assert!(reading.is_effective(member_loss_id));
+    assert_eq!(
+        judge(&reading, &moderator_record),
+        ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossRecordNotOwed)
+    );
+    let accept_id = world.accept_op.unsigned.operation_id;
+    let kick = denial_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(accept_id),
+        vec![chain_cutoff(None, &world.member_key, 2)],
+        world.category_op.unsigned.id_body.author_seq + 1,
+        Some(world.category_op.unsigned.operation_id),
+        vec![member_loss_id],
+        1_105,
+    );
+    let gone = reduce_scoped_space(world.room, &world.with(&[&member_loss, &kick])).unwrap();
+    assert!(gone.is_effective(kick.unsigned.operation_id));
+    assert!(gone.is_effective(member_loss_id));
+    assert_eq!(gone.channel_access(MEMBER, world.channel), None);
+    assert_eq!(judge(&gone, &moderator_record), ScopedAuthorization::Admit);
+}
+
+/// A revoked device forks its Space-scope chain: a second operation at a
+/// sequence its loss's cutoff keeps, which the loss never saw. Only what the
+/// loss's causal past holds keeps its effect, so the fork has none, in
+/// whatever order the operations fold.
+#[test]
+fn a_revoked_devices_fork_below_its_cutoff_has_no_effect_in_the_space_scope() {
+    let world = build_world();
+    let revoked = device(9);
+    let category_id = world.category_op.unsigned.operation_id;
+    let invite = invite_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        1,
+        None,
+        vec![category_id],
+        [73; 32],
+        1_090,
+    );
+    let fork = invite_operation_by(
+        &revoked,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        THIRD,
+        1,
+        None,
+        vec![category_id],
+        [74; 32],
+        1_120,
+    );
+    let loss = device_loss_operation(
+        &world.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        OWNER,
+        &revoked,
+        vec![chain_cutoff(None, &revoked, 1)],
+        Some(&world.category_op),
+        vec![invite.unsigned.operation_id],
+        1_100,
+    );
+
+    let unaware = reduce_scoped_space(world.room, &world.with(&[&invite, &fork])).unwrap();
+    assert!(unaware.is_effective(fork.unsigned.operation_id));
+
+    let ops = world.with(&[&invite, &fork, &loss]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    assert!(state.is_effective(loss.unsigned.operation_id));
+    assert!(state.is_effective(invite.unsigned.operation_id));
+    assert!(state.is_admitted(fork.unsigned.operation_id));
+    assert_eq!(
+        state.ineffective_reason(fork.unsigned.operation_id),
+        Some(&ScopedRejectReason::DeviceRevoked)
+    );
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
 }

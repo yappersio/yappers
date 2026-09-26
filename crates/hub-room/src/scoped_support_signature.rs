@@ -1,7 +1,14 @@
 //! Historical account/device provenance for one staged support selector.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hub_core::{
-    codec::encode_canonical_body, ids::ManifestId, manifest_authority::ManifestAuthorityCommitment,
+    codec::encode_canonical_body,
+    governance::RootGovernanceEnvelope,
+    ids::{GovernanceOpId, ManifestId},
+    manifest::DeviceManifest,
+    manifest_authority::ManifestAuthorityCommitment,
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_support::RoomScopedSupportOperation,
 };
@@ -74,6 +81,117 @@ pub fn verify_scoped_support_signature<'a>(
     })
 }
 
+/// The manifest provenance of a device loss (ADR 0055 plan slice S37g, owner
+/// decision 88), which its reducer cannot see: the loss names a manifest of
+/// its author's account, held by `authority`, in which the revoked device is
+/// no longer active; the account's governance, as `authority` holds it,
+/// shows that device revoked; and its author signed the loss under that
+/// manifest or one descending from it, whose governance includes every head
+/// of that manifest's. So the revoked device itself, active only in
+/// manifests that do not include its revocation, never states its own loss
+/// -- not even under a concurrent branch of the governance a higher
+/// generation -- and no device states the loss of a sibling still active,
+/// not even by naming an older manifest the sibling was not yet paired in.
+/// Checked after
+/// [`verify_scoped_support_signature`], against the same authority; every
+/// operation but a device loss passes unchecked. A revoking manifest
+/// `authority` does not hold is [`ScopedSupportSignatureError::MissingManifest`],
+/// which a newer authority may bring.
+pub fn verify_device_loss_provenance(
+    operation: &SignedRoomScopedOperation,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(), ScopedSupportSignatureError> {
+    let Ok(DecodedRoomScopedControlAction::DeviceRevoked(loss)) =
+        decode_room_scoped_control_action(operation)
+    else {
+        return Ok(());
+    };
+    let body = &operation.unsigned.id_body;
+    if loss.subject_account_id != authority.account_id()
+        || body.author_account_id != authority.account_id()
+    {
+        return Err(ScopedSupportSignatureError::AccountAuthorityMismatch);
+    }
+    let manifests = authority.manifests();
+    let revoking = manifests.manifest(loss.revoking_manifest_id).ok_or(
+        ScopedSupportSignatureError::MissingManifest {
+            manifest_id: loss.revoking_manifest_id,
+        },
+    )?;
+    let signed_under = manifests.manifest(body.author_manifest_id).ok_or(
+        ScopedSupportSignatureError::MissingManifest {
+            manifest_id: body.author_manifest_id,
+        },
+    )?;
+    let active_when_revoked = manifests
+        .active_device(
+            loss.subject_account_id,
+            loss.revoking_manifest_id,
+            loss.device_id,
+            loss.device_generation,
+        )
+        .is_some();
+    let active_now = authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == loss.device_id && entry.device_generation == loss.device_generation
+        });
+    let revoked = authority
+        .governance()
+        .reduction()
+        .devices
+        .iter()
+        .filter(|device| device.device_id == loss.device_id)
+        .flat_map(|device| &device.generations)
+        .any(|generation| {
+            generation.device_generation == loss.device_generation && !generation.active
+        });
+    if active_when_revoked || active_now || !revoked {
+        return Err(ScopedSupportSignatureError::DeviceLossOfUnrevokedDevice);
+    }
+    if !descends_from(authority.governance_envelopes(), signed_under, revoking) {
+        return Err(ScopedSupportSignatureError::DeviceLossBeforeRevocation);
+    }
+    Ok(())
+}
+
+/// Whether `descendant`'s governance includes every head of `ancestor`'s:
+/// the account's governance, as `envelopes` hold it, reaches each from
+/// `descendant`'s heads through their parents.
+fn descends_from(
+    envelopes: &[RootGovernanceEnvelope],
+    descendant: &DeviceManifest,
+    ancestor: &DeviceManifest,
+) -> bool {
+    let parents: BTreeMap<GovernanceOpId, &[GovernanceOpId]> = envelopes
+        .iter()
+        .map(|envelope| {
+            let unsigned = &envelope.unsigned;
+            (
+                unsigned.governance_op_id,
+                unsigned.id_body.parents.as_slice(),
+            )
+        })
+        .collect();
+    let mut past = BTreeSet::new();
+    let mut frontier = descendant.id_body.governance_heads.as_slice().to_vec();
+    while let Some(governance_op_id) = frontier.pop() {
+        if past.insert(governance_op_id) {
+            frontier.extend(parents.get(&governance_op_id).copied().unwrap_or_default());
+        }
+    }
+    ancestor
+        .id_body
+        .governance_heads
+        .as_slice()
+        .iter()
+        .all(|head| past.contains(head))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScopedSupportSignatureError {
     #[error("invalid scoped support record")]
@@ -91,4 +209,8 @@ pub enum ScopedSupportSignatureError {
     DeviceNotInManifest,
     #[error("invalid scoped support operation signature")]
     InvalidSignature,
+    #[error("device loss names a device its account's governance has not revoked")]
+    DeviceLossOfUnrevokedDevice,
+    #[error("device loss is signed under a manifest not including its device's revocation")]
+    DeviceLossBeforeRevocation,
 }

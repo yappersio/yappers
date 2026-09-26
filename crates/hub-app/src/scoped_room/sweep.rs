@@ -45,6 +45,12 @@
 //!    [`ScopedRoomUseCases::seal_account_devices`]; see `super::epoch_rotation`'s
 //!    "Devices").
 //!
+//! A device loss arriving from elsewhere (ADR 0055 plan slice S37g, owner
+//! decision 88) asks for a sweep of every channel too, so step 1 records it
+//! in each channel its device's account no longer reads; the account's own
+//! devices record it everywhere else, each once it caught up on the channel
+//! (`super::denial`'s "Device losses").
+//!
 //! A channel this device does not read is skipped: it holds no key there and
 //! could state nothing of it in a record. So is a deleted channel, and every
 //! channel of a deleted Space (ADR 0055 plan slice S41c): nothing is ever
@@ -93,7 +99,10 @@
 //! account alone in every channel, and a watcher that falls behind it checks
 //! every member's devices. A watcher's first sweep, as it starts, checks
 //! this device's own account's devices: a sibling paired while this device
-//! was offline gets its keys too.
+//! was offline gets its keys too. A change of the own account's devices
+//! also states, at once, the loss of each device it revoked once this
+//! device has caught up on the room (ADR 0055 plan slice S37g,
+//! [`ScopedRoomUseCases::complete_caught_up_device_losses`]).
 //!
 //! # Who seals a changed account's devices
 //!
@@ -248,10 +257,11 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// floor of every operation the sweep authors, which follows them -- or
 /// `None` when it asks nothing (see the module doc). Only an operation that
 /// arrived from elsewhere asks: a Space-scope denial, role assignment,
-/// unassignment, update or deletion, or Admin appointment or removal asks
-/// for every channel, a channel access grant or revoke for its own channel;
-/// each of them that is a loss -- a denial, an unassignment, an update, a
-/// deletion, an Admin removal, a revoke -- also names its loss.
+/// unassignment, update or deletion, Admin appointment or removal, or device
+/// loss (ADR 0055 plan slice S37g) asks for every channel, a channel access
+/// grant or revoke for its own channel; each of them that is a loss -- a
+/// denial, an unassignment, an update, a deletion, an Admin removal, a
+/// device loss, a revoke -- also names its loss.
 pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTarget, u64)> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
@@ -277,7 +287,8 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
                 | DecodedRoomScopedControlAction::RoleUnassigned(_)
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)
-                | DecodedRoomScopedControlAction::AdminRemoved(_),
+                | DecodedRoomScopedControlAction::AdminRemoved(_)
+                | DecodedRoomScopedControlAction::DeviceRevoked(_),
                 None,
             ) => (SweptChannels::Every, true),
             (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {
@@ -474,6 +485,7 @@ async fn watch_room(
             changed = authority_changes.recv(), if !authority_changes_closed => {
                 match changed {
                     Ok(account_id) if Some(account_id) == own => {
+                        complete_device_losses(&app, &device, room_id);
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
                         due = Some(match due.take() {
@@ -531,6 +543,24 @@ async fn watch_room(
     }
 }
 
+/// ADR 0055 plan slice S37g: states what the own account's revoked devices
+/// owe `room_id` as `device`, should it have caught up on the room already
+/// ([`ScopedRoomUseCases::complete_caught_up_device_losses`]); else the
+/// next equal digest from a peer of another account does. A failure is
+/// logged: that digest retries it.
+fn complete_device_losses(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
+    let Some(now_ms) = current_time_ms() else {
+        tracing::warn!(room = ?room_id, "scoped sweep: the local clock is unavailable");
+        return;
+    };
+    if let Err(error) = app
+        .scoped_rooms()
+        .complete_caught_up_device_losses(device, room_id, now_ms)
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped sweep: stating the device losses failed");
+    }
+}
+
 /// ADR 0055 plan slice S37e: `due` and `deferred`, a watcher's two sweep
 /// slots, joined by a check of `accounts`' devices (every member's for
 /// `None`): its rotations in the ordinary slot, its seals in the deferred
@@ -582,8 +612,8 @@ fn run_sweep(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, sweep
 
 impl ScopedRoomUseCases {
     /// Sweeps `target`'s channels of `room_id` as `device` (see the module
-    /// doc's four steps), channel by channel, under the room lock, from the
-    /// state it reads now, authoring each step in its own batch.
+    /// doc's steps), channel by channel, under the room lock, from the state
+    /// it reads now, authoring each step in its own batch.
     pub(super) fn sweep_channels(
         &self,
         device: &DeviceKeyBundle,
@@ -832,7 +862,9 @@ impl ScopedRoomUseCases {
 /// `channel_id` waits on in `state`, its loss fold, whose author could not
 /// record it there (see the module doc): one whose author neither reads the
 /// channel now nor is the loss's own subject, since a leaver records its own
-/// chains. `scopes` are the Space and channel authority scopes the
+/// chains -- but a device loss's (ADR 0055 plan slice S37g) whenever its
+/// author's account, the one whose device it revoked, does not read the
+/// channel. `scopes` are the Space and channel authority scopes the
 /// revocations live in; one this store does not hold, which the fold could
 /// not have reported, is left out.
 fn unreached_revocations(
@@ -850,7 +882,9 @@ fn unreached_revocations(
         let Some(author_account_id) = revocation_author(store, scopes, revocation_id)? else {
             continue;
         };
-        let reached = author_account_id == subject_account_id
+        let own_chains =
+            author_account_id == subject_account_id && state.device_loss(revocation_id).is_none();
+        let reached = own_chains
             || state
                 .channel_access(author_account_id, channel_id)
                 .is_some();

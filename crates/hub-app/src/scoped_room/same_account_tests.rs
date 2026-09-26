@@ -12,7 +12,9 @@
 //! helpers across sibling test modules. Runtime-driven tests author against
 //! [`test_now_ms`]: the handshakes read the real clock however paused this
 //! test's own timers are. Run with `RUST_LOG` set, the runtimes' tracing
-//! shows ([`init_test_logging`]).
+//! shows ([`init_test_logging`]). The device-loss tests of plan slice S37g
+//! but one run no runtime: each drives the catch-up an equal digest round
+//! finds ([`catch_up`]) and the imports itself.
 
 use std::{
     collections::BTreeSet,
@@ -23,15 +25,17 @@ use std::{
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, DeviceId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeviceId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+    },
     limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
     room_operation::RoomOperationKind,
-    room_scope::RoomScopeIdBody,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         decode_room_scoped_control_action,
     },
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{SignedRoomScopedOperation, derive_room_scoped_operation_id},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{
@@ -41,7 +45,7 @@ use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
     scoped_link::{MemoryStreamWrite, MemoryWriteTap},
 };
-use hub_room::ScopedSpaceState;
+use hub_room::{ScopedRejectReason, ScopedSpaceState};
 use hub_store::{LocalIdentity, RoomScopedRoomOrigin, SourceSelector, VaultKey};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
@@ -53,8 +57,8 @@ use crate::{
 
 use super::{
     ScopedEndpointHint, ScopedInviteTicket, ScopedMessagePageRequest, ScopedRoomSessionRuntime,
-    ScopedSessionError, ScopedSyncingState, authoring, scoped_session_accept,
-    scoped_session_initiate,
+    ScopedSessionError, ScopedSyncingState, admission, authoring, projection,
+    scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
     sweep::{SweepTarget, SweptChannels},
 };
@@ -1692,4 +1696,765 @@ async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operation
         revocation <= 1 + reader_devices.div_ceil(ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS),
         "{revocation} operations for one rotation"
     );
+}
+
+/// A sweep of `account_id`'s own devices in every channel, which seals each
+/// of them the keys it lacks (ADR 0055 plan slice S37e).
+fn own_devices(account_id: AccountId) -> SweepTarget {
+    SweepTarget {
+        channels: SweptChannels::Every,
+        losses: Some(BTreeSet::new()),
+        accounts: Some(BTreeSet::from([account_id])),
+        seal_others: true,
+    }
+}
+
+/// ADR 0055 plan slice S37g: what `device` owes `room_id` of its account's
+/// revoked devices once caught up -- noted here as its last digest exchange
+/// with a peer of another account on the Space's topic and on every
+/// channel's having found it holding every head. Returns whether it
+/// committed anything.
+fn catch_up(device: &Device, room_id: RoomId, now_ms: u64) -> bool {
+    let channels =
+        projection::known_channel_ids(device.app.store(), room_id).expect("list the channels");
+    let mut scopes = vec![authoring::space_scope(room_id)];
+    for channel_id in channels {
+        scopes.push(authoring::channel_scope(room_id, channel_id));
+    }
+    for scope in scopes {
+        let topic = derive_room_scope_id(&scope).expect("derive the topic");
+        device
+            .app
+            .scoped_room_runtime
+            .note_digest_exchange(room_id, topic, true);
+    }
+    device
+        .app
+        .scoped_rooms()
+        .complete_caught_up_device_losses(&device.device, room_id, now_ms)
+        .expect("state what the account's revoked devices owe")
+}
+
+/// Every operation `holder` holds in `account_id`'s writer lane of
+/// `channel_id` under `incarnation`.
+fn lane_operations(
+    holder: &Device,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    incarnation: RoomOperationId,
+) -> Vec<SignedRoomScopedOperation> {
+    let lane = authoring::writer_scope(room_id, channel_id, account_id, incarnation);
+    authoring::fetch_scope_operations(holder.app.store(), lane).expect("read the writer lane")
+}
+
+/// The one message among `operations`.
+fn only_message(operations: &[SignedRoomScopedOperation]) -> RoomOperationId {
+    let mut messages = operations
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE)
+        .map(|operation| operation.unsigned.operation_id);
+    let message = messages.next().expect("a message");
+    assert!(messages.next().is_none(), "one message only");
+    message
+}
+
+/// A member account's device `d` pairs with the account's device `a`, is
+/// sealed the channel's keys by it and sends a message, all as
+/// [`a_new_devices_message_relayed_by_a_third_member_is_admitted_after_the_authority_refresh`]
+/// does, and `a` admits the message. Returns the owner's Space, its channel
+/// and the account's membership incarnation.
+fn member_account_with_a_writing_sibling(
+    owner: &Device,
+    a: &Device,
+    d: &Device,
+    base: u64,
+) -> (RoomId, RoomChannelId, RoomOperationId) {
+    let (room_id, channel_id, _) = room_with_members(owner, &[a], base);
+    pair(a, d);
+    register(d, owner, room_id);
+    import_room(a, d, room_id, channel_id);
+    a.app
+        .scoped_rooms()
+        .sweep_channels(
+            &a.device,
+            room_id,
+            &own_devices(a.account_id()),
+            base + 1_000,
+        )
+        .expect("seal the channel's keys to the sibling");
+    import_room(a, d, room_id, channel_id);
+    send(
+        d,
+        room_id,
+        channel_id,
+        "before the revocation",
+        base + 2_000,
+    );
+    import_room(d, a, room_id, channel_id);
+    let incarnation = space_state(a, room_id)
+        .membership(a.account_id())
+        .expect("the account is a member");
+    (room_id, channel_id, incarnation)
+}
+
+/// ADR 0055 plan slice S37g, the S3-1 scenario end to end (owner decision
+/// 88): a member account revokes a device that goes on writing under its
+/// older manifest. The revoking device, caught up, states the loss, and the
+/// channel's record keeps the message it had admitted from that device. The owner,
+/// which learned the revocation first, holds the device's messages back
+/// until the loss arrives, then shows the one written before the
+/// revocation, which reaches it only now, and never the one written after.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_devices_later_message_never_shows_while_its_earlier_one_arriving_late_does() {
+    let seed = fresh_seed();
+    let owner = Device::create("s37g-late-owner").await;
+    let a = Device::import("s37g-late-a", &seed).await;
+    let d = Device::import("s37g-late-d", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = member_account_with_a_writing_sibling(&owner, &a, &d, base);
+
+    revoke(&a, &d);
+    send(
+        &d,
+        room_id,
+        channel_id,
+        "after the revocation",
+        base + 3_000,
+    );
+    let uncaught = a
+        .app
+        .scoped_rooms()
+        .complete_caught_up_device_losses(&a.device, room_id, base + 4_000)
+        .expect("check the device losses");
+    assert!(!uncaught, "no loss before this device caught up");
+    assert!(catch_up(&a, room_id, base + 4_000));
+    assert!(space_state(&a, room_id).device_lost(
+        a.account_id(),
+        d.device_id(),
+        d.device.generation()
+    ));
+
+    register(&owner, &a, room_id);
+    import_room(&d, &owner, room_id, channel_id);
+    for text in ["before the revocation", "after the revocation"] {
+        assert!(!shows_text(&owner, room_id, channel_id, text), "{text}");
+    }
+    import_room(&a, &owner, room_id, channel_id);
+    assert!(shows_text(
+        &owner,
+        room_id,
+        channel_id,
+        "before the revocation"
+    ));
+    assert!(!shows_text(
+        &owner,
+        room_id,
+        channel_id,
+        "after the revocation"
+    ));
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88): a peer that holds the
+/// revocation of a member account's device, and no loss of it in the Space,
+/// keeps what that device signed waiting on the loss -- counted by its
+/// authority rounds too, though it asks for no authority -- and then drops it
+/// with a typed reason. Offered again once the loss and its record arrived,
+/// it is admitted, and the message written before the revocation shows.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_devices_operations_wait_for_its_loss_and_expire_typed_without_one() {
+    let seed = fresh_seed();
+    let owner = Device::create("s37g-wait-owner").await;
+    let a = Device::import("s37g-wait-a", &seed).await;
+    let d = Device::import("s37g-wait-d", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, incarnation) =
+        member_account_with_a_writing_sibling(&owner, &a, &d, base);
+    revoke(&a, &d);
+    register(&owner, &a, room_id);
+
+    let lane = lane_operations(&d, room_id, channel_id, a.account_id(), incarnation);
+    let waiting = admission::ScopedAdmissionPendingReason::RevokedDeviceUncut {
+        account_id: a.account_id(),
+        device_id: d.device_id(),
+        device_generation: d.device.generation(),
+    };
+    let rooms = owner.app.scoped_rooms();
+    let report = rooms
+        .admit_batch(room_id, lane.clone(), Vec::new())
+        .expect("admit the device's lane");
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), lane.len());
+    assert!(
+        report
+            .pending
+            .iter()
+            .all(|pending| pending.reason == waiting)
+    );
+
+    for _ in 1..admission::SCOPED_STALE_AUTHORITY_ATTEMPTS {
+        let waited_on = rooms
+            .stale_authority_round(room_id)
+            .expect("an authority round");
+        assert!(waited_on.is_empty(), "no authority brings a loss");
+    }
+    tokio::time::advance(admission::SCOPED_STALE_AUTHORITY_WAIT).await;
+    let report = rooms
+        .admit_batch(room_id, Vec::new(), Vec::new())
+        .expect("judge the buffer again");
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.rejected.len(), lane.len());
+    let expired = admission::ScopedAdmissionRejectReason::RevokedDeviceUncutExpired {
+        account_id: a.account_id(),
+        device_id: d.device_id(),
+        device_generation: d.device.generation(),
+    };
+    assert!(
+        report
+            .rejected
+            .iter()
+            .all(|rejected| rejected.reason == expired)
+    );
+
+    assert!(catch_up(&a, room_id, base + 4_000));
+    import_scope(&a, &owner, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &a,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    // Offered again as a pull would offer it, with the message's channel
+    // object, which the offers above left out.
+    import_operations(&d, &owner, room_id, lane.clone());
+    let content = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id)
+        .expect("fold the channel's content");
+    assert!(
+        lane.iter()
+            .all(|operation| content.is_effective(operation.unsigned.operation_id))
+    );
+    assert!(shows_text(
+        &owner,
+        room_id,
+        channel_id,
+        "before the revocation"
+    ));
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88): the device that revokes two
+/// siblings holds none of the account's Spaces, so it states no loss;
+/// another device of the account that holds one does, with a record in its
+/// channel, once it learns the revocation and caught up -- only for the
+/// sibling that wrote there, and once however often it catches up.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_states_the_loss_in_a_space_its_revoking_device_does_not_hold() {
+    let seed = fresh_seed();
+    let owner = Device::create("s37g-complete-owner").await;
+    let a = Device::import("s37g-complete-a", &seed).await;
+    let b = Device::import("s37g-complete-b", &seed).await;
+    let d = Device::import("s37g-complete-d", &seed).await;
+    let e = Device::import("s37g-complete-e", &seed).await;
+    pair_all(&[&a, &b, &d, &e]);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = member_account_with_a_writing_sibling(&owner, &b, &d, base);
+    let account_id = b.account_id();
+
+    revoke(&a, &d);
+    revoke(&a, &e);
+    assert!(!catch_up(&a, room_id, base + 3_000));
+    assert!(space_state(&a, room_id).genesis_operation_id().is_none());
+
+    merge_governance(&b, &a);
+    for round in 0..2 {
+        catch_up(&b, room_id, base + 4_000 + round);
+    }
+    let state = channel_state(&b, room_id, channel_id);
+    let losses_of = |lost: &Device| -> Vec<RoomOperationId> {
+        state
+            .device_losses()
+            .filter(|(_, loss)| {
+                (
+                    loss.subject_account_id,
+                    loss.device_id,
+                    loss.device_generation,
+                ) == (account_id, lost.device_id(), lost.device.generation())
+            })
+            .map(|(loss_id, _)| loss_id)
+            .collect()
+    };
+    let losses = losses_of(&d);
+    assert_eq!(losses.len(), 1, "one loss, however often it catches up");
+    assert!(
+        losses_of(&e).is_empty(),
+        "no loss of a device that never wrote"
+    );
+    assert!(
+        state
+            .revocation_record(losses[0], channel_id, account_id)
+            .is_some()
+    );
+    assert!(shows_text(&b, room_id, channel_id, "before the revocation"));
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88): the Space owner's account
+/// revokes its second device, which had renamed the Space and, under its
+/// older manifest, sends a message and then kicks a member. A peer that
+/// learned the revocation first keeps all three waiting and, once the owner's
+/// first device states the loss, admits the kick and the message without
+/// effect and keeps the rename, which the loss follows; the kicked member, which admitted both
+/// before it learned the revocation, sees itself kicked and the message
+/// kept, until the loss and its record arrive and recompute them.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_devices_kick_and_message_have_no_effect_wherever_the_revocation_was_learned() {
+    let seed = fresh_seed();
+    let first = Device::import("s37g-kick-first", &seed).await;
+    let second = Device::import("s37g-kick-second", &seed).await;
+    let kicked = Device::create("s37g-kick-member").await;
+    let peer = Device::create("s37g-kick-peer").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&first, &[&kicked, &peer], base);
+    for member in [&kicked, &peer] {
+        register(&second, member, room_id);
+    }
+    let owner_account = first.account_id();
+    import_room(&first, &second, room_id, channel_id);
+    first
+        .app
+        .scoped_rooms()
+        .sweep_channels(
+            &first.device,
+            room_id,
+            &own_devices(owner_account),
+            base + 1_000,
+        )
+        .expect("seal the channel's keys to the second device");
+    import_room(&first, &second, room_id, channel_id);
+    let rename = second
+        .app
+        .scoped_rooms()
+        .rename_space(&second.device, room_id, "Renamed", base + 1_500)
+        .expect("the second device renames the Space");
+    import_scope(&second, &first, room_id, authoring::space_scope(room_id));
+
+    revoke(&first, &second);
+    send(
+        &second,
+        room_id,
+        channel_id,
+        "from the revoked device",
+        base + 2_000,
+    );
+    let kick = second
+        .app
+        .scoped_rooms()
+        .kick_member(&second.device, room_id, kicked.account_id(), base + 2_100)
+        .expect("the revoked device kicks under its older manifest");
+    assert!(catch_up(&first, room_id, base + 3_000));
+    let genesis = space_state(&first, room_id)
+        .genesis_operation_id()
+        .expect("the Space's genesis");
+    let message = only_message(&lane_operations(
+        &second,
+        room_id,
+        channel_id,
+        owner_account,
+        genesis,
+    ));
+
+    // The peer learned the revocation before the device's operations.
+    register(&peer, &first, room_id);
+    import_room(&second, &peer, room_id, channel_id);
+    assert!(space_state(&peer, room_id).is_member(kicked.account_id()));
+    assert!(!space_state(&peer, room_id).is_admitted(kick));
+    import_room(&first, &peer, room_id, channel_id);
+    let content = authoring::fetch_channel_content_state(&peer.app, room_id, channel_id)
+        .expect("fold the channel's content");
+    assert!(content.is_member(kicked.account_id()));
+    assert!(content.is_effective(rename));
+    for cut in [kick, message] {
+        assert_eq!(
+            content.ineffective_reason(cut),
+            Some(&ScopedRejectReason::DeviceRevoked)
+        );
+    }
+    assert!(!shows_text(
+        &peer,
+        room_id,
+        channel_id,
+        "from the revoked device"
+    ));
+
+    // The kicked member learned it only after them.
+    import_room(&second, &kicked, room_id, channel_id);
+    let content = authoring::fetch_channel_content_state(&kicked.app, room_id, channel_id)
+        .expect("fold the channel's content");
+    assert!(!content.is_member(kicked.account_id()));
+    assert!(content.is_effective(message));
+    register(&kicked, &first, room_id);
+    import_room(&first, &kicked, room_id, channel_id);
+    let content = authoring::fetch_channel_content_state(&kicked.app, room_id, channel_id)
+        .expect("fold the channel's content");
+    assert!(content.is_member(kicked.account_id()));
+    for cut in [kick, message] {
+        assert_eq!(
+            content.ineffective_reason(cut),
+            Some(&ScopedRejectReason::DeviceRevoked)
+        );
+    }
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88, review B2): the Space
+/// owner's account revokes its second device, which renames the Space under
+/// its older manifest; the first device, which admits its own account's
+/// operations whatever device signed them, renames the Space more than the
+/// pending buffer holds times on top. A member that learned the revocation
+/// pulls all of it, oldest first, in pages, before the loss: every rename
+/// names the revoked device's one, directly or through the chain before it,
+/// so none waits behind it and nothing is dropped. The loss, arriving last,
+/// keeps the rename it follows.
+#[tokio::test(start_paused = true)]
+async fn a_cold_pull_admits_what_others_built_on_a_revoked_devices_operation() {
+    const RENAMES: u64 = 300;
+    const PAGE: usize = 100;
+    let seed = fresh_seed();
+    let first = Device::import("s37g-cold-first", &seed).await;
+    let second = Device::import("s37g-cold-second", &seed).await;
+    let member = Device::create("s37g-cold-member").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 600_000;
+    let (room_id, _channel_id, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+
+    revoke(&first, &second);
+    let revoked_rename = second
+        .app
+        .scoped_rooms()
+        .rename_space(&second.device, room_id, "Revoked", base + 1_000)
+        .expect("the revoked device renames the Space");
+    import_scope(&second, &first, room_id, space);
+    let rooms = first.app.scoped_rooms();
+    for index in 0..RENAMES {
+        rooms
+            .rename_space(
+                &first.device,
+                room_id,
+                &format!("Renamed {index}"),
+                base + 2_000 + index,
+            )
+            .expect("rename the Space");
+    }
+
+    register(&member, &first, room_id);
+    let held = space_state(&member, room_id);
+    let mut pulled: Vec<SignedRoomScopedOperation> =
+        authoring::fetch_scope_operations(first.app.store(), space)
+            .expect("read the Space scope")
+            .into_iter()
+            .filter(|operation| !held.is_admitted(operation.unsigned.operation_id))
+            .collect();
+    pulled.sort_by_key(|operation| operation.unsigned.id_body.created_at_ms);
+    assert!(pulled.len() > 256, "{} operations", pulled.len());
+    for page in pulled.chunks(PAGE) {
+        import_operations(&first, &member, room_id, page.to_vec());
+    }
+    let state = space_state(&member, room_id);
+    assert!(state.is_effective(revoked_rename));
+    assert!(
+        pulled
+            .iter()
+            .all(|operation| state.is_admitted(operation.unsigned.operation_id))
+    );
+
+    assert!(catch_up(&first, room_id, base + 3_000));
+    import_scope(&first, &member, room_id, space);
+    let state = space_state(&member, room_id);
+    assert!(state.device_lost(
+        first.account_id(),
+        second.device_id(),
+        second.device.generation()
+    ));
+    assert!(state.is_effective(revoked_rename));
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88, review B1): a recovered
+/// device revokes its account's old device before it holds anything of the
+/// account's Space, where the old device had written. It states the loss
+/// only once a digest round found it caught up, from what it synced, so the
+/// loss and the channel's record keep the old device's message on every
+/// device.
+#[tokio::test(start_paused = true)]
+async fn a_recovered_device_states_its_old_devices_loss_only_once_caught_up() {
+    let seed = fresh_seed();
+    let owner = Device::create("s37g-caught-owner").await;
+    let old = Device::import("s37g-caught-old", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _tickets) = room_with_members(&owner, &[&old], base);
+    import_room(&owner, &old, room_id, channel_id);
+    send(&old, room_id, channel_id, "from the old device", base + 100);
+    import_room(&old, &owner, room_id, channel_id);
+
+    let recovered = Device::import("s37g-caught-new", &seed).await;
+    merge_governance(&recovered, &old);
+    revoke(&recovered, &old);
+    let account_id = recovered.account_id();
+    let scopes = [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ];
+    let lost = |holder: &Device| {
+        let Ok(state) = authoring::fetch_state(&holder.app, room_id, &scopes) else {
+            return false;
+        };
+        let mut losses = state.device_losses().filter(|(_, loss)| {
+            (
+                loss.subject_account_id,
+                loss.device_id,
+                loss.device_generation,
+            ) == (account_id, old.device_id(), old.device.generation())
+        });
+        losses.next().is_some_and(|(loss_id, _)| {
+            state
+                .revocation_record(loss_id, channel_id, account_id)
+                .is_some()
+        })
+    };
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let recovered_runtime = spawn_runtime(&recovered, &network);
+    let link = ScopedJoinLink::new(room_id, loopback_endpoint_hint(owner.endpoint_id()));
+    let redeemed = tokio::time::timeout(
+        Duration::from_secs(60),
+        recovered_runtime.redeem_join_link(link, None),
+    )
+    .await
+    .expect("the redemption finishes within 60 virtual seconds")
+    .expect("the link device answers");
+    assert_eq!(redeemed, ScopedJoinLinkRedemption::Joined(room_id));
+
+    wait_for(|| {
+        lost(&recovered)
+            && lost(&owner)
+            && shows_text(&recovered, room_id, channel_id, "from the old device")
+            && shows_text(&owner, room_id, channel_id, "from the old device")
+    })
+    .await;
+
+    let _ = recovered_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88, review Q3): an operation
+/// naming a revoked device's one releases it only once its own signature
+/// verified under an active device of a member. A copy of the owner's
+/// rename that names a manifest nobody holds, so its signature is never
+/// checked, leaves the revoked device's rename waiting; the genuine rename
+/// releases it.
+#[tokio::test(start_paused = true)]
+async fn a_fabricated_operation_naming_a_revoked_devices_operation_does_not_release_it() {
+    let seed = fresh_seed();
+    let first = Device::import("s37g-forged-first", &seed).await;
+    let second = Device::import("s37g-forged-second", &seed).await;
+    let member = Device::create("s37g-forged-member").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+
+    revoke(&first, &second);
+    let revoked_rename = second
+        .app
+        .scoped_rooms()
+        .rename_space(&second.device, room_id, "Revoked", base + 1_000)
+        .expect("the revoked device renames the Space");
+    import_scope(&second, &first, room_id, space);
+    let rename = first
+        .app
+        .scoped_rooms()
+        .rename_space(&first.device, room_id, "Renamed", base + 2_000)
+        .expect("rename the Space on top");
+    let operations =
+        authoring::fetch_scope_operations(first.app.store(), space).expect("read the Space scope");
+    let find = |operation_id: RoomOperationId| {
+        operations
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == operation_id)
+            .cloned()
+            .expect("the operation is held")
+    };
+    let (revoked, genuine) = (find(revoked_rename), find(rename));
+    assert!(
+        genuine
+            .unsigned
+            .id_body
+            .causal_parents
+            .as_slice()
+            .contains(&revoked_rename)
+    );
+    let mut forged = genuine.clone();
+    forged.unsigned.id_body.author_manifest_id = ManifestId::from_bytes([7; 32]);
+    forged.unsigned.operation_id =
+        derive_room_scoped_operation_id(&forged.unsigned.id_body).expect("derive the id");
+
+    register(&member, &first, room_id);
+    let rooms = member.app.scoped_rooms();
+    let report = rooms
+        .admit_batch(room_id, vec![revoked.clone(), forged], Vec::new())
+        .expect("admit the rename and the forgery");
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(report.pending.iter().any(|pending| {
+        pending.operation_id == revoked_rename
+            && pending.reason
+                == admission::ScopedAdmissionPendingReason::RevokedDeviceUncut {
+                    account_id: first.account_id(),
+                    device_id: second.device_id(),
+                    device_generation: second.device.generation(),
+                }
+    }));
+
+    let report = rooms
+        .admit_batch(room_id, vec![genuine], Vec::new())
+        .expect("admit the genuine rename");
+    assert!(report.admitted.contains(&revoked_rename), "{report:?}");
+    assert!(report.admitted.contains(&rename), "{report:?}");
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88): the revoked device of the
+/// Space owner's account invites a new account, which accepts, and the
+/// owner's first device renames the Space on top. A member that learned the
+/// revocation pulls all three, cold, before the loss: the rename rests on
+/// the acceptance, which rests on the invite, so the invite goes on though
+/// no operation of a member names it directly, and the new account joins.
+#[tokio::test(start_paused = true)]
+async fn a_cold_pull_admits_a_revoked_devices_invite_an_acceptance_rests_on() {
+    let seed = fresh_seed();
+    let first = Device::import("s37g-invite-first", &seed).await;
+    let second = Device::import("s37g-invite-second", &seed).await;
+    let member = Device::create("s37g-invite-member").await;
+    let joiner = Device::create("s37g-invite-joiner").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, _, _) = room_with_members(&first, &[&member], base);
+    let space = authoring::space_scope(room_id);
+    register(&second, &member, room_id);
+    import_scope(&first, &second, room_id, space);
+
+    revoke(&first, &second);
+    let ticket = second
+        .app
+        .scoped_rooms()
+        .invite(&second.device, room_id, joiner.account_id(), base + 1_000)
+        .expect("the revoked device invites a new account");
+    register(&joiner, &second, room_id);
+    register(&joiner, &member, room_id);
+    import_scope(&second, &joiner, room_id, space);
+    let joiner_rooms = joiner.app.scoped_rooms();
+    let request = joiner_rooms
+        .request_join(&joiner.device, &ticket, base + 1_010)
+        .expect("build the join request");
+    let acceptance = joiner_rooms
+        .accept_join(&joiner.device, &ticket, request, base + 1_020)
+        .expect("the new account accepts");
+    register(&first, &joiner, room_id);
+    import_scope(&second, &first, room_id, space);
+    import_operations(&joiner, &first, room_id, vec![acceptance.clone()]);
+    let rename = first
+        .app
+        .scoped_rooms()
+        .rename_space(&first.device, room_id, "Renamed", base + 2_000)
+        .expect("rename the Space on top");
+
+    register(&member, &first, room_id);
+    register(&member, &joiner, room_id);
+    let held = space_state(&member, room_id);
+    let mut pulled: Vec<SignedRoomScopedOperation> =
+        authoring::fetch_scope_operations(first.app.store(), space)
+            .expect("read the Space scope")
+            .into_iter()
+            .filter(|operation| !held.is_admitted(operation.unsigned.operation_id))
+            .collect();
+    pulled.sort_by_key(|operation| operation.unsigned.id_body.created_at_ms);
+    assert_eq!(pulled.len(), 3, "the invite, the acceptance and the rename");
+    import_operations(&first, &member, room_id, pulled);
+    let state = space_state(&member, room_id);
+    assert!(state.is_admitted(ticket.invite_operation.unsigned.operation_id));
+    assert!(state.is_admitted(acceptance.unsigned.operation_id));
+    assert!(state.is_admitted(rename));
+    assert!(state.is_member(joiner.account_id()));
+
+    assert!(catch_up(&first, room_id, base + 3_000));
+    import_scope(&first, &member, room_id, space);
+    assert!(space_state(&member, room_id).is_member(joiner.account_id()));
+}
+
+/// ADR 0055 plan slice S37g (owner decision 88): the Space owner's account
+/// revokes its second device, which wrote in the Space's open channel and in
+/// a private one only the owner reads. The first device states the loss once
+/// caught up on the Space and the open channel, whose topics another account
+/// shares -- never waiting on the private channel's, which no other account
+/// sends a digest of -- and records both channels in the same batch.
+#[tokio::test(start_paused = true)]
+async fn a_loss_waits_on_no_channel_only_its_own_account_reads() {
+    let seed = fresh_seed();
+    let first = Device::import("s37g-private-first", &seed).await;
+    let second = Device::import("s37g-private-second", &seed).await;
+    let member = Device::create("s37g-private-member").await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&first, &[&member], base);
+    let private = first
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(&first.device, room_id, "private", &[], base + 500)
+        .expect("create a private channel");
+    register(&second, &member, room_id);
+    for channel in [channel_id, private] {
+        import_room(&first, &second, room_id, channel);
+    }
+    send(&second, room_id, channel_id, "a shared note", base + 1_000);
+    send(&second, room_id, private, "a private note", base + 1_100);
+    for channel in [channel_id, private] {
+        import_room(&second, &first, room_id, channel);
+    }
+    revoke(&first, &second);
+
+    let runtime = &first.app.scoped_room_runtime;
+    let rooms = first.app.scoped_rooms();
+    let topic = |scope: RoomScopeIdBody| derive_room_scope_id(&scope).expect("derive the topic");
+    runtime.note_digest_exchange(room_id, topic(authoring::space_scope(room_id)), true);
+    let stated = rooms
+        .complete_caught_up_device_losses(&first.device, room_id, base + 2_000)
+        .expect("check the device losses");
+    assert!(!stated, "the open channel is not caught up yet");
+    runtime.note_digest_exchange(
+        room_id,
+        topic(authoring::channel_scope(room_id, channel_id)),
+        true,
+    );
+    let stated = rooms
+        .complete_caught_up_device_losses(&first.device, room_id, base + 2_100)
+        .expect("state the device loss");
+    assert!(stated);
+
+    let account_id = first.account_id();
+    for channel in [channel_id, private] {
+        let state = channel_state(&first, room_id, channel);
+        let (loss_id, _) = state
+            .device_losses()
+            .find(|(_, loss)| loss.device_id == second.device_id())
+            .expect("the loss");
+        assert!(
+            state
+                .revocation_record(loss_id, channel, account_id)
+                .is_some()
+        );
+    }
+    assert!(shows_text(&first, room_id, channel_id, "a shared note"));
+    assert!(shows_text(&first, room_id, private, "a private note"));
 }

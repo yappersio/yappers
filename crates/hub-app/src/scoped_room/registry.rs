@@ -28,12 +28,12 @@
 //! never having warmed it) costs one extra HPKE-open, never data.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use hub_core::{
-    ids::{AccountId, ChannelKeyEpochId, RoomId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, RoomId, RoomOperationId, RoomScopeId},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::ChannelEpochKey;
@@ -95,18 +95,23 @@ pub(super) struct PendingScopedOperation {
     /// ADR 0055 plan slice S37d: how long and how often the operation has
     /// waited on a newer authority of its author, while it names a manifest
     /// no authority this device holds for that account shows (see
-    /// [`StaleAuthorityWait`]); `None` while it waits on anything else.
-    pub(super) stale: Option<StaleAuthorityWait>,
+    /// [`PendingWait`]); `None` while it waits on anything else.
+    pub(super) stale: Option<PendingWait>,
+    /// ADR 0055 plan slice S37g: how long and how often the operation has
+    /// waited for a loss of its revoked signing device, which no authority
+    /// brings, so no authority is asked for it; `None` while it waits on
+    /// anything else.
+    pub(super) uncut: Option<PendingWait>,
 }
 
-/// ADR 0055 plan slice S37d: one pending operation's wait on a newer
-/// authority of its author -- the authority relay only ever fetches an
-/// account's newest authority, so an operation whose manifest that never
-/// shows must not hold a pending slot, and have its author asked again,
-/// forever. Counted by `super::admission`, which drops the operation once
-/// both bounds pass.
+/// ADR 0055 plan slices S37d and S37g: one pending operation's wait on what
+/// may never arrive -- a newer authority of its author, which the authority
+/// relay fetches only as an account's newest one, or a loss of its revoked
+/// signing device -- so an operation that waits so must not hold a pending
+/// slot, and have its peers asked again, forever. Counted by
+/// `super::admission`, which drops the operation once both bounds pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct StaleAuthorityWait {
+pub(super) struct PendingWait {
     /// When an admission first found the operation waiting so.
     pub(super) since: tokio::time::Instant,
     /// The admissions that judged it again since, and the authority rounds
@@ -336,6 +341,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// dropped because their author's manifest never arrived, oldest first;
     /// see [`Self::note_stale_expired`].
     stale_expired: Mutex<BTreeMap<RoomId, VecDeque<RoomOperationId>>>,
+    /// ADR 0055 plan slice S37g: per room, the topics whose last digest
+    /// exchange with a peer of another account found this device holding
+    /// every head the peer held; see [`Self::note_digest_exchange`].
+    caught_up: Mutex<BTreeMap<RoomId, BTreeSet<RoomScopeId>>>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -467,6 +476,38 @@ impl ScopedRoomRuntime {
         expired
             .get(&room_id)
             .is_some_and(|remembered| remembered.contains(&operation_id))
+    }
+
+    /// ADR 0055 plan slice S37g: remembers how this device's last digest
+    /// exchange on `topic` of `room_id` with a peer of another account ended:
+    /// `equal`, it held every head the peer held of the topic, which a device
+    /// loss waits for (`super::denial`'s "Device losses"). A sibling's digest
+    /// is never noted: a fresh device of the same account can be as far
+    /// behind as this one.
+    pub(super) fn note_digest_exchange(&self, room_id: RoomId, topic: RoomScopeId, equal: bool) {
+        let mut caught_up = self
+            .caught_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let topics = caught_up.entry(room_id).or_default();
+        if equal {
+            topics.insert(topic);
+        } else {
+            topics.remove(&topic);
+        }
+    }
+
+    /// Whether this device's last digest exchange on `topic` of `room_id`
+    /// with a peer of another account found it caught up
+    /// ([`Self::note_digest_exchange`]).
+    pub(super) fn caught_up(&self, room_id: RoomId, topic: RoomScopeId) -> bool {
+        let caught_up = self
+            .caught_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        caught_up
+            .get(&room_id)
+            .is_some_and(|topics| topics.contains(&topic))
     }
 
     /// Replaces the room's pending buffer wholesale with the outcome of one

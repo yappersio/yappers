@@ -403,7 +403,8 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::SpaceUpdated(_)
                 | DecodedRoomScopedControlAction::SpaceArchived(_)
                 | DecodedRoomScopedControlAction::MessagePinned(_)
-                | DecodedRoomScopedControlAction::MessageUnpinned(_) => {
+                | DecodedRoomScopedControlAction::MessageUnpinned(_)
+                | DecodedRoomScopedControlAction::DeviceRevoked(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

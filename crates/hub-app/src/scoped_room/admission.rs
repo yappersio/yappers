@@ -23,7 +23,24 @@
 //!    slice S37b, owner decision 64: the author's account moved on, a device
 //!    added say, since this device last learned its authority). A registered
 //!    authority that itself rejects the exact signature/device/manifest
-//!    binding is [`ScopedAdmissionRejectReason::Signature`].
+//!    binding is [`ScopedAdmissionRejectReason::Signature`], and so is one
+//!    that rejects a device loss's manifest provenance
+//!    ([`hub_room::verify_device_loss_provenance`], ADR 0055 plan slice
+//!    S37g). An operation whose signing device the author's current
+//!    manifest no longer holds active waits, as
+//!    [`ScopedAdmissionPendingReason::RevokedDeviceUncut`], while neither the
+//!    room nor the batch holds a loss of that device (owner decision 88):
+//!    it was signed under an older manifest, and nothing would cut it yet.
+//!    None of these wait: the local account's own devices' operations, which
+//!    its devices state the losses from; one a verified candidate by an
+//!    active device of a member rests on, through any candidate of the call
+//!    or the pending buffer -- an acceptance of its invite, say -- so a cold
+//!    pull never strands what others built on behind a loss that arrives
+//!    last; and the Space's genesis
+//!    while the room holds none, or the account's acceptance of an invite
+//!    while the Space holds no membership of it, since the loss is stated in
+//!    the name of the membership they found. What the loss then arrives to
+//!    cut, the fold cuts.
 //! 3. **Direct dependencies and S3 authorization** -- the operations that
 //!    passed steps 1-2 are grouped by the channel their scope names, the
 //!    Space's own operations forming one group of their own, and each group
@@ -134,7 +151,7 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{
-        AccountId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
         RoomScopeId,
     },
     room_operation::RoomOperationKind,
@@ -180,6 +197,18 @@ pub enum ScopedAdmissionPendingReason {
     /// belongs to and its exact operation ID.
     MissingReference {
         missing: Vec<(RoomScopeIdBody, RoomOperationId)>,
+    },
+    /// ADR 0055 plan slice S37g, owner decision 88: the author's current
+    /// manifest no longer holds the device that signed this operation --
+    /// signed under an older one -- and neither the room nor this batch
+    /// holds a loss of that device yet, so nothing would cut what it wrote
+    /// after its revocation. It waits for the loss, which any device of the
+    /// account authors, bounded like [`Self::StaleAuthorAuthority`] but
+    /// counted apart ([`registry::PendingScopedOperation::uncut`]).
+    RevokedDeviceUncut {
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
     },
     /// A Space mailbox staged this operation, and its group's fold -- its
     /// channel's content, or the Space's own scopes when `channel_id` is
@@ -235,12 +264,24 @@ pub enum ScopedAdmissionRejectReason {
     /// of `account_id`, its author, this device held while it waited
     /// [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
     /// [`SCOPED_STALE_AUTHORITY_WAIT`] (see
-    /// [`registry::StaleAuthorityWait`]): the relay fetches only an
+    /// [`registry::PendingWait`]): the relay fetches only an
     /// account's newest authority, and every manifest that authority's
     /// history held verifies already, so this one would never arrive. Not a
     /// verdict on the operation: a peer may offer it again once this device
     /// holds the manifest.
     StaleAuthorityExpired { account_id: AccountId },
+    /// ADR 0055 plan slice S37g: the operation's signing device is revoked
+    /// and no loss of it reached this room while the operation waited
+    /// [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements -- admissions of the
+    /// room and its anti-entropy rounds -- and [`SCOPED_STALE_AUTHORITY_WAIT`]
+    /// as [`ScopedAdmissionPendingReason::RevokedDeviceUncut`]. Not a verdict on
+    /// the operation: a peer may offer it again once the loss is here, and it
+    /// is judged against that loss then.
+    RevokedDeviceUncutExpired {
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    },
     /// ADR 0055 plan slice S37d: the room's pending buffer held more than
     /// [`registry::MAX_PENDING_IMPORT_OPERATIONS`] operations still waiting
     /// after this call, and this was among the oldest of them, dropped to
@@ -354,8 +395,9 @@ impl ScopedArrival {
 
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
-/// return type. `Integrity`, `Signature`, `FoldFailed` and
-/// `StaleAuthorityExpired` are admission-pipeline stages `import_operations`
+/// return type. `Integrity`, `Signature`, `FoldFailed`,
+/// `StaleAuthorityExpired` and `RevokedDeviceUncutExpired` are
+/// admission-pipeline stages `import_operations`
 /// never distinguished before S10, so each folds into
 /// [`ScopedRejectReason::InvalidPayload`]; a caller
 /// that needs the precise reason should call
@@ -368,6 +410,7 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         | ScopedAdmissionRejectReason::Signature(_)
         | ScopedAdmissionRejectReason::FoldFailed { .. }
         | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
+        | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
         | ScopedAdmissionRejectReason::PendingBufferFull
         | ScopedAdmissionRejectReason::DependencyDropped { .. } => {
             ScopedRejectReason::InvalidPayload
@@ -705,14 +748,127 @@ fn trim_pending(
         .retain(|pending| !dropped.contains_key(&pending.operation_id));
 }
 
-/// Whether an operation that has waited `wait` on a newer authority of its
-/// author may be dropped at `now` (ADR 0055 plan slice S37d): only once it
-/// saw [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
+/// Whether an operation that has waited `wait` -- on a newer authority of
+/// its author (ADR 0055 plan slice S37d), or on a loss of its revoked signing
+/// device (plan slice S37g) -- may be dropped at `now`: only once it saw
+/// [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
 /// [`SCOPED_STALE_AUTHORITY_WAIT`] passed, so neither a burst of admissions
-/// nor a long quiet spell alone drops it before its author was asked again.
-fn stale_wait_expired(wait: registry::StaleAuthorityWait, now: tokio::time::Instant) -> bool {
+/// nor a long quiet spell alone drops it before its peers were asked again.
+fn wait_expired(wait: registry::PendingWait, now: tokio::time::Instant) -> bool {
     wait.attempts >= SCOPED_STALE_AUTHORITY_ATTEMPTS
         && now.saturating_duration_since(wait.since) >= SCOPED_STALE_AUTHORITY_WAIT
+}
+
+/// An operation's wait one judgement on from `previous`, its wait so far, or
+/// starting at `now` when it waits for the first time (ADR 0055 plan slices
+/// S37d and S37g).
+fn next_wait(
+    previous: Option<&registry::PendingWait>,
+    now: tokio::time::Instant,
+) -> registry::PendingWait {
+    match previous {
+        Some(wait) => registry::PendingWait {
+            since: wait.since,
+            attempts: wait.attempts.saturating_add(1),
+        },
+        None => registry::PendingWait {
+            since: now,
+            attempts: 1,
+        },
+    }
+}
+
+/// Whether `authority`'s current manifest holds the device that signed
+/// `operation` active (ADR 0055 plan slice S37g): one it does not was
+/// revoked, and signed under an older manifest.
+fn signed_by_active_device(
+    authority: &AcceptedRoomAccountAuthority,
+    operation: &SignedRoomScopedOperation,
+) -> bool {
+    let body = &operation.unsigned.id_body;
+    authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == body.author_device_id
+                && entry.device_generation == body.author_device_generation
+        })
+}
+
+/// Whether `operation` founds the first membership of its own author's
+/// account in the Space `state` folds (ADR 0055 plan slice S37g): the Space's
+/// genesis while it holds none, which every loss of its device follows and
+/// so keeps, or the account's own acceptance of an invite while the Space
+/// holds no membership of the account, the incarnation every other device of
+/// the account writes under and in whose name a loss of the device is stated
+/// -- neither of which may wait for that loss. An acceptance the device
+/// signed after its revocation is cut once the loss arrives, like anything
+/// else it signed then. `None`, a Space this device cannot fold, holds none.
+fn founds_first_membership(
+    state: Option<&ScopedSpaceState>,
+    operation: &SignedRoomScopedOperation,
+) -> bool {
+    let author_account_id = operation.unsigned.id_body.author_account_id;
+    match decode_room_scoped_control_action(operation) {
+        Ok(DecodedRoomScopedControlAction::SpaceCreated(_)) => {
+            state.is_none_or(|state| state.genesis_operation_id().is_none())
+        }
+        Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) => {
+            acceptance.target_account_id == author_account_id
+                && state.is_none_or(|state| !state.ever_member(author_account_id))
+        }
+        _ => false,
+    }
+}
+
+/// The device that signed `operation`, as (account, device, generation)
+/// (ADR 0055 plan slice S37g).
+fn signer_of(operation: &SignedRoomScopedOperation) -> (AccountId, DeviceId, u32) {
+    let body = &operation.unsigned.id_body;
+    (
+        body.author_account_id,
+        body.author_device_id,
+        body.author_device_generation,
+    )
+}
+
+/// What `operation` rests on (ADR 0055 plan slice S37g): its previous
+/// operation, its causal parents and, for an acceptance, the invite it
+/// accepts.
+fn rests_on(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut dependencies = body.causal_parents.as_slice().to_vec();
+    dependencies.extend(body.previous_operation_id);
+    if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) =
+        decode_room_scoped_control_action(operation)
+    {
+        dependencies.push(acceptance.invite_operation_id);
+    }
+    dependencies
+}
+
+/// Every device, as (account, device, generation), a device loss among
+/// `operations` names (ADR 0055 plan slice S37g): candidates whose signature
+/// passed, so each was authored by another device of that account.
+fn batch_device_losses<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeSet<(AccountId, DeviceId, u32)> {
+    operations
+        .into_iter()
+        .filter_map(
+            |operation| match decode_room_scoped_control_action(operation) {
+                Ok(DecodedRoomScopedControlAction::DeviceRevoked(loss)) => Some((
+                    loss.subject_account_id,
+                    loss.device_id,
+                    loss.device_generation,
+                )),
+                _ => None,
+            },
+        )
+        .collect()
 }
 
 impl ScopedRoomUseCases {
@@ -721,9 +877,11 @@ impl ScopedRoomUseCases {
     /// `super::sync` runs on every anti-entropy tick of each session before
     /// asking its peer for those authors' authorities again: each such
     /// buffered operation counts one more attempt, and one past both bounds
-    /// ([`stale_wait_expired`]) leaves the pending buffer, with every buffered
+    /// ([`wait_expired`]) leaves the pending buffer, with every buffered
     /// operation resting on it in its scope, so a quiet room asks for an
-    /// authority that never shows only so long. Returns every
+    /// authority that never shows only so long. One waiting for a loss of its
+    /// revoked signing device (plan slice S37g) counts the round too, but
+    /// stays for the next admission to judge. Returns every
     /// author still waited on, the local account's own left out: account
     /// sync, not a peer, brings its governance. Takes the room lock, like an
     /// admission, so no admission replaces the buffer in between.
@@ -739,16 +897,26 @@ impl ScopedRoomUseCases {
         let mut waited_on = BTreeSet::new();
         let mut expired = Vec::new();
         runtime.update_pending(room_id, |entries| {
-            if entries.iter().all(|entry| entry.stale.is_none()) {
+            if entries
+                .iter()
+                .all(|entry| entry.stale.is_none() && entry.uncut.is_none())
+            {
                 return;
             }
             entries.retain_mut(|entry| {
+                // ADR 0055 plan slice S37g: a wait for a device loss counts
+                // the round too, but no authority brings the loss, so none is
+                // asked for, and the next admission drops it typed once it
+                // expired.
+                if let Some(wait) = entry.uncut.as_mut() {
+                    wait.attempts = wait.attempts.saturating_add(1);
+                }
                 let Some(wait) = entry.stale.as_mut() else {
                     return true;
                 };
                 wait.attempts = wait.attempts.saturating_add(1);
                 let author = entry.operation.unsigned.id_body.author_account_id;
-                if stale_wait_expired(*wait, now) {
+                if wait_expired(*wait, now) {
                     tracing::debug!(
                         room = ?room_id,
                         operation = ?entry.operation.unsigned.operation_id,
@@ -861,14 +1029,18 @@ impl ScopedRoomUseCases {
         // only way that happens in practice.
         let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
         // ADR 0055 plan slice S37d: how long each buffered operation has
-        // waited on a newer authority of its author so far.
-        let previous_waits: BTreeMap<RoomOperationId, registry::StaleAuthorityWait> =
-            existing_pending
-                .iter()
-                .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.stale?)))
-                .collect();
-        let mut stale_waits: BTreeMap<RoomOperationId, registry::StaleAuthorityWait> =
-            BTreeMap::new();
+        // waited on a newer authority of its author so far, and since plan
+        // slice S37g on a loss of its revoked signing device.
+        let previous_waits: BTreeMap<RoomOperationId, registry::PendingWait> = existing_pending
+            .iter()
+            .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.stale?)))
+            .collect();
+        let previous_uncut: BTreeMap<RoomOperationId, registry::PendingWait> = existing_pending
+            .iter()
+            .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.uncut?)))
+            .collect();
+        let mut stale_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
+        let mut uncut_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
         let now = tokio::time::Instant::now();
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
@@ -934,6 +1106,12 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S37d: what this call drops because its
         // author's manifest never arrived, remembered for the room.
         let mut stale_expired = Vec::new();
+        // ADR 0055 plan slice S37g: candidates signed by a device their
+        // author's current manifest no longer holds, held back until it is
+        // known whether a loss of that device cuts them -- never the local
+        // account's own, whose devices state the losses from what they hold.
+        let mut revoked_signers = Vec::new();
+        let local_account_id = self.local_account_id().ok();
 
         // Steps 1-2: integrity and historical signature, independent of
         // every other candidate and of batch order.
@@ -1009,8 +1187,11 @@ impl ScopedRoomUseCases {
             #[cfg(test)]
             let _verify_signature_timer =
                 super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
-            match hub_room::verify_scoped_support_signature(&record, &operation, authority) {
-                Ok(_) => {}
+            let verified =
+                hub_room::verify_scoped_support_signature(&record, &operation, authority)
+                    .and_then(|_| hub_room::verify_device_loss_provenance(&operation, authority));
+            match verified {
+                Ok(()) => {}
                 // ADR 0055 plan slice S37b: the named manifest may belong to
                 // a newer authority of the author's account. Plan slice
                 // S37d: every manifest the author's history held verifies
@@ -1024,18 +1205,9 @@ impl ScopedRoomUseCases {
                         .app
                         .scoped_room_runtime
                         .stale_expired(room_id, operation_id);
-                    let wait = match previous_waits.get(&operation_id) {
-                        Some(wait) => registry::StaleAuthorityWait {
-                            since: wait.since,
-                            attempts: wait.attempts.saturating_add(1),
-                        },
-                        None => registry::StaleAuthorityWait {
-                            since: now,
-                            attempts: 1,
-                        },
-                    };
+                    let wait = next_wait(previous_waits.get(&operation_id), now);
                     if !staged.contains(&operation_id)
-                        && (expired_before || stale_wait_expired(wait, now))
+                        && (expired_before || wait_expired(wait, now))
                     {
                         tracing::debug!(
                             room = ?room_id,
@@ -1073,7 +1245,126 @@ impl ScopedRoomUseCases {
                 }
             }
 
+            let own_account = local_account_id == Some(author_account_id);
+            if !own_account && !signed_by_active_device(authority, &operation) {
+                revoked_signers.push(operation);
+                continue;
+            }
             signature_passed.insert(operation_id, operation);
+        }
+
+        // ADR 0055 plan slice S37g, owner decision 88: an operation of a
+        // revoked device goes on once a loss of that device is admitted here
+        // or carried by this batch, which judges it against that loss; once
+        // it founds its account's first membership in the Space; or once a
+        // builder rests on it, through any candidate of the call, held or
+        // not -- an acceptance of its invite, say, that a member's later
+        // operation names. A builder is a candidate whose signature verified,
+        // by a device still active of an account the Space holds as a member,
+        // never one whose signature went unchecked, which anyone could
+        // fabricate; what it rests on is named by content, so no fabricated
+        // operation stands in the walk. Until then it waits, bounded like a
+        // stale author's.
+        if !revoked_signers.is_empty() {
+            let lost = batch_device_losses(signature_passed.values());
+            let space = [authoring::space_scope(room_id)];
+            let space_state = match authoring::fetch_state(&self.app, room_id, &space) {
+                Ok(state) => Some(state),
+                Err(ScopedRoomError::ScopedSpace(_)) => None,
+                Err(other) => return Err(other),
+            };
+            let mut held = BTreeMap::new();
+            for operation in revoked_signers {
+                let signer = signer_of(&operation);
+                let lost_here = space_state
+                    .as_ref()
+                    .is_some_and(|state| state.device_lost(signer.0, signer.1, signer.2));
+                let founds = founds_first_membership(space_state.as_deref(), &operation);
+                if lost_here || lost.contains(&signer) || founds {
+                    signature_passed.insert(operation.unsigned.operation_id, operation);
+                } else {
+                    held.insert(operation.unsigned.operation_id, operation);
+                }
+            }
+            let builds = |operation: &&SignedRoomScopedOperation| {
+                let author = operation.unsigned.id_body.author_account_id;
+                let member = space_state
+                    .as_ref()
+                    .is_some_and(|state| state.is_member(author));
+                member
+                    && resolved_authorities
+                        .get(&author)
+                        .is_some_and(|authority| signed_by_active_device(authority, operation))
+            };
+            let mut reached = BTreeSet::new();
+            let mut walk: Vec<RoomOperationId> = signature_passed
+                .values()
+                .filter(builds)
+                .flat_map(rests_on)
+                .collect();
+            let candidates: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> =
+                signature_passed
+                    .values()
+                    .chain(held.values())
+                    .chain(&pending_operations)
+                    .map(|operation| (operation.unsigned.operation_id, operation))
+                    .collect();
+            while let Some(operation_id) = walk.pop() {
+                if reached.insert(operation_id)
+                    && let Some(operation) = candidates.get(&operation_id)
+                {
+                    walk.extend(rests_on(operation));
+                }
+            }
+            let released: Vec<RoomOperationId> = held
+                .keys()
+                .filter(|operation_id| reached.contains(*operation_id))
+                .copied()
+                .collect();
+            for operation_id in released {
+                if let Some(operation) = held.remove(&operation_id) {
+                    signature_passed.insert(operation_id, operation);
+                }
+            }
+            for (operation_id, operation) in held {
+                let signer = signer_of(&operation);
+                let expired_before = self
+                    .app
+                    .scoped_room_runtime
+                    .stale_expired(room_id, operation_id);
+                let wait = next_wait(previous_uncut.get(&operation_id), now);
+                if !staged.contains(&operation_id) && (expired_before || wait_expired(wait, now)) {
+                    tracing::debug!(
+                        room = ?room_id,
+                        operation = ?operation_id,
+                        author = ?signer.0,
+                        device = ?signer.1,
+                        "scoped admission: dropping an operation of a revoked device no loss of \
+                         which arrived"
+                    );
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason: ScopedAdmissionRejectReason::RevokedDeviceUncutExpired {
+                            account_id: signer.0,
+                            device_id: signer.1,
+                            device_generation: signer.2,
+                        },
+                    });
+                    dropped.insert(operation_id, DropCause::Unresolved);
+                    stale_expired.push(operation_id);
+                    continue;
+                }
+                uncut_waits.insert(operation_id, wait);
+                report.pending.push(ScopedAdmissionPending {
+                    operation_id,
+                    reason: ScopedAdmissionPendingReason::RevokedDeviceUncut {
+                        account_id: signer.0,
+                        device_id: signer.1,
+                        device_generation: signer.2,
+                    },
+                });
+                pending_operations.push(operation);
+            }
         }
 
         // Step 3: the surviving candidates folded one group at a time -- the
@@ -1337,10 +1628,12 @@ impl ScopedRoomUseCases {
             }
             let pending_objects = object_for_operation(&operation, &carried_objects);
             let stale = stale_waits.get(&operation.unsigned.operation_id).copied();
+            let uncut = uncut_waits.get(&operation.unsigned.operation_id).copied();
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
                 objects: pending_objects,
                 stale,
+                uncut,
             });
         }
         self.app
@@ -1508,10 +1801,11 @@ impl ScopedRoomUseCases {
     /// proof-derived scopes would also name a genesis scope a candidate
     /// only *depended on* for admission, not one this commit changed. The
     /// one exception (ADR 0055 plan slice S31b) is a Space-scope kick, ban,
-    /// leave or unban: it carries no channel, yet it changes what every
-    /// channel shows (a denial holds its subject's content there back until
-    /// that channel's cutoff record arrives, then judges it against it; an
-    /// unban releases content only a ban held back), so every locally known
+    /// leave or unban, or since plan slice S37g a device loss: it carries no
+    /// channel, yet it changes what every channel shows (a denial holds its
+    /// subject's content there back until that channel's cutoff record
+    /// arrives, then judges it against it; an unban releases content only a
+    /// ban held back), so every locally known
     /// channel is named. `StateInvalidationScope::SpaceList`
     /// is added only when such a denial names the local account itself --
     /// the one way admitting an operation from elsewhere takes a room off
@@ -1582,6 +1876,9 @@ impl ScopedRoomUseCases {
                     every_channel = true;
                     local_account_denied |= action.subject_account_id == local_account_id;
                 }
+                // ADR 0055 plan slice S37g: a device loss holds back, or cuts,
+                // what its device wrote in every channel, as a denial does.
+                Ok(DecodedRoomScopedControlAction::DeviceRevoked(_)) => every_channel = true,
                 Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
                 // ADR 0055 plan slice S37c: the Space's genesis, or the local
                 // account's own acceptance, arriving here puts the Space on

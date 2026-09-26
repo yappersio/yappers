@@ -2224,6 +2224,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
+                device,
                 queue,
                 gossip,
                 answered_digests,
@@ -2759,7 +2760,8 @@ pub(super) fn handle_authority_response_page(
 /// module touches wall-clock time at all (every other admission here works
 /// from the operations' own signed `created_at_ms`, never an observer's
 /// clock), needed only for [`serve_attachment_permit_request`]'s own permit
-/// reservation TTL. Every module in this crate that needs this same small
+/// reservation TTL and the device losses a caught-up device owes
+/// ([`handle_heads_digest`]). Every module in this crate that needs this same small
 /// formula keeps its own copy rather than sharing one (see
 /// `super::authoring::genesis_scope_proof`'s own doc for why); this one
 /// does too, rather than reaching into `super::session_runtime`'s private
@@ -2911,11 +2913,19 @@ fn send_all_digests(
 /// `peer`, so those heads are never taken for a nudge (plan slice P1). An
 /// equal digest is delivery evidence for the local account's writer lanes of
 /// `topic` (plan slice M07e1), read only the first time the session finds it
-/// equal ([`delivery::SessionDelivery::awaits_digest`]).
+/// equal ([`delivery::SessionDelivery::awaits_digest`]). ADR 0055 plan
+/// slice S37g: a digest of a peer of another account, equal or not, is
+/// noted as this device's last exchange on `topic`
+/// ([`super::registry::ScopedRoomRuntime::note_digest_exchange`]), and an
+/// equal one states, as `device`, what its account's revoked devices owe the
+/// room once it caught up on every topic a loss waits for
+/// ([`super::ScopedRoomUseCases::complete_caught_up_device_losses`]), a
+/// failure logged, never ending the session.
 async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     answered_digests: &mut BTreeSet<RoomScopeId>,
@@ -2929,10 +2939,28 @@ async fn handle_heads_digest(
         return Ok(());
     }
     let own = gossip.heads_digest(app.store(), room_id, topic)?;
+    let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
+    if other_account {
+        app.scoped_room_runtime
+            .note_digest_exchange(room_id, topic, own == digest);
+    }
     if own == digest {
         if delivery.awaits_digest(topic, own) {
             let scopes = known_topic_scopes(app.store(), room_id, topic)?;
             note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
+        }
+        if other_account
+            && let Ok(now_ms) = system_now_ms()
+            && let Err(error) = app
+                .scoped_rooms()
+                .complete_caught_up_device_losses(device, room_id, now_ms)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped sync: stating the account's device losses failed; the next equal digest \
+                 retries"
+            );
         }
         return Ok(());
     }
@@ -4282,6 +4310,11 @@ fn process_inbound_push(
             // has no room for waits in the mailbox intake; no peer holds
             // anything that would make room.
             admission::ScopedAdmissionPendingReason::FoldCeiling { .. } => {}
+            // ADR 0055 plan slice S37g: a revoked device's loss is an
+            // ordinary Space-scope operation the scope's heads bring, and
+            // another device's operation naming this one releases it; no
+            // peer holds anything else that would.
+            admission::ScopedAdmissionPendingReason::RevokedDeviceUncut { .. } => {}
         }
     }
     if !missing_ids.is_empty() {

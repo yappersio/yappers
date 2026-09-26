@@ -18,11 +18,11 @@ pub use scoped_log_staging::{
 };
 pub use scoped_space::{
     MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedAuthorization, ScopedChainCutoffs,
-    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
-    ScopedRevocationRecord, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceDenial,
-    ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceJoinPolicyState,
-    ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
+    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedDeviceLoss, ScopedHistoryAnchor,
+    ScopedRejectReason, ScopedRevocationRecord, ScopedSpaceAvatarState, ScopedSpaceChannel,
+    ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceJoinPolicyState, ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole,
+    ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
     extend_scoped_space_owned, reduce_scoped_space, reduce_scoped_space_extensible,
     retract_unadmitted,
 };
@@ -31,7 +31,8 @@ pub use scoped_support_dependency::{
     validate_scoped_support_dependency,
 };
 pub use scoped_support_signature::{
-    ScopedSupportSignatureError, VerifiedScopedSupportSignature, verify_scoped_support_signature,
+    ScopedSupportSignatureError, VerifiedScopedSupportSignature, verify_device_loss_provenance,
+    verify_scoped_support_signature,
 };
 pub use scoped_writer_index::{
     MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES, RoomScopedWriterFrontier, RoomScopedWriterFrontierTip,

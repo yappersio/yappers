@@ -22,7 +22,7 @@ use crate::{
     fractional_index::OrderKey,
     ids::{
         AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId,
-        RoomCategoryId, RoomId, RoomOperationId,
+        ManifestId, RoomCategoryId, RoomId, RoomOperationId,
     },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_ADMIN_APPOINTED_ACTION_BYTES,
@@ -32,18 +32,19 @@ use crate::{
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
         ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
-        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
-        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_ARCHIVED_ACTION_BYTES,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
-        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
+        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
+        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
+        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -155,7 +156,13 @@ closed_kind!(
     // ADR 0055 plan slice S41a: a channel's pins, an observed-remove set in
     // its own CHANNEL_AUTHORITY scope.
     MESSAGE_PINNED = 32,
-    MESSAGE_UNPINNED = 33
+    MESSAGE_UNPINNED = 33,
+    // ADR 0055 plan slice S37g, owner decision 88: a device loss, in
+    // SPACE_GOVERNANCE -- another device of the same account stating that the
+    // account revoked one of its devices, and that device's Space-scope chain
+    // as it had admitted it. Each channel where the device holds a chain
+    // records the loss through a REVOCATION_CUTOFF naming it.
+    DEVICE_REVOKED = 34
 );
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
@@ -315,6 +322,25 @@ pub struct RoomRevocationCutoffAction {
     pub version: WireVersion,
     pub revocation_id: RoomOperationId,
     pub subject_account_id: AccountId,
+    pub cutoffs: RoomScopedChainCutoffs,
+}
+
+/// A device loss (ADR 0055 plan slice S37g, owner decision 88): the Space-scope
+/// statement, by another device of the same account, that the account revoked
+/// `device_id` at `device_generation` -- `revoking_manifest_id` names one of
+/// the account's manifests in which that device is no longer active -- and
+/// that device's own Space-scope chain as the author had admitted it. Its
+/// chains in a channel travel in that channel's [`RoomRevocationCutoffAction`]
+/// naming this loss, as a denial's do (owner decisions 28 and 33). `cutoffs`
+/// holds at most the revoked device's own Space-scope chain, the one chain it
+/// holds in this scope; an empty list cuts it at 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomDeviceRevokedAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub revoking_manifest_id: ManifestId,
     pub cutoffs: RoomScopedChainCutoffs,
 }
 
@@ -1341,6 +1367,7 @@ pub enum DecodedRoomScopedControlAction {
     SpaceArchived(RoomSpaceArchivedAction),
     MessagePinned(RoomMessagePinnedAction),
     MessageUnpinned(RoomMessageUnpinnedAction),
+    DeviceRevoked(RoomDeviceRevokedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1397,6 +1424,33 @@ impl RoomObservedUnbanAction {
                 .any(|pair| pair[0] >= pair[1])
         {
             return Err(RoomScopedControlShapeError::InvalidObservedBans);
+        }
+        Ok(())
+    }
+}
+
+impl RoomDeviceRevokedAction {
+    /// Every identifier is nonzero and the generation too; the cutoffs are
+    /// shape-valid, and each names the revoked device's own chain in the
+    /// enclosing scope -- no other device, generation or writer lane -- so a
+    /// strictly ascending list holds at most one.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32]
+            || self.device_id.as_bytes() == &[0; 32]
+            || self.device_generation == 0
+            || self.revoking_manifest_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        validate_chain_cutoffs(&self.cutoffs)?;
+        let own_chain = (None, self.device_id, self.device_generation);
+        if self
+            .cutoffs
+            .as_slice()
+            .iter()
+            .any(|cutoff| cutoff.chain() != own_chain)
+        {
+            return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
         }
         Ok(())
     }
@@ -1537,6 +1591,9 @@ impl RoomScopedControlAction {
     pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
     }
+    pub fn device_revoked(body: &RoomDeviceRevokedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::DEVICE_REVOKED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1643,6 +1700,8 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::MessagePinned),
             RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageUnpinned),
+            RoomScopedControlKind::DEVICE_REVOKED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::DeviceRevoked),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1745,6 +1804,10 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
         | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
+        // ADR 0055 plan slice S37g, owner decision 88: a device loss states
+        // the revoked device's Space-scope chain only; its channels' records
+        // carry the rest, as a denial's do.
+        DecodedRoomScopedControlAction::DeviceRevoked(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2001,15 +2064,41 @@ pub fn validate_scoped_denial_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 plan slice S37g, owner decision 88): a device loss
+/// is authored by another device of the account it names -- never by the
+/// revoked device, which could otherwise state its own cutoff. Does not verify
+/// the device signature, that the author is active in the revoking manifest or
+/// a later one, that the revoked device is not, or the cutoffs against any
+/// history.
+pub fn validate_device_revoked_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedDenialContextError> {
+    let DecodedRoomScopedControlAction::DeviceRevoked(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomScopedDenialContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    let by_revoked_device = body.author_device_id == action.device_id
+        && body.author_device_generation == action.device_generation;
+    if body.author_account_id != action.subject_account_id || by_revoked_device {
+        return Err(RoomScopedDenialContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 /// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
 /// channel's cutoff record of exactly `revocation`, in the same room -- a
 /// Space-scope denial, whose own subject the record must name; a Space-scope
-/// role unassignment, role update, role deletion or Admin removal; or, in the
-/// record's own channel scope, a channel access revocation (plan slice
-/// S34c) -- whose subjects (the grant's subject, the role's holders, every
-/// member) only a reducer knows. Does not verify either signature, the record
-/// author's permission, that an update reduces its role's mask, that the
-/// subject lost anything, or the cutoffs against any history.
+/// role unassignment, role update, role deletion or Admin removal; since plan
+/// slice S37g a Space-scope device loss (owner decision 88), whose account the
+/// record must name, whose revoked device alone its cutoffs may list, and
+/// which that device may not record itself; or, in the record's own channel
+/// scope, a channel access revocation (plan slice S34c) -- whose subjects (the
+/// grant's subject, the role's holders, every member) only a reducer knows.
+/// Does not verify either signature, the record author's permission, that an
+/// update reduces its role's mask, that the subject lost anything, or the
+/// cutoffs against any history.
 pub fn validate_revocation_cutoff_context(
     revocation: &SignedRoomScopedOperation,
     record: &SignedRoomScopedOperation,
@@ -2034,6 +2123,21 @@ pub fn validate_revocation_cutoff_context(
         | DecodedRoomScopedControlAction::RoleDeleted(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_) => (true, in_space),
         DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
+        DecodedRoomScopedControlAction::DeviceRevoked(loss) => {
+            let device_chains_only = cutoff.cutoffs.as_slice().iter().all(|chain| {
+                chain.device_id == loss.device_id
+                    && chain.device_generation == loss.device_generation
+            });
+            let by_revoked_device = record_body.author_account_id == loss.subject_account_id
+                && record_body.author_device_id == loss.device_id
+                && record_body.author_device_generation == loss.device_generation;
+            (
+                loss.subject_account_id == cutoff.subject_account_id
+                    && device_chains_only
+                    && !by_revoked_device,
+                in_space,
+            )
+        }
         _ => return Err(RoomScopedDenialContextError::WrongAction),
     };
     if !scope_bound
@@ -2427,6 +2531,11 @@ canonical!(
     RoomMessageUnpinnedAction,
     "room-message-unpinned-action-v1",
     ROOM_MESSAGE_UNPINNED_ACTION_BYTES
+);
+canonical!(
+    RoomDeviceRevokedAction,
+    "room-device-revoked-action-v1",
+    ROOM_DEVICE_REVOKED_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
