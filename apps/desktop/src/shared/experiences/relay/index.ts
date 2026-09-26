@@ -1,31 +1,48 @@
-// Relay pack manifest (design-system 2.6 and 4.6). Scaffolded with the
-// default kits and the motion profile of design-system 3.7; the pack
-// replaces the defaults with its own palettes, art, decor and portals.
+// Relay pack manifest (design-system 2.6 and 4.6): the palettes and motion
+// profile are eager; the art, decor and portal kits are lazy chunks.
 
-import { PreviewArt } from "../../theme/decor-defaults/PreviewArt";
-import {
-  DEFAULT_PACK_PALETTE,
-  defaultArtKit,
-  defaultDecorKit,
-  defaultPortalKit,
-  definePack,
-} from "../../theme/themePack";
+import { definePack } from "../../theme/themePack";
+import { RELAY_MOTION } from "./motionProfile";
+import { RELAY_DARK_PALETTE } from "./palettes";
+import { PreviewArt } from "./PreviewArt";
 
 export const relayPack = definePack({
   id: "relay",
   looks: ["relay-dark"] as const,
-  palettes: { "relay-dark": DEFAULT_PACK_PALETTE },
-  motion: {
-    springs: {
-      snappy: { stiffness: 520, damping: 40, mass: 1 },
-      standard: { stiffness: 520, damping: 40, mass: 1 },
-      gentle: { stiffness: 300, damping: 32, mass: 1 },
-    },
-    quantize: null,
-    press: { scale: 1, shift: 1 },
+  palettes: { "relay-dark": RELAY_DARK_PALETTE },
+  motion: RELAY_MOTION,
+  art: async () => {
+    const [place, thumb, avatar, empty] = await Promise.all([
+      import("./art/renderPlace"),
+      import("./art/renderThumb"),
+      import("./art/renderAvatar"),
+      import("./art/renderEmpty"),
+    ]);
+    return {
+      renderPlace: place.renderPlace,
+      renderThumb: thumb.renderThumb,
+      renderAvatar: avatar.renderAvatar,
+      renderEmpty: empty.renderEmpty,
+    };
   },
-  art: defaultArtKit,
-  decor: defaultDecorKit,
-  portals: defaultPortalKit,
+  decor: () => import("./decor").then((module) => module.relayDecor),
+  portals: async () => {
+    const [space, quick, handoff, peer, accent] = await Promise.all([
+      import("./portal/spacePortal"),
+      import("./portal/quickPortal"),
+      import("./portal/handoff"),
+      import("./portal/peerAccent"),
+      import("./portal/switchAccent"),
+    ]);
+    return {
+      spacePortal: space.spacePortal,
+      quickPortal: quick.quickPortal,
+      handoff: handoff.handoff,
+      peerAccent: peer.peerAccent,
+      switchAccent: accent.switchAccent,
+    };
+  },
   previewArt: PreviewArt,
+  // The concept's #voice keeps the session's context column (link map, peers).
+  voiceContext: "session",
 });

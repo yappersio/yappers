@@ -1,0 +1,265 @@
+// Markup tests of Relay's decor (design-system 6.6): rendered with
+// renderToStaticMarkup in en and tr, asserted by role, accessible name and
+// anatomy hooks.
+
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
+import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
+import { I18nProvider } from "../../../../i18n/I18nProvider";
+import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
+import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
+import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
+import { ChannelStart } from "./ChannelStart";
+import { LinkMap, relayPoint } from "./LinkMap";
+import { SpaceHeader } from "./SpaceHeader";
+import { SpacePeek } from "./SpacePeek";
+import { SpaceSwitcher } from "./SpaceSwitcher";
+import { Texture } from "./Texture";
+import { Texture as DefaultTexture } from "../../../theme/decor-defaults/Texture";
+
+type Locale = "en" | "tr";
+
+function render(element: ReactElement, locale: Locale = "en"): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      {element}
+    </I18nProvider>,
+  );
+}
+
+/** Every node of the tree whose attributes include all of `attrs`. */
+function findAll(root: MarkupNode, attrs: Record<string, string>): MarkupNode[] {
+  const found: MarkupNode[] = [];
+  const visit = (node: MarkupNode) => {
+    if (Object.entries(attrs).every(([name, value]) => node.attrs[name] === value)) found.push(node);
+    node.children.forEach(visit);
+  };
+  visit(root);
+  return found;
+}
+
+function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> = {}): SwitcherSpaceItem {
+  return {
+    kind: "space",
+    id: `space:${spaceId}`,
+    ref: { kind: "space", spaceId },
+    pinned: false,
+    folderId: null,
+    docked: false,
+    spaceId,
+    name,
+    place: defaultSpacePlace(spaceId),
+    code: name.slice(0, 3).toUpperCase(),
+    avatar: null,
+    channelCount: 4,
+    unread: null,
+    attention: null,
+    voiceLive: null,
+    refreshing: false,
+    owner: false,
+    canManage: false,
+    ...extra,
+  };
+}
+
+function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: ReadonlySet<number> = new Set()): SwitcherProps {
+  const noop = () => undefined;
+  return {
+    items,
+    currentId,
+    orientation: "vertical",
+    label: "Spaces",
+    status: "ready",
+    onRetry: noop,
+    onActivate: noop,
+    onPrepare: noop,
+    onContextMenu: noop,
+    accountId: "account-a",
+    hidden,
+    onOverflow: noop,
+    moreProps: () => ({
+      ref: noop,
+      tabIndex: -1,
+      "aria-label": `More, ${hidden.size} hidden`,
+      "aria-haspopup": "menu",
+      "aria-expanded": false,
+      "data-switcher-more": "",
+      onClick: noop,
+      onKeyDown: noop,
+      onFocus: noop,
+    }),
+    itemProps: (index): SwitcherItemBindings => {
+      const item = items[index];
+      return {
+        ref: noop,
+        tabIndex: item.id === currentId ? 0 : -1,
+        "aria-label": item.kind === "space" ? item.name : item.id,
+        "aria-current": item.id === currentId ? "page" : undefined,
+        "data-switcher-item": item.id,
+        "data-kind": item.kind,
+        onClick: noop,
+        onKeyDown: noop,
+        onFocus: noop,
+        onContextMenu: noop,
+        onPointerEnter: noop,
+        onPointerLeave: noop,
+        onPointerDown: noop,
+        onPointerMove: noop,
+        onPointerUp: noop,
+        onPointerCancel: noop,
+        onLostPointerCapture: noop,
+      };
+    },
+  };
+}
+
+const PERSON: SwitcherItem = {
+  kind: "person",
+  id: "contact:p1",
+  ref: { kind: "contact", accountId: "p1" },
+  pinned: false,
+  folderId: null,
+  docked: true,
+  accountId: "p1",
+  name: "Aiko",
+};
+
+describe("Relay door column", () => {
+  const items: SwitcherItem[] = [
+    space("tokyo", "Tokyo Crew", { unread: 3 }),
+    PERSON,
+    space("istanbul", "Istanbul", { unread: 12 }),
+    { kind: "create", id: "create" },
+    { kind: "join", id: "join" },
+    { kind: "group", id: "group:people", folderId: "people", label: "People", children: [] },
+  ];
+
+  it("renders doors, one '+ JOIN' plate of two buttons, then the squares after the last door and More", () => {
+    const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
+    const root = parseMarkup(html);
+    const entries = findAll(root, { "data-scope": "switcher", "data-part": "entry" });
+    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "person", "space", "actions", "group", "more"]);
+    const plate = entries[3];
+    const buttons = findAll(plate, { "data-door": "action" });
+    expect(buttons.map((button) => button.attrs["data-action"])).toEqual(["create", "join"]);
+    expect(textContent(plate)).toContain("Join");
+    expect(byRole(html, "button", "Tokyo Crew")?.attrs["aria-current"]).toBe("page");
+    // Unread counts only where known and above zero (the skin hides the current door's).
+    const badges = findAll(root, { "data-scope": "relay-door", "data-part": "badge" }).map(textContent);
+    expect(badges).toEqual(["3", "12"]);
+  });
+
+  it("keeps a hidden door in the list, inert and marked, and counts it on More", () => {
+    const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo", new Set([2]))} />);
+    const root = parseMarkup(html);
+    const hidden = findAll(root, { "data-scope": "switcher", "data-part": "entry", "data-index": "2" })[0];
+    expect(hidden.attrs["data-overflow"]).toBe("");
+    expect(hidden.attrs.inert).toBeDefined();
+    expect(byRole(html, "button", "More, 1 hidden")).not.toBeNull();
+  });
+
+  it("writes the foot's tag with its lime word in both languages", () => {
+    const tag = (locale: Locale) =>
+      findAll(parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />, locale)), {
+        "data-scope": "relay-doors",
+        "data-part": "tag",
+      })[0];
+    expect(textContent(tag("en"))).toBe("People connect directly");
+    expect(textContent(tag("tr"))).toBe("\u0130nsanlar do\u011frudan ba\u011flan\u0131r");
+    expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("do\u011frudan");
+  });
+});
+
+describe("Relay place card", () => {
+  const props = { space: { id: "tokyo", name: "Tokyo Crew", code: "TCR" }, place: defaultSpacePlace("tokyo") };
+
+  it("keeps the meta line and the sync row, states the refresh only while it is true, and says E2EE in full to assistive technology", () => {
+    const ready = render(<SpaceHeader {...props} status="ready" />);
+    expect(hasPart(ready, "space-header", "meta")).toBe(true);
+    expect(textContent(byRole(ready, "status") as MarkupNode)).toBe("");
+    const refreshing = render(<SpaceHeader {...props} status="refreshing" />);
+    expect(textContent(byRole(refreshing, "status") as MarkupNode)).toBe("Refreshing");
+    const failed = render(<SpaceHeader {...props} status="error" />, "tr");
+    expect(textContent(byRole(failed, "status") as MarkupNode)).toBe("Yenilenemedi");
+    expect(byRole(ready, "heading", "Tokyo Crew")).not.toBeNull();
+    const e2ee = findAll(parseMarkup(ready), { "data-scope": "space-header", "data-part": "e2ee" })[0];
+    expect(textContent(e2ee)).toBe("E2EEEnd-to-end encrypted");
+    expect(e2ee.children.find((child) => child.attrs["aria-hidden"] === "true" && textContent(child) === "E2EE")).toBeDefined();
+  });
+});
+
+describe("Relay Space peek", () => {
+  it("lists only real facts: no unread count of zero", () => {
+    const html = render(<SpacePeek item={space("tokyo", "Tokyo Crew", { unread: 0, owner: true })} anchor={null} />);
+    expect(html).not.toMatch(/0 unread/);
+    expect(html).toContain("4 channels");
+    expect(html).toContain("Owner");
+  });
+});
+
+describe("Relay channel origin", () => {
+  const props = { channel: { id: "c1", name: "genel" }, space: { id: "tokyo", name: "Tokyo Crew" }, place: defaultSpacePlace("tokyo") };
+
+  it("welcomes to the channel with its name in its own language", () => {
+    const en = parseMarkup(render(<ChannelStart {...props} />));
+    const title = findAll(en, { "data-scope": "channel-start", "data-part": "title" })[0];
+    expect(textContent(title)).toBe("Welcome to #genel");
+    const tr = parseMarkup(render(<ChannelStart {...props} />, "tr"));
+    const trTitle = findAll(tr, { "data-scope": "channel-start", "data-part": "title" })[0];
+    expect(textContent(trTitle)).toBe("#genel kanal\u0131na ho\u015f geldin");
+    expect(trTitle.children.some((child) => child.attrs.lang !== undefined)).toBe(true);
+    const facts = findAll(en, { "data-scope": "channel-start", "data-part": "facts" })[0];
+    expect(textContent(facts)).toBe("E2EEEnd-to-end encrypted. // History lives on members' devices");
+  });
+});
+
+describe("Relay link map", () => {
+  const nodes: LinkNode[] = [
+    { id: "me", kind: "self", label: "Emre" },
+    { id: "a", kind: "peer", label: "Aiko", path: "direct" },
+    { id: "b", kind: "peer", label: "Mika", path: "relayed" },
+  ];
+  const edges: LinkEdge[] = [
+    { from: "me", to: "a", path: "direct", live: true },
+    { from: "me", to: "b", path: "relayed", live: true },
+  ];
+
+  it("routes the relayed peer through the diamond and flows dots along every live segment", () => {
+    const html = render(<LinkMap nodes={nodes} edges={edges} />);
+    expect(hasPart(html, "link-map", "relay")).toBe(true);
+    // One segment to Aiko, two through the relay to Mika.
+    expect(findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "flow" })).toHaveLength(3);
+    const facts = findAll(parseMarkup(html), { "data-scope": "visually-hidden", "data-part": "root" })[0];
+    expect(facts.children.map(textContent)).toEqual(["Emre", "Aiko, direct", "Mika, through a relay"]);
+  });
+
+  it("draws no flow for links that are not live", () => {
+    const html = render(<LinkMap nodes={nodes} edges={edges.map((edge) => ({ ...edge, live: false }))} />);
+    expect(findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "flow" })).toHaveLength(0);
+  });
+
+  it("puts the relay diamond on the relayed peers' side of you", () => {
+    const self = { x: 119, y: 78 };
+    for (const peer of [{ x: 200, y: 120 }, { x: 30, y: 30 }, { x: 119, y: 10 }]) {
+      const relay = relayPoint(self, [peer]);
+      const towards = (relay.x - self.x) * (peer.x - self.x) + (relay.y - self.y) * (peer.y - self.y);
+      expect(towards).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("Relay texture slot", () => {
+  it("draws a seeded, decorative barcode at the asked size, and the default draws nothing", () => {
+    const html = render(<Texture kind="barcode" seed="voice-node:a" width={58} height={16} />);
+    const svg = parseMarkup(html).children[0];
+    expect(svg.attrs["aria-hidden"]).toBe("true");
+    expect(svg.attrs.width).toBe("58");
+    expect(svg.attrs.height).toBe("16");
+    expect(render(<Texture kind="barcode" seed="voice-node:a" width={58} height={16} />)).toBe(html);
+    expect(render(<Texture kind="barcode" seed="voice-node:b" width={58} height={16} />)).not.toBe(html);
+    expect(render(<DefaultTexture kind="barcode" seed="voice-node:a" width={58} height={16} />)).toBe("");
+  });
+});
