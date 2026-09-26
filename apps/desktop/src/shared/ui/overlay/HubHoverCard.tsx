@@ -6,6 +6,7 @@
 import {
   FloatingPortal,
   safePolygon,
+  type Placement,
   useFocus,
   useHover,
   useInteractions,
@@ -28,6 +29,8 @@ export interface HubHoverCardProps {
   children: ReactElement<{ ref?: Ref<HTMLElement> }>;
   content: ReactNode;
   size?: "sm" | "md" | "lg";
+  /** Overrides the hover card's placement (below the anchor, start-aligned). */
+  placement?: Placement;
   onOpenChange?(open: boolean): void;
   /** `false`: a static specimen (galleries, markup tests), rendered in place; with `defaultOpen`, open. */
   portal?: boolean;
@@ -39,6 +42,7 @@ export function HubHoverCard({
   children,
   content,
   size = "md",
+  placement,
   onOpenChange,
   portal = true,
   defaultOpen = false,
@@ -57,6 +61,7 @@ export function HubHoverCard({
 
   const floating = useHubFloating("hover-card", {
     open: open && !staticSpecimen,
+    placement,
     onOpenChange: (next) => setOpen(next),
   });
   const hover = useHover(floating.context, {
