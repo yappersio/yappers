@@ -74,7 +74,15 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd }) {
     },
   });
 
-  const directMessages = createDirectMessageBackend(world, host);
+  // installTauriMock has no return value of its own; its control surface
+  // (setActivity, emitStateChanged...) is window.__HUB_TEST__, which it sets
+  // as a side effect before this call returns. A direct-message send uses
+  // setActivity/emitStateChanged to add its own activity item and step it
+  // (dm-backend.mjs's own comment on why: get_conversation_page's own
+  // message shape carries no delivery state, so the real projection reads
+  // it from here instead, the same way it reads a scoped message's delivery
+  // from the scoped backend's events).
+  const directMessages = createDirectMessageBackend(world, host, window.__HUB_TEST__);
   const pairing = createPairingBackend();
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;

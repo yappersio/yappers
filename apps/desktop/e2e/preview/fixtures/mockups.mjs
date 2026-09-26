@@ -1124,15 +1124,16 @@ const RELAY_TKY = {
     ],
   },
   voice: {
-    // CALL.people minus "emre" (LOCAL_KEY) and minus each person's
-    // "speaking"/"relay" state label and jitter/loss (no field for any of
-    // that in participantRecord); kenji is not in CALL at all but is "In
-    // lounge" in both SPACES.TKY.channels' own "lounge" voice item and the
-    // peers list, so he is included using the peers list's ms and the
-    // channel item's muted flag.
+    // CALL.people (line ~1229) minus "emre" (LOCAL_KEY, `you: true`) and
+    // minus each person's "speaking"/"relay" state label and jitter/loss (no
+    // field for any of that in participantRecord): exactly CALL's other
+    // three -- mika, aiko, deniz. Kenji is not in CALL and stays out: an
+    // earlier draft added him from a less authoritative "In lounge" hint
+    // elsewhere (the peers list, the channel item), which made this world
+    // show five connected participants where the mockup's own call shows
+    // four (found by P5).
     lounge: [
       ["relay-mika", 22, { via: "direct" }],
-      ["relay-kenji", 29, { muted: true, via: "direct" }],
       ["relay-aiko", 31, { deafened: true, via: "direct" }],
       ["relay-deniz", 148, { via: "relayed" }],
     ],

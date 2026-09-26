@@ -9,6 +9,8 @@ import type { PlaceRef } from "../../src/state/appearance/spaceArtStore";
 export type PreviewScenarioName =
   | "default"
   | "voice-connected"
+  | "voice-reconnecting"
+  | "voice-ptt-transmitting"
   | "empty"
   | "new-space"
   | "loading"

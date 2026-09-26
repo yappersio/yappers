@@ -258,7 +258,12 @@ function casesForScenario(scenarioId, options) {
               const query = new URLSearchParams({ scenario: scenarioId });
               if (route !== null) query.set("route", route);
               if (look !== null) query.set("look", look);
-              if (locale !== "en") query.set("locale", locale);
+              // Always explicit, never the machine's own system locale
+              // (previewBackend.ts only calls writeLocalePreference when the
+              // URL names one): omitting it for the default "en" case used
+              // to leave the app's locale detection to fall back to
+              // navigator.languages, which reads the OS's own language.
+              query.set("locale", locale);
               if (options.material !== null) query.set("material", options.material);
               cases.push({
                 scenario: scenarioId,

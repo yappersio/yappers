@@ -268,7 +268,12 @@ function captureSpecs(experience, state, at, mapping, options) {
   let mockupSuffix = `#${state}`;
   if (state === "portal" && portal?.mockupUrl) mockupSuffix = portal.mockupUrl.replaceAll("{p}", String(at));
   const scenario = `mockup-${experience}-${state === "portal" ? "chat" : state}`;
-  const query = new URLSearchParams({ scenario, look });
+  // Explicit, never the machine's own locale (the mockups are always
+  // English): capturePage's browser context already forces English
+  // (`locale: "en-US"`), but the URL param is the app's own switch
+  // (previewUrl.ts, previewBackend.ts's `writeLocalePreference`), and the
+  // capturePage guard below fails loudly if either one did not stick.
+  const query = new URLSearchParams({ scenario, look, locale: "en" });
   return {
     mockup: {
       kind: "mockup",
@@ -351,6 +356,7 @@ async function capturePage(browser, spec, selectors, options) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   let settleFrames = null;
+  let portalVariant = null;
   // Wall-clock milliseconds per phase, for the report (the capture itself runs on the virtual clock).
   const timings = {};
   let phaseStart = Date.now();
@@ -377,8 +383,20 @@ async function capturePage(browser, spec, selectors, options) {
       await page.evaluate(() => window.__FID_READY__);
       await page.evaluate(() => window.__FID__.settleMedia());
       mark("load");
+      // The mockups are always English; every app capture must be too,
+      // regardless of the machine's own system locale (P3's report of
+      // Turkish captures). The context's own `locale: "en-US"` and the URL's
+      // `locale=en` above should already guarantee this -- this is the
+      // guard, not the fix: it fails loudly instead of silently comparing
+      // against the wrong-language strings.
+      const htmlLang = await page.evaluate(() => document.documentElement.lang);
+      if (!htmlLang.toLowerCase().startsWith("en")) {
+        throw new Error(
+          `app page rendered with <html lang="${htmlLang}">, not English, at ${spec.url} -- the preview locale did not stick`,
+        );
+      }
       if (spec.portal !== null) {
-        await freezeAppPortal(page, spec.portal);
+        portalVariant = await freezeAppPortal(page, spec.portal);
         mark("portal");
       }
       settleFrames = await page.evaluate(
@@ -400,10 +418,58 @@ async function capturePage(browser, spec, selectors, options) {
     const clock = await page.evaluate(() => ({ vt: window.__FID__.now(), pendingTimers: window.__FID__.pendingTimers() }));
     clock.settleFrames = settleFrames;
     mark("probe");
-    return { png, probes, outline, errors, media, clock, timings };
+    return { png, probes, outline, errors, media, clock, timings, portalVariant };
   } finally {
     await context.close();
   }
+}
+
+/**
+ * Real wall-clock cap on the idle wait below: on a fresh profile, the pack's
+ * portal textures (Sky's veil and rim, Night's and Relay's own) and the
+ * destination's world bitmap all bake the first time anything needs them
+ * (`ensureSkyTexture`, `bakeWorld` and each pack's own equivalents), well
+ * past the engine's 150 ms Prepare budget (`portalEngine.ts`'s
+ * `PREPARE_WAIT_MS`). Real use never sees this: by the time anyone actually
+ * travels, those bakes are long finished.
+ */
+const PORTAL_BAKE_IDLE_MS = 2_000;
+/** Consecutive "generous" idle callbacks (nothing else competing for idle time) taken as the bake queue having quieted down; lets a warm profile (a second `--determinism` capture) skip most of the wait. */
+const PORTAL_BAKE_QUIET_ROUNDS = 3;
+/** An idle callback's own `timeRemaining()`, not forced by its timeout, at or above this counts as "generous" (close to the ~50 ms a truly idle main thread gets). */
+const PORTAL_BAKE_QUIET_BUDGET_MS = 40;
+
+/**
+ * Runs inside the page: chains `requestIdleCallback` until either
+ * `PORTAL_BAKE_QUIET_ROUNDS` callbacks in a row look generously idle, or
+ * `maxMs` of real time passes. Nothing on `window` reports when the pack's
+ * own idle bake queue (`worldBakeQueue.ts`, each pack's own texture queue)
+ * empties, so this polls generic idle time instead of a dedicated signal.
+ */
+function waitForIdleBakes({ maxMs, quietRounds, quietBudgetMs }) {
+  return new Promise((resolve) => {
+    const deadline = performance.now() + maxMs;
+    let quiet = 0;
+    const tick = (deadlineInfo) => {
+      quiet = !deadlineInfo.didTimeout && deadlineInfo.timeRemaining() >= quietBudgetMs ? quiet + 1 : 0;
+      const remaining = deadline - performance.now();
+      if (quiet >= quietRounds || remaining <= 0) {
+        resolve();
+        return;
+      }
+      requestIdleCallback(tick, { timeout: Math.max(0, remaining) });
+    };
+    requestIdleCallback(tick, { timeout: maxMs });
+  });
+}
+
+/** The variant (`full`, `quick`, `crossfade`...) of the most recently frozen portal in `window.__HUB_PORTAL__.log`. */
+function frozenPortalVariant() {
+  for (const entries of Object.values(window.__HUB_PORTAL__.log)) {
+    const frozen = entries.find((entry) => entry.marks.frozen != null);
+    if (frozen !== undefined) return frozen.variant;
+  }
+  return null;
 }
 
 /**
@@ -411,11 +477,29 @@ async function capturePage(browser, spec, selectors, options) {
  * (`window.__HUB_PORTAL__.freeze`), clicks the destination and waits for the
  * engine's `frozen` mark. The one frame-checked wait in this tool: the
  * engine has no event for it.
+ *
+ * A fresh profile has none of the destination's portal textures baked, so
+ * Prepare's 150 ms budget runs out and the engine correctly falls back to
+ * the quick director -- a capture real use never hits, because the bakes
+ * finish long before anyone actually travels. So before freezing: hover the
+ * trigger (starts the 80 ms Prepare intent, `usePortalPrepare.ts`, which
+ * calls the very same `director.prepare()` a real hover would -- the one
+ * that bakes these textures), wait for the idle queue to quiet down
+ * (`waitForIdleBakes`), and only then set the freeze and click. Returns the
+ * director variant the engine actually chose, and throws when a `--state
+ * portal` capture still ran anything but `full`, rather than silently
+ * reporting a mismatch against the wrong frame.
  */
 async function freezeAppPortal(page, portal) {
   if (portal.trigger === null) throw new Error("the mapping has no portal.appTrigger for this experience");
   const hooked = await page.evaluate(() => window.__HUB_PORTAL__ !== undefined);
   if (!hooked) throw new Error("window.__HUB_PORTAL__ is missing: the portal engine is not in this build");
+  await page.hover(portal.trigger);
+  await page.evaluate(waitForIdleBakes, {
+    maxMs: PORTAL_BAKE_IDLE_MS,
+    quietRounds: PORTAL_BAKE_QUIET_ROUNDS,
+    quietBudgetMs: PORTAL_BAKE_QUIET_BUDGET_MS,
+  });
   await page.evaluate(({ kind, p }) => window.__HUB_PORTAL__.freeze(kind, p), portal);
   await page.click(portal.trigger);
   await page.evaluate(
@@ -426,6 +510,13 @@ async function freezeAppPortal(page, portal) {
       ),
     PORTAL_TIMEOUT_MS,
   );
+  const variant = await page.evaluate(frozenPortalVariant);
+  if (variant !== "full") {
+    throw new Error(
+      `--state portal ran the "${variant ?? "unknown"}" director, not "full" (a cold profile's portal textures did not finish baking before Prepare's 150 ms budget ran out)`,
+    );
+  }
+  return variant;
 }
 
 // ---- element deltas ----
@@ -510,9 +601,38 @@ function colorDistance(first, second) {
 const round = (value, digits = 1) => Math.round(value * 10 ** digits) / 10 ** digits;
 const signed = (value) => `${value > 0 ? "+" : ""}${round(value)}`;
 
-/** The first family of a computed `font-family` list, unquoted and lower-cased. */
+/**
+ * "Hub <Family>" -> its `local()` source (`shared/fonts/fonts.css`'s own
+ * aliases, e.g. "Hub Bahnschrift" -> "Bahnschrift": a Windows system face
+ * declared under its own name so the type roles get its real width and
+ * weight axes, design-system 3.6). Parsed from the real stylesheet, once,
+ * rather than a second copy of the mapping that could drift from it. Keyed
+ * lower-case; `main()` populates this before any capture runs.
+ */
+let FONT_ALIASES = new Map();
+
+async function loadFontAliases() {
+  const css = await readFile(path.join(desktopDir, "src", "shared", "fonts", "fonts.css"), "utf8");
+  const aliases = new Map();
+  for (const block of css.matchAll(/@font-face\s*\{([^}]*)\}/gu)) {
+    const family = block[1].match(/font-family:\s*["']([^"']+)["']/u)?.[1];
+    const local = block[1].match(/local\(\s*["']([^"']+)["']\s*\)/u)?.[1];
+    if (family !== undefined && local !== undefined) aliases.set(family.toLowerCase(), local);
+  }
+  return aliases;
+}
+
+/**
+ * The first family of a computed `font-family` list, unquoted, lower-cased,
+ * and resolved through `FONT_ALIASES`: the mockups declare a system face
+ * directly ("Bahnschrift"), the app through its own "Hub <Family>" alias, so
+ * comparing the bare declared names would fault every pair using one, even
+ * where CDP's own rendered-font check (`renderedFonts`, `typeDeltas`) agrees
+ * they render identically.
+ */
 function primaryFamily(fontFamily) {
-  return (fontFamily.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "").toLowerCase();
+  const declared = (fontFamily.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "").toLowerCase();
+  return (FONT_ALIASES.get(declared) ?? declared).toLowerCase();
 }
 
 /** Every out-of-tolerance delta between a mockup probe and an app probe, each with a severity. */
@@ -757,12 +877,18 @@ async function runOne(browser, experience, state, at, mapping, options) {
   }));
   const summary =
     `${experience} ${state}${state === "portal" ? ` @${at}` : ""}: ${inTolerance}/${elements.length} mapped elements in tolerance` +
-    `${missing > 0 ? ` (${missing} missing)` : ""}, pixel mismatch ${mismatchPercent}%`;
+    `${missing > 0 ? ` (${missing} missing)` : ""}, pixel mismatch ${mismatchPercent}%` +
+    `${app.portalVariant !== null ? `, portal director "${app.portalVariant}"` : ""}`;
   const report = {
     summary,
     experience,
     state,
     at: state === "portal" ? at : null,
+    portalVariant: app.portalVariant,
+    // Always "en": both sides render English regardless of the machine's
+    // own system locale (captureSpecs's own `locale=en`, the app-side guard
+    // in capturePage).
+    locale: "en",
     look: specs.look,
     timeMs: specs.timeMs,
     scale: options.scale,
@@ -813,6 +939,7 @@ function markdownReport(report) {
   lines.push(`# Fidelity: ${title}`, "", `**${report.summary}**`, "");
   lines.push(`- Mockup: \`${report.mockup.url}\``);
   lines.push(`- App: \`${report.app.url}\``);
+  if (report.portalVariant !== null) lines.push(`- Portal director: \`${report.portalVariant}\``);
   lines.push(
     `- Frozen at ${report.timeMs} ms of virtual time; scale ${report.scale}; pixel threshold ${report.threshold} (YIQ); ` +
       `tolerances: geometry ${TOLERANCE.geometryPx} px, colour dE2000 < ${TOLERANCE.deltaE}, type exact.`,
@@ -882,6 +1009,7 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const mappings = new Map();
   for (const experience of options.experiences) mappings.set(experience, await loadMapping(experience));
+  FONT_ALIASES = await loadFontAliases();
 
   await waitForMotionLockFree();
   const server = await startServer(options.port);

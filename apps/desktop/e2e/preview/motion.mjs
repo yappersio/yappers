@@ -131,6 +131,8 @@ const ROUTES = {
   home: "/home",
   people: "/people",
   tokyoGeneral: `/spaces/${TOKYO}/channels/${channel("tokyo", "general")}`,
+  tokyoLounge: `/spaces/${TOKYO}/channels/${channel("tokyo", "lounge")}`,
+  messages: "/messages",
 };
 
 function parseArgs(argv) {
@@ -356,6 +358,57 @@ async function gotoRoute(page, routePath) {
   await page.waitForTimeout(250);
 }
 
+/** Waits for P5's voice stage root (`ScopedVoiceStage.tsx`) to report `data-state="joined"` or `"not-joined"`. */
+async function waitForVoiceStageState(page, expected) {
+  await page.waitForFunction(
+    (state) => document.querySelector('[data-scope="voice-stage"][data-part="root"]')?.getAttribute("data-state") === state,
+    expected,
+    { timeout: ACTION_TIMEOUT_MS },
+  );
+}
+
+// The same idle-wait rule as the fidelity fix (fidelity.mjs's own
+// `waitForIdleBakes`, duplicated here: these are two separate CLI scripts,
+// neither importing the other's internals): a fresh page has none of a
+// look's portal textures baked yet, and Prepare's 150 ms budget
+// (portalEngine.ts's PREPARE_WAIT_MS) is nowhere near enough for a cold bake
+// queue, so a portal clicked too soon correctly falls back to quick or
+// crossfade -- not what "space-portal-quick"/"space-portal-rapid"/"handoff"
+// mean to measure.
+const PORTAL_BAKE_IDLE_MS = 2_000;
+const PORTAL_BAKE_QUIET_ROUNDS = 3;
+const PORTAL_BAKE_QUIET_BUDGET_MS = 40;
+
+function waitForIdleBakes({ maxMs, quietRounds, quietBudgetMs }) {
+  return new Promise((resolve) => {
+    const deadline = performance.now() + maxMs;
+    let quiet = 0;
+    const tick = (deadlineInfo) => {
+      quiet = !deadlineInfo.didTimeout && deadlineInfo.timeRemaining() >= quietBudgetMs ? quiet + 1 : 0;
+      const remaining = deadline - performance.now();
+      if (quiet >= quietRounds || remaining <= 0) {
+        resolve();
+        return;
+      }
+      requestIdleCallback(tick, { timeout: Math.max(0, remaining) });
+    };
+    requestIdleCallback(tick, { timeout: maxMs });
+  });
+}
+
+async function settleIdleBakes(page) {
+  await page.evaluate(waitForIdleBakes, {
+    maxMs: PORTAL_BAKE_IDLE_MS,
+    quietRounds: PORTAL_BAKE_QUIET_ROUNDS,
+    quietBudgetMs: PORTAL_BAKE_QUIET_BUDGET_MS,
+  });
+}
+
+/** A full Sky portal's own nominal length (design-system 4.1's MOCKUP_TRAVEL_MS), with margin. */
+const SKY_PORTAL_SETTLE_MS = 1_800;
+/** Well under portalStore.ts's RAPID_TRAVEL_MS (2500ms), so the next click still reads as rapid. */
+const RAPID_GAP_MS = 400;
+
 /**
  * The pages a transition can run on. `app` is today's real product UI (the
  * default preview scenario, `window.__HUB_PREVIEW__`); `gallery-art` and
@@ -365,6 +418,18 @@ async function gotoRoute(page, routePath) {
 const WORLDS = {
   app: {
     query: (look, locale) => `scenario=default&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await waitForPreviewControls(page);
+    },
+  },
+  "mockup-sky-chat": {
+    query: (look, locale) => `scenario=mockup-sky-chat&look=${look}&locale=${locale}`,
+    async ready(page) {
+      await waitForPreviewControls(page);
+    },
+  },
+  onboarding: {
+    query: (look, locale) => `scenario=onboarding-entry&look=${look}&locale=${locale}`,
     async ready(page) {
       await waitForPreviewControls(page);
     },
@@ -535,9 +600,79 @@ const TRANSITIONS = {
       }
     },
   },
-  "voice-join": { run: null },
-  "voice-leave": { run: null },
-  "canvas-drag": { run: null },
+  // Both round-trip (P5's probe script, scratchpad/p5interact.mjs: "Join
+  // voice" on the stage, the call toolbar's "Leave"), like route-change and
+  // channel-switch do, so each can repeat across warmup and sample runs; the
+  // pair only differs in which half starts and ends the round trip, so the
+  // named transition is always the first click inside `run`.
+  "voice-join": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoLounge);
+    },
+    async run(page) {
+      await page.getByRole("button", { name: "Join voice", exact: true }).click();
+      await waitForVoiceStageState(page, "joined");
+      await page.getByRole("toolbar", { name: "Call controls" }).getByRole("button", { name: "Leave" }).click();
+      await waitForVoiceStageState(page, "not-joined");
+    },
+  },
+  "voice-leave": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoLounge);
+      await page.getByRole("button", { name: "Join voice", exact: true }).click();
+      await waitForVoiceStageState(page, "joined");
+    },
+    async run(page) {
+      await page.getByRole("toolbar", { name: "Call controls" }).getByRole("button", { name: "Leave" }).click();
+      await waitForVoiceStageState(page, "not-joined");
+      await page.getByRole("button", { name: "Join voice", exact: true }).click();
+      await waitForVoiceStageState(page, "joined");
+    },
+  },
+  "canvas-drag": {
+    // P6's own flow (scratchpad/p6/shots.mjs's "drag"): a Canvas with two
+    // panels, then the left one's drag handle dragged toward the right
+    // panel. Measured here as a short round trip on the handle itself
+    // (mousedown, N moves out, N moves back, mouseup at the start point) so
+    // it never actually redocks a panel -- P6's own `measure()` wraps
+    // exactly the mousedown-plus-moves span the same way, and a redock would
+    // leave the layout different for the next warmup or sample run.
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.messages);
+      await page.getByRole("button", { name: "New Canvas" }).click();
+      await page.getByRole("dialog").getByRole("textbox").fill("Motion check");
+      await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
+      await page.waitForTimeout(500);
+      await page.getByRole("button", { name: "Add conversation" }).click();
+      await page.waitForTimeout(500);
+      await page.getByRole("button", { name: "Add to the right" }).click();
+      await page.waitForTimeout(800);
+      const handle = page.locator('[data-scope="messages-canvas"][data-part="drag-handle"]').first();
+      await handle.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+    },
+    async run(page) {
+      const handle = page.locator('[data-scope="messages-canvas"][data-part="drag-handle"]').first();
+      const box = await handle.boundingBox();
+      if (box === null) throw new Error("canvas-drag: no drag handle found");
+      const startX = box.x + box.width / 2;
+      const startY = box.y + box.height / 2;
+      const travel = 80;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      for (let step = 1; step <= 20; step += 1) {
+        await page.mouse.move(startX + (travel * step) / 20, startY);
+        await page.waitForTimeout(16);
+      }
+      for (let step = 19; step >= 0; step -= 1) {
+        await page.mouse.move(startX + (travel * step) / 20, startY);
+        await page.waitForTimeout(16);
+      }
+      await page.mouse.up();
+    },
+  },
   "ambient-idle": {
     world: "app",
     async setup(page) {
@@ -547,9 +682,64 @@ const TRANSITIONS = {
       await page.waitForTimeout(1_000);
     },
   },
-  "space-portal-quick": { run: null },
-  "space-portal-rapid": { run: null },
-  handoff: { run: null },
+  // Real pack travel in a mockup world (docs/design/mockups/sky), not P1D's
+  // lab: a click on the Istanbul switcher item, per portalStore.ts's
+  // `choosePortalVariant`. "Rapid" round-trips within RAPID_TRAVEL_MS
+  // (2500ms) of the previous settle, so the second leg reads rapid and goes
+  // quick; "quick" primes one settled portal in `setup` and then keeps every
+  // click inside that same rapid window, so the whole sampled run measures
+  // the quick director's own steady state rather than the moment it kicks in.
+  "space-portal-quick": {
+    world: "mockup-sky-chat",
+    async setup(page) {
+      await settleIdleBakes(page);
+      await page.getByRole("button", { name: "Istanbul" }).click();
+      await page.waitForTimeout(SKY_PORTAL_SETTLE_MS);
+    },
+    async run(page) {
+      await page.waitForTimeout(RAPID_GAP_MS);
+      await page.getByRole("button", { name: "Tokyo Crew" }).click();
+      await page.waitForTimeout(SKY_PORTAL_SETTLE_MS * 0.6);
+      await page.waitForTimeout(RAPID_GAP_MS);
+      await page.getByRole("button", { name: "Istanbul" }).click();
+      await page.waitForTimeout(SKY_PORTAL_SETTLE_MS * 0.6);
+    },
+  },
+  "space-portal-rapid": {
+    world: "mockup-sky-chat",
+    async setup(page) {
+      await settleIdleBakes(page);
+    },
+    async run(page) {
+      await page.getByRole("button", { name: "Istanbul" }).click();
+      await page.waitForTimeout(SKY_PORTAL_SETTLE_MS);
+      await page.waitForTimeout(RAPID_GAP_MS);
+      await page.getByRole("button", { name: "Tokyo Crew" }).click();
+      await page.waitForTimeout(SKY_PORTAL_SETTLE_MS);
+    },
+  },
+  // The onboarding handoff (design-system 5.3.6; `handoffMode: "play"`,
+  // scenarios.mjs) plays for real once this device's joiner pairing session
+  // reaches a ready account -- a one-shot lifecycle event, unlike every other
+  // transition above: there is no in-preview way to sign back out and re-arm
+  // it, so a warmup or sample call after the first is a deliberate no-op
+  // (checked by the pairing button's absence) rather than a crash. The first
+  // call is the one real sample this transition gets per run.
+  handoff: {
+    world: "onboarding",
+    async setup(page) {
+      await settleIdleBakes(page);
+    },
+    async run(page) {
+      const pairButton = page.getByRole("button", { name: "Pair this device" });
+      if ((await pairButton.count()) === 0) return;
+      await pairButton.click();
+      await page
+        .waitForFunction(() => window.location.pathname.length > 1, null, { timeout: 20_000 })
+        .catch(() => undefined);
+      await page.waitForTimeout(2_000);
+    },
+  },
 };
 
 function budgetFor(cpuMultiple) {
@@ -633,6 +823,24 @@ function createLookCycle(looks) {
 }
 
 /**
+ * Confirmed empirically against this Edge build (scratchpad/p2sky/
+ * compositeprobe.mjs, run directly: four targets animated the same
+ * transform, only the `visibility: hidden` one produced this exact
+ * bitmask with no `unsupportedProperties`; a paused-then-played,
+ * offscreen-positioned or inline target did not). An invisible target
+ * paints nothing, so an animation on it falling back to the main thread can
+ * never cost a visible frame -- unlike every other reason here, this one
+ * alone never gates a transition (see `gradeWindow`'s `failed`), though it
+ * is still reported: `portalEngine.ts`'s `settle()` calls `ctx.world.resume()`
+ * unconditionally on both world slots, so an ambient loop legitimately
+ * resumes on the one still hidden after a place change, and that is worth
+ * knowing about even though it costs nothing.
+ */
+const VISIBILITY_HIDDEN_COMPOSITE_BIT = 131_072;
+/** The exact prefix `gradeWindow` recognises to exempt a reason from failing, alongside its existing "long-animation-frame not supported" one. */
+const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
+
+/**
  * A compositing failure's reason, from an `Animation` trace event's
  * `args.data.compositeFailed` (a nonzero reason bitmask, present only on a
  * failure -- confirmed empirically absent from a composited animation's own
@@ -641,8 +849,9 @@ function createLookCycle(looks) {
  * so a reason without a named property is still reported, never swallowed.
  * The failure event itself carries neither the animation's name nor its
  * target, only the async id (`id2.local`) it shares with that animation's
- * own begin event (`ph: "b"`, which does carry `displayName`/`nodeName`);
- * joined back here so a reason names its element when the trace lets it.
+ * own begin event (`ph: "b"`, which does carry `displayName`/`nodeName`, or
+ * failing those its raw `nodeId`); joined back here so a reason names its
+ * element whenever the trace lets it.
  */
 function compositingFailureReasons(traceEvents) {
   const beginById = new Map();
@@ -654,14 +863,18 @@ function compositingFailureReasons(traceEvents) {
   return traceEvents
     .filter((event) => event.name === "Animation" && typeof event.args?.data?.compositeFailed === "number" && event.args.data.compositeFailed !== 0)
     .map((event) => {
+      const bitmask = event.args.data.compositeFailed;
       const properties = event.args.data.unsupportedProperties;
       const reason =
         Array.isArray(properties) && properties.length > 0
           ? properties.join(", ")
-          : `compositeFailed bitmask ${event.args.data.compositeFailed}`;
+          : `compositeFailed bitmask ${bitmask}`;
       const begin = event.id2?.local !== undefined ? beginById.get(event.id2.local) : undefined;
-      const target = begin?.displayName || begin?.nodeName;
-      return target ? `${target}: ${reason}` : reason;
+      const target = begin?.displayName || begin?.nodeName || (begin !== undefined ? `node ${begin.nodeId}` : null);
+      return {
+        text: target ? `${target}: ${reason}` : reason,
+        benign: bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT,
+      };
     });
 }
 
@@ -751,7 +964,9 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
   const maxFullDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawFullDroppedFrames ?? 0), 0);
   const maxPartialDropped = samples.reduce((max, sample) => Math.max(max, sample.partialDroppedFrames), 0);
   const maxPartialDroppedRaw = samples.reduce((max, sample) => Math.max(max, sample.rawPartialDroppedFrames ?? 0), 0);
-  const compositingReasons = [...new Set(samples.flatMap((sample) => sample.compositingFailures ?? []))];
+  const compositingEntries = samples.flatMap((sample) => sample.compositingFailures ?? []);
+  const compositingReasons = [...new Set(compositingEntries.filter((entry) => !entry.benign).map((entry) => entry.text))];
+  const compositingBenign = [...new Set(compositingEntries.filter((entry) => entry.benign).map((entry) => entry.text))];
 
   const allFrameTimes = samples.flatMap((sample) => sample.frameTimes).sort((a, b) => a - b);
   const p95FrameMs = percentile(allFrameTimes, 0.95);
@@ -768,11 +983,16 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
   if (compositingReasons.length > 0) {
     reasons.push(`compositing fell back to the main thread: ${compositingReasons.join("; ")}`);
   }
+  if (compositingBenign.length > 0) {
+    reasons.push(`${BENIGN_COMPOSITING_PREFIX}: ${compositingBenign.join("; ")}`);
+  }
   if (checkP95 && p95FrameMs !== null && p95FrameMs >= TIMELINE_SCROLL_P95_BUDGET_MS) {
     reasons.push(`p95 frame time ${p95FrameMs.toFixed(1)}ms at or over the ${TIMELINE_SCROLL_P95_BUDGET_MS}ms budget`);
   }
 
-  const failed = reasons.some((reason) => !reason.startsWith("long-animation-frame not supported"));
+  const failed = reasons.some(
+    (reason) => !reason.startsWith("long-animation-frame not supported") && !reason.startsWith(BENIGN_COMPOSITING_PREFIX),
+  );
   return {
     status: failed ? "fail" : measured.length === 0 ? "partial" : "pass",
     reasons,
@@ -784,6 +1004,7 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
       partialDroppedFrames: maxPartialDropped,
       partialDroppedFramesRaw: maxPartialDroppedRaw,
       compositingFailures: compositingReasons,
+      compositingBenign,
       p95FrameMs: p95FrameMs === null ? null : Number(p95FrameMs.toFixed(1)),
     },
   };
@@ -885,7 +1106,15 @@ function grade(name, cpuMultiple, scale, samples) {
  * navigates and waits for that world's own ready condition.
  */
 async function openWorldPage(browser, world, port, look, scale) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: scale });
+  // Explicit, never the machine's own system locale: the URL's own
+  // `locale=en` below is the app's switch (previewBackend.ts), and the
+  // context's `locale` is the platform-level one (navigator.languages,
+  // Intl), same belt-and-suspenders pairing as fidelity.mjs's capturePage.
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: scale,
+    locale: "en-US",
+  });
   await context.routeWebSocket(/.*/, () => undefined);
   const page = await context.newPage();
   const client = await context.newCDPSession(page);

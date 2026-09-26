@@ -40,6 +40,8 @@ import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
 export const PREVIEW_SCENARIOS = {
   default: "Connected account with five busy Spaces, friends and direct messages",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
+  "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
+  "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   empty: "A new account: no Spaces, no friends, no messages",
   "new-space": "One freshly created Space with no messages yet",
   loading: "Like default, but every read answers after a long delay",
@@ -211,7 +213,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     inputDeviceId: null,
     outputDeviceId: null,
   };
-  if (scenario === "voice-connected") {
+  if (scenario === "voice-connected" || scenario === "voice-reconnecting" || scenario === "voice-ptt-transmitting") {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
     const lounge = tokyo.channels.find((channel) => channel.channelId === loungeId);
@@ -222,6 +224,17 @@ export function buildPreviewWorld(scenario, options = {}) {
       muted: false,
       deafened: false,
     };
+    if (scenario === "voice-reconnecting") {
+      // Aiko's link to this device is mid-retry (scoped-voice.mjs's `linkFor`
+      // reads this ad-hoc field): the voice tile P5 built shows this as
+      // "reconnecting", not an error, while every other Lounge participant
+      // reads normally connected.
+      const aiko = lounge.participants.find((participant) => participant.accountId === accountId("aiko"));
+      if (aiko !== undefined) aiko.retrying = "failed";
+    } else if (scenario === "voice-ptt-transmitting") {
+      voice.pushToTalk = true;
+      voice.transmitHeld = true;
+    }
   } else if (mockup !== null) {
     // Both mockup-<exp>-chat and mockup-<exp>-voice share this world, so the
     // local device is connected to the experience's voice channel either
@@ -232,17 +245,25 @@ export function buildPreviewWorld(scenario, options = {}) {
     const voiceChannelId = channelId(mockup.activeSpaceKey, mockup.voiceChannelKey);
     const voiceChannel = activeSpace?.channels.find((channel) => channel.channelId === voiceChannelId);
     if (voiceChannel !== undefined) {
-      voiceChannel.participants.push(participantRecord(LOCAL_KEY, minutesAgo(2), {}));
+      // Every one of the six mockups starts its local viewer muted on
+      // connecting (sky's own "deniz" `{muted: true, me: true}`; relay's
+      // "emre" `{state: "muted", you: true}`; night's "arda" `'muted'`;
+      // horizon's "emre" `"m"`; pixel's "deniz" `{muted: true, conn: "This
+      // device"}`; lens's own `#voice` boot sets `muted: true`), never
+      // deafened.
+      voiceChannel.participants.push(participantRecord(LOCAL_KEY, minutesAgo(2), { muted: true }));
       voice.channel = {
         spaceId: activeSpace.spaceId,
         channelId: voiceChannel.channelId,
-        muted: false,
+        muted: true,
         deafened: false,
       };
     }
   }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
+    "voice-reconnecting": spacesRoute("tokyo", "general"),
+    "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "new-space": spacesRoute("sunday-hikes", "general"),
     loading: spacesRoute("tokyo", "general"),
     error: spacesRoute("tokyo", "general"),

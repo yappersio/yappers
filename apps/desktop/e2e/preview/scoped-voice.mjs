@@ -95,6 +95,10 @@ export function voiceBackend(context) {
     if (isLocalDevice(participant) || self === null) return null;
     const joined = state.voice.channel;
     if (joined === null || joined.channelId !== channel.channelId) return null;
+    // `voice-reconnecting` (scenarios.mjs) sets this ad-hoc field on one
+    // participant to freeze its link mid-retry, since a real drop-and-retry
+    // is not otherwise modelled here.
+    if (participant.retrying !== undefined) return { state: "retrying", reason: participant.retrying };
     if (state.voice.linking === true) return { state: "dialing" };
     return {
       state: "connected",
