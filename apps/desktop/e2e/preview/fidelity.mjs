@@ -83,6 +83,21 @@ const RANDOM_SEED = 0x5eed;
 const TILE_CSS_PX = 60;
 const WORST_TILES = 12;
 const PORTAL_TIMEOUT_MS = 10_000;
+/**
+ * Relay's place card (`decor/SpaceHeader.tsx`'s `PlaceCanvas`) draws its
+ * door's world art in a `useLayoutEffect` gated on the texture cache, not on
+ * an `<img>` `settleMedia` already waits out: on a fresh profile the world
+ * bitmap is still baking (`worldBakeQueue.ts`'s idle chain) when
+ * `enterManual`'s generic timer-quiet wait already reports quiet (the bake's
+ * own promise chain is between two of its idle-scheduled steps, so nothing
+ * is due), and the canvas stays blank -- black over the shell's dark
+ * background (round 5, item 5). `data-ready` is the one signal the canvas
+ * itself already carries once it has drawn (`data-ready=""`, present only
+ * once its `art.status` is `"bitmap"`), so this waits on that directly
+ * rather than growing another timing heuristic. A no-op wherever relay is
+ * not the active experience: the selector then matches nothing.
+ */
+const RELAY_PLACE_ART_TIMEOUT_MS = 5_000;
 
 /** Tolerances (the brief of 2026-09-26): geometry within 1 px, type and colour exact (a colour within CIEDE2000 1). */
 const TOLERANCE = {
@@ -432,6 +447,14 @@ async function capturePage(browser, spec, selectors, options) {
         ({ dt, age, quiet, max }) => window.__FID__.enterManual(dt, age, quiet, max),
         { dt: FRAME_MS, age: spec.timeMs, quiet: APP_QUIET_MS, max: APP_MAX_FRAMES },
       );
+      await page.evaluate(
+        (timeout) =>
+          window.__FID__.until(
+            () => [...document.querySelectorAll('[data-scope="relay-place"]')].every((el) => el.hasAttribute("data-ready")),
+            timeout,
+          ),
+        RELAY_PLACE_ART_TIMEOUT_MS,
+      );
     }
     mark("freeze");
     const media = await page.evaluate(() => window.__FID__.settleMedia());
@@ -473,35 +496,6 @@ function portalBakeIdleMs(scale) {
   console.log(`fidelity: --scale ${scale} raises the idle-bake wait to ${maxMs}ms (from ${PORTAL_BAKE_IDLE_MS}ms)`);
   return maxMs;
 }
-/** Consecutive "generous" idle callbacks (nothing else competing for idle time) taken as the bake queue having quieted down; lets a warm profile (a second `--determinism` capture) skip most of the wait. */
-const PORTAL_BAKE_QUIET_ROUNDS = 3;
-/** An idle callback's own `timeRemaining()`, not forced by its timeout, at or above this counts as "generous" (close to the ~50 ms a truly idle main thread gets). */
-const PORTAL_BAKE_QUIET_BUDGET_MS = 40;
-
-/**
- * Runs inside the page: chains `requestIdleCallback` until either
- * `PORTAL_BAKE_QUIET_ROUNDS` callbacks in a row look generously idle, or
- * `maxMs` of real time passes. Nothing on `window` reports when the pack's
- * own idle bake queue (`worldBakeQueue.ts`, each pack's own texture queue)
- * empties, so this polls generic idle time instead of a dedicated signal.
- */
-function waitForIdleBakes({ maxMs, quietRounds, quietBudgetMs }) {
-  return new Promise((resolve) => {
-    const deadline = performance.now() + maxMs;
-    let quiet = 0;
-    const tick = (deadlineInfo) => {
-      quiet = !deadlineInfo.didTimeout && deadlineInfo.timeRemaining() >= quietBudgetMs ? quiet + 1 : 0;
-      const remaining = deadline - performance.now();
-      if (quiet >= quietRounds || remaining <= 0) {
-        resolve();
-        return;
-      }
-      requestIdleCallback(tick, { timeout: Math.max(0, remaining) });
-    };
-    requestIdleCallback(tick, { timeout: maxMs });
-  });
-}
-
 /** The variant (`full`, `quick`, `crossfade`...) of the most recently frozen portal in `window.__HUB_PORTAL__.log`. */
 function frozenPortalVariant() {
   for (const entries of Object.values(window.__HUB_PORTAL__.log)) {
@@ -523,8 +517,14 @@ function frozenPortalVariant() {
  * finish long before anyone actually travels. So before freezing: hover the
  * trigger (starts the 80 ms Prepare intent, `usePortalPrepare.ts`, which
  * calls the very same `director.prepare()` a real hover would -- the one
- * that bakes these textures), wait for the idle queue to quiet down
- * (`waitForIdleBakes`), and only then set the freeze and click. Returns the
+ * that bakes these textures), wait for Sky's own bakes to actually land in
+ * the texture cache (`window.__HUB_PREVIEW__.whenSkyTexturesBaked`,
+ * previewControls.ts; a no-op outside Sky), capped at `portalBakeIdleMs` in
+ * case a build predates the hook or a bake hangs, and only then set the
+ * freeze and click. A generic idle-callback heuristic used to stand in for
+ * this and could report quiet between two of Sky's own bake tiles before
+ * the whole job actually finished (round 5, item 3: 1 run in 5 fell back to
+ * "quick"); this waits on the pack's own state instead. Returns the
  * director variant the engine actually chose, and throws when a `--state
  * portal` capture still ran anything but `full`, rather than silently
  * reporting a mismatch against the wrong frame.
@@ -534,11 +534,14 @@ async function freezeAppPortal(page, portal, scale) {
   const hooked = await page.evaluate(() => window.__HUB_PORTAL__ !== undefined);
   if (!hooked) throw new Error("window.__HUB_PORTAL__ is missing: the portal engine is not in this build");
   await page.hover(portal.trigger);
-  await page.evaluate(waitForIdleBakes, {
-    maxMs: portalBakeIdleMs(scale),
-    quietRounds: PORTAL_BAKE_QUIET_ROUNDS,
-    quietBudgetMs: PORTAL_BAKE_QUIET_BUDGET_MS,
-  });
+  await page.evaluate(
+    (timeout) =>
+      Promise.race([
+        window.__HUB_PREVIEW__.whenSkyTexturesBaked(),
+        new Promise((resolve) => window.setTimeout(resolve, timeout)),
+      ]),
+    portalBakeIdleMs(scale),
+  );
   await page.evaluate(({ kind, p }) => window.__HUB_PORTAL__.freeze(kind, p), portal);
   await page.click(portal.trigger);
   await page.evaluate(

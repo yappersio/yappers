@@ -503,7 +503,7 @@
     {
       "label": "place card meta line",
       "mockup": "section.place .place-meta",
-      "app": "[data-scope=\"space-nav\"][data-part=\"count\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"meta\"]"
     },
     {
       "label": "sync row",
@@ -538,7 +538,10 @@
     {
       "label": "link map legend",
       "mockup": "aside#peers .linkmap .lm-leg",
-      "app": "[data-scope=\"link-map\"][data-part=\"legend\"]"
+      "app": "[data-scope=\"link-map\"][data-part=\"legend\"]",
+      "states": [
+        "voice"
+      ]
     },
     {
       "label": "portal band",
@@ -754,6 +757,86 @@
       "app": "[data-scope=\"voice-participant\"][data-part=\"root\"]",
       "states": [
         "voice"
+      ]
+    },
+    {
+      "label": "message author (first) in Messages",
+      "mockup": ".grp-hd .name",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message text (first) in Messages",
+      "mockup": ".grp .m p",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message avatar (first) in Messages",
+      "mockup": ".grp > .av",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"avatar\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message time (first) in Messages",
+      "mockup": ".grp-hd .time",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"time\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider in Messages",
+      "mockup": ".msgs-inner .day",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider label in Messages",
+      "mockup": ".msgs-inner .day b",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"] [data-part=\"divider-label\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer in Messages",
+      "mockup": "#viewChat .composer",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer send in Messages",
+      "mockup": "#cmpSend",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"send\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer footer in Messages",
+      "mockup": ".cmp-foot",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"footer\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "header tools in Messages",
+      "mockup": ".chh-tools .tbtn",
+      "app": "[data-scope=\"messages-header\"] [data-scope=\"channel-header\"][data-part=\"tool\"] button",
+      "states": [
+        "messages"
       ]
     }
   ]

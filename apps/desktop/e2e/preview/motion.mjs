@@ -50,10 +50,17 @@
 //   instant-phase `Animation` event with `args.data.compositeFailed` set to
 //   a nonzero reason bitmask and `args.data.unsupportedProperties` naming
 //   the property that could not composite (`["width"]`,
-//   `["transform-origin"]`). Any such event inside a run's trace fails that
-//   run's transition regardless of every other number, and the reported
-//   reason is `unsupportedProperties` joined, or the raw bitmask if that
-//   array is empty.
+//   `["transform-origin"]`). Such an event inside a run's trace fails that
+//   run's transition regardless of every other number, except two reasons
+//   graded benign (`isBenignCompositingFailure`, reported but not gated):
+//   bitmask 131072 (a `visibility: hidden` target paints nothing, so it can
+//   never cost a visible frame) always, and bitmask 1024 (`ambientPolicy.ts`'s
+//   `holdAmbient()` pausing an ambient loop for a portal or an experience
+//   switch) only while `installAnimationWatch`'s live-animation watch never
+//   saw that element reach `"running"` during the whole measured window --
+//   `node motion.mjs --self-test` checks the grading against fixed trace
+//   fixtures, no browser. The reported reason is `unsupportedProperties`
+//   joined, or the raw bitmask if that array is empty.
 // - A transition's own completion condition (dialog visible then gone, the
 //   new route's content present, the menu open then closed, the portal
 //   lab's `travel()` promise settling) ends `run()`; a generic 300 ms-
@@ -67,6 +74,7 @@
 // the HMR socket never opens and no reload ever arrives -- the technique
 // P1D's own lab script uses.
 
+import assert from "node:assert/strict";
 import { access, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -871,8 +879,33 @@ function createLookCycle(looks) {
  * knowing about even though it costs nothing.
  */
 const VISIBILITY_HIDDEN_COMPOSITE_BIT = 131_072;
+/**
+ * Confirmed empirically (scratchpad/p2sky/compfail4.mjs, run directly:
+ * `ambientPolicy.ts`'s `holdAmbient()` -- called by the portal engine and the
+ * experience switch to pause every ambient loop where it stands -- produces
+ * this exact bitmask on the loop's own animations for as long as they are
+ * held). A held animation's `currentTime` cannot advance, by definition of
+ * `pause()`, so this reason alone is graded benign only when the trace's own
+ * live-animation watch (`installAnimationWatch` below) never saw that
+ * element's animations reach `"running"` during the whole measured window;
+ * if a hold released early and the loop resumed before the window closed,
+ * the same bitmask is a real compositing fallback and still fails the run.
+ */
+const AMBIENT_HOLD_COMPOSITE_BIT = 1_024;
 /** The exact prefix `gradeWindow` recognises to exempt a reason from failing, alongside its existing "long-animation-frame not supported" one. */
 const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
+
+/**
+ * Whether a compositing failure of `bitmask` is benign given whether that
+ * animation's target was ever seen `"running"` during the measured window
+ * (`wasAdvancing`): pure and exported to its own name so a self-test can
+ * check every case without a browser (round 5, item 4).
+ */
+function isBenignCompositingFailure(bitmask, wasAdvancing) {
+  if (bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT) return true;
+  if (bitmask === AMBIENT_HOLD_COMPOSITE_BIT) return !wasAdvancing;
+  return false;
+}
 
 /**
  * A compositing failure's reason, from an `Animation` trace event's
@@ -885,9 +918,11 @@ const BENIGN_COMPOSITING_PREFIX = "compositing note (hidden target, not gated)";
  * target, only the async id (`id2.local`) it shares with that animation's
  * own begin event (`ph: "b"`, which does carry `displayName`/`nodeName`, or
  * failing those its raw `nodeId`); joined back here so a reason names its
- * element whenever the trace lets it.
+ * element whenever the trace lets it. `advancingNodeIds` (backend node ids,
+ * `installAnimationWatch`'s own collection) is what `isBenignCompositingFailure`
+ * checks a `1024` failure's `nodeId` against.
  */
-function compositingFailureReasons(traceEvents) {
+function compositingFailureReasons(traceEvents, advancingNodeIds) {
   const beginById = new Map();
   for (const event of traceEvents) {
     if (event.name === "Animation" && event.ph === "b" && event.id2?.local !== undefined) {
@@ -905,11 +940,119 @@ function compositingFailureReasons(traceEvents) {
           : `compositeFailed bitmask ${bitmask}`;
       const begin = event.id2?.local !== undefined ? beginById.get(event.id2.local) : undefined;
       const target = begin?.displayName || begin?.nodeName || (begin !== undefined ? `node ${begin.nodeId}` : null);
+      const wasAdvancing = begin?.nodeId !== undefined && advancingNodeIds.has(begin.nodeId);
       return {
         text: target ? `${target}: ${reason}` : reason,
-        benign: bitmask === VISIBILITY_HIDDEN_COMPOSITE_BIT,
+        benign: isBenignCompositingFailure(bitmask, wasAdvancing),
       };
     });
+}
+
+/**
+ * Marks every element whose animation is seen `"running"` (never `paused` or
+ * `finished`) with `data-motion-seen-running`, on a real interval so a
+ * throttled or dropped-frame page still gets checked (not `requestAnimationFrame`,
+ * which the very jank this measures could starve): the one page-side signal
+ * `compositingFailureReasons` needs to tell a `holdAmbient()` pause from an
+ * animation that composited fine the whole time. Stopped by the returned
+ * function; `collectAdvancingNodeIds` below reads the marks and clears them.
+ */
+async function installAnimationWatch(page) {
+  await page.evaluate(() => {
+    const seen = new WeakSet();
+    const tick = () => {
+      for (const animation of document.getAnimations()) {
+        if (animation.playState !== "running") continue;
+        const target = animation.effect?.target;
+        if (target instanceof Element && !seen.has(target)) {
+          seen.add(target);
+          target.setAttribute("data-motion-seen-running", "");
+        }
+      }
+    };
+    tick();
+    window.__motionWatchInterval__ = window.setInterval(tick, 50);
+  });
+  return async () => {
+    await page.evaluate(() => window.clearInterval(window.__motionWatchInterval__));
+  };
+}
+
+/** The backend node ids `installAnimationWatch` marked, then clears the marks so they never leak into the next sample. */
+async function collectAdvancingNodeIds(page, client) {
+  const { root } = await client.send("DOM.getDocument", { depth: -1 });
+  const { nodeIds } = await client.send("DOM.querySelectorAll", {
+    nodeId: root.nodeId,
+    selector: "[data-motion-seen-running]",
+  });
+  const advancing = new Set();
+  for (const nodeId of nodeIds) {
+    const { node } = await client.send("DOM.describeNode", { nodeId });
+    advancing.add(node.backendNodeId);
+  }
+  await page.evaluate(() => {
+    for (const element of document.querySelectorAll("[data-motion-seen-running]")) {
+      element.removeAttribute("data-motion-seen-running");
+    }
+  });
+  return advancing;
+}
+
+/**
+ * Checks the compositing-failure grading (`isBenignCompositingFailure`,
+ * `compositingFailureReasons`) against fixed trace-event fixtures, no
+ * browser involved: `node motion.mjs --self-test` (round 5, item 4). Throws
+ * on the first wrong grade.
+ */
+function selfTestCompositingGrade() {
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, false), true, "a hidden target is always benign");
+  assert.equal(isBenignCompositingFailure(VISIBILITY_HIDDEN_COMPOSITE_BIT, true), true, "a hidden target is benign even if it were somehow seen running");
+  assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, false), true, "held the whole window: benign");
+  assert.equal(isBenignCompositingFailure(AMBIENT_HOLD_COMPOSITE_BIT, true), false, "seen running: a real fallback, not just the hold");
+  assert.equal(isBenignCompositingFailure(8, false), false, "an unrecognised reason is never graded benign");
+
+  const beginEvent = { name: "Animation", ph: "b", id2: { local: "0x1" }, args: { data: { nodeId: 42, nodeName: "world drift" } } };
+  const heldFailure = {
+    name: "Animation",
+    ph: "n",
+    id2: { local: "0x1" },
+    args: { data: { compositeFailed: AMBIENT_HOLD_COMPOSITE_BIT } },
+  };
+  const heldReasons = compositingFailureReasons([beginEvent, heldFailure], new Set());
+  assert.deepEqual(
+    heldReasons,
+    [{ text: "world drift: compositeFailed bitmask 1024", benign: true }],
+    "held ambient loop, never seen running: graded benign",
+  );
+
+  const stillAdvancingReasons = compositingFailureReasons([beginEvent, heldFailure], new Set([42]));
+  assert.deepEqual(
+    stillAdvancingReasons,
+    [{ text: "world drift: compositeFailed bitmask 1024", benign: false }],
+    "same bitmask, but node 42 was seen running: not benign",
+  );
+
+  const namedPropertyFailure = {
+    name: "Animation",
+    ph: "n",
+    id2: { local: "0x1" },
+    args: { data: { compositeFailed: 8, unsupportedProperties: ["width"] } },
+  };
+  const namedReasons = compositingFailureReasons([beginEvent, namedPropertyFailure], new Set());
+  assert.deepEqual(
+    namedReasons,
+    [{ text: "world drift: width", benign: false }],
+    "an unsupported-property failure still fails, and names the property",
+  );
+}
+
+function selfTest() {
+  const checks = [["compositing grade", selfTestCompositingGrade]];
+  for (const [label, check] of checks) {
+    check();
+    process.stdout.write(`ok  ${label}\n`);
+  }
+  process.stdout.write(`${checks.length} self-test(s) passed\n`);
 }
 
 /**
@@ -929,6 +1072,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     window.__HUB_PORTAL__?.clear();
   });
   await installRecorder(page);
+  const stopAnimationWatch = await installAnimationWatch(page);
 
   const traceEvents = [];
   const onData = (params) => {
@@ -961,6 +1105,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   await new Promise((resolve) => client.once("Tracing.tracingComplete", resolve));
   client.off("Tracing.dataCollected", onData);
   await client.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  await stopAnimationWatch();
 
   const recorded = await teardownRecorder(page);
   const dropEvents = traceEvents.filter((event) => event.name === "DroppedFrame");
@@ -968,7 +1113,8 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
   const rawPartialDroppedFrames = dropEvents.length - rawFullDroppedFrames;
   const fullDroppedFrames = Math.max(0, Math.round(rawFullDroppedFrames - baseline.full.perMs * windowMs));
   const partialDroppedFrames = Math.max(0, Math.round(rawPartialDroppedFrames - baseline.partial.perMs * windowMs));
-  const compositingFailures = compositingFailureReasons(traceEvents);
+  const advancingNodeIds = await collectAdvancingNodeIds(page, client);
+  const compositingFailures = compositingFailureReasons(traceEvents, advancingNodeIds);
   const portalEntry = await readLatestPortalEntry(page);
 
   return {
@@ -1265,5 +1411,6 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  await main();
+  if (process.argv.includes("--self-test")) selfTest();
+  else await main();
 }

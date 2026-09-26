@@ -10,7 +10,11 @@ import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { productRouter } from "../app/router/router";
 import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
+import { skyTextureKey, type SkyTextureKind } from "../shared/experiences/sky/portal/layers";
+import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
+import { LOOKS } from "../shared/theme/experiences";
 import type { PortalKind } from "../shared/theme/themePack";
+import { textures } from "../shared/ui/portal/textureCache";
 import { switchPreviewLook } from "./previewLook";
 import { previewIds } from "../../e2e/preview/index.mjs";
 import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
@@ -55,6 +59,16 @@ export interface PreviewControls {
   thaw(): void;
   setLook(look: string): Promise<void>;
   navigate(path: string): void;
+  /**
+   * Resolves once every Sky portal texture (`sky-veil`, `sky-rim`, `sky-rays`,
+   * `sky-glow`) for the active look and device pixel ratio is resident in the
+   * shared texture cache -- outside Sky, or once they already are, resolves
+   * immediately. The explicit signal fidelity.mjs's `freezeAppPortal` waits
+   * on for a portal capture's Prepare (round 5, item 3), in place of a
+   * generic idle-callback heuristic that could report quiet between two of
+   * Sky's own bake tiles before the whole job actually finished.
+   */
+  whenSkyTexturesBaked(): Promise<void>;
 }
 
 declare global {
@@ -184,6 +198,24 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
   }
 }
 
+/** The four textures `sky/portal/layers.ts`'s Prepare bakes (`bakeSkyTexturesAtIdle`'s own list, order does not matter here). */
+const SKY_TEXTURE_KINDS: readonly SkyTextureKind[] = ["sky-veil", "sky-rim", "sky-rays", "sky-glow"];
+
+function whenSkyTexturesBaked(): Promise<void> {
+  const effective = appliedAppearanceStore.getState().effective;
+  if (LOOKS[effective.look].experience !== "sky") return Promise.resolve();
+  const keys = SKY_TEXTURE_KINDS.map((kind) => skyTextureKey(kind, effective.look, effective.dpr));
+  const allResident = () => keys.every((key) => textures.has(key));
+  if (allResident()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = textures.subscribe(() => {
+      if (!allResident()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 function freeze(): void {
   for (const animation of document.getAnimations()) animation.pause();
 }
@@ -309,5 +341,6 @@ export function installPreviewControls(base: {
     thaw,
     setLook: switchPreviewLook,
     navigate,
+    whenSkyTexturesBaked,
   };
 }

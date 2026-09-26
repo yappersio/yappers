@@ -27,6 +27,14 @@ export const VOICE_SCENARIOS = [
     route: TOKYO_LOUNGE_ROUTE,
   },
   {
+    // 25 total (24 crowd names plus this device): P3's and P5's storm check
+    // (round 5, item 6), speaking churn included (scoped-voice.mjs's
+    // `STORM_SPEAKING_FRAMES`).
+    id: "voice-stage-storm",
+    world: "voice-storm",
+    route: TOKYO_LOUNGE_ROUTE,
+  },
+  {
     // This device stays connected to Tokyo Crew's Lounge while the route
     // itself is a different Space, reached the only way one Space becomes
     // another: a portal. The voice panel (the footer's mini bar) has to keep

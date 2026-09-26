@@ -45,6 +45,34 @@ const OUTPUT_DEVICES = [
 
 /** Who speaks, frame by frame: indexes into the channel's other speaking-capable participants, or `"local"`. */
 const SPEAKING_FRAMES = [[0], [0], [0, "local"], [1], [], [0], ["local"], [1, 0], [], [0]];
+/**
+ * A wider churn table for a storm-sized roster (round 5, item 6: P3's and
+ * P5's 25-participant checks): `SPEAKING_FRAMES` only ever names indices 0
+ * and 1, so a large roster would show speaking rings on just two of its
+ * other participants. Used only once the channel has more other
+ * speaking-capable participants than any hand-written world ever has
+ * (`STORM_OTHERS_THRESHOLD`), so no existing world's captured frame moves.
+ */
+const STORM_SPEAKING_FRAMES = [
+  [0, 5, 11],
+  [1, 6, 12],
+  [2, 7, 13],
+  [3, 8, 14],
+  [4, 9, 15],
+  [5, 10, 16],
+  [6, 11, 17],
+  [7, 12, 18],
+  [8, 13, 19],
+  [9, 14, 20],
+  [10, 15, 21],
+  [11, 16, 22],
+  [12, 17, 23],
+  [13, 18, 0],
+  [14, 19, 1],
+  [15, 20, 2],
+];
+/** Above this many other speaking-capable participants, `tick()` uses `STORM_SPEAKING_FRAMES` instead of `SPEAKING_FRAMES`. */
+const STORM_OTHERS_THRESHOLD = 10;
 
 const NOBODY_SPEAKING = { spaceId: null, channelId: null, speakers: [] };
 
@@ -252,8 +280,9 @@ export function voiceBackend(context) {
         !voice.channel.muted &&
         !voice.channel.deafened &&
         (!voice.pushToTalk || voice.transmitHeld);
+      const frames = others.length > STORM_OTHERS_THRESHOLD ? STORM_SPEAKING_FRAMES : SPEAKING_FRAMES;
       const speakers = [];
-      for (const slot of SPEAKING_FRAMES[frame % SPEAKING_FRAMES.length]) {
+      for (const slot of frames[frame % frames.length]) {
         const speaker = slot === "local" ? (localSpeaks ? joined.self : null) : others[slot];
         if (speaker !== undefined && speaker !== null) {
           speakers.push({ accountId: speaker.accountId, deviceId: speaker.deviceId });

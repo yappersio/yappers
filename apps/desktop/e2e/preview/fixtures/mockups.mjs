@@ -14,7 +14,7 @@
 //   now have fields (`reactions`, `pinned`) and are transcribed from the
 //   mockups' own `reacts`/`pins` data wherever it lands on a message this
 //   fixture already models; a mockup that shows none for its active channel
-//   (horizon, pixel) is mirrored as none, not invented.
+//   (horizon) is mirrored as none, not invented.
 //
 // Every person key is namespaced <exp>-<key> so it can never collide with
 // the default fixtures' own roster (sky's "sam" is a different person than
@@ -89,7 +89,9 @@ const SKY_TOKYO = {
       key: "organizer",
       name: "Organizer",
       permissions: ["invite", "kick", "manage_channels", "send_message", "view_channel"],
-      members: ["sky-aiko"],
+      // The mockup's own "Organizers" member-list group (line 1365) lists
+      // both Aiko and Deniz (the local viewer, every experience's own key).
+      members: ["sky-aiko", LOCAL_KEY],
     },
   ],
   bans: [],
@@ -962,7 +964,11 @@ const PIXEL_TOKYO = {
         "pixel-elif",
         9,
         "Karak\u00f6y\u2019den 18:30 vapuru \ud83c\udf05 this is the view, I promise",
-        { attachments: [{ file: "vapur-1830.png", type: "image/png", bytes: 412_000, state: "available" }] },
+        {
+          attachments: [{ file: "vapur-1830.png", type: "image/png", bytes: 412_000, state: "available" }],
+          // Mockup line 1049: rx: [['\ud83d\ude0d', 4, true], ['\ud83d\ude4c', 2]].
+          reactions: [["\ud83d\ude0d", 4, true], ["\ud83d\ude4c", 2]],
+        },
       ],
       ["pixel-kenji", 8, "\u00c7ok g\u00fczel! Did I say that right? \ud83d\ude04"],
       [

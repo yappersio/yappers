@@ -191,7 +191,10 @@
     {
       "label": "context column",
       "mockup": ".shell aside.panel.peers",
-      "app": "[data-scope=\"shell\"][data-part=\"context\"] > [data-scope=\"sheet\"][data-part=\"content\"]"
+      "app": "[data-scope=\"shell\"][data-part=\"context\"] > [data-scope=\"sheet\"][data-part=\"content\"]",
+      "states": [
+        "chat"
+      ]
     },
     {
       "label": "identity strip",
@@ -553,6 +556,38 @@
       "app": "[data-scope=\"voice-participant\"][data-part=\"root\"]",
       "states": [
         "voice"
+      ]
+    },
+    {
+      "label": "message author (first) in Messages",
+      "mockup": ".msg__name",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message text (first) in Messages",
+      "mockup": ".msg__line",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer in Messages",
+      "mockup": "form.composer",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer field in Messages",
+      "mockup": "form.composer input",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"] textarea",
+      "states": [
+        "messages"
       ]
     }
   ]

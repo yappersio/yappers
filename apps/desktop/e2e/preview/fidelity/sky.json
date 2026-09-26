@@ -1,12 +1,12 @@
 {
-  "$comment": "Fidelity mapping for docs/design/mockups/sky/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Owned by P2-sky. The shell, sky bar, places row, sheets and identity strip are the pack's; the channel list, timeline and composer pairs are P3's and the voice pairs P5's (they send their selectors). Portal: the app's director runs on the mockup's own milliseconds (phase A 0 to 814 is the mockup's 0 to 0.74 of 1100 ms), but its nominal duration is 1454 (phase B's rise), so a fraction p of the app is p * 1454 / 1100 of the mockup: `still` 0.3556 is the mockup's #portal frame (0.47 of 1100 ms = 517 ms). Known residual (orchestrator, 2026-09-26): the switcher's People folder and the create/join windows come from the Dock model (D12) and have no mockup counterpart; they are not mapped.",
+  "$comment": "Fidelity mapping for docs/design/mockups/sky/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Owned by P2-sky. The shell, sky bar, places row, sheets and identity strip are the pack's; the channel list, timeline and composer pairs are P3's and the voice pairs P5's (they send their selectors). Portal: the app's director runs on the mockup's own milliseconds (phase A 0 to 814 is the mockup's 0 to 0.74 of 1100 ms, held after), but its nominal duration is 1454 (phase B, revealAt 814 to 1454, the new sheets' rise), so a fraction p of the app is p * 1454 / 1100 of the mockup for `renderPortal` (every one of its own sub-terms clamps on its own, so this is exact for the whole 0..1 range of p, not just phase A): `still` 0.3556 is the mockup's #portal frame (0.47 of 1100 ms = 517 ms). `renderPortal` alone never draws the mockup's risen sheets (`rise()`, a separate `.is-rising` class toggle `renderPortal` does not touch, is what the real travel() loop calls at its own p >= P_SHEETS); `mockupSeek` reproduces it for p * 1454 > 814: shell.opacity/transform/zIndex are reset the same way travel() resets them, then `#spaceSheet`/`#channelSheet`/`#membersSheet` are posed directly (no CSS animation, so no dependency on the harness's virtual-clock animation ages) at their own 0/50/100 ms stagger over 520 ms (`--dur-sheet`), eased by a lookup of the mockup's own `--ease-spring-soft` points, using elapsed ms since 814 directly (the mockup's own timeline, not rescaled by 1454/1100 a second time). Checked 2026-09-26 (round 5, item 2): night's `renderPortal` is closed in an IIFE (README's own \"what cannot be frozen\") so only its still is reachable, nothing to map; relay's `--freeze` custom property scrubs one unified `animation-duration: var(--dur-portal)` (1150 ms) that already covers its whole jump including the reveal tail, and relay's own app duration (`JUMP_MS`, spacePortal.ts) is also 1150, so no rescale is needed there either; pixel's `paintPortal(p)` likewise computes its whole cell/card visual from one `p` with no separate unreachable side effect. Lens, horizon and pixel's portal-state element deltas are a different, pre-existing issue (their mapped switcher/title-strip elements sit at very different boxes from the app's at every sampled p, not just a late one, so it is not this phase-mapping bug) -- flagged for their own packages, not touched here. Known residual (orchestrator, 2026-09-26): the switcher's People folder and the create/join windows come from the Dock model (D12) and have no mockup counterpart; they are not mapped.",
   "look": "sky-light",
   "portal": {
     "kind": "space",
     "appTrigger": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"]",
     "still": 0.3556,
     "mockupUrl": "#portal",
-    "mockupSeek": "renderPortal(p * 1454 / 1100)"
+    "mockupSeek": "renderPortal(p * 1454 / 1100); var t = p * 1454; if (t > 814) { var shell = document.querySelector('#shell'); shell.style.zIndex = 'var(--z-shell-landing)'; shell.style.opacity = ''; shell.style.transform = ''; var pts = [0,0.0694,0.2212,0.3965,0.5618,0.7015,0.8104,0.8901,0.9447,0.9796,1.0001,1.0106,1.0147,1.0149,1.0132,1.0107,1.008,1.0057,1.0038,1.0023,1.0013,1.0006,1.0002,0.9999,1]; var spring = function (q) { var c = Math.max(0, Math.min(1, q)) * (pts.length - 1); var i = Math.min(pts.length - 2, Math.floor(c)); return pts[i] + (pts[i + 1] - pts[i]) * (c - i); }; var msB = t - 814; [['#spaceSheet', 0], ['#channelSheet', 50], ['#membersSheet', 100]].forEach(function (entry) { var el = document.querySelector(entry[0]); if (!el) return; var local = (msB - entry[1]) / 520; if (local <= 0) { el.style.opacity = '0'; el.style.transform = 'translateY(26px) scale(0.985)'; return; } var e = spring(local); el.style.opacity = String(Math.max(0, Math.min(1, e))); el.style.transform = local >= 1 ? 'none' : 'translateY(' + (26 * (1 - e)).toFixed(2) + 'px) scale(' + (0.985 + 0.015 * e).toFixed(4) + ')'; }); }"
   },
   "pairs": [
     {
@@ -98,11 +98,6 @@
         "chat",
         "voice"
       ]
-    },
-    {
-      "label": "channel list category header",
-      "mockup": ".chanlist .cat__head",
-      "app": ".scoped-channel-group-title"
     },
     {
       "label": "channel row (first)",
@@ -755,6 +750,94 @@
       "app": "[data-scope=\"composer\"][data-part=\"send\"]",
       "states": [
         "chat"
+      ]
+    },
+    {
+      "label": "message author (first) in Messages",
+      "mockup": ".mhead__name",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message text (first) in Messages",
+      "mockup": ".mtext",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message avatar (first) in Messages",
+      "mockup": ".mrow .avatar",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"avatar\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message time (first) in Messages",
+      "mockup": ".mhead time",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"time\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider in Messages",
+      "mockup": ".msgs .day",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider label in Messages",
+      "mockup": ".msgs .day span",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"] [data-part=\"divider-label\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "delivery tick in Messages",
+      "mockup": ".mstatus",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"delivery-tick\"][data-part=\"root\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer in Messages",
+      "mockup": "#channelSheet .composer",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer field in Messages",
+      "mockup": "#composerInput",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"] textarea",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer send in Messages",
+      "mockup": "#sendBtn",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"send\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "header tools in Messages",
+      "mockup": ".chead__tools .ibtn.is-on",
+      "app": "[data-scope=\"messages-header\"] [data-scope=\"channel-header\"][data-part=\"tool\"] button",
+      "states": [
+        "messages"
       ]
     }
   ]

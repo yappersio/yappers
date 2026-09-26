@@ -1,5 +1,5 @@
 {
-  "$comment": "Fidelity mapping for docs/design/mockups/lens/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Starter set (P0, 2026-09-26): the shell and the text channel as they exist today; the theme pack extends it until every visible element of the mockup states is mapped, and moves app selectors to the anatomy hooks its screens add.",
+  "$comment": "Fidelity mapping for docs/design/mockups/lens/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Owned by P2-lens (2026-09-26, fix round 2026-09-27). The title band, the lens row, the Space identity, the sheet, the identity strip, the voice stage's frame and chips and the portal's lens and caption are the pack's; the channel list, header, timeline and composer pairs are P3's; the voice stage, tiles, panel and session pairs are P5's (merged from its p5map); the Messages pairs are P6's. Pairs compare text-hugging elements where the two sides lay a line out differently (a block that fills its row against one that hugs its text).",
   "look": "lens-light",
   "portal": {
     "kind": "space",
@@ -14,14 +14,13 @@
       "app": "[data-scope=\"shell\"][data-part=\"titlebar\"]",
       "states": [
         "chat",
-        "voice",
-        "portal"
+        "voice"
       ]
     },
     {
       "label": "brand",
       "mockup": ".band__left .mark",
-      "app": "[data-scope=\"shell\"][data-part=\"brand\"]"
+      "app": "[data-scope=\"shell\"][data-part=\"brand\"] [data-scope=\"wordmark\"][data-part=\"mark\"]"
     },
     {
       "label": "home button",
@@ -36,7 +35,7 @@
     {
       "label": "network status",
       "mockup": ".band__right .netstat",
-      "app": "[data-scope=\"shell\"][data-part=\"status\"]"
+      "app": "[data-scope=\"status-pill\"][data-part=\"root\"]"
     },
     {
       "label": "minimize button",
@@ -49,8 +48,7 @@
       "app": "[data-scope=\"switcher\"][data-part=\"root\"]",
       "states": [
         "chat",
-        "voice",
-        "portal"
+        "voice"
       ]
     },
     {
@@ -59,8 +57,7 @@
       "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-current=\"page\"]",
       "states": [
         "chat",
-        "voice",
-        "portal"
+        "voice"
       ]
     },
     {
@@ -69,8 +66,7 @@
       "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"]",
       "states": [
         "chat",
-        "voice",
-        "portal"
+        "voice"
       ]
     },
     {
@@ -86,12 +82,27 @@
     {
       "label": "Space name",
       "mockup": ".spacehead__name",
-      "app": "[data-scope=\"shell\"][data-part=\"nav-title\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"title\"]"
     },
     {
-      "label": "channel list category header",
-      "mockup": ".chlist .cat",
-      "app": ".scoped-channel-group-title"
+      "label": "Space name chevron",
+      "mockup": ".spacehead__name svg",
+      "app": "[data-scope=\"space-header\"][data-part=\"chevron\"]"
+    },
+    {
+      "label": "Space meta",
+      "mockup": ".spacehead__meta",
+      "app": "[data-scope=\"space-header\"][data-part=\"meta\"]"
+    },
+    {
+      "label": "Space meta dot",
+      "mockup": ".spacehead__meta .dotsep",
+      "app": "[data-scope=\"space-header\"][data-part=\"sep\"]"
+    },
+    {
+      "label": "Space here",
+      "mockup": ".spacehead__meta .here",
+      "app": "[data-scope=\"space-header\"][data-part=\"here\"]"
     },
     {
       "label": "channel header",
@@ -302,14 +313,6 @@
       ]
     },
     {
-      "label": "voice panel",
-      "mockup": "section.vpanel",
-      "app": "[data-scope=\"shell\"][data-part=\"voice-slot\"] > *",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "context column",
       "mockup": "aside.aside",
       "app": "[data-scope=\"shell\"][data-part=\"context\"]"
@@ -323,6 +326,307 @@
       "label": "identity name",
       "mockup": ".me__name",
       "app": "[data-scope=\"identity-strip\"][data-part=\"name\"]"
+    },
+    {
+      "label": "message author (first) in Messages",
+      "mockup": ".grp__name",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message text (first) in Messages",
+      "mockup": ".m__text",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message avatar (first) in Messages",
+      "mockup": ".grp__av .av",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"avatar\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "message time (first) in Messages",
+      "mockup": ".grp__time",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"message-group\"][data-part=\"time\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider in Messages",
+      "mockup": ".msgs .day",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "day divider label in Messages",
+      "mockup": ".msgs .day .engr",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"timeline\"][data-part=\"date-divider\"] [data-part=\"divider-label\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer in Messages",
+      "mockup": "#composer",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer field in Messages",
+      "mockup": "#composerInput",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"] textarea",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "composer send in Messages",
+      "mockup": ".composer__send",
+      "app": "[data-scope=\"messages-conversation\"][data-part=\"root\"] [data-scope=\"composer\"][data-part=\"send\"]",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "header tools in Messages",
+      "mockup": ".chhead__actions .iconbtn",
+      "app": "[data-scope=\"messages-header\"] [data-scope=\"channel-header\"][data-part=\"tool\"] button",
+      "states": [
+        "messages"
+      ]
+    },
+    {
+      "label": "stage",
+      "mockup": ".stage",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage heading",
+      "mockup": ".chtitle",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"heading\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage title icon",
+      "mockup": ".chtitle__name svg",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"header-icon\"] svg",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "live chip",
+      "mockup": ".stage__top .chip",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"live\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile",
+      "mockup": ".vt",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile lens",
+      "mockup": ".vlens",
+      "app": "[data-scope=\"voice-tile\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile name",
+      "mockup": ".vt__name",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"name\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile badge",
+      "mockup": ".vbadge",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"badge\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel",
+      "mockup": ".vpanel",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel status",
+      "mockup": ".vpanel__top",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"state\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel where",
+      "mockup": ".vpanel__where",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"place\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel mute",
+      "mockup": ".vpanel .vbtn",
+      "app": "[data-voice-part=\"panel-mute\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel leave",
+      "mockup": ".vpanel .vbtn--leave",
+      "app": "[data-voice-part=\"panel-leave\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice row",
+      "mockup": ".ch--voice",
+      "app": "[data-scope=\"voice-channel\"][data-part=\"row\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice row timer",
+      "mockup": ".ch__timer",
+      "app": "[data-scope=\"voice-channel\"][data-part=\"live\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice participant",
+      "mockup": ".vpp",
+      "app": "[data-scope=\"voice-participant\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "session title",
+      "mockup": ".aside__head h2",
+      "app": "[data-scope=\"voice-session\"][data-part=\"title\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "session peer",
+      "mockup": ".conn",
+      "app": "[data-scope=\"voice-session\"][data-part=\"peer\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "sheet",
+      "mockup": "section.sheet",
+      "app": "[data-scope=\"lens-sheet\"][data-part=\"root\"]"
+    },
+    {
+      "label": "switcher tile (Fjord Walkers)",
+      "mockup": ".lens[data-space=\"fjord\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Fjord Walkers\"]"
+    },
+    {
+      "label": "switcher tile (Night Shift)",
+      "mockup": ".lens[data-space=\"night\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Night Shift\"]"
+    },
+    {
+      "label": "search shortcut",
+      "mockup": ".band__center .kbd",
+      "app": "[data-scope=\"search-pill\"] [data-scope=\"kbd\"][data-part=\"root\"]"
+    },
+    {
+      "label": "maximize button",
+      "mockup": "button.cap[aria-label=\"Maximize\"]",
+      "app": "[data-scope=\"window-controls\"][data-part=\"maximize\"]"
+    },
+    {
+      "label": "close button",
+      "mockup": "button.cap[aria-label=\"Close\"]",
+      "app": "[data-scope=\"window-controls\"][data-part=\"close\"]"
+    },
+    {
+      "label": "identity avatar",
+      "mockup": ".me .av",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"root\"] > [data-scope=\"avatar\"][data-part=\"root\"]"
+    },
+    {
+      "label": "identity status",
+      "mockup": ".me__sub",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"secondary\"]"
+    },
+    {
+      "label": "identity action",
+      "mockup": ".me__act .fbtn",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"actions\"] [data-scope=\"icon-button\"][data-part=\"root\"]"
+    },
+    {
+      "label": "voice stage frame",
+      "mockup": ".stage__frame",
+      "app": "[data-scope=\"voice-stage-decor\"][data-part=\"frame\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage encryption chip",
+      "mockup": ".stage__top .chip--right",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"top-e2ee\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "portal lens",
+      "mockup": "#pLens",
+      "app": "[data-scope=\"lens-portal\"][data-part=\"lens\"] > [data-part=\"assembly\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal caption",
+      "mockup": "#pCaption",
+      "app": "[data-scope=\"lens-portal\"][data-part=\"caption\"] > [data-part=\"pill\"]",
+      "states": [
+        "portal"
+      ]
     }
   ]
 }

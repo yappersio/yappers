@@ -18,7 +18,7 @@ import {
   previewDevices,
   previewProfile,
 } from "./fixtures/people.mjs";
-import { CROWD_SPACES } from "./fixtures/crowd.mjs";
+import { CROWD_PEOPLE, CROWD_SPACES } from "./fixtures/crowd.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
@@ -42,6 +42,7 @@ export const PREVIEW_SCENARIOS = {
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
+  "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
   empty: "A new account: no Spaces, no friends, no messages",
   "new-space": "One freshly created Space with no messages yet",
   loading: "Like default, but every read answers after a long delay",
@@ -236,10 +237,30 @@ export function buildPreviewWorld(scenario, options = {}) {
     inputDeviceId: null,
     outputDeviceId: null,
   };
-  if (scenario === "voice-connected" || scenario === "voice-reconnecting" || scenario === "voice-ptt-transmitting") {
+  if (
+    scenario === "voice-connected" ||
+    scenario === "voice-reconnecting" ||
+    scenario === "voice-ptt-transmitting" ||
+    scenario === "voice-storm"
+  ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
     const lounge = tokyo.channels.find((channel) => channel.channelId === loungeId);
+    if (scenario === "voice-storm") {
+      // 24 of crowd.mjs's 40 international names, joined at staggered times
+      // (oldest first, like TOKYO_LOUNGE's own hand-written entries) with a
+      // realistic mix of muted, deafened and relayed links, so `tick()`'s
+      // `STORM_SPEAKING_FRAMES` (scoped-voice.mjs) has a real roster of more
+      // than `STORM_OTHERS_THRESHOLD` to churn through once this device
+      // joins below.
+      lounge.participants = CROWD_PEOPLE.slice(0, 24).map(({ key }, index) =>
+        participantRecord(key, minutesAgo(90 - index * 3), {
+          muted: index % 5 === 0,
+          deafened: index % 11 === 0,
+          via: index % 4 === 3 ? "relayed" : "direct",
+        }),
+      );
+    }
     lounge.participants.push(participantRecord(LOCAL_KEY, minutesAgo(6), {}));
     voice.channel = {
       spaceId: tokyo.spaceId,
@@ -311,6 +332,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
+    "voice-storm": spacesRoute("tokyo", "general"),
     "new-space": spacesRoute("sunday-hikes", "general"),
     loading: spacesRoute("tokyo", "general"),
     error: spacesRoute("tokyo", "general"),
