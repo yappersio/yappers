@@ -6,11 +6,12 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
-import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
+import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
 import { ChannelStart } from "./ChannelStart";
 import { LinkMap, relayPoint } from "./LinkMap";
@@ -60,6 +61,7 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
     voiceLive: null,
     refreshing: false,
     owner: false,
+    syncing: null,
     canManage: false,
     ...extra,
   };
@@ -116,32 +118,39 @@ function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: 
   };
 }
 
-const PERSON: SwitcherItem = {
-  kind: "person",
-  id: "contact:p1",
-  ref: { kind: "contact", accountId: "p1" },
-  pinned: false,
-  folderId: null,
-  docked: true,
-  accountId: "p1",
-  name: "Aiko",
+const TRIPS: SwitcherItem = {
+  kind: "group",
+  id: "group:trips",
+  folderId: "trips",
+  label: "Trips",
+  children: [],
+  unread: null,
+  refreshing: false,
 };
 
 describe("Relay door column", () => {
   const items: SwitcherItem[] = [
     space("tokyo", "Tokyo Crew", { unread: 3 }),
-    PERSON,
+    TRIPS,
     space("istanbul", "Istanbul", { unread: 12 }),
     { kind: "create", id: "create" },
     { kind: "join", id: "join" },
-    { kind: "group", id: "group:people", folderId: "people", label: "People", children: [] },
+    {
+      kind: "group",
+      id: "group:people",
+      folderId: "people",
+      label: "People",
+      children: [],
+      unread: null,
+      refreshing: false,
+    },
   ];
 
   it("renders doors, one '+ JOIN' plate of two buttons, then the squares after the last door and More", () => {
     const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
     const root = parseMarkup(html);
     const entries = findAll(root, { "data-scope": "switcher", "data-part": "entry" });
-    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "person", "space", "actions", "group", "more"]);
+    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "group", "space", "actions", "group", "more"]);
     const plate = entries[3];
     const buttons = findAll(plate, { "data-door": "action" });
     expect(buttons.map((button) => button.attrs["data-action"])).toEqual(["create", "join"]);
@@ -171,6 +180,14 @@ describe("Relay door column", () => {
     expect(textContent(tag("tr"))).toBe("\u0130nsanlar do\u011frudan ba\u011flan\u0131r");
     expect(tag("tr").children.find((child) => child.tag === "b")?.children[0]?.text).toBe("do\u011frudan");
   });
+
+  it("prints the app's own build version at the foot, beside the barcode", () => {
+    const build = findAll(parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />)), {
+      "data-scope": "relay-doors",
+      "data-part": "build",
+    })[0];
+    expect(textContent(build)).toBe(`Build ${BUILD_VERSION}`);
+  });
 });
 
 describe("Relay place card", () => {
@@ -188,6 +205,39 @@ describe("Relay place card", () => {
     const e2ee = findAll(parseMarkup(ready), { "data-scope": "space-header", "data-part": "e2ee" })[0];
     expect(textContent(e2ee)).toBe("E2EEEnd-to-end encrypted");
     expect(e2ee.children.find((child) => child.attrs["aria-hidden"] === "true" && textContent(child) === "E2EE")).toBeDefined();
+  });
+
+  it("states only the facts the app reports, in the meta line under the name", () => {
+    const bare = parseMarkup(render(<SpaceHeader {...props} status="ready" />));
+    expect(findAll(bare, { "data-scope": "space-header", "data-part": "online" })).toHaveLength(0);
+    expect(findAll(bare, { "data-scope": "space-header", "data-part": "members" })).toHaveLength(0);
+    const facts = { syncing: null, members: 24, online: 7, peers: null };
+    const full = parseMarkup(render(<SpaceHeader {...props} status="ready" facts={facts} />));
+    expect(textContent(findAll(full, { "data-scope": "space-header", "data-part": "online" })[0])).toBe("7 online");
+    expect(textContent(findAll(full, { "data-scope": "space-header", "data-part": "members" })[0])).toBe(
+      "24 members",
+    );
+  });
+
+  it("says the syncing state when the Space is not here yet, in Turkish too", () => {
+    const facts = { syncing: "connecting" as const, members: null, online: null, peers: null };
+    const en = render(<SpaceHeader {...props} status="ready" facts={facts} />);
+    expect(en).toContain("Syncing");
+    const tr = render(<SpaceHeader {...props} status="ready" facts={facts} />, "tr");
+    expect(tr).toContain("E\u015fitleniyor");
+  });
+
+  it("offers Retry only after a failed load", () => {
+    expect(byRole(render(<SpaceHeader {...props} status="error" />), "button", "Retry")).toBeNull();
+    const failed = render(<SpaceHeader {...props} status="error" onRetry={() => undefined} />);
+    expect(byRole(failed, "button", "Retry")).not.toBeNull();
+  });
+
+  it("opens the Space menu from the plate chevron beside the node chip, only when the screen gives one", () => {
+    expect(countRole(render(<SpaceHeader {...props} status="ready" />), "button")).toBe(0);
+    const menu = { label: "Tokyo Crew menu", items: [{ id: "invite", label: "Invite", onSelect: () => undefined }] };
+    const withMenu = render(<SpaceHeader {...props} status="ready" menu={menu} />);
+    expect(byRole(withMenu, "button", "Tokyo Crew menu")).not.toBeNull();
   });
 });
 

@@ -95,8 +95,6 @@ export interface JumpGeometry {
   ky: number;
   /** The place card, relative to the area. */
   card: Box;
-  /** How far the nav footer's mirror (5.3.9) reaches up from the area's bottom over its start side. */
-  footerLift: number;
   dpr: number;
 }
 
@@ -127,22 +125,17 @@ function stripBottom(ctx: PortalContext): number {
   return Number.parseFloat(getComputedStyle(doc.documentElement).getPropertyValue("--hub-layout-chrome-h")) || 0;
 }
 
-export function jumpGeometry(ctx: PortalContext, card: DOMRect | null, footer: DOMRect | null): JumpGeometry {
+export function jumpGeometry(ctx: PortalContext, card: DOMRect | null): JumpGeometry {
   const nav = ctx.regions.nav.rect;
   const x = nav.width > 0 ? Math.max(0, nav.x) : 0;
   const y = Math.max(0, Math.min(ctx.viewport.h - 1, stripBottom(ctx)));
   const area = { x, y, w: Math.max(1, ctx.viewport.w - x), h: Math.max(1, ctx.viewport.h - y) };
   const source = card ?? new DOMRect(x, y, CARD_FALLBACK.w, CARD_FALLBACK.h);
-  const footerLift =
-    footer !== null && footer.width > 0 && footer.x < area.x + area.w / 2 && footer.bottom > area.y
-      ? Math.max(0, area.y + area.h - footer.y)
-      : 0;
   return {
     area,
     kx: area.w / WC_REF,
     ky: area.h / HC_REF,
     card: { x: source.x - area.x, y: source.y - area.y, w: source.width, h: source.height },
-    footerLift,
     dpr: ctx.viewport.dpr,
   };
 }
@@ -533,6 +526,7 @@ export interface JumpText {
   toLabel: string;
   fromIndex: string | null;
   toIndex: string | null;
+  fromMembers: number | null;
   toMembers: number | null;
   /** The jump lands in a Space, whose channels are end-to-end encrypted: the log and the tape say "E2EE". */
   encrypted: boolean;
@@ -668,7 +662,6 @@ export function buildJumpLayers(
   const { bw, lag } = bandMeasures(geometry);
   const sourcePainters: Painters = [];
   const destinationPainters: Painters = [];
-  const lift = geometry.footerLift;
 
   const stage = el(doc, "div", {
     position: "fixed",
@@ -701,9 +694,9 @@ export function buildJumpLayers(
     text.fromIndex === null ? [copy.portal.from] : [copy.portal.from, copy.portal.node(text.fromIndex)],
     text.fromCode,
     text.fromLabel,
-    null,
+    text.fromMembers === null ? null : copy.portal.members(text.fromMembers),
     "start",
-    34 + lift,
+    34,
     { background: INK, color: ORANGE },
   );
   src.content.append(depart, ...(options.quick ? [] : [fromHud]));
@@ -821,10 +814,9 @@ export function buildJumpLayers(
   const hud = layer(el(doc, "div", { ...FILL, opacity: "0" }, "hud"));
   const bracket = (corner: "tl" | "tr" | "bl" | "br") => {
     const [v, h] = [corner[0] === "t" ? "top" : "bottom", corner[1] === "l" ? "left" : "right"];
-    const offset = corner === "bl" ? 18 + lift : 18;
     return el(doc, "i", {
       position: "absolute",
-      [v]: `${offset}px`,
+      [v]: "18px",
       [h]: "18px",
       width: "30px",
       height: "30px",

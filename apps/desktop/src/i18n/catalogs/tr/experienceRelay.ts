@@ -11,6 +11,7 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     head: "Space'ler",
     tag: "İnsanlar [doğrudan] bağlanır",
     join: "Katıl",
+    build: (version: string) => `Build ${version}`,
   },
   place: {
     node: (index: string) => `Düğüm ${index}`,

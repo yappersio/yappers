@@ -8,10 +8,9 @@
 // to the target door while a jump runs (the door column stays live through
 // the portal; the door you leave drops its current look at once). Inactive
 // doors glitch once every 7 s, phase-shifted per Space (ambient). Under the
-// doors, one dashed "+ JOIN" plate holds the create and join buttons; people,
-// devices and groups ride as 24 px squares with their identicon or glyph
-// (between the doors where they are docked, else under the plate, with
-// "More").
+// doors, one dashed "+ JOIN" plate holds the create and join buttons; groups
+// ride as 24 px squares with a folder glyph and their Space count (between
+// the doors where they are docked, else under the plate, with "More").
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
 // button, and overflow follows the contract (a whole prefix plus the current
@@ -21,9 +20,10 @@
 // barcode give way before a door does. The column's head, marker and foot
 // are decoration (`aria-hidden`).
 
-import { Folder, Laptop, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
-import { createRef, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { Folder, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { createRef, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
+import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useI18n } from "../../../../i18n/I18nProvider";
@@ -34,11 +34,9 @@ import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { portalStore } from "../../../ui/portal/portalStore";
-import { HubAvatar } from "../../../ui/primitive/HubAvatar";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { shortId } from "../../../format/shortId";
 import { markedWord } from "../catalogParts";
 import { doorIndex, doorIndexStore } from "../doorIndex";
 import { DOOR_FLICKER_MS, DOOR_GLITCH_KEYS, DOOR_GLITCH_MS, EASE, MARKER_MS } from "../portal/curves";
@@ -143,48 +141,30 @@ function SpaceDoor({
     </button>
   );
   return (
-    <HubHoverCard label={item.name} size="sm" content={<Peek item={item} anchor={null} />}>
+    <HubHoverCard
+      label={item.name}
+      size="sm"
+      placement={props.orientation === "vertical" ? "right-start" : "bottom-start"}
+      content={<Peek item={item} anchor={null} />}
+    >
       {door}
     </HubHoverCard>
   );
 }
 
 function CompactDoor({ props, index }: { props: SpaceSwitcherProps; index: number }) {
-  const { messages } = useI18n();
   const bindings = useSwitcherItem(props, index);
   const item = props.items[index];
-  let glyph: ReactNode = null;
-  let label = "";
-  let count: number | null = null;
-  switch (item.kind) {
-    case "person": {
-      label = item.name ?? shortId(item.accountId);
-      glyph = <HubAvatar seed={item.accountId} name={label} size="sm" />;
-      break;
-    }
-    case "device":
-      label = item.isLocal ? messages.shell.identity.thisDevice : shortId(item.deviceId);
-      glyph = <Laptop size={14} aria-hidden="true" />;
-      break;
-    case "group":
-      label = item.label;
-      glyph = <Folder size={14} aria-hidden="true" />;
-      count = item.children.length;
-      break;
-    default:
-      return null;
-  }
+  if (item.kind !== "group") return null;
   return (
     <HubTooltip content={bindings["aria-label"]}>
       <button type="button" data-scope="switcher" data-part="item" data-door="compact" {...bindings}>
         <span data-scope="relay-door" data-part="glyph" aria-hidden="true">
-          {glyph}
+          <Folder size={14} aria-hidden="true" />
         </span>
-        {count !== null && (
-          <span data-scope="relay-door" data-part="count" aria-hidden="true">
-            {formatCount(count)}
-          </span>
-        )}
+        <span data-scope="relay-door" data-part="count" aria-hidden="true">
+          {formatCount(item.children.length)}
+        </span>
       </button>
     </HubTooltip>
   );
@@ -486,8 +466,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               {tag[2]}
             </span>
             <Barcode seed={`relay-doors:${props.accountId}`} width={58} height={16} />
-            {/* The concept's build line: the app knows no build number yet, so its room stays empty. */}
-            <span data-scope="relay-doors" data-part="build" />
+            <span data-scope="relay-doors" data-part="build">
+              {text.build(BUILD_VERSION)}
+            </span>
           </div>
         </div>
         <span data-scope="relay-doors" data-part="hazard" />

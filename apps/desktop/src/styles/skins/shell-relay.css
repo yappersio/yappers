@@ -47,6 +47,13 @@
    ====================================================================== */
 .hub-exp-relay [data-scope="shell"][data-part="root"] {
   --hub-sysnav-labels: icons;
+  /* The doors stack: menus, the folder popover and the peek open beside them. */
+  --hub-switcher-orientation: vertical;
+  /* The status line states the node id, the jump and the call's paths. */
+  --hub-status-detail: full;
+  --hub-search-copy: jump;
+  /* The Peers button (the channel tools) toggles the docked column; the shell's toggle is for the overlay. */
+  --hub-context-toggle: overlay;
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
   --hub-chrome-hover: var(--hub-surface-raised);
   --hub-chrome-pressed: var(--hub-surface-pressed);
@@ -990,6 +997,11 @@
 
 .hub-exp-relay [data-scope="relay-doors"][data-part="build"] {
   height: 9.5px;
+  font: 500 9.5px/1 var(--hub-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-variant-ligatures: none;
+  white-space: nowrap;
 }
 
 .hub-exp-relay [data-scope="relay-doors"][data-part="hazard"] {
@@ -1158,6 +1170,20 @@
   justify-content: space-between;
 }
 
+/* The Space menu's plate chevron (`.place-actions button`), the node chip's neighbour. */
+.hub-exp-relay [data-scope="space-header"][data-part="top"] [data-scope="icon-button"][data-part="root"] {
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 0;
+  background: var(--relay-plate, var(--hub-surface-chrome-solid));
+  color: var(--hub-text-primary);
+}
+
+.hub-exp-relay [data-scope="space-header"][data-part="top"] [data-scope="icon-button"][data-part="root"]:hover {
+  background: var(--hub-accent);
+  color: var(--hub-text-on-accent);
+}
+
 .hub-exp-relay :is([data-scope="space-header"], [data-scope="home-hero"])[data-part="node"] {
   display: inline-flex;
   align-items: center;
@@ -1195,11 +1221,36 @@
   text-overflow: ellipsis;
 }
 
-/* The meta line keeps its room under the name; the screen's member count sits in it. */
+/* The meta line (`.place-meta`): the online, member and syncing facts the app can prove; it
+   keeps its 9.5 px room even with none of them. */
 .hub-exp-relay [data-scope="space-header"][data-part="meta"] {
-  display: block;
-  height: 9.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 9.5px;
   margin-top: 7px;
+  color: var(--hub-text-on-art);
+  font: 500 9.5px/1 var(--hub-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-variant-ligatures: none;
+}
+
+.hub-exp-relay [data-scope="space-header"][data-part="online"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hub-exp-relay [data-scope="space-header"][data-part="online-dot"] {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--hub-accent);
+}
+
+.hub-exp-relay [data-scope="space-header"][data-part="members"] {
+  color: var(--hub-text-secondary);
 }
 
 /* The sync row (the mockup's .syncbar): 30 tall, always there; the refresh state while it is true, E2EE at the end. */
@@ -1238,26 +1289,13 @@
   color: var(--hub-warning);
 }
 
-/* The nav header stacks the card and its sync row; the screen's count rides inside the card (P3 places the actions). */
+/* The nav header stacks the card and its sync row; the screen's counts ride inside the card,
+   in SpaceHeader's own meta line. */
 .hub-exp-relay [data-scope="space-nav"][data-part="header"] {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-}
-
-.hub-exp-relay [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="count"] {
-  position: absolute;
-  display: block;
-  inset-block-start: 135.5px;
-  inset-inline: 12px;
-  z-index: var(--hub-layer-local-overlay);
-  margin: 0;
-  color: var(--hub-text-secondary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-variant-ligatures: none;
 }
 
 .hub-exp-relay [data-scope="space-nav"][data-part="actions"] [data-scope="icon-button"][data-part="icon"] svg {

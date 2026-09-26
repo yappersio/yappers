@@ -18,7 +18,6 @@
 import type { PortalContext, PortalDirector, PortalRequest, PreparedPortal } from "../../../theme/themePack";
 import { baseSpaceCode } from "../../../ui/art/spaceCode";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
-import { portalStore } from "../../../ui/portal/portalStore";
 import { bakeWorld, currentWorldTarget, worldKey } from "../../../ui/portal/worldBakeQueue";
 import { doorIndexStore } from "../doorIndex";
 import {
@@ -394,6 +393,7 @@ export function jumpText(req: PortalRequest): JumpText {
     toLabel: req.to.label,
     fromIndex: leavingSpace && current !== null ? (indices.get(current) ?? null) : null,
     toIndex: toSpace === null ? null : (indices.get(toSpace) ?? null),
+    fromMembers: req.from.facts?.members ?? null,
     toMembers: req.to.facts?.members ?? null,
     encrypted: toSpace !== null,
   };
@@ -440,7 +440,7 @@ export function createJumpDirector(options: JumpOptions): PortalDirector {
       const ready = keys.map(readyWorld);
       const unpin = pinTextures(ready);
       const origin = options.origin?.(ctx) ?? placeCard(ctx);
-      const geometry = jumpGeometry(ctx, origin, portalStore.getState().footer);
+      const geometry = jumpGeometry(ctx, origin);
       const layers = buildJumpLayers(ctx.root, geometry, ready[0], ready[1], jumpText(req), {
         quick: false,
         srcSlices: SOURCE_SLICES,

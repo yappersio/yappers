@@ -2,18 +2,18 @@
 // `section.place` and `.syncbar`): the Space's place in full colour with
 // static scanlines, a bottom and a top gradient, the lime sweep line
 // crossing every 7 s (ambient, only while the card is on screen), the node
-// chip "NODE 01 // TKY" (the door's index and code), the huge condensed name
-// and the meta line under it, then the 30 px sync row. Both lines always keep
-// their room, so the channel list starts where the concept's does. The meta
-// line carries the member count the screen reports (the skin places it
-// there); the sync row shows the refresh state only while it is true
-// ("REFRESHING", "REFRESH FAILED") and, at its end, "E2EE" with a lock: a
-// Space's channels are end-to-end encrypted. The concept's online count and
-// sync age are not shown: the app does not report them. The picture is the place's world bitmap
+// chip "NODE 01 // TKY" (the door's index and code) with the Space menu's own
+// plate chevron beside it (from `menu`), the huge condensed name and the meta
+// line under it, then the 30 px sync row. Both lines always keep their room,
+// so the channel list starts where the concept's does. The meta line carries
+// the online, member and syncing facts the app can prove; the sync row shows
+// the refresh state only while it is true ("REFRESHING", "REFRESH FAILED",
+// Retry after a failure) and, at its end, "E2EE" with a lock: a Space's
+// channels are end-to-end encrypted. The picture is the place's world bitmap
 // framed as the relay jump frames it and scaled to the card, redrawn once a
 // resize settles, so the card shows exactly what the jump bursts out of.
 
-import { Lock, RefreshCw } from "lucide-react";
+import { ChevronDown, Lock, RefreshCw } from "lucide-react";
 import { createRef, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
@@ -24,6 +24,8 @@ import { userTextLang } from "../../../theme/userTextLang";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
+import { HubButton } from "../../../ui/primitive/HubButton";
+import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 import { doorIndexStore } from "../doorIndex";
 import { SWEEP_KEYS, SWEEP_MS } from "../portal/curves";
@@ -56,11 +58,16 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
   return <canvas ref={canvas} data-scope="relay-place" data-part={part} data-ready={key === null ? undefined : ""} aria-hidden="true" />;
 }
 
-export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
-  const { messages } = useI18n();
+export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
+  const { localeTag, messages } = useI18n();
   const text = messages.experienceRelay.place;
   const encryption = messages.experienceRelay.encryption;
+  const shellText = messages.shell.spaceHeader;
   const lang = userTextLang(space.name);
+  const format = new Intl.NumberFormat(localeTag);
+  const online = facts?.online ?? null;
+  const members = facts?.members ?? null;
+  const syncing = facts?.syncing ?? null;
   const index = useStore(doorIndexStore, (state) => state.indices.get(space.id) ?? null);
   // The sweep runs only while the card is on screen (not in a closed nav drawer).
   const metrics = useShellMetrics();
@@ -88,12 +95,46 @@ export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
             {index === null ? text.node("").trim() : text.node(index)} <i>{"//"}</i>{" "}
             <b lang={lang}>{space.code}</b>
           </span>
+          {menu !== undefined && menu.items.length > 0 && (
+            <HubMenu
+              label={menu.label}
+              items={menu.items}
+              trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={15} /> }}
+            />
+          )}
         </div>
         <div data-scope="space-header" data-part="bottom">
           <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang}>
             {space.name}
           </h2>
-          <span data-scope="space-header" data-part="meta" aria-hidden="true" />
+          <span data-scope="space-header" data-part="meta" data-numeric="">
+            {syncing !== null && (
+              <span data-scope="space-header" data-part="syncing">
+                {shellText.syncing[syncing]}
+              </span>
+            )}
+            {syncing !== null && (online !== null || members !== null) && (
+              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+                {"\u00b7"}
+              </span>
+            )}
+            {online !== null && (
+              <span data-scope="space-header" data-part="online">
+                <span data-scope="space-header" data-part="online-dot" aria-hidden="true" />
+                {shellText.online(format.format(online))}
+              </span>
+            )}
+            {online !== null && members !== null && (
+              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+                {"\u00b7"}
+              </span>
+            )}
+            {members !== null && (
+              <span data-scope="space-header" data-part="members">
+                {shellText.members(members, format.format(members))}
+              </span>
+            )}
+          </span>
         </div>
       </section>
       <div data-scope="space-header" data-part="sync" data-state={status}>
@@ -103,6 +144,11 @@ export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
               <RefreshCw size={11} aria-hidden="true" />
               {status === "refreshing" ? text.refreshing : text.refreshFailed}
             </>
+          )}
+          {status === "error" && onRetry !== undefined && (
+            <HubButton variant="quiet" size="xs" onClick={onRetry}>
+              {shellText.retry}
+            </HubButton>
           )}
         </p>
         <span data-scope="space-header" data-part="e2ee">

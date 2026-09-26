@@ -10,7 +10,6 @@
 
 import type { PortalContext, PortalDirector, PreparedPortal } from "../../../theme/themePack";
 import { choreograph, type Choreography, type LayerAnimation } from "../../../ui/motion/choreograph";
-import { portalStore } from "../../../ui/portal/portalStore";
 import { bakeWorld, currentWorldTarget, worldKey } from "../../../ui/portal/worldBakeQueue";
 import { EASE, QUICK_BAND, QUICK_COVER_AT, QUICK_MS, QUICK_REVEAL_AT } from "./curves";
 import {
@@ -99,7 +98,7 @@ export const quickPortal: PortalDirector = {
     const places = [req.from.place, req.to.place];
     const bakes = ready.map((key, index) => (key === null ? bakeWorld(places[index], target).catch(() => null) : null));
     const unpin = pinTextures(ready);
-    const geometry = jumpGeometry(ctx, placeCard(ctx), portalStore.getState().footer);
+    const geometry = jumpGeometry(ctx, placeCard(ctx));
     const layers = buildJumpLayers(ctx.root, geometry, ready[0], ready[1], jumpText(req), {
       quick: true,
       srcSlices: [],

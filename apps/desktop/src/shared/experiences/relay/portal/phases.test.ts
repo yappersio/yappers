@@ -53,7 +53,6 @@ const GEOMETRY: JumpGeometry = {
   kx: 1,
   ky: 1,
   card: { x: 12, y: 12, w: 264, h: 156 },
-  footerLift: 0,
   dpr: 1,
 };
 

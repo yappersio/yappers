@@ -18,6 +18,8 @@ export const experienceRelayMessages = {
     tag: "People connect [directly]",
     /** The visible word of the "+ JOIN" plate's join button (its full label comes from the host). */
     join: "Join",
+    /** The column's foot, under the seeded barcode: "Build 0.1.0" (the app's own version). */
+    build: (version: string) => `Build ${version}`,
   },
   place: {
     /** The place card's chip: "NODE 01 // TKY". */
