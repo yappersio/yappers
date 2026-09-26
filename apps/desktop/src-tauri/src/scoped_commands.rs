@@ -11,9 +11,11 @@ use crate::state::{
     DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
-    ScopedMessageSentResponse, ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse,
-    ScopedSpaceListResponse, ScopedSpaceMembersResponse,
+    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedOperationResponse,
+    ScopedOperationsResponse, ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
 };
+use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
 #[tauri::command]
 pub async fn scoped_list_spaces(
@@ -169,6 +171,145 @@ pub async fn scoped_redeem_invite_link(
 ) -> Result<ScopedRedeemInviteLinkResponse, CommandError> {
     state
         .scoped_redeem_invite_link(link_text)
+        .await
+        .map_err(Into::into)
+}
+
+/// Plan slice S44f: every member of the Space with its online presence; see
+/// `state/presence_settings.rs`.
+#[tauri::command]
+pub async fn scoped_space_presence(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpacePresenceResponse, CommandError> {
+    state
+        .scoped_space_presence(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Plan slice S45c: this device types in the channel, or stops.
+#[tauri::command]
+pub async fn scoped_set_typing(
+    space_id: String,
+    channel_id: String,
+    typing: bool,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .scoped_set_typing(space_id, channel_id, typing)
+        .map_err(Into::into)
+}
+
+/// Plan slice S45c: who types in the channel now, for a view shown after its
+/// last typing event.
+#[tauri::command]
+pub async fn scoped_channel_typers(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedChannelTypers, CommandError> {
+    state
+        .scoped_channel_typers(space_id, channel_id)
+        .map_err(Into::into)
+}
+
+/// Plan slices S44f and S45c: this device's status sharing and typing
+/// indicators.
+#[tauri::command]
+pub async fn get_presence_settings(
+    state: State<'_, DesktopState>,
+) -> Result<PresenceSettings, CommandError> {
+    Ok(state.presence_settings())
+}
+
+/// Persists this device's status sharing and typing indicators and applies
+/// them at once.
+#[tauri::command]
+pub async fn set_presence_settings(
+    share_status: bool,
+    typing_indicators: bool,
+    state: State<'_, DesktopState>,
+) -> Result<PresenceSettings, CommandError> {
+    state
+        .set_presence_settings(PresenceSettings {
+            share_status,
+            typing_indicators,
+        })
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S42d: reacts to a message, or withdraws the reaction
+/// when `present` is false.
+#[tauri::command]
+pub async fn scoped_set_reaction(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    emoji: String,
+    present: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_reaction(space_id, channel_id, message_id, emoji, present)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S42d: who reacted to a message with one emoji.
+#[tauri::command]
+pub async fn scoped_message_reactors(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    emoji: String,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedMessageReactorsResponse, CommandError> {
+    state
+        .scoped_message_reactors(space_id, channel_id, message_id, emoji, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S42d.
+#[tauri::command]
+pub async fn scoped_pin_message(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_pin_message(space_id, channel_id, message_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S42d.
+#[tauri::command]
+pub async fn scoped_unpin_message(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationsResponse, CommandError> {
+    state
+        .scoped_unpin_message(space_id, channel_id, message_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S42d: a channel's pinned messages, newest pin first.
+#[tauri::command]
+pub async fn scoped_pinned_messages(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedPinnedMessagesResponse, CommandError> {
+    state
+        .scoped_pinned_messages(space_id, channel_id)
         .await
         .map_err(Into::into)
 }

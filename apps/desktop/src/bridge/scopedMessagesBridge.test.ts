@@ -28,6 +28,8 @@ const message = {
   edited: false,
   content: { kind: "deleted" as const },
   delivery: null,
+  reactions: [],
+  pinned: false,
 };
 
 beforeEach(() => {

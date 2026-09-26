@@ -17,7 +17,9 @@
 //! One response type, [`ScopedOperationResponse`], is shared by every
 //! mutation below whose only interesting result is the operation id it
 //! authored (`rename_category`, `archive_category`, `move_channel`,
-//! `set_space_avatar`, `clear_space_avatar`, `set_join_policy`) -- the same
+//! `set_space_avatar`, `clear_space_avatar`, `set_join_policy`, and ADR 0055
+//! plan slice S41d's `update_channel`, `delete_channel`, `rename_space` and
+//! `delete_space`) -- the same
 //! reuse [`super::scoped_spaces::ScopedMessageSentResponse`] already gives
 //! both `scoped_send_message` and `scoped_edit_message`, extended here to
 //! every command that shape fits rather than minted fresh per command.
@@ -622,6 +624,125 @@ impl DesktopState {
         })
     }
 
+    /// Renames the channel and/or sets its topic (ADR 0055 plan slice
+    /// S41d): each left as it is when `None`. Both are trimmed of
+    /// surrounding whitespace first, and a `topic` empty once trimmed clears
+    /// the topic. Needs `manage_channels`.
+    pub async fn scoped_update_channel(
+        &self,
+        space_id: String,
+        channel_id: String,
+        name: Option<String>,
+        topic: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().update_channel(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            name.as_deref().map(str::trim),
+            topic.as_deref().map(str::trim),
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
+    /// Deletes the channel for everyone as their devices receive it (ADR
+    /// 0055 plan slice S41d): terminal. Needs `manage_channels`.
+    pub async fn scoped_delete_channel(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().archive_channel(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
+    /// Renames the Space (ADR 0055 plan slice S41d), its name trimmed of
+    /// surrounding whitespace first. Needs `manage_space`.
+    pub async fn scoped_rename_space(
+        &self,
+        space_id: String,
+        name: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().rename_space(
+            device.signing_device(),
+            room_id,
+            name.trim(),
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
+    /// Deletes the Space for everyone as their devices receive it (ADR 0055
+    /// plan slice S41d): owner only, terminal. Its members then see it as
+    /// deleted and remove it by leaving; the owner's own copy leaves its
+    /// Space list.
+    pub async fn scoped_delete_space(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .app
+            .scoped_rooms()
+            .archive_space(device.signing_device(), room_id, now);
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
     /// Search decrypts each candidate it inspects, so -- like
     /// `scoped_channel_messages` -- this also unlocks the device (ADR 0055
     /// plan slice S7b1b). The cursor travels as lowercase hex of
@@ -1056,6 +1177,147 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
+    }
+
+    /// ADR 0055 plan slice S41d: a channel's rename and topic show in its
+    /// summary, trimmed, and an empty or blank topic clears it; a deleted
+    /// channel leaves the list and its messages read as not found; a renamed
+    /// Space shows its new name, trimmed, and the owner's own deleted Space
+    /// leaves the list.
+    #[tokio::test]
+    async fn channel_and_space_settings_rename_set_the_topic_and_delete() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Settings Space".to_owned())
+            .await
+            .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let created_channel = state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+            )
+            .await
+            .unwrap();
+        let channel_id = serde_json::to_value(created_channel).unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert!(channels["channels"][0]["topic"].is_null());
+        assert_eq!(channels["channels"][0]["pinnedCount"], 0);
+
+        let updated = state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("plans".to_owned()),
+                Some("Where we go\nand when".to_owned()),
+            )
+            .await
+            .unwrap();
+        let updated = serde_json::to_value(updated).unwrap();
+        assert_eq!(updated["operationId"].as_str().unwrap().len(), 64);
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(channels["channels"][0]["name"], "plans");
+        assert_eq!(channels["channels"][0]["topic"], "Where we go\nand when");
+
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                None,
+                Some(String::new()),
+            )
+            .await
+            .unwrap();
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(channels["channels"][0]["name"], "plans");
+        assert!(channels["channels"][0]["topic"].is_null());
+
+        assert!(matches!(
+            state
+                .scoped_update_channel(space_id.clone(), channel_id.clone(), None, None)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        // Names and topics are trimmed, and a topic of whitespace clears it.
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                Some(" padded ".to_owned()),
+                Some("\n Around the edges \n".to_owned()),
+            )
+            .await
+            .unwrap();
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(channels["channels"][0]["name"], "padded");
+        assert_eq!(channels["channels"][0]["topic"], "Around the edges");
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                None,
+                Some(" \n ".to_owned()),
+            )
+            .await
+            .unwrap();
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert_eq!(channels["channels"][0]["name"], "padded");
+        assert!(channels["channels"][0]["topic"].is_null());
+        assert!(matches!(
+            state
+                .scoped_update_channel(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    Some("   ".to_owned()),
+                    None,
+                )
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+
+        state
+            .scoped_delete_channel(space_id.clone(), channel_id.clone())
+            .await
+            .unwrap();
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        assert!(channels["channels"].as_array().unwrap().is_empty());
+        assert!(matches!(
+            state
+                .scoped_channel_messages(space_id.clone(), channel_id, None, 16)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
+
+        state
+            .scoped_rename_space(space_id.clone(), "  Renamed Space\n".to_owned())
+            .await
+            .unwrap();
+        let listed = serde_json::to_value(state.scoped_list_spaces().await.unwrap()).unwrap();
+        assert_eq!(listed["spaces"][0]["name"], "Renamed Space");
+        assert_eq!(listed["spaces"][0]["archived"], false);
+        assert_eq!(listed["spaces"][0]["channelCount"], 0);
+
+        state.scoped_delete_space(space_id.clone()).await.unwrap();
+        let listed = serde_json::to_value(state.scoped_list_spaces().await.unwrap()).unwrap();
+        assert!(listed["spaces"].as_array().unwrap().is_empty());
+        assert!(matches!(
+            state.scoped_delete_space(space_id).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
     }
 
     #[tokio::test]

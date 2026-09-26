@@ -46,6 +46,8 @@ const CHANNEL = {
   isPrivate: false,
   unreadCount: 0,
   categoryId: null,
+  topic: null,
+  pinnedCount: 0,
 };
 
 beforeEach(() => {

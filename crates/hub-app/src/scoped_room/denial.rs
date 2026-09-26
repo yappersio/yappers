@@ -382,9 +382,11 @@ impl ScopedRoomUseCases {
     /// that lost access ([`Self::rotate_exposed_channel`]). A channel access
     /// revocation is a loss in its own channel only, so that channel is the
     /// only one it visits. Whether a channel is seen is read from before the
-    /// batch, so a leaver records the channels it held. `invalidations` are
-    /// the revocations' own; each channel a record changes is woken beside
-    /// them.
+    /// batch, so a leaver records the channels it held. A deleted channel is
+    /// visited not at all, nor is any channel of a deleted Space, so leaving
+    /// a deleted Space authors the leave alone (ADR 0055 plan slice S41c):
+    /// nothing is written or read there again. `invalidations` are the
+    /// revocations' own; each channel a record changes is woken beside them.
     pub(super) fn author_loss_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -414,9 +416,13 @@ impl ScopedRoomUseCases {
         for channel_id in channel_ids {
             let channel = authoring::channel_scope(room_id, channel_id);
             let mut context = revocations.clone();
-            let sees_channel = authoring::fetch_state(&self.app, room_id, &[space, channel])?
-                .channel_lane_basis(channel_id, account_id)
-                .is_some();
+            let before = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            // ADR 0055 plan slice S41c: a deleted channel, and every channel
+            // of a deleted Space, is owed no record and no rotation.
+            if before.is_archived() || before.is_channel_archived(channel_id) {
+                continue;
+            }
+            let sees_channel = before.channel_lane_basis(channel_id, account_id).is_some();
             if sees_channel {
                 let records = self.author_loss_records(
                     device,

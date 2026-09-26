@@ -252,9 +252,12 @@ function routeScope(
     // these scopes used to route into here was removed by the frontend
     // Space cutover (plan slice S7b2e), so an event carrying one of them
     // still has no cache in this coordinator to invalidate.
+    // spacePresence (plan slice S44f) has no cache in the legacy UI either:
+    // the redesigned members panel refetches presence on it.
     case "spaceList":
     case "space":
     case "spaceChannel":
+    case "spacePresence":
       break;
   }
 }
@@ -270,6 +273,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "delivery":
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
+    case "spacePresence":
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;

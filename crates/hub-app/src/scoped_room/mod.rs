@@ -59,6 +59,15 @@ mod channel_access_tests;
 // by one, which only a private channel still leaves anyone out of.
 #[cfg(test)]
 mod channel_members;
+// ADR 0055 plan slice S41c, owner decisions 69 to 72: renaming a channel and
+// setting its topic, deleting a channel, renaming and deleting the Space.
+mod channel_settings;
+#[cfg(test)]
+mod channel_settings_tests;
+// ADR 0055 plan slice S42c's fix: every writer-lane operation judged by its
+// channel's whole content, and one channel's fold ceiling contained to it.
+#[cfg(test)]
+mod content_fold_tests;
 // ADR 0055 plan slice M07e1, owner decision 57: the delivery evidence behind
 // the double tick, from authenticated sessions, and the watermarks it raises.
 mod delivery;
@@ -122,9 +131,18 @@ mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
 mod moderation;
+// ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
+// a channel's pinned messages.
+mod pins;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
+// ADR 0055 plan slice S42c, owner decisions 73 to 75: reacting to a message,
+// its reactors, and the reaction chips and pinned flag every message read
+// carries.
+mod reactions;
+#[cfg(test)]
+mod reactions_tests;
 // ADR 0055 plan slice S7a: local, per-device read markers -- a thin
 // use-case layer over `hub_store`'s own room-scoped read-marker table, next
 // to `projection` (which it depends on for locating a message's cursor
@@ -168,6 +186,13 @@ mod session_tests;
 mod space_avatar;
 #[cfg(test)]
 mod space_avatar_tests;
+// Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
+// members is online and when each was last seen -- device-signed presence
+// states held in memory and forwarded over the Space's sessions -- and the
+// link this device holds with them.
+mod space_presence;
+#[cfg(test)]
+mod space_presence_tests;
 // ADR 0055 plan slice S34d, owner decisions 29, 32 and 33: the sweep that
 // completes, in a channel, the keys, records and rotations a batch admitted
 // from elsewhere could not carry there.
@@ -185,6 +210,12 @@ mod sync_tests;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing in
+// which text channel -- device-signed signals held in memory for seconds and
+// forwarded over the Space's sessions to the channel's readers.
+mod typing;
+#[cfg(test)]
+mod typing_tests;
 // Plan milestone M12, slice V5b (ADR 0055 owner decisions 43, 48 and 50):
 // this device's voice links to the other participants of its voice channel,
 // and the voice session its attached media runs over them.
@@ -217,14 +248,17 @@ pub use join_request::{
 // M07d).
 pub(crate) use mailbox_route::SpaceMailboxRouteKeeper;
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
+pub use pins::MAX_SCOPED_PINNED_MESSAGES;
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
-    ScopedCategorySummary, ScopedChannelSummary, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError, ScopedRoleSummary,
+    ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedRoleSummary,
     ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedVoiceLinkRetry,
     ScopedVoiceLinkState, ScopedVoiceLinkStatus,
 };
+pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
 pub use search::{
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, ScopedMessageSearchCursor, ScopedMessageSearchError,
@@ -236,6 +270,7 @@ pub use session::{
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
 pub use space_avatar::ScopedSpaceAvatarImage;
+pub use typing::ScopedTypingChange;
 // `pub(crate)`: the avatar-fetch counterpart of `projection::scoped_message_view`
 // -- `crate::scoped_attachment_fetch` (outside `scoped_room`) resolves the
 // Space's current avatar ciphertext identity through this, never through its
@@ -693,6 +728,97 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
     },
+    /// ADR 0055 plan slice S42c: a reaction's, pin's or unpin's own refusal
+    /// for a `message_id` naming no message the local account's history of
+    /// `channel_id` shows here -- the message-id counterpart of
+    /// [`Self::MessageNotFound`], for a use case a reader names a message to
+    /// by the id every message view carries.
+    #[error("room {room_id:?} channel {channel_id:?} shows no message {message_id:?}")]
+    MessageIdNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// ADR 0055 plan slice S42c: [`ScopedRoomUseCases::unpin_message`]'s own refusal when
+    /// no pin of the message is live here -- nothing to unpin.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} is not pinned")]
+    MessageNotPinned {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// ADR 0055 plan slice S42c: [`ScopedRoomUseCases::set_reaction`]'s own
+    /// refusal for a message this device lists but holds back until a
+    /// denial's channel record arrives (its content reads as
+    /// `ScopedMessageContent::ContentPending`): a reaction to it would wait
+    /// with it.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} is held back")]
+    MessageHeldBack {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// ADR 0055 plan slice S42c: [`ScopedRoomUseCases::set_reaction`]'s own
+    /// refusal to withdraw a reaction the local account never made: no
+    /// reaction of it with that emoji to the message is known here, so
+    /// there is no operation to name and nothing to change.
+    #[error("room {room_id:?} channel {channel_id:?} message {message_id:?} has no such reaction")]
+    ReactionNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+    },
+    /// ADR 0055 plan slice S42c: `channel_id`'s content fold has no room
+    /// left for what a local write would add to it under the operations one
+    /// fold may hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused
+    /// before anything is committed, so this device never writes the
+    /// operation past the ceiling that would make the channel unreadable to
+    /// everyone. [`ScopedRoomUseCases::set_reaction`] refuses already once
+    /// the fold holds more than four fifths of it: every reaction stays in
+    /// the channel's history for good, so reactions stop well before
+    /// messages and edits do.
+    #[error("room {room_id:?} channel {channel_id:?} history is full")]
+    ChannelHistoryFull {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
+    /// ADR 0055 plan slice S42c: the Space scope's fold has no room left for
+    /// what a local write would add to it under the operations one fold may
+    /// hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused before
+    /// anything is committed, as [`Self::ChannelHistoryFull`] is for a
+    /// channel.
+    #[error("room {room_id:?} Space history is full")]
+    SpaceHistoryFull { room_id: RoomId },
+    /// ADR 0055 plan slice S41c, owner decision 71: `channel_id` is deleted
+    /// here, so nothing is written to it or read of its content any more
+    /// (`channel_settings::require_live_channel`).
+    #[error("room {room_id:?} channel {channel_id:?} is deleted")]
+    ChannelArchived {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
+    /// ADR 0055 plan slice S41c, owner decision 72: the Space is deleted
+    /// here, so nothing is written to it or read of its channels any more,
+    /// beside leaving it (`channel_settings::require_live_space`).
+    #[error("room {room_id:?} is deleted")]
+    SpaceArchived { room_id: RoomId },
+    /// ADR 0055 plan slice S41c: a channel update's or a Space rename's name
+    /// or topic the carrier's own shape rules refuse -- padded, holding a
+    /// control character, or an update naming neither
+    /// (`hub_core::room_scoped_control::RoomChannelUpdatedAction::validate_shape`)
+    /// -- checked before anything is signed.
+    #[error(transparent)]
+    ControlShape(#[from] hub_core::room_scoped_control::RoomScopedControlShapeError),
+    /// ADR 0055 plan slice S42c: a reaction's emoji is not one grapheme
+    /// cluster free of whitespace and control characters
+    /// (`hub_core::channel_reaction::validate_reaction_emoji`).
+    #[error(transparent)]
+    Reaction(#[from] hub_core::channel_reaction::ChannelReactionError),
+    /// ADR 0055 plan slice S42c: a fault reading or writing this device's
+    /// decrypted reaction cache
+    /// ([`hub_store::Store::room_scoped_reactions`]).
+    #[error(transparent)]
+    ReactionCache(#[from] hub_store::RoomScopedReactionCacheError),
     /// ADR 0055 plan slice S23b2:
     /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
     /// own typed refusal for an `origin_operation_id` this device's local
@@ -998,7 +1124,8 @@ impl ScopedRoomUseCases {
     ///
     /// Refused before anything is signed, as a typed [`ScopedRoomError`]: a
     /// device whose account is no member ([`ScopedRoomError::NotSpaceMember`]);
-    /// an account without `manage_channels` ([`ScopedRoomError::Rejected`]
+    /// a deleted Space ([`ScopedRoomError::SpaceArchived`], ADR 0055 plan
+    /// slice S41c); an account without `manage_channels` ([`ScopedRoomError::Rejected`]
     /// with `ChannelCreatePermissionDenied`); a member grantee not naming its
     /// subject's current membership incarnation
     /// ([`ScopedRoomError::NotSpaceMember`] naming the subject); a role
@@ -1064,6 +1191,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let space_state = authoring::fetch_state(&self.app, room_id, &[space])?;
         authoring::require_space_member(&space_state, room_id, account_id)?;
+        channel_settings::require_live_space(&space_state)?;
         let manages_channels = space_state
             .permission_of(account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
@@ -1490,7 +1618,9 @@ impl ScopedRoomUseCases {
     /// joiner nothing, and an epoch this device cannot open, or that already
     /// reached the joiner, is sealed nothing: a `manage_channels` holder's
     /// next send there seals it (`epoch_rotation`), as the sweep of a device
-    /// that can open it does (`sweep`).
+    /// that can open it does (`sweep`). A deleted channel, or every channel
+    /// of a deleted Space, is sealed nothing (ADR 0055 plan slice S41c):
+    /// nothing is ever encrypted there again.
     fn seal_open_channels(
         &self,
         device: &DeviceKeyBundle,
@@ -1510,7 +1640,8 @@ impl ScopedRoomUseCases {
             let channel = authoring::channel_scope(room_id, channel_id);
             let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
             let readable = state.channel_access(account_id, channel_id).is_some();
-            if state.is_private(channel_id) || !readable {
+            let deleted = state.is_archived() || state.is_channel_archived(channel_id);
+            if state.is_private(channel_id) || !readable || deleted {
                 continue;
             }
             let Some(membership) = state.channel_lane_basis(channel_id, joiner_account_id) else {
@@ -1987,7 +2118,9 @@ impl ScopedRoomUseCases {
     /// ban holds the target -- an invite authored now would admit no join,
     /// so the account must be unbanned first, and an invite authored after
     /// that unban names it among the Space's heads, which is exactly what
-    /// lets the target's join through it take effect.
+    /// lets the target's join through it take effect. ADR 0055 plan slice
+    /// S41c: a deleted Space takes no invites
+    /// ([`ScopedRoomError::SpaceArchived`]).
     ///
     /// The ticket carries no issuer endpoint hint (ADR 0055 plan slice
     /// S17b): this use case reads no network runtime, so it knows no live
@@ -2012,6 +2145,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space])?;
         authoring::require_space_member(&state, room_id, account_id)?;
+        channel_settings::require_live_space(&state)?;
         if state.is_banned(target_account_id) {
             return Err(ScopedRoomError::AccountBanned {
                 room_id,
@@ -2442,7 +2576,15 @@ impl ScopedRoomUseCases {
     /// reported as success without authoring anything. The reducer itself
     /// would admit a second `OPENED` as a no-op (ADR 0055 plan slice S28b),
     /// so this check is what keeps the lane from being opened twice, never an
-    /// admission rule.
+    /// admission rule. Refused before anything is signed in a deleted channel
+    /// or Space (ADR 0055 plan slice S41c,
+    /// `channel_settings::require_live_channel`).
+    ///
+    /// The `OPENED` is judged by the channel's whole content fold
+    /// (`authoring::fetch_channel_content`), as every writer-lane
+    /// operation is: the lane's heads may be a reaction or a tombstone naming
+    /// a create in another lane, which a fold of this lane alone leaves
+    /// pending, and a second device's `OPENED` names them as causal parents.
     pub fn ensure_writer_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -2462,6 +2604,7 @@ impl ScopedRoomUseCases {
         let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        channel_settings::require_live_channel(&context_state, channel_id)?;
         let membership = context_state
             .channel_lane_basis(channel_id, account_id)
             .ok_or(ScopedRoomError::NoChannelAccess {
@@ -2471,7 +2614,7 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
+        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         let already_open = full_state
             .writer_lane_devices(channel_id, account_id, membership)
             .is_some_and(|devices| devices.contains(&(device.device_id(), device.generation())));
@@ -2628,7 +2771,11 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
+        // ADR 0055 plan slice S42c's fix: judged by the channel's whole
+        // content, as every writer-lane operation is (see
+        // `authoring::fetch_channel_content`): this lane's heads may be a
+        // reaction or a tombstone naming another lane's create.
+        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -2837,19 +2984,13 @@ impl ScopedRoomUseCases {
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         // ADR 0055 plan slice S21: this candidate's own
         // `original_create_operation_id` reference can resolve to *any*
-        // channel member's create, not only this account's own writer lane
-        // -- exactly `Self::delete_message`'s own fold, and for the
-        // identical reason (see that method's doc). Folding only
-        // `[space, channel, writer]` here (as `send_text` does for its
-        // own, always-same-lane candidate) would leave a genuine
-        // non-author edit's referenced create invisible to
-        // `require_admit`, turning a definite `InvalidMessageEditContext`
-        // into an indefinite `Pending` instead.
-        let mut scopes = vec![space, channel];
-        scopes.extend(authoring::channel_writer_scopes(
-            &self.app, room_id, channel_id,
-        )?);
-        let full_state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        // channel member's create, not only this account's own writer lane,
+        // so it is judged by the channel's whole content, as every
+        // writer-lane operation is (`authoring::fetch_channel_content`).
+        // A fold of this lane alone would leave a genuine non-author edit's
+        // referenced create invisible to `require_admit`, turning a definite
+        // `InvalidMessageEditContext` into an indefinite `Pending` instead.
+        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         if full_state.is_message_deleted(create_operation_id) {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
@@ -2974,22 +3115,21 @@ impl ScopedRoomUseCases {
     /// non-reentrant `std::sync::Mutex`), exactly as calling it as a
     /// separate, preceding step would look from the outside.
     ///
-    /// This method does not itself check whether the caller may delete
-    /// this particular message -- it authors the best-effort tombstone and
-    /// reports whatever [`require_admit`] returns, exactly
-    /// [`Self::edit_text`]'s own doc comment explains for the analogous
-    /// authorship question: the S3 reducer's own `authorize_moderation`
-    /// (its own author-or-`DELETE_OTHERS_MESSAGES` check) is the one and
-    /// only place that decision is made. Returns the tombstone's own
-    /// operation id.
-    ///
-    /// Fails with [`ScopedRoomError::MessageNotFound`] and
-    /// [`ScopedRoomError::MessageAlreadyDeleted`] under the same conditions,
-    /// and for the same reasons, [`Self::edit_text`]'s own doc explains: the
-    /// reducer admits a second tombstone as a no-op (ADR 0055 plan slice
-    /// S28b). A voice channel is refused before any lane is opened
-    /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`, plan
-    /// milestone M12).
+    /// Every refusal is decided against the channel's content fold before
+    /// the lane is opened (ADR 0055 plan slice S42c's fix), so a refused
+    /// delete writes nothing: a device whose account is no member, a deleted
+    /// channel or Space, a voice channel ([`ScopedRoomError::Rejected`] with
+    /// `VoiceChannelContent`, plan milestone M12), an account that does not
+    /// read the channel ([`ScopedRoomError::NoChannelAccess`]), a message
+    /// this device does not hold ([`ScopedRoomError::MessageNotFound`]) or
+    /// shows as deleted ([`ScopedRoomError::MessageAlreadyDeleted`]), under
+    /// the same conditions, and for the same reasons, [`Self::edit_text`]'s
+    /// own doc explains -- the reducer admits a second tombstone as a no-op
+    /// (ADR 0055 plan slice S28b) -- and another account's message without
+    /// `delete_others_messages` ([`ScopedRoomError::Rejected`] with
+    /// `MessageDeletePermissionDenied`), the reducer's own
+    /// `authorize_moderation` verdict, which [`require_admit`] still has the
+    /// last word on. Returns the tombstone's own operation id.
     pub fn delete_message(
         &self,
         device: &DeviceKeyBundle,
@@ -2998,10 +3138,7 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let typed_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
-        require_text_channel(&typed_state, channel_id)?;
+        let original_message = self.delete_target(room_id, channel_id, create_operation_id)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
 
         let owner = self.room_owner(room_id)?;
@@ -3012,6 +3149,8 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
         let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         let membership = context_state
@@ -3022,25 +3161,13 @@ impl ScopedRoomUseCases {
                 account_id,
             })?;
 
-        let original_message = self
-            .channel_message_identity(room_id, channel_id, create_operation_id)?
-            .ok_or(ScopedRoomError::MessageNotFound {
-                room_id,
-                channel_id,
-                operation_id: create_operation_id,
-            })?;
-
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         // ADR 0055 plan slice S21: see `Self::edit_text`'s identical fold
         // and its doc comment -- a tombstone's own create reference is
         // routinely a *different* member's message entirely (this is the
         // ordinary shape of a moderator's delete), never only the acting
         // account's own lane.
-        let mut scopes = vec![space, channel];
-        scopes.extend(authoring::channel_writer_scopes(
-            &self.app, room_id, channel_id,
-        )?);
-        let full_state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         if full_state.is_message_deleted(create_operation_id) {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
@@ -3108,6 +3235,51 @@ impl ScopedRoomUseCases {
         )?;
 
         Ok(operation_id)
+    }
+
+    /// The message [`Self::delete_message`] would delete, checked against
+    /// the channel's content fold before anything is written: every refusal
+    /// that method's doc lists, but the reducer's final word.
+    fn delete_target(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<RoomScopedMessageIdBody, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_text_channel(&state, channel_id)?;
+        if state.channel_lane_basis(channel_id, account_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            });
+        }
+        let original_message = self
+            .channel_message_identity(room_id, channel_id, create_operation_id)?
+            .ok_or(ScopedRoomError::MessageNotFound {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            })?;
+        if state.is_message_deleted(create_operation_id) {
+            return Err(ScopedRoomError::MessageAlreadyDeleted {
+                room_id,
+                channel_id,
+                operation_id: create_operation_id,
+            });
+        }
+        let deletes_others = state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::DELETE_OTHERS_MESSAGES));
+        if original_message.author_account_id != account_id && !deletes_others {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::MessageDeletePermissionDenied,
+            ));
+        }
+        Ok(original_message)
     }
 
     /// Registers an accepted account authority (governance closure plus
@@ -3548,6 +3720,54 @@ impl ScopedRoomUseCases {
             .map_err(|_| ScopedRoomError::RoomLockUnavailable)
     }
 
+    /// Refuses a local write that would take a fold past the operations one
+    /// fold may hold (ADR 0055 plan slice S42c's fix): for each channel
+    /// `operations` write to, that channel's content fold, which every read
+    /// and writer-lane operation of it folds; for the Space's own scopes,
+    /// the Space scope's fold. A fold that already fails counts as full.
+    /// Past the ceiling nobody could fold the channel, or the Space, any
+    /// more, and every peer would drop what this device wrote there.
+    fn require_fold_room(
+        &self,
+        room_id: RoomId,
+        operations: &[SignedRoomScopedOperation],
+    ) -> Result<(), ScopedRoomError> {
+        let mut added: BTreeMap<Option<RoomChannelId>, usize> = BTreeMap::new();
+        for operation in operations {
+            let channel_id = operation.unsigned.id_body.scope.channel_id;
+            *added.entry(channel_id).or_default() += 1;
+        }
+        let cache = self.app.scoped_room_runtime.reduced_states();
+        for (channel_id, count) in added {
+            let held = match channel_id {
+                Some(channel_id) => {
+                    authoring::fetch_channel_content(&self.app, room_id, channel_id)
+                }
+                None => reduced_state_cache::reduce_scopes(
+                    cache,
+                    self.app.store(),
+                    room_id,
+                    &[authoring::space_scope(room_id)],
+                ),
+            };
+            let held = match held {
+                Ok(held) => held.operation_count(),
+                Err(ScopedRoomError::ScopedSpace(_)) => usize::MAX,
+                Err(error) => return Err(error),
+            };
+            if held.saturating_add(count) > cache.operation_ceiling() {
+                return Err(match channel_id {
+                    Some(channel_id) => ScopedRoomError::ChannelHistoryFull {
+                        room_id,
+                        channel_id,
+                    },
+                    None => ScopedRoomError::SpaceHistoryFull { room_id },
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Commits one freshly authored operation and its companion channel
     /// objects (a `MESSAGE`'s own ciphertext) in one atomic batch. Thin
     /// wrapper around [`Self::commit_operations`] for the (still by far the
@@ -3609,6 +3829,9 @@ impl ScopedRoomUseCases {
     /// has already committed. A caller with nothing to
     /// commit (`operations` empty) is a no-op: nothing is written and
     /// nothing is published.
+    ///
+    /// Refused before anything is committed when a fold `operations` add to
+    /// has no room left for them ([`Self::require_fold_room`]).
     fn commit_operations(
         &self,
         room_id: RoomId,
@@ -3623,6 +3846,7 @@ impl ScopedRoomUseCases {
         else {
             return Ok(());
         };
+        self.require_fold_room(room_id, &operations)?;
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(operations)?,
@@ -3724,11 +3948,14 @@ fn require_admit(
 /// Refuses content in a voice channel before anything is signed (plan
 /// milestone M12, ADR 0055 owner decision 43), with the reason the reducer
 /// would reject it with: a voice channel carries no messages, edits,
-/// attachments or tombstones.
+/// attachments, reactions or tombstones. Content in a deleted channel or
+/// Space is refused first (ADR 0055 plan slice S41c,
+/// [`channel_settings::require_live_channel`]).
 fn require_text_channel(
     state: &hub_room::ScopedSpaceState,
     channel_id: RoomChannelId,
 ) -> Result<(), ScopedRoomError> {
+    channel_settings::require_live_channel(state, channel_id)?;
     if state.channel_type(channel_id) == Some(RoomChannelType::VOICE) {
         return Err(ScopedRoomError::Rejected(
             ScopedRejectReason::VoiceChannelContent,

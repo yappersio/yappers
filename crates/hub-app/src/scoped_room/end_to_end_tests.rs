@@ -37,6 +37,13 @@
 //! substitute used to have to work around by hand: the substitute message
 //! now converges through ordinary runtime behaviour alone, with no manual
 //! clock push, exactly like every other test in this file.
+//!
+//! Plan slice S44g adds online presence and typing end to end: three full
+//! runtimes in a line A-B-C, the network partitioning A from C so B is the
+//! only way between them. A shows online at C through B, only B shows A's
+//! link, a clean exit shows A offline at C at once and a crash once A's
+//! state expires, C's last seen of A survives C's restart, and a typing
+//! signal in a private channel never goes to the member outside it.
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -46,18 +53,25 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
+    limits::PRESENCE_EXPIRY_MS,
+    room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id};
+use hub_net::{
+    EndpointMode, HubTransportPath, MemoryNetwork, ScopedDialer, ScopedLinkTransport,
+    ScopedListener, endpoint_addr_from_id,
+};
 use hub_store::LocalIdentity;
+use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedEndpointHint, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedEndpointHint, ScopedMemberPresence,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedPeerLink, ScopedRoomSessionRuntime,
+    authoring,
 };
 
 /// Wall-clock milliseconds, for the one test whose authored state is judged
@@ -1193,4 +1207,280 @@ async fn a_message_that_arrives_before_its_channel_access_is_delivered_after() {
 
     let _ = owner_runtime.shutdown().await;
     let _ = member_runtime.shutdown().await;
+}
+
+/// Plan slice S44g: a Space `owner` creates with every account of `members`
+/// joined, each pair holding the other's authority before any runtime
+/// starts; the runtimes carry every acceptance to every member. Returns the
+/// room and each member's acceptance, in `members`' order.
+fn space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, Vec<RoomOperationId>) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    let mut memberships = Vec::with_capacity(members.len());
+    for (step, member) in (1_u64..).zip(members) {
+        let at_ms = base_ms + 100 * step;
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room_id, member.account_id(), at_ms)
+            .expect("invite member");
+        let space_ops =
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+                .expect("read owner's space scope operations");
+        member
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, space_ops, Vec::new())
+            .expect("member imports space ops");
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(&member.device, &ticket, at_ms + 10)
+            .expect("build join request");
+        let accept_op = member
+            .app
+            .scoped_rooms()
+            .accept_join(&member.device, &ticket, request, at_ms + 20)
+            .expect("member accepts invite");
+        owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![accept_op.clone()], Vec::new())
+            .expect("owner imports acceptance");
+        memberships.push(accept_op.unsigned.operation_id);
+    }
+    (room_id, memberships)
+}
+
+/// `account`'s full runtime over `network`.
+fn spawn_runtime(network: &MemoryNetwork, account: &TestAccount) -> ScopedRoomSessionRuntime {
+    ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&account.app),
+        account.identity,
+        Arc::clone(&account.device),
+        network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    )
+}
+
+/// What `account` shows of `member`'s presence in `room_id` now, once it
+/// lists the member at all.
+fn presence_at(
+    account: &TestAccount,
+    room_id: RoomId,
+    member: AccountId,
+) -> Option<ScopedMemberPresence> {
+    account
+        .app
+        .scoped_rooms()
+        .space_presence(room_id)
+        .ok()?
+        .into_iter()
+        .find(|presence| presence.account_id == member)
+}
+
+fn online_at(account: &TestAccount, room_id: RoomId, member: AccountId) -> bool {
+    presence_at(account, room_id, member).is_some_and(|presence| presence.online)
+}
+
+/// Plan slice S44g: in a line A-B-C, A shows online at C through B alone;
+/// only B, which holds a session with A, shows A's link; and A leaving
+/// cleanly shows it offline at C long before its state could expire.
+#[tokio::test(start_paused = true)]
+async fn presence_crosses_a_line_and_a_clean_exit_shows_offline_at_once() {
+    init_test_logging();
+    let a = TestAccount::create("s44g-line-a").await;
+    let b = TestAccount::create("s44g-line-b").await;
+    let c = TestAccount::create("s44g-line-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let a_id = a.account_id();
+
+    let network = MemoryNetwork::new();
+    network.partition(a.endpoint_id(), c.endpoint_id());
+    let direct = ScopedLinkTransport {
+        path: HubTransportPath::Direct,
+        rtt_ms: Some(24),
+    };
+    network.set_transport(a.endpoint_id(), b.endpoint_id(), direct);
+    let runtimes: Vec<ScopedRoomSessionRuntime> = [&a, &b, &c]
+        .into_iter()
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+
+    wait_for(|| online_at(&c, room_id, a_id)).await;
+    let at_b = presence_at(&b, room_id, a_id).expect("B lists A");
+    assert!(at_b.online);
+    assert_eq!(
+        at_b.link,
+        Some(ScopedPeerLink {
+            path: HubTransportPath::Direct,
+            rtt_ms: Some(24),
+        })
+    );
+    let at_c = presence_at(&c, room_id, a_id).expect("C lists A");
+    assert_eq!(at_c.link, None, "C holds no session with A");
+
+    a.app.scoped_rooms().go_offline();
+    let left = tokio::time::Instant::now();
+    wait_for(|| {
+        presence_at(&c, room_id, a_id)
+            .is_some_and(|presence| !presence.online && presence.last_seen_ms.is_some())
+    })
+    .await;
+    assert!(
+        left.elapsed() < Duration::from_millis(PRESENCE_EXPIRY_MS),
+        "offline by the clean exit, not by the expiry"
+    );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// Plan slice S44g: a member that crashes -- its runtime gone without going
+/// offline -- stays online at C until its last state expires, then shows its
+/// last seen, which C still shows after its own restart.
+#[tokio::test(start_paused = true)]
+async fn a_crashed_member_expires_and_its_last_seen_survives_a_restart() {
+    init_test_logging();
+    let a = TestAccount::create("s44g-crash-a").await;
+    let b = TestAccount::create("s44g-crash-b").await;
+    let c = TestAccount::create("s44g-crash-c").await;
+    let (room_id, _) = space_with_members(&b, &[&a, &c], 1_000);
+    let a_id = a.account_id();
+
+    let network = MemoryNetwork::new();
+    network.partition(a.endpoint_id(), c.endpoint_id());
+    let a_runtime = spawn_runtime(&network, &a);
+    let b_runtime = spawn_runtime(&network, &b);
+    let c_runtime = spawn_runtime(&network, &c);
+    wait_for(|| online_at(&c, room_id, a_id)).await;
+
+    let _ = a_runtime.shutdown().await;
+    settle().await;
+    assert!(
+        online_at(&c, room_id, a_id),
+        "a crash shows nothing at once"
+    );
+    tokio::time::sleep(Duration::from_millis(PRESENCE_EXPIRY_MS)).await;
+    wait_for(|| !online_at(&c, room_id, a_id)).await;
+    let seen = presence_at(&c, room_id, a_id)
+        .and_then(|presence| presence.last_seen_ms)
+        .expect("C shows A's last seen");
+
+    // C restarts: its runtime's stop takes its presence books; its store
+    // keeps the last seen.
+    let _ = b_runtime.shutdown().await;
+    let _ = c_runtime.shutdown().await;
+    let after = presence_at(&c, room_id, a_id).expect("C lists A after its restart");
+    assert!(!after.online);
+    assert_eq!(after.last_seen_ms, Some(seen));
+}
+
+/// Plan slice S44g: a typing signal in a private channel reaches its reader
+/// B and is forwarded to nobody else: C, outside the channel, is never
+/// among the channel's readers at B, and nothing of it shows at C.
+#[tokio::test(start_paused = true)]
+async fn typing_never_reaches_a_member_outside_a_private_channel() {
+    init_test_logging();
+    let a = TestAccount::create("s44g-typing-a").await;
+    let b = TestAccount::create("s44g-typing-b").await;
+    let c = TestAccount::create("s44g-typing-c").await;
+    let (room_id, memberships) = space_with_members(&b, &[&a, &c], 1_000);
+    let a_id = a.account_id();
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: a_id,
+        membership_operation_id: memberships[0],
+    };
+    let channel_id = b
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            &b.device,
+            room_id,
+            "private",
+            &[(grantee, RoomChannelAccessMode::READ_WRITE)],
+            1_500,
+        )
+        .expect("create the private channel");
+    let topic = derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
+        .expect("derive the channel's topic");
+
+    let network = MemoryNetwork::new();
+    network.partition(a.endpoint_id(), c.endpoint_id());
+    let runtimes: Vec<ScopedRoomSessionRuntime> = [&a, &b, &c]
+        .into_iter()
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    wait_for(|| online_at(&c, room_id, a_id)).await;
+    let scopes = [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+    ];
+    wait_for(|| {
+        authoring::fetch_state(&a.app, room_id, &scopes)
+            .is_ok_and(|state| state.typing_standing(a_id, channel_id))
+    })
+    .await;
+    let readers: Vec<AccountId> = b
+        .app
+        .scoped_room_runtime
+        .voice_presence()
+        .session_queues(room_id, &topic, None)
+        .into_iter()
+        .map(|(peer, _)| peer)
+        .collect();
+    assert_eq!(
+        readers,
+        vec![a_id],
+        "B sends the channel's signals to A alone"
+    );
+
+    let mut at_c = c.app.scoped_rooms().subscribe_typing();
+    a.app
+        .scoped_rooms()
+        .set_typing(room_id, channel_id, true)
+        .expect("A types");
+    wait_for(|| {
+        b.app
+            .scoped_rooms()
+            .channel_typers(room_id, channel_id)
+            .is_ok_and(|typers| typers == [a_id])
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    settle().await;
+    assert!(matches!(at_c.try_recv(), Err(TryRecvError::Empty)));
+    let shown_at_c = c
+        .app
+        .scoped_rooms()
+        .typing_snapshot()
+        .expect("read C's typers");
+    assert!(shown_at_c.is_empty(), "nothing of the typing shows at C");
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
 }

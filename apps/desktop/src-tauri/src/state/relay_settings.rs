@@ -7,8 +7,9 @@
 //! `relay-settings.json` in the data directory holds this machine's choice:
 //! `{ "choice": "default" }`, the default, or `{ "choice": "custom", "urls":
 //! [...] }` with URLs `hub_net::CustomRelays::parse` accepts, stored in their
-//! canonical form. A missing file is the default; one that does not read,
-//! parse or pass those rules is logged and the default, never fatal.
+//! canonical form, and written durably (`settings_file.rs`). A missing file
+//! is the default; one that does not read, parse or pass those rules is
+//! logged and the default, never fatal.
 //!
 //! ## Applying it
 //!
@@ -36,6 +37,7 @@ use hub_net::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError};
 
 /// Where the choice persists, in the data directory.
@@ -98,7 +100,8 @@ impl DesktopRelaySettings {
     /// The choice read back from `data_dir`.
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(RELAY_SETTINGS_FILE);
-        let choice = match read_setting(&path).map(|setting| setting.map(RelaySetting::resolve)) {
+        let setting = read_settings_file::<RelaySetting>(&path);
+        let choice = match setting.map(|setting| setting.map(RelaySetting::resolve)) {
             Ok(None) => RelayChoice::Default,
             Ok(Some(Ok(choice))) => choice,
             Ok(Some(Err(error))) => {
@@ -125,7 +128,7 @@ impl DesktopRelaySettings {
 
     /// Persists `choice` and makes it current.
     fn save(&self, choice: RelayChoice) -> Result<(), DesktopStateError> {
-        write_setting(&self.path, &RelaySetting::of(&choice))
+        write_settings_file(&self.path, &RelaySetting::of(&choice))
             .map_err(|_| DesktopStateError::RelaySettingsUnavailable)?;
         *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
         Ok(())
@@ -213,26 +216,6 @@ impl DesktopState {
             }
         }
     }
-}
-
-fn read_setting(path: &Path) -> Result<Option<RelaySetting>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
-/// Writes `setting` to `path` through a temporary file, so a crash never
-/// leaves half a file.
-fn write_setting(path: &Path, setting: &RelaySetting) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(setting).map_err(std::io::Error::other)?;
-    let staged = path.with_extension("json.tmp");
-    std::fs::write(&staged, bytes)?;
-    std::fs::rename(&staged, path)
 }
 
 // -- DTOs --

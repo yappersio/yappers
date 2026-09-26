@@ -137,11 +137,12 @@ describe("invalidation coordinator", () => {
         { kind: "spaceList" },
         { kind: "space", spaceId: "space" },
         { kind: "spaceChannel", spaceId: "space", channelId: "channel" },
+        { kind: "spacePresence", spaceId: "space" },
       ]),
     );
     test.flush();
 
-    // spaceList/space/spaceChannel scopes are routed by the scoped Space
+    // spaceList/space/spaceChannel/spacePresence scopes are routed by the scoped Space
     // feature's own invalidation dispatch instead of this coordinator's
     // `routeScope` (see that function's doc comment); only the account
     // scope still does anything here.

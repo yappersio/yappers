@@ -2013,8 +2013,9 @@ fn duplicate_batch_is_idempotent() {
 /// one `SPACE_CREATED` that touches none, sixteen in total), all admitted by
 /// a fresh `importer` account in exactly one `admit_batch` call. If this
 /// published once per operation, this receiver would see sixteen events; it
-/// sees exactly one, naming exactly the two channels those fifteen
-/// operations actually touched.
+/// sees exactly two: one for the Space list, whose channel count the two
+/// channels' creation changes (ADR 0055 plan slice S41c), and one naming
+/// exactly the two channels those fifteen operations actually touched.
 #[test]
 fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     let owner = TestAccount::create("s18-owner-3");
@@ -2101,6 +2102,8 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     assert!(report.pending.is_empty(), "{report:?}");
     assert_eq!(report.admitted.len(), 16);
 
+    let listed = invalidations.try_recv().expect("space list invalidation");
+    assert_eq!(listed.scopes.as_ref(), &[StateInvalidationScope::SpaceList]);
     let invalidation = invalidations.try_recv().expect("admission invalidation");
     assert_eq!(invalidation.account_id, importer.account_id());
     let mut expected_channel_ids = vec![channel_a, channel_b];
@@ -4033,9 +4036,10 @@ fn assert_admission_left_a_hit(
     cached
 }
 
-/// After a batch of messages, of governance or of both, admission leaves the
-/// fold of the batch's scopes in the cache, current for the store: the next
-/// fold of them is a hit and equals a full fold.
+/// After a batch of messages or of governance, admission leaves the fold of
+/// the batch's scopes in the cache, current for the store: the next fold of
+/// them is a hit and equals a full fold. After a batch of both, the channel's
+/// fold is current for the store once one read has folded the governance in.
 #[test]
 fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixed_batches() {
     let owner = TestAccount::create("p2-owner-1");
@@ -4098,6 +4102,14 @@ fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixe
         .unwrap();
     assert!(report.pending.is_empty(), "{report:?}");
     assert!(report.rejected.is_empty(), "{report:?}");
+    // The message did not need the category, so its channel's fold was not
+    // redone with it under the room's lock (ADR 0055 plan slice S42c's fix):
+    // admission left it current for the revision before the batch, the next
+    // read folds the category in, and the read after that is a hit.
+    let cache = importer.app.scoped_room_runtime.reduced_states();
+    let before = cache.counts();
+    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
+    assert_eq!(cache.counts().full_folds, before.full_folds + 1);
     let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "mixed");
     assert!(cached.state().category(mixed_category_id).is_some());
     assert!(cached.state().is_admitted(mixed_message.operation_id));

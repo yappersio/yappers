@@ -20,6 +20,7 @@ import {
 
 /** Every assignable permission, ascending (`SCOPED_PERMISSIONS` in `scopedValidation.ts`). */
 export const ALL_PERMISSIONS = [
+  "add_reactions",
   "ban",
   "delete_others_messages",
   "invite",
@@ -69,6 +70,8 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
             ),
           },
     delivery: author === localKey ? (extra.delivery ?? "delivered") : null,
+    reactions: [],
+    pinned: false,
   };
 }
 
@@ -271,6 +274,7 @@ export function spaceSummary(space, account) {
     isAdmin: findMember(space, account)?.isAdmin === true,
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
+    archived: false,
   };
 }
 
@@ -283,6 +287,8 @@ export function channelSummary(space, channel, account) {
     isPrivate: !channel.grants.some((grant) => grant.grantee.kind === "everyone"),
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
+    topic: null,
+    pinnedCount: 0,
   };
 }
 

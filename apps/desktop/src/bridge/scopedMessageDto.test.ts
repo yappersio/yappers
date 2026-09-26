@@ -18,6 +18,8 @@ function baseMessage(content: unknown, delivery: unknown = null) {
     edited: false,
     content,
     delivery,
+    reactions: [],
+    pinned: false,
   };
 }
 
@@ -35,6 +37,8 @@ describe("parseScopedMessage: available content", () => {
       edited: false,
       content: { kind: "available", text: "hello scoped", attachments: [] },
       delivery: null,
+      reactions: [],
+      pinned: false,
     });
   });
 
@@ -166,6 +170,45 @@ describe("parseScopedMessage: delivery (ADR 0055 plan slice M07e2, owner decisio
   it("rejects a message missing the delivery key", () => {
     const { delivery: _delivery, ...withoutDelivery } = baseMessage({ kind: "deleted" }, "sent");
     expect(() => parseScopedMessage(withoutDelivery)).toThrow();
+  });
+});
+
+describe("parseScopedMessage: reactions and pinned (ADR 0055 plan slice S42d)", () => {
+  const chip = { emoji: "\u{1f44d}", count: 2, reactedByMe: true };
+  const heart = { emoji: "\u{2764}\u{fe0f}", count: 1, reactedByMe: false };
+
+  it("accepts reaction chips and the pinned flag", () => {
+    const parsed = parseScopedMessage({
+      ...baseMessage({ kind: "deleted" }),
+      reactions: [chip, heart],
+      pinned: true,
+    });
+    expect(parsed.reactions).toEqual([chip, heart]);
+    expect(parsed.pinned).toBe(true);
+  });
+
+  it("rejects a malformed chip, a repeated emoji and more than twenty chips", () => {
+    const withReactions = (reactions: unknown) =>
+      parseScopedMessage({ ...baseMessage({ kind: "deleted" }), reactions });
+    expect(() => withReactions([{ ...chip, extra: true }])).toThrow();
+    expect(() => withReactions([{ ...chip, emoji: "" }])).toThrow();
+    expect(() => withReactions([{ ...chip, count: 0 }])).toThrow();
+    expect(() => withReactions([{ ...chip, count: -1 }])).toThrow();
+    expect(() => withReactions([{ ...chip, reactedByMe: "yes" }])).toThrow();
+    expect(() => withReactions([chip, chip])).toThrow();
+    const many = Array.from({ length: 21 }, (_, index) => ({ ...chip, emoji: `e${index}` }));
+    expect(() => withReactions(many)).toThrow();
+    expect(() => withReactions({})).toThrow();
+  });
+
+  it("rejects a message missing either key or with a non-boolean pinned flag", () => {
+    const { reactions: _reactions, ...withoutReactions } = baseMessage({ kind: "deleted" });
+    expect(() => parseScopedMessage(withoutReactions)).toThrow();
+    const { pinned: _pinned, ...withoutPinned } = baseMessage({ kind: "deleted" });
+    expect(() => parseScopedMessage(withoutPinned)).toThrow();
+    expect(() =>
+      parseScopedMessage({ ...baseMessage({ kind: "deleted" }), pinned: "true" }),
+    ).toThrow();
   });
 });
 

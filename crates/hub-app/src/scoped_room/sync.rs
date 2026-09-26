@@ -116,6 +116,18 @@
 //!    digest (step 5) raise the local account's delivery watermarks, which
 //!    turn its messages' ticks from sent to delivered -- only when the peer
 //!    is another account. See [`delivery`]'s module doc.
+//! 9. **Online presence and typing (plan slices S44e and S45b, ADR 0055
+//!    owner decisions 77 to 83):** every session also registers with its
+//!    Space's presence book ([`space_presence::SessionPresence`]) before
+//!    its loop reads a frame and, right after the voice requests of step 7,
+//!    sends this device's current presence state and -- only while the book
+//!    is cold -- a `PresenceRequest`. A `PresenceState` goes to the book,
+//!    which validates each state before holding or forwarding it; a
+//!    `PresenceRequest` is answered at most once a minute per peer; a
+//!    `Typing` signal goes to the typing book (`super::typing`), which
+//!    validates it before showing or forwarding it. All three travel on the
+//!    droppable live class, never the gossip control class (see
+//!    `space_presence`'s module doc).
 //!
 //! ## Writer task: the loop never stops reading while it writes
 //!
@@ -491,7 +503,7 @@ use crate::HubApp;
 
 use super::{
     EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip,
-    voice_presence,
+    space_presence, voice_presence,
 };
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
@@ -1418,7 +1430,10 @@ impl WriterQueue {
 /// ADR 0055 plan slice M11c: a [`WriterQueue`] held without keeping its
 /// session's writer task alive -- what a session registers with its room's
 /// gossip driver. Once the session drops its own queue, the writer task
-/// drains and ends, and [`Self::upgrade`] fails from then on.
+/// drains and ends, and [`Self::upgrade`] fails from then on. Cloning it
+/// keeps nothing alive either, so the presence book's pending sends (plan
+/// slice S44e) hold these and upgrade each only as they enqueue.
+#[derive(Clone)]
 pub(super) struct WeakWriterQueue {
     frames: mpsc::WeakUnboundedSender<QueuedFrame>,
     outstanding_bytes: Arc<AtomicUsize>,
@@ -1510,6 +1525,9 @@ pub(super) struct WrittenFrames {
     pub(super) digest_requests: u64,
     /// Plan slice M07e1: `OpsAdmitted` frames.
     pub(super) ops_admitted: u64,
+    /// Plan slices S44e and S45b: `PresenceState`, `PresenceRequest` and
+    /// `Typing` frames.
+    pub(super) presence: u64,
 }
 
 #[cfg(test)]
@@ -1533,6 +1551,9 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
             frames.digest_requests += u64::from(*request);
         }
         RoomScopedFrameKind::OpsAdmitted { .. } => frames.ops_admitted += 1,
+        RoomScopedFrameKind::PresenceState { .. }
+        | RoomScopedFrameKind::PresenceRequest { .. }
+        | RoomScopedFrameKind::Typing { .. } => frames.presence += 1,
         _ => {}
     }
     WRITTEN_FRAMES.set(frames);
@@ -1611,14 +1632,22 @@ async fn run_scoped_sync_loop(
                 app,
                 room_id,
                 peer_account_id,
+                link,
                 &queue,
                 &gossip,
                 device,
             )?;
-            Ok((gossip, voice))
+            let presence = space_presence::SessionPresence::join(
+                app,
+                room_id,
+                peer_account_id,
+                &gossip,
+                device,
+            )?;
+            Ok((gossip, voice, presence))
         });
     let (registrations, result) = match joined {
-        Ok((gossip, voice)) => {
+        Ok((gossip, voice, presence)) => {
             let result = run_scoped_sync_loop_body(
                 app,
                 room_id,
@@ -1632,9 +1661,10 @@ async fn run_scoped_sync_loop(
                 permit_commands,
                 &gossip,
                 &voice,
+                &presence,
             )
             .await;
-            (Some((gossip, voice)), result)
+            (Some((gossip, voice, presence)), result)
         }
         Err(error) => (None, Err(error)),
     };
@@ -1651,8 +1681,8 @@ async fn run_scoped_sync_loop(
     // what lets `spawn_frame_writer`'s own `queue_rx.recv()` finally return
     // `None` once it has drained the close frame just enqueued, if any.
     drop(queue);
-    // Unregisters this session from its room's gossip driver and voice
-    // presence, if it registered at all.
+    // Unregisters this session from its room's gossip driver, voice
+    // presence and online presence, if it registered at all.
     drop(registrations);
     let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, writer_task).await;
     result
@@ -1671,6 +1701,7 @@ async fn run_scoped_sync_loop_body(
     mut permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
+    presence: &space_presence::SessionPresence,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1696,6 +1727,9 @@ async fn run_scoped_sync_loop_body(
     send_all_heads(app, room_id, peer_account_id, queue).await?;
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
+    // Plan slice S44e: this device's presence state, and a request for the
+    // peer's while the Space's book is cold.
+    presence.start(queue);
 
     // The first anti-entropy round (ADR 0055 plan slice M11e: digests) is one
     // full interval from now: the heads round immediately above already
@@ -1827,6 +1861,7 @@ async fn run_scoped_sync_loop_body(
                     &mut delivery,
                     gossip,
                     voice,
+                    presence,
                 )
                 .await?;
                 match outcome {
@@ -1900,6 +1935,7 @@ async fn handle_inbound_frame(
     delivery: &mut delivery::SessionDelivery,
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
+    presence: &space_presence::SessionPresence,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads {
@@ -2125,15 +2161,23 @@ async fn handle_inbound_frame(
             note_delivery_evidence(delivery.ops_admitted(app, scope, operation_ids.as_slice()));
             Ok(LoopControl::Continue)
         }
-        // Plan slice S44a: presence and typing frames exist on the wire, but
-        // this device sends none of them until the presence book (plan slice
-        // S44e) and the typing book (S45b) land, which also serve them here.
-        // Until then one arriving is a protocol step this device does not run.
-        RoomScopedFrameKind::PresenceState { .. }
-        | RoomScopedFrameKind::PresenceRequest { .. }
-        | RoomScopedFrameKind::Typing { .. } => Err(ScopedSyncError::Protocol(
-            "presence and typing frames are not served before plan slices S44e and S45b",
-        )),
+        // Plan slices S44e and S45b: online presence and typing (see the
+        // module doc's step 9).
+        RoomScopedFrameKind::PresenceState { topic, states } => {
+            presence.received(topic, states.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::PresenceRequest {
+            topic,
+            with_last_seen,
+        } => {
+            presence.requested(topic, with_last_seen, queue)?;
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::Typing { topic, signal } => {
+            presence.typing(topic, signal);
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }
@@ -2561,8 +2605,10 @@ fn system_now_ms() -> Result<u64, ScopedSyncError> {
 /// [`authoring::channel_writer_scopes`] names, a removed member's included:
 /// what that member wrote at or below its lane's cutoff is still the
 /// channel's history, which a member that has not caught up on it yet must
-/// still be able to fetch. `pub(super)` so `sync_tests` can assert the
-/// filter directly.
+/// still be able to fetch. A deleted channel shows with its authority scope
+/// alone, and a deleted Space with its Space scope alone (ADR 0055 plan
+/// slice S41c): the deletion still spreads, its content no more.
+/// `pub(super)` so `sync_tests` can assert the filter directly.
 ///
 /// Every path that sends a peer anything of a channel -- heads rounds,
 /// `WantOps` answers, attachment permits, and the gossip driver's topics,
@@ -2579,6 +2625,11 @@ pub(super) fn visible_scopes_for_peer(
     let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
     if !space_state.is_member(peer_account_id) {
         return Ok(Vec::new());
+    }
+    // ADR 0055 plan slice S41c, owner decision 72: a deleted Space serves its
+    // Space scope alone, which carries the deletion itself.
+    if space_state.is_archived() {
+        return Ok(vec![space_scope]);
     }
 
     let known = app.store().room_scoped_known_scopes(room_id)?;
@@ -2597,6 +2648,12 @@ pub(super) fn visible_scopes_for_peer(
             continue;
         }
         scopes.push(channel_scope);
+        // ADR 0055 plan slice S41c, owner decision 71: a deleted channel
+        // serves its authority scope alone, so the deletion still spreads,
+        // and none of its content.
+        if state.is_channel_archived(channel_id) {
+            continue;
+        }
         scopes.extend(authoring::channel_writer_scopes_in(&known, channel_id));
     }
     Ok(scopes)
@@ -3483,6 +3540,10 @@ fn process_inbound_push(
                     unknown_author_authorities.insert(*account_id);
                 }
             }
+            // ADR 0055 plan slice S42c's fix: a staged operation its fold
+            // has no room for waits in the mailbox intake; no peer holds
+            // anything that would make room.
+            admission::ScopedAdmissionPendingReason::FoldCeiling { .. } => {}
         }
     }
     if !missing_ids.is_empty() {

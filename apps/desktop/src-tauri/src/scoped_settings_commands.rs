@@ -74,6 +74,60 @@ pub async fn scoped_move_channel(
         .map_err(Into::into)
 }
 
+/// ADR 0055 plan slice S41d: renames the channel and/or sets its topic; an
+/// empty `topic` clears it.
+#[tauri::command]
+pub async fn scoped_update_channel(
+    space_id: String,
+    channel_id: String,
+    name: Option<String>,
+    topic: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_update_channel(space_id, channel_id, name, topic)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S41d.
+#[tauri::command]
+pub async fn scoped_delete_channel(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_delete_channel(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S41d.
+#[tauri::command]
+pub async fn scoped_rename_space(
+    space_id: String,
+    name: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_rename_space(space_id, name)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0055 plan slice S41d: owner only.
+#[tauri::command]
+pub async fn scoped_delete_space(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_delete_space(space_id)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_search_messages(
     space_id: String,

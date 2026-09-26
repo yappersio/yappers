@@ -237,7 +237,10 @@ impl ScopedRoomUseCases {
     /// [`ScopedRoomError::AccountBanned`] (wrapped in
     /// [`ScopedJoinRequestError::Room`]) while an effective ban holds it
     /// (ADR 0055 plan slice S31b): a banned account's request is never
-    /// stored or approved, whatever the policy. Otherwise branches on
+    /// stored or approved, whatever the policy. A deleted Space (ADR 0055
+    /// plan slice S41c) refuses with
+    /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`], so its join
+    /// links answer `POLICY_CLOSED`. Otherwise branches on
     /// [`hub_room::ScopedSpaceState::join_policy`]:
     /// [`RoomScopedJoinPolicy::INVITE_ONLY`] refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
@@ -270,6 +273,11 @@ impl ScopedRoomUseCases {
                 account_id: requester_account_id,
             }
             .into());
+        }
+        // ADR 0055 plan slice S41c, owner decision 72: a deleted Space takes
+        // no join request, whatever its policy said.
+        if state.is_archived() {
+            return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
         }
         match state.join_policy() {
             RoomScopedJoinPolicy::INVITE_ONLY => {

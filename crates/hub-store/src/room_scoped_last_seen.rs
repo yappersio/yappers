@@ -1,33 +1,39 @@
 //! Last-seen evidence for the scoped protocol's online presence (ADR 0055
-//! plan slice S44c, owner decision 79): per (room, account), the account's
-//! newest valid presence state across its devices that are not hidden, as
-//! its author device signed it, with the last-seen time this device derived
-//! from it -- the state's creation time clamped to when this device received
-//! it.
+//! plan slice S44c, owner decisions 79 and 80): per (room, account), the
+//! account's newest valid presence state, as its author device signed it,
+//! with the last-seen time this device derived from it -- the state's
+//! creation time clamped to when this device received it. A HIDDEN state is
+//! the account's tombstone: it shows no last seen, and no evidence older
+//! than it is taken again.
 //!
 //! `hub-app`'s presence book is the only writer: it puts an account's row
-//! when the account turns offline (expiry or an OFFLINE state), deletes it on
-//! a HIDDEN state or the member's removal, reads a Space's rows once when the
-//! Space's book starts, and serves them as proof to cold peers. The signed
-//! state is kept so it can be served; this table checks only its shape,
-//! never its signature or the author's membership, which the book checked
-//! before putting it. What this table enforces on its own: a row's state
-//! names the row's room and account, is not hidden, and was created no
-//! earlier than its last-seen time; and an account's last seen never goes
-//! back (see [`Store::put_room_scoped_last_seen`]). A row is local to this
-//! device and never travels anywhere except as that evidence.
+//! when the account turns offline (expiry or an OFFLINE state) and at once
+//! for a tombstone, deletes it on the member's removal and a Space's rows as
+//! this device leaves it, reads a Space's rows when the Space's book starts,
+//! and serves them as proof to cold peers. The signed state is kept so it
+//! can be served; this table checks only its shape, never its signature or
+//! the author's membership, which the book checked before putting it. What
+//! this table enforces on its own: a row's state names the row's room and
+//! account and was created no earlier than its last-seen time; and a row
+//! yields only to later evidence ([`RoomScopedLastSeen::yields_to`]): an
+//! account's last seen never goes back, and a tombstone yields to a state of
+//! the device that hid only when that state supersedes it, however far that
+//! device's clock runs ahead. A row is local to this device and never
+//! travels anywhere except as that evidence.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
 //! store: a crash that loses one only shows the account's older last seen
-//! until its devices are seen again. A delete waits for the disk, because
-//! it erases what a member asked to hide.
+//! until its devices are seen again. The book has the disk catch up with its
+//! tombstones soon after they come ([`Store::sync_room_scoped_last_seen`]),
+//! and a delete waits for the disk, because they keep what a member asked to
+//! hide.
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId},
     limits::{LAST_SEEN_RETENTION_MS, PRESENCE_SNAPSHOT_MAX_STATES},
-    presence_state::{PresenceFlags, SignedPresenceState},
+    presence_state::{PresenceFlags, PresenceStateUnsigned, SignedPresenceState},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
@@ -59,15 +65,34 @@ pub struct RoomScopedLastSeen {
     pub state: SignedPresenceState,
 }
 
+impl RoomScopedLastSeen {
+    /// Whether this row, an account's, yields to evidence of `incoming`, a
+    /// state of the same account, seen at `last_seen_ms` (see the module
+    /// doc). A tombstone yields to a state of the device that hid only when
+    /// that state supersedes it, whatever the clocks say; a tombstone of the
+    /// device this row's state came from replaces the row when it supersedes
+    /// that state; everything else yields only to a later last seen.
+    #[must_use]
+    pub fn yields_to(&self, incoming: &PresenceStateUnsigned, last_seen_ms: u64) -> bool {
+        let held = &self.state.unsigned;
+        let same_device = held.device_id == incoming.device_id;
+        if same_device && held.flags.contains(PresenceFlags::HIDDEN) {
+            return incoming.supersedes(held);
+        }
+        let hides = same_device && incoming.flags.contains(PresenceFlags::HIDDEN);
+        self.last_seen_ms < last_seen_ms || (hides && incoming.supersedes(held))
+    }
+}
+
 impl Store {
     /// Puts each entry of `entries` as its state's (room, account) row, in
     /// one write transaction committed without waiting for the disk (see the
-    /// module doc), unless the row already holds the same or a later last
-    /// seen: an account's last seen never goes back, and repeating a put is
-    /// idempotent. Refuses the whole put, writing nothing, when an entry is
-    /// malformed or hidden, when its last seen is zero or later than its
-    /// state's creation time, or when the table would exceed
-    /// [`MAX_ROOM_SCOPED_LAST_SEEN`].
+    /// module doc), unless the row held does not yield to it
+    /// ([`RoomScopedLastSeen::yields_to`]): an account's last seen never goes
+    /// back, and repeating a put is idempotent. Refuses the whole put,
+    /// writing nothing, when an entry is malformed, when its last seen is
+    /// zero or later than its state's creation time, or when the table would
+    /// exceed [`MAX_ROOM_SCOPED_LAST_SEEN`].
     pub fn put_room_scoped_last_seen(
         &self,
         entries: &[RoomScopedLastSeen],
@@ -81,10 +106,10 @@ impl Store {
         let mut encoded = Vec::with_capacity(entries.len());
         for entry in entries {
             validate_entry(entry)?;
-            let unsigned = &entry.state.unsigned;
+            let unsigned = entry.state.unsigned;
             encoded.push((
                 encode_key(unsigned.room_id, unsigned.account_id),
-                entry.last_seen_ms,
+                entry,
                 encode_value(entry)?,
             ));
         }
@@ -98,14 +123,16 @@ impl Store {
                 .open_table(schema::ROOM_SCOPED_LAST_SEEN)
                 .map_err(StoreError::from)?;
             let mut count = table.len().map_err(StoreError::from)?;
-            for (key, last_seen_ms, value) in encoded {
+            for (key, entry, value) in encoded {
                 let held = table
                     .get(key.as_slice())
                     .map_err(StoreError::from)?
                     .map(|row| decode_row(key.as_slice(), row.value()))
                     .transpose()?;
                 match held {
-                    Some(held) if held.last_seen_ms >= last_seen_ms => continue,
+                    Some(held) if !held.yields_to(&entry.state.unsigned, entry.last_seen_ms) => {
+                        continue;
+                    }
                     Some(_) => {}
                     None => {
                         ensure_capacity(count)?;
@@ -149,9 +176,9 @@ impl Store {
         Ok(rows)
     }
 
-    /// Deletes `account_id`'s last-seen evidence in `room_id`, waiting for
-    /// the disk, as a HIDDEN state or the member's removal asks; returns
-    /// whether there was any.
+    /// Deletes `account_id`'s last-seen evidence or tombstone in `room_id`,
+    /// waiting for the disk, as the member's removal asks; returns whether
+    /// there was any.
     pub fn delete_room_scoped_last_seen(
         &self,
         room_id: RoomId,
@@ -174,6 +201,58 @@ impl Store {
             write.abort().map_err(StoreError::from)?;
         }
         Ok(existed)
+    }
+
+    /// Deletes every account's last-seen evidence and tombstone in
+    /// `room_id`, waiting for the disk, as this device leaving the Space
+    /// asks; returns how many rows went.
+    pub fn clear_room_scoped_last_seen(
+        &self,
+        room_id: RoomId,
+    ) -> Result<usize, RoomScopedLastSeenError> {
+        let start = encode_key(room_id, AccountId::from_bytes([0; 32]));
+        let end = encode_key(room_id, AccountId::from_bytes([u8::MAX; 32]));
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        let cleared = {
+            let mut table = write
+                .open_table(schema::ROOM_SCOPED_LAST_SEEN)
+                .map_err(StoreError::from)?;
+            let mut keys = Vec::new();
+            for row in table
+                .range(start.as_slice()..=end.as_slice())
+                .map_err(StoreError::from)?
+            {
+                let (key, _) = row.map_err(StoreError::from)?;
+                keys.push(key.value().to_vec());
+            }
+            for key in &keys {
+                table.remove(key.as_slice()).map_err(StoreError::from)?;
+            }
+            keys.len()
+        };
+        if cleared == 0 {
+            write.abort().map_err(StoreError::from)?;
+        } else {
+            write.commit().map_err(StoreError::from)?;
+        }
+        Ok(cleared)
+    }
+
+    /// Waits for the disk to hold every put before this call (see the module
+    /// doc): one immediately durable commit, which carries the earlier ones.
+    pub fn sync_room_scoped_last_seen(&self) -> Result<(), RoomScopedLastSeenError> {
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write
+            .open_table(schema::ROOM_SCOPED_LAST_SEEN)
+            .map_err(StoreError::from)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(())
     }
 
     /// Deletes every row whose last seen lies more than
@@ -217,7 +296,6 @@ impl Store {
 fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenError> {
     let unsigned = &entry.state.unsigned;
     if entry.state.validate_shape().is_err()
-        || unsigned.flags.contains(PresenceFlags::HIDDEN)
         || entry.last_seen_ms == 0
         || entry.last_seen_ms > unsigned.created_at_ms
     {
@@ -299,7 +377,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RoomScopedLastSeenError {
-    #[error("room-scoped last-seen entry is malformed, hidden or later than its state")]
+    #[error("room-scoped last-seen entry is malformed or later than its state")]
     InvalidEntry,
     #[error("room-scoped last-seen put names too many entries")]
     TooManyEntries,
@@ -403,11 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn malformed_hidden_or_unclamped_entries_are_refused_whole() {
+    fn malformed_or_unclamped_entries_are_refused_whole() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
-        let mut hidden = entry(1, 4, CREATED_AT_MS);
-        hidden.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        let mut hidden_online = entry(1, 4, CREATED_AT_MS);
+        hidden_online.state.unsigned.flags = PresenceFlags::HIDDEN;
         let mut zero_signature = entry(1, 4, CREATED_AT_MS);
         zero_signature.state.device_signature = Ed25519Signature::from_bytes([0; 64]);
         let after_creation = RoomScopedLastSeen {
@@ -418,7 +496,7 @@ mod tests {
             last_seen_ms: 0,
             ..entry(1, 4, CREATED_AT_MS)
         };
-        for invalid in [hidden, zero_signature, after_creation, zero_time] {
+        for invalid in [hidden_online, zero_signature, after_creation, zero_time] {
             assert!(matches!(
                 store.put_room_scoped_last_seen(&[entry(1, 3, CREATED_AT_MS), invalid]),
                 Err(RoomScopedLastSeenError::InvalidEntry)
@@ -435,8 +513,93 @@ mod tests {
         store.put_room_scoped_last_seen(&[]).unwrap();
     }
 
+    /// A HIDDEN state is kept as the account's tombstone: it replaces older
+    /// evidence, refuses older evidence after it, survives a restart, and
+    /// only newer evidence replaces it.
     #[test]
-    fn a_hidden_state_or_a_removal_deletes_the_row() {
+    fn a_tombstone_replaces_older_evidence_and_refuses_it_after() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let evidence = entry(1, 3, CREATED_AT_MS);
+        let mut tombstone = entry(1, 3, CREATED_AT_MS + 1_000);
+        tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        tombstone.state.unsigned.sequence = 2;
+        store.put_room_scoped_last_seen(&[evidence]).unwrap();
+        store.put_room_scoped_last_seen(&[tombstone]).unwrap();
+        store.put_room_scoped_last_seen(&[evidence]).unwrap();
+        store.sync_room_scoped_last_seen().unwrap();
+        drop(store);
+
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            reopened.room_scoped_last_seen(room(1)).unwrap(),
+            vec![tombstone]
+        );
+        let mut newer = entry(1, 3, CREATED_AT_MS + 2_000);
+        newer.state.unsigned.sequence = 3;
+        reopened.put_room_scoped_last_seen(&[newer]).unwrap();
+        assert_eq!(
+            reopened.room_scoped_last_seen(room(1)).unwrap(),
+            vec![newer]
+        );
+    }
+
+    /// Review finding R2-1: a tombstone yields to a state of the device that
+    /// hid only when that state supersedes it, even when its clamped time is
+    /// later -- the device's clock ran ahead -- while the tombstone itself
+    /// replaces a state of its device it supersedes whatever the times.
+    #[test]
+    fn a_tombstone_outlasts_an_earlier_state_of_its_device_from_a_clock_ahead() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        // The device's last heartbeat, created 120 s ahead of this device's
+        // clock and 30 s before the device hid.
+        let ahead = CREATED_AT_MS + 90_000;
+        let heartbeat = RoomScopedLastSeen {
+            last_seen_ms: ahead,
+            ..entry(1, 3, ahead)
+        };
+        let mut hidden = RoomScopedLastSeen {
+            last_seen_ms: CREATED_AT_MS,
+            ..entry(1, 3, CREATED_AT_MS + 120_000)
+        };
+        hidden.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        hidden.state.unsigned.sequence = 2;
+        store.put_room_scoped_last_seen(&[heartbeat]).unwrap();
+        store.put_room_scoped_last_seen(&[hidden]).unwrap();
+        assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![hidden]);
+        store.put_room_scoped_last_seen(&[heartbeat]).unwrap();
+        assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![hidden]);
+
+        // Another device's later evidence shows the account again.
+        let mut other = entry(1, 3, CREATED_AT_MS + 1_000);
+        other.state.unsigned.device_id = DeviceId::from_bytes([7; 32]);
+        store.put_room_scoped_last_seen(&[other]).unwrap();
+        assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![other]);
+    }
+
+    /// Review finding R2-7: leaving a Space clears its rows, and only its.
+    #[test]
+    fn clearing_a_room_deletes_its_rows_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let batch = [
+            entry(1, 3, CREATED_AT_MS),
+            entry(1, 4, CREATED_AT_MS),
+            entry(2, 3, CREATED_AT_MS),
+        ];
+        store.put_room_scoped_last_seen(&batch).unwrap();
+        assert_eq!(store.clear_room_scoped_last_seen(room(1)).unwrap(), 2);
+        assert!(store.room_scoped_last_seen(room(1)).unwrap().is_empty());
+        assert_eq!(
+            store.room_scoped_last_seen(room(2)).unwrap(),
+            vec![entry(2, 3, CREATED_AT_MS)]
+        );
+        assert_eq!(store.clear_room_scoped_last_seen(room(1)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_removal_deletes_the_row() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         store

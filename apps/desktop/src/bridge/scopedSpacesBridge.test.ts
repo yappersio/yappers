@@ -59,6 +59,7 @@ describe("scopedListSpaces", () => {
       encodedBytes: 4_096,
       available: true,
     },
+    archived: false,
   };
   const spaceWithoutAvatar = {
     spaceId: "9".repeat(64),
@@ -70,6 +71,7 @@ describe("scopedListSpaces", () => {
     isAdmin: false,
     channelCount: 0,
     avatar: null,
+    archived: true,
   };
 
   it("calls the command with no arguments and returns the parsed list", async () => {
@@ -104,6 +106,7 @@ describe("scopedListSpaces", () => {
     ["unknown permission", { spaces: [{ ...spaceWithoutAvatar, permissions: ["administrator"] }] }],
     ["unsorted permissions", { spaces: [{ ...spaceWithoutAvatar, permissions: ["view_channel", "send_message"] }] }],
     ["non-boolean isAdmin", { spaces: [{ ...spaceWithoutAvatar, isAdmin: "no" }] }],
+    ["non-boolean archived", { spaces: [{ ...spaceWithoutAvatar, archived: "yes" }] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedListSpaces()).rejects.toThrow();
@@ -136,6 +139,8 @@ describe("scopedSpaceChannels", () => {
     isPrivate: true,
     unreadCount: 2,
     categoryId: CATEGORY_ID,
+    topic: "Plans\nand dates",
+    pinnedCount: 3,
   };
   const category = { categoryId: CATEGORY_ID, name: "Topics" };
 
@@ -159,12 +164,25 @@ describe("scopedSpaceChannels", () => {
     await expect(scopedSpaceChannels(SPACE_ID)).resolves.toBeTruthy();
   });
 
+  it("accepts a channel with no topic", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      channels: [{ ...channel, topic: null, pinnedCount: 0 }],
+      categories: [],
+    });
+    const response = await scopedSpaceChannels(SPACE_ID);
+    expect(response.channels[0]).toMatchObject({ topic: null, pinnedCount: 0 });
+  });
+
   it.each([
     ["extra channel key", { channels: [{ ...channel, extra: true }], categories: [] }],
     ["unknown mode", { channels: [{ ...channel, mode: "write_only" }], categories: [] }],
     ["unknown channel type", { channels: [{ ...channel, channelType: "video" }], categories: [] }],
     ["non-boolean isPrivate", { channels: [{ ...channel, isPrivate: "yes" }], categories: [] }],
     ["unread count not an integer", { channels: [{ ...channel, unreadCount: 1.5 }], categories: [] }],
+    ["empty topic", { channels: [{ ...channel, topic: "" }], categories: [] }],
+    ["non-string topic", { channels: [{ ...channel, topic: 7 }], categories: [] }],
+    ["negative pinned count", { channels: [{ ...channel, pinnedCount: -1 }], categories: [] }],
+    ["missing pinned count", { channels: [{ ...channel, pinnedCount: undefined }], categories: [] }],
     ["extra category key", { channels: [], categories: [{ ...category, extra: true }] }],
     ["missing top-level key", { channels: [] }],
   ])("rejects: %s", async (_label, response) => {

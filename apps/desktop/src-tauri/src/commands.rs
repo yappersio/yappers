@@ -136,6 +136,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
+            DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
         };
         Self { code, entry }
@@ -1474,6 +1475,8 @@ mod tests {
             ScopedErrorKind::Rejected.code(),
             ScopedErrorKind::NetworkUnavailable.code(),
             ScopedErrorKind::StorageUnavailable.code(),
+            ScopedErrorKind::AudioUnavailable.code(),
+            ScopedErrorKind::ChannelHistoryFull.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

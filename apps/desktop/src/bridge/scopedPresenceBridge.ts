@@ -1,0 +1,207 @@
+// Scoped-protocol bridge: online presence and typing (plan slices S44f and
+// S45c, ADR 0055 owner decisions 77 to 83). Mirrors the five Tauri commands
+// registered from `src-tauri/src/scoped_commands.rs` --
+// `scoped_space_presence`, `scoped_set_typing`, `scoped_channel_typers`,
+// `get_presence_settings` and `set_presence_settings` -- whose state methods
+// and DTOs live in `src-tauri/src/state/presence_settings.rs`, and the
+// `scoped-typing-changed` event `src-tauri/src/typing_events.rs` sends.
+//
+// A member is online while one of its devices announced itself less than 150
+// seconds ago; `lastSeenMs` is its newest signed announcement, `null` when
+// it hid it or was never seen. `link` is non-null only for an online member
+// this device holds a live session with. Presence changes arrive as the
+// `spacePresence` invalidation of `app-state-changed` (`stateEvents.ts`), at
+// most once a second per Space. Both settings apply to this device only. A
+// malformed event payload is dropped, never handed on.
+//
+// Typing: listen once, at app start. Each event replaces its channel's list,
+// kept until the channel's next event; the UI never ends a typer itself --
+// the backend ends one eight seconds after its last signal and sends that
+// change. A view shown after a channel's last event reads
+// `scopedChannelTypers`. Call `scopedSetTyping(true)` on input at most every
+// five seconds, and `false` on send or clear.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+import {
+  array,
+  assertBoolean,
+  assertClosedValue,
+  assertSafeCount,
+  assertScopedId,
+  exactKeys,
+  record,
+  U32_MAX,
+} from "./scopedValidation";
+
+export const SCOPED_TYPING_CHANGED_EVENT = "scoped-typing-changed";
+
+/** The most typers one channel shows (`TYPING_MAX_HELD_PER_CHANNEL` in `hub-core`). */
+export const MAX_SCOPED_CHANNEL_TYPERS = 32;
+
+export const SCOPED_PEER_LINK_PATHS = ["direct", "relayed", "unknown"] as const;
+
+export type ScopedPeerLinkPath = (typeof SCOPED_PEER_LINK_PATHS)[number];
+
+/** The live session this device holds with an online member, read when asked. */
+export interface ScopedPeerLink {
+  path: ScopedPeerLinkPath;
+  rttMs: number | null;
+}
+
+export interface ScopedMemberPresence {
+  accountId: string;
+  online: boolean;
+  lastSeenMs: number | null;
+  link: ScopedPeerLink | null;
+}
+
+export interface ScopedSpacePresence {
+  members: ScopedMemberPresence[];
+  /** Whether this device shares its own status. */
+  sharing: boolean;
+}
+
+/** This device's presence settings. */
+export interface PresenceSettings {
+  shareStatus: boolean;
+  typingIndicators: boolean;
+}
+
+/** Who types in one channel now, the local account left out, the most recent first. */
+export interface ScopedTypingChanged {
+  spaceId: string;
+  channelId: string;
+  accountIds: string[];
+}
+
+function parseScopedPeerLink(value: unknown, field: string): ScopedPeerLink {
+  const link = record(value, field);
+  exactKeys(link, ["path", "rttMs"], field);
+  assertClosedValue(link.path, SCOPED_PEER_LINK_PATHS, `${field} path`);
+  if (link.rttMs !== null) assertSafeCount(link.rttMs, `${field} rttMs`, U32_MAX);
+  return { path: link.path, rttMs: link.rttMs };
+}
+
+function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberPresence {
+  const member = record(value, field);
+  exactKeys(member, ["accountId", "online", "lastSeenMs", "link"], field);
+  assertScopedId(member.accountId, `${field} accountId`);
+  assertBoolean(member.online, `${field} online`);
+  if (member.lastSeenMs !== null) assertSafeCount(member.lastSeenMs, `${field} lastSeenMs`);
+  const link = member.link === null ? null : parseScopedPeerLink(member.link, `${field} link`);
+  if (link !== null && !member.online) {
+    throw new Error(`${field} link is invalid`);
+  }
+  return {
+    accountId: member.accountId,
+    online: member.online,
+    lastSeenMs: member.lastSeenMs,
+    link,
+  };
+}
+
+export function parseScopedSpacePresence(value: unknown): ScopedSpacePresence {
+  const context = "Scoped space presence response";
+  const response = record(value, context);
+  exactKeys(response, ["members", "sharing"], context);
+  assertBoolean(response.sharing, `${context} sharing`);
+  return {
+    members: array(response.members, `${context} members`).map((member) =>
+      parseScopedMemberPresence(member, `${context} member`),
+    ),
+    sharing: response.sharing,
+  };
+}
+
+export function parsePresenceSettings(value: unknown): PresenceSettings {
+  const context = "Presence settings response";
+  const settings = record(value, context);
+  exactKeys(settings, ["shareStatus", "typingIndicators"], context);
+  assertBoolean(settings.shareStatus, `${context} shareStatus`);
+  assertBoolean(settings.typingIndicators, `${context} typingIndicators`);
+  return { shareStatus: settings.shareStatus, typingIndicators: settings.typingIndicators };
+}
+
+export function parseScopedTypingChanged(value: unknown): ScopedTypingChanged {
+  return parseScopedChannelTypers(value, "Scoped typing event");
+}
+
+/** One channel's typers, as the typing event and `scoped_channel_typers` carry them. */
+function parseScopedChannelTypers(value: unknown, context: string): ScopedTypingChanged {
+  const event = record(value, context);
+  exactKeys(event, ["spaceId", "channelId", "accountIds"], context);
+  assertScopedId(event.spaceId, `${context} spaceId`);
+  assertScopedId(event.channelId, `${context} channelId`);
+  const accountIds = array(event.accountIds, `${context} accountIds`).map((accountId) => {
+    assertScopedId(accountId, `${context} accountId`);
+    return accountId;
+  });
+  if (accountIds.length > MAX_SCOPED_CHANNEL_TYPERS) {
+    throw new Error(`${context} accountIds are invalid`);
+  }
+  return { spaceId: event.spaceId, channelId: event.channelId, accountIds };
+}
+
+/** Every member of the Space with its online presence. */
+export async function scopedSpacePresence(spaceId: string): Promise<ScopedSpacePresence> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_space_presence", { spaceId }).then(parseScopedSpacePresence);
+}
+
+/** Who types in the channel now, for a view shown after the channel's last typing event. */
+export async function scopedChannelTypers(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedTypingChanged> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  const value = await invoke<unknown>("scoped_channel_typers", { spaceId, channelId });
+  const typers = parseScopedChannelTypers(value, "Scoped channel typers response");
+  if (typers.spaceId !== spaceId || typers.channelId !== channelId) {
+    throw new Error("Scoped channel typers response names another channel");
+  }
+  return typers;
+}
+
+/** This device types in the channel (at most every five seconds), or stops (on send or clear). */
+export async function scopedSetTyping(
+  spaceId: string,
+  channelId: string,
+  typing: boolean,
+): Promise<void> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertBoolean(typing, "typing");
+  await invoke<unknown>("scoped_set_typing", { spaceId, channelId, typing });
+}
+
+export async function getPresenceSettings(): Promise<PresenceSettings> {
+  return invoke<unknown>("get_presence_settings").then(parsePresenceSettings);
+}
+
+/** Persists and applies this device's presence settings. */
+export async function setPresenceSettings(settings: PresenceSettings): Promise<PresenceSettings> {
+  assertBoolean(settings.shareStatus, "shareStatus");
+  assertBoolean(settings.typingIndicators, "typingIndicators");
+  return invoke<unknown>("set_presence_settings", {
+    shareStatus: settings.shareStatus,
+    typingIndicators: settings.typingIndicators,
+  }).then(parsePresenceSettings);
+}
+
+/** Hands on every well-formed `scoped-typing-changed` event. */
+export function listenForScopedTyping(
+  onChanged: (event: ScopedTypingChanged) => void,
+): Promise<UnlistenFn> {
+  return listen<unknown>(SCOPED_TYPING_CHANGED_EVENT, (event) => {
+    let parsed: ScopedTypingChanged;
+    try {
+      parsed = parseScopedTypingChanged(event.payload);
+    } catch {
+      return;
+    }
+    onChanged(parsed);
+  });
+}

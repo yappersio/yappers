@@ -80,6 +80,9 @@ mod device_unlock;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
+mod presence_settings;
+use presence_settings::DesktopPresenceSettings;
+pub use presence_settings::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 mod profile;
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
@@ -92,6 +95,7 @@ mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
 mod scoped_voice;
+mod settings_file;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
@@ -114,9 +118,9 @@ pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
-    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageSentResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersResponse,
+    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
+    ScopedMessageSentResponse, ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -192,6 +196,9 @@ pub struct DesktopState {
     relay_settings: DesktopRelaySettings,
     /// What the account endpoint's relays do, for this whole process.
     relay_status: RelayStatusPublisher,
+    /// Status sharing and typing indicators (plan slices S44f and S45c; see
+    /// `state/presence_settings.rs`).
+    presence_settings: DesktopPresenceSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -574,6 +581,8 @@ pub enum DesktopStateError {
     /// A custom relay list breaks the relay URL rules (plan slice N1).
     RelayUrlsInvalid(hub_net::CustomRelaysError),
     RelaySettingsUnavailable,
+    /// The presence settings could not be saved (plan slice S44f).
+    PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),
 }
 
@@ -919,7 +928,8 @@ impl DesktopState {
             None,
         );
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
-        Ok(Self {
+        let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let state = Self {
             app,
             session_id,
             revision: AtomicU64::new(0),
@@ -980,7 +990,10 @@ impl DesktopState {
             mailbox_settings,
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
-        })
+            presence_settings,
+        };
+        state.apply_presence_settings();
+        Ok(state)
     }
 
     pub fn snapshot(&self) -> Result<AppSnapshot, DesktopStateError> {
@@ -2192,6 +2205,10 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
+        // Plan slice S44f: peers see this device go offline at once, its
+        // going-offline states enqueued before the sessions end; best effort
+        // and without waiting, so it costs the deadlines below nothing.
+        self.app.scoped_rooms().go_offline();
         self.app.close_content_operations();
         let shutdown_generation = {
             let _operation = self.operations.lock().await;

@@ -130,6 +130,17 @@
 //! another account is known to hold it (owner decision 57; see
 //! `super::delivery`). A page reads the delivery watermarks its own messages
 //! need in one store read, never one per message.
+//!
+//! # Settings, deletion, reactions and pins (ADR 0055 plan slices S41c and S42c)
+//!
+//! A Space's and a channel's name are the current ones, and a channel
+//! carries its topic and how many of its messages show as pinned. A
+//! deleted channel is never listed, and neither is any channel of a deleted
+//! Space, whose summary says it is deleted -- the owner's own is not listed
+//! at all; reading a deleted channel's messages is refused
+//! ([`ScopedRoomError::ChannelArchived`], [`ScopedRoomError::SpaceArchived`]).
+//! Every message read carries the message's reaction chips and pinned flag
+//! (`super::reactions`, `super::pins`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -147,7 +158,7 @@ use hub_core::{
         RoomMessageId, RoomOperationId,
     },
     room::RoomName,
-    room_channel::RoomChannelName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
@@ -185,12 +196,14 @@ pub const MAX_SCOPED_MESSAGE_PAGE_MESSAGES: usize = 100;
 /// matters here.
 pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGES as u32;
 
-/// A locally known Space, summarised for a room list: room ID, display name,
-/// owner (when the genesis is admitted), and whether the local account is
-/// the owner or a member. `channel_count` counts only channels the reducer's
-/// own fold could confirm exist and the local account reads (ADR 0055 plan
-/// slice S34d), never the raw count of known `CHANNEL_AUTHORITY` scopes
-/// discovery found. `avatar` is `None` for both
+/// A locally known Space, summarised for a room list: room ID, current
+/// display name (ADR 0055 plan slice S41c: its latest rename, else its
+/// genesis name), owner (when the genesis is admitted), and whether the
+/// local account is the owner or a member. `channel_count` counts only
+/// channels the reducer's own fold could confirm exist, are not deleted and
+/// the local account reads (ADR 0055 plan slices S34d and S41c), never the
+/// raw count of known `CHANNEL_AUTHORITY` scopes discovery found, and none
+/// at all in a deleted Space. `avatar` is `None` for both
 /// "never set" and "explicitly cleared", the same contract
 /// `hub_room::ScopedSpaceState::space_avatar` itself already has (ADR 0055
 /// plan slice S24b, owner decision 22).
@@ -211,6 +224,10 @@ pub struct ScopedSpaceSummary {
     pub is_admin: bool,
     pub channel_count: usize,
     pub avatar: Option<ScopedSpaceAvatarSummary>,
+    /// Whether the Space's owner deleted it (ADR 0055 plan slice S41c, owner
+    /// decision 72): its members see it as deleted and remove it by leaving.
+    /// The owner's own deleted Space is never listed.
+    pub archived: bool,
 }
 
 /// The Space's current avatar, summarised for a Space list/detail view (ADR
@@ -295,11 +312,21 @@ pub struct ScopedCategorySummary {
 /// A channel within one Space the local account reads, summarised for a
 /// channel list (ADR 0055 plan slice S34d): one it does not read -- a
 /// private channel it is outside of, or one it lost access to -- is never
-/// listed.
+/// listed, nor is a deleted one (ADR 0055 plan slice S41c).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedChannelSummary {
     pub channel_id: RoomChannelId,
+    /// The channel's current name (ADR 0055 plan slice S41c): its latest
+    /// rename, else the one its creation named.
     pub name: RoomChannelName,
+    /// The channel's topic (ADR 0055 plan slice S41c, owner decision 70),
+    /// `None` while none is set or since an empty one cleared it.
+    pub topic: Option<RoomChannelTopic>,
+    /// How many of the channel's messages this device shows as pinned (ADR
+    /// 0055 plan slice S42c, owner decision 76): the live pins naming a
+    /// message the local account's history shows with its content, each
+    /// message once -- see `super::pins`.
+    pub pinned_count: u32,
     /// Whether the channel is private: no live grant to everyone reaches it
     /// (ADR 0055 plan slice S36c, owner decision 32;
     /// [`hub_room::ScopedSpaceState::is_private`]).
@@ -364,6 +391,29 @@ pub struct ScopedVoiceParticipant {
     pub muted: bool,
     pub deafened: bool,
     pub since_ms: u64,
+}
+
+/// One Space member's online presence (plan slice S44e, ADR 0055 owner
+/// decisions 77 to 81; see `super::space_presence`): whether one of its
+/// devices announced itself less than 150 seconds ago, its last seen -- the
+/// signed creation time of its newest state, clamped to its receipt, `None`
+/// when it hid it or was never seen -- and, only while it is online and this
+/// device holds a live session with it, that session's link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedMemberPresence {
+    pub account_id: AccountId,
+    pub online: bool,
+    pub last_seen_ms: Option<u64>,
+    pub link: Option<ScopedPeerLink>,
+}
+
+/// The link of this device's newest live session with a member (plan slice
+/// S44e, ADR 0055 owner decision 81), read from the connection when asked:
+/// its path, and its round-trip time when the link has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedPeerLink {
+    pub path: HubTransportPath,
+    pub rtt_ms: Option<u32>,
 }
 
 /// One voice link of this device (plan slice V5b, ADR 0055 owner decision
@@ -710,11 +760,11 @@ pub enum ScopedMessageDelivery {
     Delivered,
 }
 
-/// One projected scoped message. Reactions, pins, mentions, attachments and
-/// thread parents are all deferred (M05/M07/M10 per the plan) and simply do
-/// not exist as scoped operations yet, so this view carries no placeholder
-/// fields for them. Edit and delete (ADR 0055 plan slice S21) *are*
-/// modelled, in `content` and `edited` below.
+/// One projected scoped message. Mentions and thread parents are deferred
+/// and simply do not exist as scoped operations yet, so this view carries
+/// no placeholder fields for them. Edit and delete (ADR 0055 plan slice S21)
+/// *are* modelled, in `content` and `edited` below, and so are reactions and
+/// pins (ADR 0055 plan slices S41c and S42c), in `reactions` and `pinned`.
 ///
 /// `message_id`, `create_operation_id`, `author_account_id`,
 /// `author_device_id` and `created_at_ms` are always this message's
@@ -745,6 +795,25 @@ pub struct ScopedMessageView {
     /// another account authored, else whether a device of another account is
     /// known to hold it ([`ScopedMessageDelivery`]).
     pub delivery: Option<ScopedMessageDelivery>,
+    /// The message's reaction chips (ADR 0055 plan slice S42c, owner
+    /// decision 74), in the order each emoji was first presented, at most
+    /// [`super::MAX_SCOPED_REACTION_CHIPS`]: only what this device decrypts
+    /// counts, and a deleted or held-back message has none (see
+    /// `super::reactions`).
+    pub reactions: Vec<ScopedReactionSummary>,
+    /// Whether a live pin names the message (ADR 0055 plan slice S42c, owner
+    /// decision 76); never for a deleted or held-back message.
+    pub pinned: bool,
+}
+
+/// One emoji's reaction chip on a message (ADR 0055 plan slice S42c, owner
+/// decision 74): how many accounts' reactions with it count, and whether the
+/// local account's does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedReactionSummary {
+    pub emoji: String,
+    pub count: u32,
+    pub reacted_by_me: bool,
 }
 
 /// One [`ScopedRoomUseCases::messages`] page: newest-first, bounded by
@@ -786,7 +855,18 @@ impl ScopedRoomUseCases {
     /// never actually admitted a genesis for (its own scope was registered
     /// only by, say, a channel object or key grant that arrived out of
     /// order), or one the local account is not a member of, is silently
-    /// omitted rather than reported as an empty/foreign entry.
+    /// omitted rather than reported as an empty/foreign entry. So is a
+    /// deleted Space the local account owns (ADR 0055 plan slice S41c): its
+    /// members see theirs as [`ScopedSpaceSummary::archived`] until they
+    /// leave it, but its owner, who cannot leave, has nothing left to do
+    /// with it.
+    ///
+    /// Each Space is folded from its Space scope and each channel from that
+    /// and its own authority scope, the folds authoring keeps warm, never
+    /// the whole room at once: a Space, or a channel, whose fold holds more
+    /// operations than the reducer folds at once
+    /// (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`) is left out, or not
+    /// counted, rather than failing the list.
     pub fn list_spaces(&self) -> Result<Vec<ScopedSpaceSummary>, ScopedProjectionError> {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
@@ -795,14 +875,11 @@ impl ScopedRoomUseCases {
             .map_err(ScopedRoomError::from)?;
         let mut summaries = Vec::new();
         for room_id in room_ids {
-            let channel_ids = known_channel_ids(store, room_id)?;
-            let mut scopes = vec![authoring::space_scope(room_id)];
-            scopes.extend(
-                channel_ids
-                    .iter()
-                    .map(|channel_id| authoring::channel_scope(room_id, *channel_id)),
-            );
-            let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+            let space = [authoring::space_scope(room_id)];
+            let folded = authoring::fetch_state(&self.app, room_id, &space);
+            let Some(state) = unless_past_ceiling(folded, room_id, None)? else {
+                continue;
+            };
             let Some(name) = state.name() else {
                 continue;
             };
@@ -810,14 +887,29 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let owner_account_id = state.owner_account_id();
-            let channel_count = channel_ids
-                .iter()
-                .filter(|channel_id| {
-                    state
-                        .channel_access(local_account_id, **channel_id)
-                        .is_some()
-                })
-                .count();
+            let archived = state.is_archived();
+            if archived && owner_account_id == Some(local_account_id) {
+                continue;
+            }
+            let mut channel_count = 0;
+            for channel_id in known_channel_ids(store, room_id)? {
+                if archived {
+                    break;
+                }
+                let folded = authoring::fetch_state(
+                    &self.app,
+                    room_id,
+                    &[space[0], authoring::channel_scope(room_id, channel_id)],
+                );
+                let Some(channel) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
+                    continue;
+                };
+                let counts = !channel.is_channel_archived(channel_id)
+                    && channel
+                        .channel_access(local_account_id, channel_id)
+                        .is_some();
+                channel_count += usize::from(counts);
+            }
             let avatar = match state.space_avatar() {
                 Some(current) => Some(ScopedSpaceAvatarSummary {
                     operation_id: current.operation_id,
@@ -845,6 +937,7 @@ impl ScopedRoomUseCases {
                 is_admin: state.is_admin(local_account_id),
                 channel_count,
                 avatar,
+                archived,
             });
         }
         Ok(summaries)
@@ -889,7 +982,12 @@ impl ScopedRoomUseCases {
     /// `CHANNEL_AUTHORITY` scope for
     /// ([`hub_store::Store::room_scoped_known_scopes`]) that the reducer's
     /// own fold confirms actually exists, with whether the local account
-    /// currently holds access to each.
+    /// currently holds access to each. A deleted channel, and every channel
+    /// of a deleted Space, is left out (ADR 0055 plan slice S41c), and so is
+    /// a channel whose authority or content fold holds more operations than
+    /// the reducer folds at once (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`):
+    /// its own reads fail, the list does not. Each channel is folded apart,
+    /// from the Space scope and its own.
     ///
     /// **Order (ADR 0055 plan slice S20).** The returned list is grouped and
     /// sorted, never merely filtered: first by category bucket, then within
@@ -923,26 +1021,46 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<ScopedChannelSummary>, ScopedProjectionError> {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
-        let channel_ids = known_channel_ids(store, room_id)?;
-        let mut scopes = vec![authoring::space_scope(room_id)];
-        scopes.extend(
-            channel_ids
-                .iter()
-                .map(|channel_id| authoring::channel_scope(room_id, *channel_id)),
-        );
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let space = authoring::space_scope(room_id);
+        // ADR 0055 plan slice S41c: a deleted Space lists no channel.
+        if authoring::fetch_state(&self.app, room_id, &[space])?.is_archived() {
+            return Ok(Vec::new());
+        }
         let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
-        for channel_id in channel_ids {
+        for channel_id in known_channel_ids(store, room_id)? {
+            // Each channel is folded with the Space scope alone, as every
+            // authoring in it folds its governance, so one channel past the
+            // reducer's operation ceiling leaves only itself out.
+            let channel_scope = authoring::channel_scope(room_id, channel_id);
+            let folded = authoring::fetch_state(&self.app, room_id, &[space, channel_scope]);
+            let Some(state) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
+                continue;
+            };
             let Some(channel) = state.channel(channel_id) else {
                 continue;
             };
+            // ADR 0055 plan slice S41c: nor is a deleted channel listed.
+            if channel.archived.is_some() {
+                continue;
+            }
             // ADR 0055 plan slice S34d: a channel the local account does not
             // read is not listed, counted or badged at all -- an outsider
             // learns nothing of a private channel.
             let Some(mode) = state.channel_access(local_account_id, channel_id) else {
                 continue;
             };
-            let unread_count = self.channel_unread_count(room_id, channel_id, local_account_id)?;
+            // One channel whose content passes the reducer's operation
+            // ceiling fails only its own reads, never the list: it is left
+            // out, as the channel summary has no state to show it by.
+            let folded = authoring::fetch_channel_content_state(&self.app, room_id, channel_id);
+            let Some(content) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
+                continue;
+            };
+            let visible =
+                self.visible_message_operations(room_id, channel_id, &content, local_account_id)?;
+            let unread_count =
+                self.channel_unread_count(channel_id, local_account_id, &content, &visible)?;
+            let pinned = super::pins::shown_pins(&content, channel_id, &visible).len();
             let (category_id, order_key) = authoring::resolved_channel_bucket(&state, channel_id);
             let category_bucket = category_id.map(|category_id| {
                 let category_order_key = state
@@ -968,6 +1086,8 @@ impl ScopedRoomUseCases {
                 ScopedChannelSummary {
                     channel_id,
                     name: channel.name.clone(),
+                    topic: channel.topic.clone(),
+                    pinned_count: u32::try_from(pinned).unwrap_or(u32::MAX),
                     is_private: state.is_private(channel_id),
                     mode,
                     channel_type: channel.channel_type,
@@ -987,7 +1107,8 @@ impl ScopedRoomUseCases {
     /// channel, in account order, this device's own participation included
     /// with the flags it last asked for (see `super::voice_presence`). Only
     /// for a reader of the channel, refused with
-    /// [`ScopedRoomError::NoChannelAccess`] otherwise; a text channel has
+    /// [`ScopedRoomError::NoChannelAccess`] otherwise, and for a deleted
+    /// channel or Space (ADR 0055 plan slice S41c); a text channel has
     /// nobody in it.
     pub fn voice_participants(
         &self,
@@ -1008,6 +1129,7 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
+        super::channel_settings::require_live_channel(&state, channel_id)?;
         Ok(self
             .app
             .scoped_room_runtime
@@ -1197,7 +1319,11 @@ impl ScopedRoomUseCases {
     /// current `CHANNEL_ACCESS_GRANTED` for this channel -- the same typed
     /// refusal [`super::ScopedRoomUseCases::send_text`] and
     /// [`super::ScopedRoomUseCases::ensure_writer_lane`] already use for the
-    /// same condition, rather than a silently empty page.
+    /// same condition, rather than a silently empty page -- and with
+    /// [`ScopedRoomError::ChannelArchived`]/[`ScopedRoomError::SpaceArchived`]
+    /// for a deleted channel or Space (ADR 0055 plan slice S41c). Each
+    /// message carries its reaction chips and pinned flag (ADR 0055 plan
+    /// slice S42c, `super::reactions`).
     pub fn messages(
         &self,
         device: &DeviceKeyBundle,
@@ -1229,6 +1355,7 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
+        super::channel_settings::require_live_channel(&state, channel_id)?;
 
         let mut ascending =
             self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
@@ -1266,6 +1393,7 @@ impl ScopedRoomUseCases {
                 deliveries.delivery(operation),
             )?);
         }
+        self.mark_message_views(device, room_id, channel_id, &state, &mut messages)?;
 
         Ok(ScopedMessagePage {
             room_id,
@@ -1299,7 +1427,9 @@ impl ScopedRoomUseCases {
     /// observed" case [`Self::channel_message_cursor`] already reports as
     /// `None` for the identical lookup, and the same "resolve against local
     /// state before doing any work" discipline every other lookup-by-id
-    /// method in this crate already follows.
+    /// method in this crate already follows. A deleted channel or Space is
+    /// refused, and the view carries its reactions and pinned flag, exactly
+    /// as in [`Self::messages`] (ADR 0055 plan slices S41c and S42c).
     pub fn scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
@@ -1321,6 +1451,7 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
+        super::channel_settings::require_live_channel(&state, channel_id)?;
 
         let Some(operation) = self
             .visible_message_operations(room_id, channel_id, &state, local_account_id)?
@@ -1331,13 +1462,16 @@ impl ScopedRoomUseCases {
         };
         let deliveries =
             ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, [&operation])?;
-        Ok(Some(self.open_scoped_message_view(
+        let mut view = [self.open_scoped_message_view(
             device,
             room_id,
             &state,
             &operation,
             deliveries.delivery(&operation),
-        )?))
+        )?];
+        self.mark_message_views(device, room_id, channel_id, &state, &mut view)?;
+        let [view] = view;
+        Ok(Some(view))
     }
 
     /// The local account id, read from the store's own identity once and
@@ -1476,6 +1610,40 @@ impl ScopedRoomUseCases {
         Ok(operations)
     }
 
+    /// The `MESSAGE_CREATED` of `message_id` among
+    /// [`Self::visible_message_operations`] -- the message a reader names by
+    /// the id its view carries, for a reaction, pin or unpin (ADR 0055 plan
+    /// slice S42c) -- or `None` when `account_id`'s history of the channel
+    /// shows no such message. Two creates share one message id only when
+    /// their author reused a nonce; the first of them in G9 order is the
+    /// message then.
+    pub(super) fn visible_message_create(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &ScopedSpaceState,
+        account_id: AccountId,
+        message_id: RoomMessageId,
+    ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+        let mut found: Option<SignedRoomScopedOperation> = None;
+        for operation in self.visible_message_operations(room_id, channel_id, state, account_id)? {
+            let publication =
+                hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
+            let Some(identity) = publication.commitment.identity.message else {
+                continue;
+            };
+            let position = message_cursor_key(&operation);
+            let earlier = found
+                .as_ref()
+                .map(message_cursor_key)
+                .is_none_or(|first| position < first);
+            if earlier && derive_room_scoped_message_id(&identity)? == message_id {
+                found = Some(operation);
+            }
+        }
+        Ok(found)
+    }
+
     /// Resolves `create_operation_id`'s exact message identity (ADR 0055
     /// plan slice S21) by searching every writer lane of the channel for it
     /// -- the same discovery [`Self::channel_message_operations`] already
@@ -1557,22 +1725,22 @@ impl ScopedRoomUseCases {
     /// has everything in it still unread. A message held back until a
     /// denial's channel record arrives is not counted, and one without
     /// effect is not even listed (ADR 0055 plan slice S31b; see
-    /// [`Self::channel_message_operations`]).
+    /// [`Self::channel_message_operations`]). `state` is the channel's
+    /// content fold ([`authoring::fetch_channel_content_state`]) and
+    /// `operations` what [`Self::visible_message_operations`] lists from it,
+    /// which [`Self::channels`] also counts the channel's pins in.
     fn channel_unread_count(
         &self,
-        room_id: RoomId,
         channel_id: RoomChannelId,
         local_account_id: AccountId,
+        state: &ScopedSpaceState,
+        operations: &[SignedRoomScopedOperation],
     ) -> Result<u32, ScopedRoomError> {
+        let store = self.app.store();
         let marker =
-            self.app
-                .store()
-                .room_scoped_read_marker(local_account_id, room_id, channel_id)?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let operations =
-            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
+            store.room_scoped_read_marker(local_account_id, state.room_id(), channel_id)?;
         let mut count: u32 = 0;
-        for operation in &operations {
+        for operation in operations {
             if !state.is_effective(operation.unsigned.operation_id) {
                 continue;
             }
@@ -1641,6 +1809,8 @@ impl ScopedRoomUseCases {
                 content: ScopedMessageContent::Deleted,
                 edited: false,
                 delivery,
+                reactions: Vec::new(),
+                pinned: false,
             });
         }
         // ADR 0055 plan slice S31b: durable here, but held back by the fold
@@ -1656,6 +1826,8 @@ impl ScopedRoomUseCases {
                 content: ScopedMessageContent::ContentPending,
                 edited: false,
                 delivery,
+                reactions: Vec::new(),
+                pinned: false,
             });
         }
 
@@ -1705,6 +1877,8 @@ impl ScopedRoomUseCases {
             content,
             edited,
             delivery,
+            reactions: Vec::new(),
+            pinned: false,
         })
     }
 
@@ -1985,6 +2159,10 @@ impl ScopedRoomUseCases {
     ) -> Result<bool, ScopedRoomError> {
         let store = self.app.store();
         let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        // ADR 0055 plan slice S41c: nothing of a deleted channel is served.
+        if state.is_archived() || state.is_channel_archived(channel_id) {
+            return Ok(false);
+        }
 
         for create_operation in self.channel_message_operations(room_id, channel_id, &state)? {
             let create_operation_id = create_operation.unsigned.operation_id;
@@ -2076,6 +2254,30 @@ impl ScopedRoomUseCases {
 /// `pub(super)`: `super::sync` (ADR 0055 plan slice S11b1) reuses this exact
 /// discovery to build its own G12 visibility filter over every locally known
 /// channel, rather than re-deriving the same registry scan.
+/// `folded`, a fold for a list, or `None` with a warning when the reducer
+/// refused to fold that many operations
+/// (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`): a list leaves out the one
+/// Space or channel past the ceiling rather than failing for every other.
+fn unless_past_ceiling<T>(
+    folded: Result<T, ScopedRoomError>,
+    room_id: RoomId,
+    channel_id: Option<RoomChannelId>,
+) -> Result<Option<T>, ScopedRoomError> {
+    match folded {
+        Ok(folded) => Ok(Some(folded)),
+        Err(ScopedRoomError::ScopedSpace(error)) => {
+            tracing::warn!(
+                room = ?room_id,
+                channel = ?channel_id,
+                %error,
+                "scoped lists: the fold passes the operation ceiling; it is left out"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn known_channel_ids(
     store: &Store,
     room_id: RoomId,

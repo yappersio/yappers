@@ -22,6 +22,8 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
     edited: false,
     content: { kind: "available", text: "hello", attachments: [] },
     delivery: null,
+    reactions: [],
+    pinned: false,
     ...overrides,
   };
 }

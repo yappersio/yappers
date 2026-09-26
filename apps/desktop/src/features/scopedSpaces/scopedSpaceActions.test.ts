@@ -55,6 +55,8 @@ function message(byte: string) {
     edited: false,
     content: { kind: "deleted" as const },
     delivery: null,
+    reactions: [],
+    pinned: false,
   };
 }
 
@@ -214,6 +216,7 @@ describe("createScopedSpaceAction", () => {
           isAdmin: false,
           channelCount: 0,
           avatar: null,
+          archived: false,
         },
       ],
     });
@@ -242,6 +245,8 @@ describe("createScopedChannelAction", () => {
           isPrivate: false,
           unreadCount: 0,
           categoryId: null,
+          topic: null,
+          pinnedCount: 0,
         },
       ],
       categories: [],

@@ -93,6 +93,7 @@ describe("fetchScopedSpaceList", () => {
       isAdmin: false,
       channelCount: 0,
       avatar: null,
+      archived: false,
     };
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space] });
     await fetchScopedSpaceList(store);
@@ -149,6 +150,8 @@ describe("fetchScopedSpaceChannels", () => {
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,
+      topic: null,
+      pinnedCount: 0,
     };
     const category = { categoryId: "c".repeat(64), name: "Topics" };
     vi.mocked(scopedSpaceChannels).mockResolvedValue({ channels: [channel], categories: [category] });

@@ -422,6 +422,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
       case "scoped_audio_unavailable":
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
+      case "scoped_channel_history_full":
+        return "Bu kanalın geçmişi doldu. Burada yeni değişiklikler kaydedilemez ve bu cihazda okunamayabilir.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "scoped_avatar_invalid_type":

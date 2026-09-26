@@ -34,6 +34,8 @@ const entry: ScopedSpaceChannelsEntry = {
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,
+      topic: null,
+      pinnedCount: 0,
     },
     {
       channelId: LOUNGE_ID,
@@ -43,6 +45,8 @@ const entry: ScopedSpaceChannelsEntry = {
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,
+      topic: null,
+      pinnedCount: 0,
     },
     {
       channelId: STAGE_ID,
@@ -52,6 +56,8 @@ const entry: ScopedSpaceChannelsEntry = {
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,
+      topic: null,
+      pinnedCount: 0,
     },
   ],
 };

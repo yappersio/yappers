@@ -24,6 +24,11 @@
 // Plan slice V9: a channel is text or voice (ADR 0055 owner decision 43),
 // named at its creation for good and stated by every channel summary; a
 // voice channel carries no messages.
+//
+// ADR 0055 plan slices S41d and S42d: a Space summary states whether its
+// owner deleted it (the owner's own deleted Space is never listed), and a
+// channel summary its topic and how many of its messages show as pinned; a
+// deleted channel is never listed.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -68,6 +73,8 @@ export interface ScopedSpaceSummary {
   isAdmin: boolean;
   channelCount: number;
   avatar: ScopedSpaceAvatarSummary | null;
+  /** Whether its owner deleted the Space: the members see it as deleted and remove it by leaving. */
+  archived: boolean;
 }
 
 export interface ScopedSpaceListResponse {
@@ -89,6 +96,10 @@ export interface ScopedChannelSummary {
   isPrivate: boolean;
   unreadCount: number;
   categoryId: string | null;
+  /** The channel's topic, `null` while none is set; a line feed is its only line break. */
+  topic: string | null;
+  /** How many of the channel's messages show as pinned on this device. */
+  pinnedCount: number;
 }
 
 /** What a channel carries: messages, or live voice. */
@@ -172,6 +183,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
       "isAdmin",
       "channelCount",
       "avatar",
+      "archived",
     ],
     "Scoped space summary",
   );
@@ -187,6 +199,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   assertBoolean(summary.isAdmin, "Scoped space summary isAdmin");
   assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
   const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
+  assertBoolean(summary.archived, "Scoped space summary archived");
   return {
     spaceId: summary.spaceId,
     name: summary.name,
@@ -197,6 +210,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
     isAdmin: summary.isAdmin,
     channelCount: summary.channelCount,
     avatar,
+    archived: summary.archived,
   };
 }
 
@@ -219,7 +233,17 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   const channel = record(value, "Scoped channel summary");
   exactKeys(
     channel,
-    ["channelId", "name", "mode", "channelType", "isPrivate", "unreadCount", "categoryId"],
+    [
+      "channelId",
+      "name",
+      "mode",
+      "channelType",
+      "isPrivate",
+      "unreadCount",
+      "categoryId",
+      "topic",
+      "pinnedCount",
+    ],
     "Scoped channel summary",
   );
   assertScopedId(channel.channelId, "channelId");
@@ -233,6 +257,11 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   assertBoolean(channel.isPrivate, "Scoped channel summary isPrivate");
   assertSafeCount(channel.unreadCount, "Scoped channel summary unreadCount", U32_MAX);
   assertOptionalScopedId(channel.categoryId, "categoryId");
+  // A set topic is never empty: an empty one clears it to `null`.
+  if (channel.topic !== null) {
+    assertNonEmptyString(channel.topic, "Scoped channel summary topic");
+  }
+  assertSafeCount(channel.pinnedCount, "Scoped channel summary pinnedCount", U32_MAX);
   return {
     channelId: channel.channelId,
     name: channel.name,
@@ -241,6 +270,8 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     isPrivate: channel.isPrivate,
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
+    topic: channel.topic as string | null,
+    pinnedCount: channel.pinnedCount,
   };
 }
 

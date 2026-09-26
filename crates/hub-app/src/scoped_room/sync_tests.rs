@@ -2571,6 +2571,97 @@ async fn attachment_permit_refuses_after_message_deleted() {
     let _ = owner_handle.stop().await;
 }
 
+/// ADR 0055 plan slice S42c's fix: a permit folds only its origin's channel,
+/// found by point reads, so a room whose channels together pass the
+/// reducer's operation ceiling still grants one, and a channel that passes
+/// it alone is refused as unprovable rather than failing the session.
+#[tokio::test(start_paused = true)]
+async fn attachment_permit_folds_only_the_origins_channel() {
+    let owner = TestAccount::create("s42c-permit-owner").await;
+    let member = TestAccount::create("s42c-permit-member").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"hello attachment",
+        1_100,
+    )
+    .await;
+    let origin_operation_id =
+        attachment_reference(&owner, room_id, channel_id, sent.operation_id).origin_operation_id;
+    let rooms = owner.app.scoped_rooms();
+    let busy = rooms
+        .create_channel(owner.device(), room_id, "busy", 1_200)
+        .expect("create a second channel");
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, busy, 1_210)
+        .expect("open the owner's lane there");
+    for index in 0..8_u64 {
+        rooms
+            .send_text(owner.device(), room_id, busy, "busy", 1_220 + 10 * index)
+            .expect("send in the second channel");
+    }
+
+    let store = owner.app.store();
+    let unbounded = super::reduced_state_cache::ReducedStateCache::default();
+    let fold_size = |scopes: &[RoomScopeIdBody]| {
+        super::reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
+            .expect("fold the scopes")
+            .operation_count()
+    };
+    let known = store
+        .room_scoped_known_scopes(room_id)
+        .expect("known scopes");
+    let content = authoring::channel_content_scopes(&known, room_id, channel_id);
+    let ceiling = fold_size(content.as_slice());
+    assert!(
+        fold_size(known.as_slice()) > ceiling,
+        "the room as a whole passes it"
+    );
+    let cache = owner.app.scoped_room_runtime.reduced_states();
+
+    cache.lower_operation_ceiling(ceiling);
+    let outcome = rooms
+        .resolve_scoped_attachment_permit(
+            room_id,
+            member.account_id(),
+            origin_operation_id,
+            Some(owner.device()),
+        )
+        .expect("resolve the permit");
+    assert!(
+        matches!(
+            outcome,
+            ScopedAttachmentPermitOutcome::Granted {
+                channel_id: Some(granted),
+                ..
+            } if granted == channel_id
+        ),
+        "{outcome:?}"
+    );
+
+    cache.lower_operation_ceiling(ceiling - 1);
+    let outcome = rooms
+        .resolve_scoped_attachment_permit(
+            room_id,
+            member.account_id(),
+            origin_operation_id,
+            Some(owner.device()),
+        )
+        .expect("a channel past the ceiling is refused, not failed");
+    assert_eq!(
+        outcome,
+        ScopedAttachmentPermitOutcome::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // ADR 0055 plan slice S23c2a, owner decision 21: the requester side of
 // attachment transfer -- sending an `AttachmentPermitRequest` on a live
