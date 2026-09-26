@@ -545,6 +545,12 @@ describe("HubButton label stack and indicator (Y1, Y2, Y3, V1, V2, V12)", () => 
     expect(button?.attrs).toMatchObject({ "aria-busy": "true", "aria-disabled": "true" });
     expect(button?.attrs.disabled).toBeUndefined();
   });
+  it("a disabled HubIconButton uses aria-disabled, never native disabled, so focus stays", () => {
+    const html = renderToStaticMarkup(<HubIconButton label="Sessiz" disabled icon={<span />} />);
+    const button = byRole(html, "button", "Sessiz");
+    expect(button?.attrs["aria-disabled"]).toBe("true");
+    expect(button?.attrs.disabled).toBeUndefined();
+  });
 });
 
 describe("HubField reservation and wiring (Y8, Y9, Y13, Y14, V3, V5)", () => {

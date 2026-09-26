@@ -44,6 +44,9 @@ export function HubToolbar({ items, label, orientation = "horizontal", className
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isAppShortcutChord(event)) return; // the app's own shortcuts (design-system 8.4)
+    // Keys from a portaled layer (a popover an item opened) bubble here through
+    // React; they belong to that layer, as do keys it already handled.
+    if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
     const next = toolbarMoveFocus(modelItems, focusId, event.key, orientation);
     if (next === null) return;
     event.preventDefault();

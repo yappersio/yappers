@@ -246,9 +246,42 @@ export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButton
  * tooltip; a shortcut shows in the tooltip, never inside the button.
  */
 export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(function HubIconButton(
-  { label, icon, iconAlt, pressed, tone = "neutral", size = "default", shortcut, badge, className, children, ...props },
+  {
+    label,
+    icon,
+    iconAlt,
+    pressed,
+    tone = "neutral",
+    size = "default",
+    shortcut,
+    badge,
+    className,
+    children,
+    disabled,
+    onClick,
+    onKeyDown,
+    ...props
+  },
   ref,
 ) {
+  // Like HubButton: a disabled icon button stays focusable (aria-disabled)
+  // and only its activation is blocked, so focus never falls to the page
+  // while the command it started runs.
+  const blocked = disabled === true;
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (blocked) {
+      event.preventDefault();
+      return;
+    }
+    onClick?.(event);
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (blocked && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      return;
+    }
+    onKeyDown?.(event);
+  };
   return (
     <HubTooltip content={label} shortcut={shortcut?.keys}>
       <button
@@ -263,6 +296,9 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
         aria-pressed={pressed}
         aria-label={label}
         aria-keyshortcuts={shortcut?.ariaKeyShortcuts ?? shortcut?.keys.join("+")}
+        aria-disabled={blocked ? true : undefined}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
         {...props}
       >
         <span data-scope="icon-button" data-part="icon" aria-hidden="true">
