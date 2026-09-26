@@ -1,8 +1,8 @@
-// Default texture (design-system 2.7): none. Relay's scanlines and grain and
-// Pixel City's dither masks come from their packs.
+// Default texture (design-system 2.7): none. Relay's scanlines, grain and
+// barcode and Pixel City's dither masks come from their packs.
 
-import type { TextureKind } from "../decorSlots";
+import type { TextureProps } from "../decorSlots";
 
-export function Texture(_props: { kind: TextureKind }) {
+export function Texture(_props: TextureProps) {
   return null;
 }

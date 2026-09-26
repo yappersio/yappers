@@ -74,7 +74,15 @@ export type EmptyArtKind =
   | "not-found";
 
 export type DeliveryTickState = "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded";
-export type TextureKind = "scanlines" | "grain" | "dither";
+export type TextureKind = "scanlines" | "grain" | "dither" | "barcode";
+/**
+ * A texture's payload. `barcode` is a seeded, decorative barcode (the same
+ * seed always draws the same bars) of `width` x `height` CSS px; packs
+ * without one render nothing.
+ */
+export type TextureProps =
+  | { kind: "scanlines" | "grain" | "dither" }
+  | { kind: "barcode"; seed: string; width: number; height: number };
 export type FrameElement = "div" | "section" | "article" | "li" | "span";
 
 export interface SpeakingRingProps {
@@ -120,7 +128,7 @@ export interface DecorSlotProps {
   VoiceStageDecor: { place: PlaceRef; participantsCount: number };
   SpeakingRing: SpeakingRingProps;
   Frame: FrameProps;
-  Texture: { kind: TextureKind };
+  Texture: TextureProps;
   ArrivalEffect: { targetRef: RefObject<HTMLElement | null> };
   DeliveryTickArt: { state: DeliveryTickState };
   ChannelStart: ChannelStartProps;

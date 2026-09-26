@@ -176,7 +176,23 @@ export interface ThemePack<L extends LookId = LookId> {
   portals: () => Promise<PortalKit>;
   /** The picker miniature: eager, inline SVG of at most 150 nodes coloured by tokens (11.9). */
   previewArt: ComponentType<{ look: L }>;
+  /**
+   * What the context column shows beside a voice channel's stage, as the
+   * experience's concept does (design-system 10.3): the voice session
+   * (`"session"`, the default), the Space's own column (`"space"`), or no
+   * column (`"none"`). Read through `useVoiceContextMode`.
+   */
+  voiceContext?: VoiceContextMode;
+  /**
+   * The version of the pack's place generator, part of its generated worlds'
+   * texture keys (`worldKey`), so a changed generator never shows a world
+   * stored by an older one. Raised by the pack whenever it draws differently.
+   */
+  artVersion?: string;
 }
+
+/** See `ThemePack.voiceContext`. */
+export type VoiceContextMode = "session" | "space" | "none";
 
 /** Declares a pack; infers its looks from `looks`. */
 export function definePack<L extends LookId>(pack: ThemePack<L>): ThemePack<L> {

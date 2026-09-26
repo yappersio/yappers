@@ -67,28 +67,29 @@
   --hub-font-mono: "Fira Code", "Cascadia Mono", Consolas, monospace;
   --hub-font-brand: "Hub Bahnschrift", "Bahnschrift", "Bahnschrift Condensed", "Segoe UI", sans-serif;
   /* type roles (3.6): font shorthand, stretch, tracking, case */
+  /* condensed roles at 87.5 %: the concept's bare Bahnschrift renders its 75 % as the 87.5 % instance */
   --hub-type-display: 700 50px/0.92 var(--hub-font-display);
-  --hub-type-display-stretch: 75%;
+  --hub-type-display-stretch: 87.5%;
   --hub-type-display-tracking: 0.005em;
   --hub-type-display-case: uppercase;
   --hub-type-page-title: 700 33px/0.95 var(--hub-font-display);
-  --hub-type-page-title-stretch: 75%;
+  --hub-type-page-title-stretch: 87.5%;
   --hub-type-page-title-tracking: 0.015em;
   --hub-type-page-title-case: uppercase;
   --hub-type-space-title: 700 33px/0.9 var(--hub-font-display);
-  --hub-type-space-title-stretch: 75%;
+  --hub-type-space-title-stretch: 87.5%;
   --hub-type-space-title-tracking: 0.015em;
   --hub-type-space-title-case: uppercase;
   --hub-type-channel-title: 700 27px/1 var(--hub-font-display);
-  --hub-type-channel-title-stretch: 75%;
+  --hub-type-channel-title-stretch: 87.5%;
   --hub-type-channel-title-tracking: 0.025em;
   --hub-type-channel-title-case: uppercase;
   --hub-type-panel-title: 700 22px/1 var(--hub-font-display);
-  --hub-type-panel-title-stretch: 75%;
+  --hub-type-panel-title-stretch: 87.5%;
   --hub-type-panel-title-tracking: 0.05em;
   --hub-type-panel-title-case: uppercase;
   --hub-type-dialog-title: 700 24px/1 var(--hub-font-display);
-  --hub-type-dialog-title-stretch: 75%;
+  --hub-type-dialog-title-stretch: 87.5%;
   --hub-type-dialog-title-tracking: 0.03em;
   --hub-type-dialog-title-case: uppercase;
   --hub-type-section-label: 500 10.5px/1.2 var(--hub-font-label);
