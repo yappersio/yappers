@@ -1,12 +1,17 @@
-import { Keyboard } from "lucide-react";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { Settings2, SlidersHorizontal } from "lucide-react";
+import { useEffect, type ReactNode } from "react";
 
 import type {
   ScopedVoiceDevice,
   ScopedVoiceDevicesResponse,
 } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { HubShortcutRecorder } from "../../shared/ui/primitive/HubShortcutRecorder";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import {
   loadScopedVoiceDevices,
@@ -29,12 +34,18 @@ import {
 /** The value the device selects use for "follow the system default"; a real device id is never empty. */
 const SYSTEM_DEFAULT = "";
 
+const VOICE_ACTIVITY = "voice_activity";
+const PUSH_TO_TALK = "push_to_talk";
+
 /**
- * The voice settings (plan slice V9), shared by the voice panel's device
- * popover and the settings page's voice section: the input and output
- * device, voice activity or push to talk, and push to talk's key and whether
- * it also works while another app is focused. Reads the voice store and
- * loads the device list when it mounts.
+ * The voice settings (design-system 10.3, 10.12.5), shared by the settings
+ * popover of the voice panel and the stage bar and by the settings page's
+ * voice section: the input and output device (a device that disappeared stays
+ * shown as unavailable, never switched silently), voice activity or push to
+ * talk, push to talk's key in a row that is disabled rather than removed
+ * under voice activity, and whether the key also works while another app is
+ * focused, with the global shortcut's standing in the switch's message line.
+ * Reads the voice store and loads the device list when it mounts.
  */
 export function ScopedVoiceSettings() {
   const devices = useScopedVoiceStore((state) => state.devices);
@@ -98,92 +109,120 @@ export function ScopedVoiceSettingsControls({
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
-  const idPrefix = useId();
   const input = devices?.selectedInputDeviceId ?? null;
   const output = devices?.selectedOutputDeviceId ?? null;
+  const loading = devicesStatus === "loading" && devices === null;
+  const keyLabel = scopedVoiceBindingLabel(shortcut.binding, text);
 
-  function deviceLabel(device: ScopedVoiceDevice): string {
-    const name = device.name.trim().length > 0 ? device.name : text.unnamedDevice;
-    return device.isDefault ? text.defaultDevice(name) : name;
+  function deviceOptions(list: readonly ScopedVoiceDevice[]): SelectOption[] {
+    return [
+      { value: SYSTEM_DEFAULT, label: text.systemDefault },
+      ...list.map((device) => {
+        const name = device.name.trim().length > 0 ? device.name : text.unnamedDevice;
+        return {
+          value: device.deviceId,
+          label: device.isDefault ? text.defaultDevice(name) : name,
+        };
+      }),
+    ];
   }
 
-  function devicesSelect(
+  function deviceSelect(
     label: string,
     list: readonly ScopedVoiceDevice[],
     selected: string | null,
     onChange: (deviceId: string | null) => void,
   ) {
+    const stale =
+      selected !== null &&
+      devices !== null &&
+      !list.some((device) => device.deviceId === selected);
     return (
-      <label className="scoped-voice-setting">
-        <span>{label}</span>
-        <select
-          value={selected ?? SYSTEM_DEFAULT}
-          disabled={busy || devices === null}
-          onChange={(event) =>
-            onChange(event.target.value === SYSTEM_DEFAULT ? null : event.target.value)
-          }
-        >
-          <option value={SYSTEM_DEFAULT}>{text.systemDefault}</option>
-          {list.map((device) => (
-            <option key={device.deviceId} value={device.deviceId}>
-              {deviceLabel(device)}
-            </option>
-          ))}
-        </select>
-      </label>
+      <HubSelect
+        label={label}
+        value={selected ?? SYSTEM_DEFAULT}
+        options={deviceOptions(list)}
+        placeholder={text.systemDefault}
+        size="sm"
+        width="match"
+        loading={loading}
+        loadingLabel={text.devicesLoading}
+        disabled={busy || devices === null}
+        stale={
+          stale
+            ? { label: text.unavailableDevice, description: text.unavailableDeviceHint }
+            : undefined
+        }
+        onValueChange={(value) => onChange(value === SYSTEM_DEFAULT ? null : value)}
+      />
     );
   }
 
+  const globalLine =
+    shortcut.global && globalShortcutStatus === "failed"
+      ? text.globalShortcutFailed(keyLabel)
+      : shortcut.global && globalShortcutStatus === "registered"
+        ? text.globalShortcutActive
+        : text.globalShortcutHint;
+
   return (
-    <div className="scoped-voice-settings">
-      {devicesStatus === "loading" && devices === null && (
-        <p className="scoped-voice-settings-note" role="status">
-          {text.devicesLoading}
-        </p>
-      )}
+    <div data-scope="voice-settings" data-part="root">
       {devicesStatus === "error" && devicesErrorCode !== null && (
-        <p className="scoped-voice-settings-error" role="alert">
+        <p data-scope="voice-settings" data-part="error" role="alert">
           {messages.scopedSpaces.errorMessage(devicesErrorCode)}
         </p>
       )}
-      {devicesSelect(text.inputDevice, devices?.inputs ?? [], input, (deviceId) =>
+      {deviceSelect(text.inputDevice, devices?.inputs ?? [], input, (deviceId) =>
         onSelectDevices(deviceId, output),
       )}
-      {devicesSelect(text.outputDevice, devices?.outputs ?? [], output, (deviceId) =>
+      {deviceSelect(text.outputDevice, devices?.outputs ?? [], output, (deviceId) =>
         onSelectDevices(input, deviceId),
       )}
-      <fieldset className="scoped-voice-input-mode" disabled={busy}>
-        <legend>{text.inputMode}</legend>
-        <label>
-          <input
-            type="radio"
-            name={`${idPrefix}-mode`}
-            value="voice_activity"
-            checked={!pushToTalk}
-            onChange={() => onPushToTalkChange(false)}
-          />
-          <span>{text.voiceActivity}</span>
-        </label>
-        <label>
-          <input
-            type="radio"
-            name={`${idPrefix}-mode`}
-            value="push_to_talk"
-            checked={pushToTalk}
-            onChange={() => onPushToTalkChange(true)}
-          />
-          <span>{text.pushToTalk}</span>
-        </label>
-      </fieldset>
-      {pushToTalk && (
-        <ScopedVoiceKeyControl
-          shortcut={shortcut}
-          globalShortcutStatus={globalShortcutStatus}
-          onShortcutChange={onShortcutChange}
+      <HubField label={text.inputMode}>
+        <HubSegmented
+          value={pushToTalk ? PUSH_TO_TALK : VOICE_ACTIVITY}
+          disabled={busy}
+          options={[
+            { value: VOICE_ACTIVITY, label: text.voiceActivity },
+            { value: PUSH_TO_TALK, label: text.pushToTalk },
+          ]}
+          onValueChange={(value) => onPushToTalkChange(value === PUSH_TO_TALK)}
         />
-      )}
+      </HubField>
+      <div
+        data-scope="voice-settings"
+        data-part="key-row"
+        data-state={pushToTalk ? "enabled" : "disabled"}
+      >
+        <HubField
+          label={text.pushToTalkKey}
+          description={pushToTalk ? text.pushToTalkKeyHint : text.pushToTalkOff}
+        >
+          <HubShortcutRecorder
+            value={keyLabel.split(" + ")}
+            disabled={!pushToTalk}
+            recordLabel={text.recordKey}
+            listeningLabel={text.recordingKey}
+            clearLabel={text.clearKey}
+            onCapture={(event) => {
+              const binding = scopedVoiceBindingFromEvent(event);
+              if (binding === null) return false;
+              onShortcutChange({ ...shortcut, binding });
+              return true;
+            }}
+          />
+        </HubField>
+        <HubSwitch
+          size="sm"
+          checked={shortcut.global}
+          disabled={!pushToTalk}
+          label={text.globalShortcut}
+          description={globalLine}
+          onCheckedChange={(checked) => onShortcutChange({ ...shortcut, global: checked })}
+        />
+      </div>
       {errorCode !== null && (
-        <p className="scoped-voice-settings-error" role="alert">
+        <p data-scope="voice-settings" data-part="error" role="alert">
           {messages.scopedSpaces.errorMessage(errorCode)}
         </p>
       )}
@@ -192,81 +231,58 @@ export function ScopedVoiceSettingsControls({
 }
 
 /**
- * Push to talk's key: a button that, once pressed, takes the next key with
- * its modifiers as the new binding (Escape cancels, a modifier alone waits
- * for its key), and whether the key also works while another app is
- * focused, with the global shortcut's own standing when it failed or holds.
+ * The voice settings popover (the voice panel's and the stage bar's gear): a
+ * button named "Voice settings" that opens `ScopedVoiceSettings`, forwarding
+ * `tabIndex` so a toolbar can rove it. `part` names the trigger for the
+ * skins (`data-voice-part`); `children` replaces the glyphs (by default the
+ * sliders most concepts draw and the gear Open Sky draws, one shown per
+ * dialect).
  */
-function ScopedVoiceKeyControl({
-  shortcut,
-  globalShortcutStatus,
-  onShortcutChange,
+export function ScopedVoiceSettingsPopover({
+  part,
+  tabIndex,
+  children,
 }: {
-  shortcut: ScopedVoiceShortcutPreference;
-  globalShortcutStatus: ScopedVoiceGlobalShortcutStatus;
-  onShortcutChange(shortcut: ScopedVoiceShortcutPreference): void;
+  part: string;
+  tabIndex?: number;
+  children?: ReactNode;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
-  const hintId = useId();
-  const [recording, setRecording] = useState(false);
-  const keyLabel = scopedVoiceBindingLabel(shortcut.binding, text);
-
-  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (!recording) return;
-    // The key being recorded reaches neither push to talk nor the popover.
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.key === "Escape") {
-      setRecording(false);
-      return;
-    }
-    const binding = scopedVoiceBindingFromEvent(event.nativeEvent);
-    if (binding === null) return;
-    setRecording(false);
-    onShortcutChange({ ...shortcut, binding });
-  }
-
   return (
-    <div className="scoped-voice-key">
-      <div className="scoped-voice-setting">
-        <span>{text.pushToTalkKey}</span>
-        <HubButton
-          type="button"
-          size="compact"
-          className="scoped-voice-key-record"
-          data-recording={recording ? "true" : "false"}
-          aria-label={recording ? text.recordingKey : text.recordKeyLabel(keyLabel)}
-          onClick={() => setRecording((current) => !current)}
-          onBlur={() => setRecording(false)}
-          onKeyDown={handleKeyDown}
-        >
-          <Keyboard aria-hidden="true" size={14} />
-          {recording ? text.recordingKey : keyLabel}
-        </HubButton>
-      </div>
-      <label className="scoped-voice-global">
-        <input
-          type="checkbox"
-          checked={shortcut.global}
-          aria-describedby={hintId}
-          onChange={(event) => onShortcutChange({ ...shortcut, global: event.target.checked })}
-        />
-        <span>{text.globalShortcut}</span>
-      </label>
-      <p id={hintId} className="scoped-voice-settings-note">
-        {text.globalShortcutHint}
-      </p>
-      {shortcut.global && globalShortcutStatus === "failed" && (
-        <p className="scoped-voice-settings-error" role="alert">
-          {text.globalShortcutFailed(keyLabel)}
-        </p>
-      )}
-      {shortcut.global && globalShortcutStatus === "registered" && (
-        <p className="scoped-voice-settings-note" role="status">
-          {text.globalShortcutActive}
-        </p>
-      )}
-    </div>
+    <HubPopover
+      label={text.settings}
+      title={text.settings}
+      closeLabel={text.closeSettings}
+      trigger={{
+        render: (props) => (
+          <button
+            {...props}
+            tabIndex={tabIndex}
+            className="hub-icon-button"
+            data-scope="icon-button"
+            data-part="root"
+            data-size="md"
+            data-tone="neutral"
+            data-voice-part={part}
+            aria-label={text.settings}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+              {children ?? (
+                <>
+                  <span data-scope="voice-settings" data-part="icon-sliders">
+                    <SlidersHorizontal size={18} />
+                  </span>
+                  <span data-scope="voice-settings" data-part="icon-gear">
+                    <Settings2 size={18} />
+                  </span>
+                </>
+              )}
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={() => <ScopedVoiceSettings />}
+    />
   );
 }

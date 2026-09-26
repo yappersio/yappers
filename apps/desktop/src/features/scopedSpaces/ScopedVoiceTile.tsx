@@ -1,0 +1,330 @@
+import { AudioLines, HeadphoneOff, MicOff, TriangleAlert } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { useStore } from "zustand";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import type { ExperienceId } from "../../shared/theme/experiences";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+
+import {
+  voiceDeviceCode,
+  voiceTileState,
+  type VoiceTileModel,
+  type VoiceTileState,
+} from "./voiceStageModel";
+
+type VoiceText = ReturnType<typeof useI18n>["messages"]["voice"];
+
+/**
+ * The applied experience, for the few words that differ by concept and
+ * cannot be a skin's choice: tooltips, which render in a layer of their own.
+ */
+export function useVoiceExperience(): ExperienceId {
+  return useStore(appliedAppearanceStore, (state) => state.effective.experience);
+}
+
+/** The state chip's words; a participant whose speaking this device cannot know has none. */
+function stateLabel(state: VoiceTileState, text: VoiceText): string | null {
+  switch (state) {
+    case "speaking":
+      return text.speaking;
+    case "muted":
+      return text.muted;
+    case "deafened":
+      return text.deafened;
+    case "listening":
+      return text.listening;
+    case "present":
+      return null;
+  }
+}
+
+function stateIcon(state: VoiceTileState): ReactNode {
+  switch (state) {
+    case "speaking":
+      return <AudioLines size={15} aria-hidden="true" />;
+    case "muted":
+      return <MicOff size={14} aria-hidden="true" />;
+    case "deafened":
+      return <HeadphoneOff size={14} aria-hidden="true" />;
+    case "listening":
+    case "present":
+      return null;
+  }
+}
+
+/** The path line's words: this device, the link's standing, and the measured round trip when presence has one. */
+export function voicePathLabel(tile: VoiceTileModel, text: VoiceText): string | null {
+  switch (tile.path) {
+    case "self":
+      return text.pathSelf;
+    case "direct":
+      return tile.rttMs === null ? text.pathDirect : text.pathDirectRtt(tile.rttMs);
+    case "relayed":
+      return tile.rttMs === null ? text.pathRelayed : text.pathRelayedRtt(tile.rttMs);
+    case "connecting":
+      return text.linkConnecting;
+    case "reconnecting":
+      return text.linkReconnecting;
+    case "none":
+      return null;
+  }
+}
+
+/** The short path of a tile's corner line (Relay's and Pixel City's dialects): the same facts, fewer words. */
+function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
+  switch (tile.path) {
+    case "self":
+      return text.pathSelf;
+    case "direct":
+      return tile.rttMs === null ? text.pathDirect : text.pathDirectRtt(tile.rttMs);
+    case "relayed":
+      return tile.rttMs === null ? text.pathRelayShort : text.pathRelayShortRtt(tile.rttMs);
+    case "connecting":
+      return text.linkConnecting;
+    case "reconnecting":
+      return text.linkReconnecting;
+    case "none":
+      return null;
+  }
+}
+
+/** A level meter of `bars` bars (the concepts' speaking chips); motion is the skin's, stopped under reduced motion. */
+function Meter({ bars }: { bars: number }) {
+  return (
+    <span data-scope="voice-tile" data-part="meter" aria-hidden="true">
+      {Array.from({ length: bars }, (_, index) => (
+        <i key={index} />
+      ))}
+    </span>
+  );
+}
+
+/**
+ * One participant on the voice stage (design-system 10.3): the stage avatar
+ * with the pack's stage speaking ring and a mute or deafen badge, the name
+ * (in full, and the first word some dialects print; "(you)" for this
+ * device), the state chip (Speaking, Muted, Deafened, Listening) and the
+ * path line (This device, Direct, Through a relay, Connecting...,
+ * Reconnecting...), with the relay note on a relayed tile. Everything shown
+ * comes from voice events and presence; the parts only a few dialects draw
+ * (the corner line, the device code, the "You" tag, the ripples and the
+ * level bar) are decoration beside words that carry the same facts, so they
+ * are hidden from assistive technology. The ripples and the level bar stay
+ * mounted and only animate while `speaking`, so a speaker change adds and
+ * removes nothing. Non-interactive: a tile is read, never pressed.
+ */
+export const ScopedVoiceTile = memo(function ScopedVoiceTile({
+  tile,
+  speaking,
+}: {
+  tile: VoiceTileModel;
+  /** Whether the speaking set holds this device now. */
+  speaking: boolean;
+}) {
+  const { messages } = useI18n();
+  const text = messages.voice;
+  const state = voiceTileState(tile.baseState, speaking);
+  const shownSpeaking = state === "speaking";
+  const label = stateLabel(state, text);
+  const path = voicePathLabel(tile, text);
+  const corner = pathShort(tile, text);
+  const experience = useVoiceExperience();
+  // The concepts that say it in the relayed chip's tooltip (Night Transit, Aperture).
+  const relayHint =
+    experience === "night" || experience === "lens" ? text.tileRelayHint(experience) : null;
+  const relayChip = (
+    <span data-scope="voice-tile" data-part="relay-chip" aria-hidden="true">
+      <TriangleAlert size={13} />
+      <span data-scope="voice-tile" data-part="relay-chip-label">
+        {text.viaRelay}
+      </span>
+      {tile.rttMs !== null && (
+        <span data-scope="voice-tile" data-part="relay-chip-rtt" data-numeric="">
+          {text.rttShort(tile.rttMs)}
+        </span>
+      )}
+    </span>
+  );
+
+  return (
+    <li
+      data-scope="voice-tile"
+      data-part="root"
+      data-state={state}
+      data-path={tile.path}
+      data-local={tile.isLocal ? "" : undefined}
+      data-speaking={shownSpeaking ? "" : undefined}
+    >
+      <span data-scope="voice-tile" data-part="frame" aria-hidden="true">
+        <span data-scope="voice-tile" data-part="corner" data-corner="top-start" />
+        <span data-scope="voice-tile" data-part="corner" data-corner="top-end" />
+        <span data-scope="voice-tile" data-part="corner" data-corner="bottom-start" />
+        <span data-scope="voice-tile" data-part="corner" data-corner="bottom-end" />
+        {tile.path === "relayed" && (
+          <HubTooltip kind="description" content={text.relayNodeHint}>
+            <span data-scope="voice-tile" data-part="relay-node" />
+          </HubTooltip>
+        )}
+      </span>
+      <span data-scope="voice-tile" data-part="topline" aria-hidden="true">
+        <span data-scope="voice-tile" data-part="topline-path">
+          {corner}
+        </span>
+        {!tile.isLocal && (
+          <span data-scope="voice-tile" data-part="device-code" data-numeric="">
+            {voiceDeviceCode(tile.deviceId)}
+          </span>
+        )}
+        {tile.isLocal && (
+          <span data-scope="voice-tile" data-part="you-tag">
+            {text.youTag}
+          </span>
+        )}
+        {tile.path === "relayed" && (
+          <span data-scope="voice-tile" data-part="relay-tag">
+            <TriangleAlert size={12} />
+            {text.relayedTag}
+          </span>
+        )}
+      </span>
+      <span data-scope="voice-tile" data-part="avatar">
+        <span data-scope="voice-tile" data-part="ripples" aria-hidden="true">
+          <i />
+          <i />
+        </span>
+        <HubAvatar
+          seed={tile.accountId}
+          name={tile.name}
+          size="stage"
+          stage
+          speaking={shownSpeaking}
+          standalone={false}
+        />
+        {(state === "muted" || state === "deafened") && (
+          <span data-scope="voice-tile" data-part="badge" data-state={state} aria-hidden="true">
+            {state === "muted" ? <MicOff size={16} /> : <HeadphoneOff size={16} />}
+          </span>
+        )}
+        {tile.path === "relayed" && (
+          <span data-scope="voice-tile" data-part="relay-badge" aria-hidden="true">
+            <TriangleAlert size={16} />
+          </span>
+        )}
+      </span>
+      {tile.path === "relayed" &&
+        (relayHint === null ? (
+          relayChip
+        ) : (
+          <HubTooltip kind="description" content={relayHint}>
+            {relayChip}
+          </HubTooltip>
+        ))}
+      <span data-scope="voice-tile" data-part="name">
+        <span
+          data-scope="voice-tile"
+          data-part="name-full"
+          data-truncate=""
+          lang={userTextLang(tile.name)}
+        >
+          {tile.name}
+        </span>
+        <span
+          data-scope="voice-tile"
+          data-part="name-first"
+          data-truncate=""
+          lang={userTextLang(tile.name)}
+          aria-hidden="true"
+        >
+          {tile.firstName}
+        </span>
+        {tile.isLocal && (
+          <small data-scope="voice-tile" data-part="you">
+            {text.youSuffix}
+          </small>
+        )}
+        {tile.isLocal && (
+          <span data-scope="voice-tile" data-part="name-you-tag" aria-hidden="true">
+            {text.youTag}
+          </span>
+        )}
+      </span>
+      <span data-scope="voice-tile" data-part="state" data-state={state}>
+        {stateIcon(state)}
+        {shownSpeaking && <Meter bars={5} />}
+        {label}
+      </span>
+      {path !== null && (
+        <span data-scope="voice-tile" data-part="path" data-path={tile.path}>
+          <span data-scope="voice-tile" data-part="path-dot" aria-hidden="true" />
+          <span data-numeric="">{path}</span>
+        </span>
+      )}
+      {tile.path === "relayed" && (
+        <span data-scope="voice-tile" data-part="relay-note">
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span>{text.relayNote}</span>
+        </span>
+      )}
+      <span data-scope="voice-tile" data-part="level" aria-hidden="true">
+        <i />
+      </span>
+    </li>
+  );
+});
+
+/**
+ * One participant in the stage's compact list, used past 25 participants
+ * (design-system 10.3): the same facts as a tile in one row.
+ */
+export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
+  tile,
+  speaking,
+}: {
+  tile: VoiceTileModel;
+  speaking: boolean;
+}) {
+  const { messages } = useI18n();
+  const text = messages.voice;
+  const state = voiceTileState(tile.baseState, speaking);
+  const label = stateLabel(state, text);
+  const path = voicePathLabel(tile, text);
+
+  return (
+    <li
+      data-scope="voice-list-row"
+      data-part="root"
+      data-state={state}
+      data-path={tile.path}
+      data-speaking={state === "speaking" ? "" : undefined}
+    >
+      <HubAvatar
+        seed={tile.accountId}
+        name={tile.name}
+        size="lg"
+        speaking={state === "speaking"}
+        standalone={false}
+      />
+      <span data-scope="voice-list-row" data-part="name">
+        <span data-truncate="" lang={userTextLang(tile.name)}>
+          {tile.name}
+        </span>
+        {tile.isLocal && (
+          <small data-scope="voice-list-row" data-part="you">
+            {text.youSuffix}
+          </small>
+        )}
+      </span>
+      <span data-scope="voice-list-row" data-part="state" data-state={state}>
+        {stateIcon(state)}
+        {label}
+      </span>
+      <span data-scope="voice-list-row" data-part="path" data-path={tile.path} data-numeric="">
+        {path}
+      </span>
+    </li>
+  );
+});

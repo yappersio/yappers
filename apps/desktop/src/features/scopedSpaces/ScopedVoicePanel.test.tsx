@@ -1,10 +1,16 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, countRole, hasPart, isPressed, parseMarkup, textContent } from "../../test/markup";
 
-import { ScopedVoicePanel, ScopedVoicePanelContainer } from "./ScopedVoicePanel";
+import {
+  ScopedVoicePanel,
+  ScopedVoicePanelContainer,
+  type VoicePanelLinks,
+} from "./ScopedVoicePanel";
 import type { ScopedVoiceGlobalShortcutStatus } from "./scopedVoicePushToTalk";
 import type { ScopedVoiceCommand } from "./scopedVoiceStore";
 
@@ -29,12 +35,20 @@ function render({
   pending = null,
   errorCode = null,
   globalShortcutStatus = "inactive",
+  links = NO_LINKS,
+  speaking = false,
+  channelName = "lounge",
+  spaceName = "Friends",
   locale = "en",
 }: {
   state?: ScopedVoiceState;
   pending?: ScopedVoiceCommand | null;
   errorCode?: string | null;
   globalShortcutStatus?: ScopedVoiceGlobalShortcutStatus;
+  links?: VoicePanelLinks;
+  speaking?: boolean;
+  channelName?: string | null;
+  spaceName?: string | null;
   locale?: "en" | "tr";
 } = {}) {
   const channel = state.channel;
@@ -44,13 +58,16 @@ function render({
       <ScopedVoicePanel
         voice={state}
         channel={channel}
-        channelName="lounge"
-        spaceName="Friends"
+        channelName={channelName}
+        spaceName={spaceName}
         pending={pending}
         errorCode={errorCode}
         pushToTalkKey="`"
         globalShortcutStatus={globalShortcutStatus}
-        settings={<p>settings</p>}
+        links={links}
+        speaking={speaking}
+        selfSinceMs={null}
+        onOpenStage={() => {}}
         onToggleMute={() => {}}
         onToggleDeafen={() => {}}
         onLeave={() => {}}
@@ -60,36 +77,47 @@ function render({
   );
 }
 
-/** The markup of the one button whose accessible name is `label`. */
-function button(html: string, label: string): string {
-  const match = html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
-  if (match === null) throw new Error(`no button is named ${label}`);
-  return match[0];
+const NO_LINKS: VoicePanelLinks = { direct: 0, relayed: 0, slowestRttMs: null, relayedPeer: null };
+
+/** Disabled the focusable way: `aria-disabled`, never the native attribute that drops focus to the body. */
+function isDisabled(html: string, name: string): boolean {
+  const node = byRole(html, "button", name);
+  if (node === null) throw new Error(`no button is named ${name}`);
+  expect("disabled" in node.attrs).toBe(false);
+  return node.attrs["aria-disabled"] === "true";
 }
 
 describe("ScopedVoicePanelContainer", () => {
   it("shows no panel while this device is in no voice channel", () => {
     const html = renderToStaticMarkup(
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedVoicePanelContainer accountId="acc-1" spaces={[]} />
-      </I18nProvider>,
+      <MemoryRouter>
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <ScopedVoicePanelContainer accountId="acc-1" spaces={[]} />
+        </I18nProvider>
+      </MemoryRouter>,
     );
     expect(html).toBe("");
   });
 });
 
 describe("ScopedVoicePanel", () => {
-  it("says voice is connected, where, and offers mute, deafen, settings and disconnect", () => {
+  it("says voice is connected, where, and offers mute, deafen, settings and leave", () => {
     const html = render();
-    expect(html).toContain('aria-label="Voice"');
+    expect(byRole(html, "region", "Voice")).not.toBeNull();
+    expect(byRole(html, "status")?.attrs["data-state"]).toBe("connected");
     expect(html).toContain("Voice connected");
-    expect(html).toContain("lounge / Friends");
-    expect(button(html, "Mute")).toContain('aria-pressed="false"');
-    expect(button(html, "Deafen")).toContain('aria-pressed="false"');
-    expect(button(html, "Voice settings")).toContain('aria-haspopup="dialog"');
-    expect(button(html, "Voice settings")).toContain('aria-expanded="false"');
-    expect(button(html, "Disconnect")).not.toContain("disabled");
-    expect(html).not.toContain('role="alert"');
+    expect(byRole(html, "button", "lounge / Friends. Open the voice stage")).not.toBeNull();
+    expect(isPressed(html, "Mute")).toBe(false);
+    expect(isPressed(html, "Deafen")).toBe(false);
+    expect(byRole(html, "button", "Voice settings")?.attrs["aria-haspopup"]).toBe("dialog");
+    expect(isDisabled(html, "Leave")).toBe(false);
+    // The one alert region stays mounted, empty, so a notice is announced when it lands.
+    expect(textContent(byRole(html, "alert") ?? parseMarkup("x"))).toBe("");
+  });
+
+  it("names the Space alone while the channel's name is not loaded", () => {
+    const html = render({ channelName: null });
+    expect(byRole(html, "button", "Friends. Open the voice stage")).not.toBeNull();
   });
 
   it("marks mute and deafen pressed while they are on", () => {
@@ -98,15 +126,16 @@ describe("ScopedVoicePanel", () => {
         channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: true, deafened: true },
       }),
     });
-    expect(button(html, "Mute")).toContain('aria-pressed="true"');
-    expect(button(html, "Deafen")).toContain('aria-pressed="true"');
+    expect(isPressed(html, "Mute")).toBe(true);
+    expect(isPressed(html, "Deafen")).toBe(true);
   });
 
   it("waits while a command runs, and says it is connecting during a join", () => {
     const html = render({ pending: "join" });
-    expect(html).toContain("Connecting…");
-    expect(button(html, "Mute")).toContain("disabled");
-    expect(button(html, "Disconnect")).toContain("disabled");
+    expect(byRole(html, "status")?.attrs["data-state"]).toBe("joining");
+    expect(html).toContain("Connecting\u2026");
+    expect(isDisabled(html, "Mute")).toBe(true);
+    expect(isDisabled(html, "Leave")).toBe(true);
   });
 
   it("shows a media error as a notice saying what to do, with a retry", () => {
@@ -114,21 +143,26 @@ describe("ScopedVoicePanel", () => {
       state: voice({ mediaActive: false, mediaError: "device_unavailable" }),
     });
     expect(html).toContain("Connected without audio");
-    expect(html).toContain('role="alert"');
+    expect(countRole(html, "alert")).toBe(1);
+    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain(
+      "Choose another device.",
+    );
+    expect(byRole(html, "region", "Voice")?.attrs["data-state"]).toBe("no_audio");
     expect(html).toContain(
       "Your microphone or speaker isn&#x27;t available. Choose another device.",
     );
-    expect(html).toContain(">Try again<");
+    expect(byRole(html, "button", "Try again")).not.toBeNull();
   });
 
-  it("localizes the media error notice", () => {
+  it("localizes the media error notice and the controls", () => {
     const html = render({
       state: voice({ mediaActive: false, mediaError: "permission_denied" }),
       locale: "tr",
     });
-    expect(html).toContain("Hub&#x27;ın mikrofonunu kullanma izni yok.");
-    expect(html).toContain(">Yeniden dene<");
-    expect(html).toContain("Ses olmadan bağlı");
+    expect(html).toContain("Hub&#x27;\u0131n mikrofonunu kullanma izni yok.");
+    expect(byRole(html, "button", "Yeniden dene")).not.toBeNull();
+    expect(html).toContain("Ses olmadan ba\u011fl\u0131");
+    expect(byRole(html, "button", "Ayr\u0131l")).not.toBeNull();
   });
 
   it("shows a refused command's own message, the audio refusal included", () => {
@@ -136,11 +170,12 @@ describe("ScopedVoicePanel", () => {
       "This device&#x27;s microphones and speakers can&#x27;t be listed right now.",
     );
     expect(render({ errorCode: "scoped_audio_unavailable", locale: "tr" })).toContain(
-      "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor.",
+      "Bu cihaz\u0131n mikrofonlar\u0131 ve hoparl\u00f6rleri \u015fu anda listelenemiyor.",
     );
   });
 
-  it("shows push to talk's key, whether it transmits, and a global shortcut that fell back", () => {
+  it("holds push to talk's key or Transmitting in the reserved line, and a global shortcut that fell back", () => {
+    expect(hasPart(render(), "voice-panel", "line")).toBe(true);
     expect(render({ state: voice({ pushToTalk: true }) })).toContain("Push to talk: hold `");
     expect(render({ state: voice({ pushToTalk: true, transmitHeld: true }) })).toContain(
       "Transmitting",
@@ -151,5 +186,32 @@ describe("ScopedVoicePanel", () => {
     });
     expect(fallback).toContain("push to talk works only while Hub is focused");
     expect(render({ globalShortcutStatus: "failed" })).not.toContain("only while Hub is focused");
+  });
+
+  it("shows the relay chip only while a link is relayed, with its count in words", () => {
+    expect(hasPart(render(), "voice-panel", "relay-chip")).toBe(false);
+    const html = render({
+      links: { direct: 2, relayed: 1, slowestRttMs: null, relayedPeer: { name: "Lucas", rttMs: 118 } },
+    });
+    expect(byRole(html, "img", "1 participant connected through a relay")).not.toBeNull();
+    expect(html).toContain("2 direct \u00b7 1 relay");
+    expect(html).toContain("Lucas via relay");
+    expect(html).toContain(" \u00b7 118 ms");
+    expect(
+      render({ links: { ...NO_LINKS, direct: 1, relayed: 2 }, locale: "tr" }),
+    ).toContain("2 kat\u0131l\u0131mc\u0131 bir aktar\u0131c\u0131 \u00fczerinden ba\u011fl\u0131");
+  });
+
+  it("shows the slowest measured round trip only when presence measured one", () => {
+    expect(hasPart(render(), "voice-panel", "ping")).toBe(false);
+    const html = render({ links: { ...NO_LINKS, direct: 2, slowestRttMs: 42 } });
+    expect(byRole(html, "img", "Slowest round trip in this call: 42 ms")).not.toBeNull();
+  });
+
+  it("moves the signal bars only while someone speaks", () => {
+    const signal = (html: string) =>
+      /data-part="signal"[^>]*/.exec(html)?.[0].includes("data-speaking") ?? false;
+    expect(signal(render())).toBe(false);
+    expect(signal(render({ speaking: true }))).toBe(true);
   });
 });

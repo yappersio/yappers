@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
+
+import {
+  NO_VOICE_PRESENCE,
+  VOICE_SELF_NODE,
+  formatVoiceClock,
+  formatVoiceDuration,
+  parseVoicePresence,
+  voiceChannelLiveSince,
+  voiceChannelNumber,
+  voiceDeviceCode,
+  voiceFirstName,
+  voiceJoinOrder,
+  voiceLinkMap,
+  voiceOthersOnline,
+  voiceParticipantName,
+  voiceSlowestRoundTrip,
+  voiceStageCounts,
+  voiceStageCrowd,
+  voiceTileBaseState,
+  voiceTilePath,
+  voiceTileState,
+  voiceTiles,
+  type VoicePeerLink,
+} from "./voiceStageModel";
+
+const LOCAL = "a".repeat(64);
+const MERT = "b".repeat(64);
+const LENA = "c".repeat(64);
+const AIKO = "d".repeat(64);
+
+function participant(
+  accountId: string,
+  sinceMs: number,
+  overrides: Partial<ScopedVoiceParticipant> = {},
+): ScopedVoiceParticipant {
+  return {
+    accountId,
+    deviceId: `${accountId.slice(0, 1)}-device`,
+    muted: false,
+    deafened: false,
+    sinceMs,
+    isLocal: false,
+    link: { state: "connected", path: "direct", initiator: true },
+    ...overrides,
+  };
+}
+
+const NO_LINKS: ReadonlyMap<string, VoicePeerLink> = new Map();
+const nameOf = (item: ScopedVoiceParticipant) => `${item.accountId.slice(0, 4)} Surname`;
+const relayedLink = { state: "connected", path: "relayed", initiator: false } as const;
+
+describe("tile state", () => {
+  it("puts deafened before muted, and says listening only while this device hears the channel", () => {
+    const base = participant(MERT, 1);
+    expect(voiceTileBaseState({ ...base, muted: true, deafened: true }, true)).toBe("deafened");
+    expect(voiceTileBaseState({ ...base, muted: true }, true)).toBe("muted");
+    expect(voiceTileBaseState(base, true)).toBe("listening");
+    // Not joined, or joined without media: nobody can be called listening or speaking.
+    expect(voiceTileBaseState(base, false)).toBe("present");
+    expect(voiceTileBaseState({ ...base, muted: true }, false)).toBe("muted");
+  });
+
+  it("applies the speaking set only to a listening participant", () => {
+    expect(voiceTileState("listening", true)).toBe("speaking");
+    expect(voiceTileState("listening", false)).toBe("listening");
+    expect(voiceTileState("muted", true)).toBe("muted");
+    expect(voiceTileState("present", true)).toBe("present");
+  });
+});
+
+describe("voiceTilePath", () => {
+  it("maps this device's link to each participant onto the path line", () => {
+    expect(voiceTilePath(participant(LOCAL, 1, { isLocal: true, link: null }))).toBe("self");
+    expect(voiceTilePath(participant(MERT, 1, { link: null }))).toBe("none");
+    expect(voiceTilePath(participant(MERT, 1, { link: { state: "dialing" } }))).toBe("connecting");
+    expect(voiceTilePath(participant(MERT, 1, { link: { state: "awaiting_peer" } }))).toBe(
+      "connecting",
+    );
+    expect(
+      voiceTilePath(participant(MERT, 1, { link: { state: "retrying", reason: "busy" } })),
+    ).toBe("reconnecting");
+    expect(voiceTilePath(participant(MERT, 1))).toBe("direct");
+    expect(voiceTilePath(participant(MERT, 1, { link: relayedLink }))).toBe("relayed");
+    expect(
+      voiceTilePath(
+        participant(MERT, 1, { link: { state: "connected", path: "unknown", initiator: false } }),
+      ),
+    ).toBe("none");
+  });
+});
+
+describe("voiceTiles", () => {
+  const participants = [
+    participant(MERT, 30),
+    participant(LOCAL, 50, { isLocal: true, link: null }),
+    participant(LENA, 10, { muted: true }),
+    participant(AIKO, 20, { link: relayedLink }),
+  ];
+
+  it("keeps join order, this device included, as every concept draws it", () => {
+    const tiles = voiceTiles(participants, true, nameOf, NO_LINKS);
+    expect(tiles.map((tile) => tile.accountId)).toEqual([LENA, AIKO, MERT, LOCAL]);
+  });
+
+  it("breaks join-time ties by account and device, so the order never flips", () => {
+    const tied = [participant(MERT, 5), participant(AIKO, 5), participant(LENA, 5)];
+    expect(voiceJoinOrder(tied).map((item) => item.accountId)).toEqual([MERT, LENA, AIKO].sort());
+    expect(voiceJoinOrder([...tied].reverse()).map((item) => item.accountId)).toEqual(
+      voiceJoinOrder(tied).map((item) => item.accountId),
+    );
+  });
+
+  it("carries the full name and its first word", () => {
+    const [tile] = voiceTiles([participant(MERT, 1)], true, () => "Mert Kaya", NO_LINKS);
+    expect(tile?.name).toBe("Mert Kaya");
+    expect(tile?.firstName).toBe("Mert");
+  });
+
+  it("shows a round trip only where presence measured this device's own link on the same path", () => {
+    const links = new Map<string, VoicePeerLink>([
+      [MERT, { path: "direct", rttMs: 24 }],
+      [AIKO, { path: "direct", rttMs: 60 }],
+      [LOCAL, { path: "direct", rttMs: 5 }],
+    ]);
+    const tiles = voiceTiles(participants, true, nameOf, links);
+    const byAccount = new Map(tiles.map((tile) => [tile.accountId, tile]));
+    expect(byAccount.get(MERT)?.rttMs).toBe(24);
+    // Presence says direct while the voice link is relayed: no number.
+    expect(byAccount.get(AIKO)?.rttMs).toBeNull();
+    expect(byAccount.get(LOCAL)?.rttMs).toBeNull();
+    expect(voiceSlowestRoundTrip(tiles)).toBe(24);
+    expect(voiceSlowestRoundTrip(voiceTiles(participants, true, nameOf, NO_LINKS))).toBeNull();
+  });
+
+  it("shows no round trip on an account's tiles while two of its devices take part", () => {
+    const links = new Map<string, VoicePeerLink>([[MERT, { path: "direct", rttMs: 24 }]]);
+    const tiles = voiceTiles(
+      [participant(MERT, 1), participant(MERT, 2, { deviceId: "second" })],
+      true,
+      nameOf,
+      links,
+    );
+    expect(tiles.map((tile) => tile.rttMs)).toEqual([null, null]);
+  });
+});
+
+describe("the stage's crowd and counts", () => {
+  it("keeps the concept's arrangement up to four, rows up to 25, then the compact list", () => {
+    expect([0, 1, 4, 5, 25, 26].map(voiceStageCrowd)).toEqual([
+      "empty",
+      "few",
+      "few",
+      "grid",
+      "grid",
+      "list",
+    ]);
+  });
+
+  it("counts direct and relayed links from the tiles", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(MERT, 2),
+        participant(AIKO, 3, { link: relayedLink }),
+        participant(LENA, 4, { link: { state: "dialing" } }),
+      ],
+      true,
+      nameOf,
+      NO_LINKS,
+    );
+    expect(voiceStageCounts(tiles)).toEqual({ connected: 4, direct: 1, relayed: 1 });
+  });
+
+  it("dates the channel from its earliest participant", () => {
+    expect(voiceChannelLiveSince([])).toBeNull();
+    expect(voiceChannelLiveSince([participant(MERT, 40), participant(LENA, 12)])).toBe(12);
+  });
+
+  it("formats the short and the departure-board clock", () => {
+    expect(formatVoiceDuration(0)).toBe("0:00");
+    expect(formatVoiceDuration(769)).toBe("12:49");
+    expect(formatVoiceDuration(4324)).toBe("1:12:04");
+    expect(formatVoiceClock(2539)).toBe("00:42:19");
+    expect(formatVoiceClock(4324)).toBe("01:12:04");
+  });
+
+  it("numbers a voice channel among the Space's voice channels", () => {
+    const channel = (channelId: string, channelType: "text" | "voice"): ScopedChannelSummary => ({
+      channelId,
+      name: channelId,
+      mode: "read_write",
+      channelType,
+      isPrivate: false,
+      unreadCount: 0,
+      categoryId: null,
+    });
+    const channels = [channel("t1", "text"), channel("v1", "voice"), channel("v2", "voice")];
+    expect(voiceChannelNumber(channels, "v2")).toBe("02");
+    expect(voiceChannelNumber(channels, "t1")).toBeNull();
+  });
+});
+
+describe("naming", () => {
+  const prefix = (accountId: string) => accountId.slice(0, 12);
+
+  it("names this account by its profile on any of its devices, a friend by name, anyone else by prefix", () => {
+    const friends = new Map([[MERT, "Mert Kaya"]]);
+    const self = participant(LOCAL, 1, { isLocal: true });
+    const otherDevice = participant(LOCAL, 1, { deviceId: "second", isLocal: false });
+    expect(voiceParticipantName(self, LOCAL, "Deniz", friends, prefix)).toBe("Deniz");
+    expect(voiceParticipantName(otherDevice, LOCAL, "Deniz", friends, prefix)).toBe("Deniz");
+    expect(voiceParticipantName(self, LOCAL, "  ", friends, prefix)).toBe(LOCAL.slice(0, 12));
+    expect(voiceParticipantName(participant(MERT, 1), LOCAL, null, friends, prefix)).toBe(
+      "Mert Kaya",
+    );
+    expect(voiceParticipantName(participant(LENA, 1), LOCAL, null, friends, prefix)).toBe(
+      LENA.slice(0, 12),
+    );
+  });
+
+  it("takes a name's first word and shortens a device id to two groups of four", () => {
+    expect(voiceFirstName("  Aiko Tanaka ")).toBe("Aiko");
+    expect(voiceFirstName("aaaabbbbcccc")).toBe("aaaabbbbcccc");
+    expect(voiceDeviceCode("2b7e-11d0-9f00")).toBe("2B7E\u00b711D0");
+    expect(voiceDeviceCode("ab")).toBe("AB");
+  });
+});
+
+describe("voiceLinkMap", () => {
+  it("draws this device as You and the others by first name, with edges only for real links", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(MERT, 2),
+        participant(AIKO, 3, { link: relayedLink }),
+        participant(LENA, 4, { link: { state: "retrying", reason: "failed" } }),
+        participant("e".repeat(64), 5, { link: null }),
+      ],
+      true,
+      () => "Mira Lindqvist",
+      NO_LINKS,
+    );
+    const map = voiceLinkMap(tiles, "You");
+    expect(map.nodes[0]).toEqual({ id: VOICE_SELF_NODE, kind: "self", label: "You" });
+    expect(map.nodes.slice(1).every((node) => node.label === "Mira")).toBe(true);
+    expect(map.nodes).toHaveLength(5);
+    expect(map.edges.map((edge) => [edge.path, edge.live])).toEqual([
+      ["direct", true],
+      ["relayed", true],
+      ["connecting", false],
+    ]);
+  });
+});
+
+describe("presence", () => {
+  it("keeps the links of live sessions and who is online", () => {
+    const presence = parseVoicePresence({
+      members: [
+        { accountId: MERT, online: true, lastSeenMs: null, link: { path: "direct", rttMs: 24.4 } },
+        { accountId: LENA, online: true, lastSeenMs: null, link: { path: "relayed", rttMs: null } },
+        { accountId: AIKO, online: false, lastSeenMs: 5, link: null },
+        { accountId: LOCAL, online: true, link: { path: "sideways", rttMs: 3 } },
+        { online: true, link: { path: "direct", rttMs: 1 } },
+      ],
+      sharing: true,
+    });
+    expect([...presence.links.entries()]).toEqual([
+      [MERT, { path: "direct", rttMs: 24 }],
+      [LENA, { path: "relayed", rttMs: null }],
+    ]);
+    expect([...presence.online]).toEqual([MERT, LENA, LOCAL]);
+  });
+
+  it("yields nothing for a malformed answer", () => {
+    expect(parseVoicePresence(null).links.size).toBe(0);
+    expect(parseVoicePresence({ members: "none" }).online.size).toBe(0);
+    expect(
+      parseVoicePresence({ members: [{ accountId: MERT, link: { path: "direct", rttMs: -3 } }] })
+        .links.get(MERT),
+    ).toEqual({ path: "direct", rttMs: null });
+  });
+
+  it("lists the members online who are neither in the call nor this account", () => {
+    const presence = { links: new Map(), online: new Set([MERT, LENA, LOCAL, AIKO]) };
+    expect(voiceOthersOnline(presence, [participant(LENA, 1)], LOCAL)).toEqual([MERT, AIKO]);
+    expect(voiceOthersOnline(NO_VOICE_PRESENCE, [], LOCAL)).toEqual([]);
+  });
+});

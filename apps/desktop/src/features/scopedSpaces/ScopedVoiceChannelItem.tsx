@@ -1,35 +1,42 @@
-import { HeadphoneOff, Lock, MicOff, Settings, TriangleAlert, Volume2 } from "lucide-react";
+import { AudioLines, HeadphoneOff, Lock, MicOff, TriangleAlert, Volume2 } from "lucide-react";
+import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-
 import {
-  orderedScopedVoiceParticipants,
-  scopedVoiceDeviceKey,
-  scopedVoiceLinkNotice,
-} from "./scopedVoiceModel";
+  HubContextMenuLayer,
+  type ContextMenuPosition,
+  type HubMenuEntry,
+} from "../../shared/ui/primitive/HubMenu";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+
+import { scopedVoiceDeviceKey, scopedVoiceLinkNotice } from "./scopedVoiceModel";
+import { VoiceClock, useEarliestSeen } from "./ScopedVoiceStage";
+import { voiceChannelLiveSince, voiceFirstName, voiceJoinOrder } from "./voiceStageModel";
+
+type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } | null;
 
 /**
- * One voice channel in the channel sidebar (plan slice V9): a button that
- * joins it -- moving from another voice channel -- rather than a link, since
- * a voice channel has no timeline to open, and under it the devices taking
- * part, this device first. `connected` marks the channel this device is in;
- * `joining` the one a join is moving to. Presentational: the sidebar passes
- * the channel's cached participants, who speaks in it and how to name an
- * account.
+ * One voice channel in the channel list (design-system 10.3): a button that
+ * joins it -- moving from another voice channel -- and, with `onOpenStage`,
+ * opens its voice stage in the same click (D9); on the connected channel it
+ * only opens the stage. While another voice command runs the row stays
+ * focusable (`aria-disabled`), so focus stays on it through a join. Under it
+ * the devices taking part, in join order. `connected` marks the channel this
+ * device is in, `joining` the one a join is moving to, `active` the one the
+ * route shows (`aria-current`). The row spans its list's width and shows the
+ * participant count, on hover or focus a "Join" hint, and on the connected
+ * channel how long it has been live as far as this device knows.
  *
- * Plan slice V9b: a settings gear sits after the join button, its own
- * button rather than nested in it, so a click opens the channel's settings
- * panel without joining. `onOpenSettings` is `null` for an account that may
- * not manage channels, in which case no gear renders at all; `settingsOpen`
- * marks it pressed while that channel names the open settings panel. The
- * gear stays in the tab order and reachable by keyboard always -- only its
- * opacity, in `scoped-voice.css`, hides it until the row is hovered or has
- * focus within it.
+ * The row's actions menu (right-click, the Menu key or Shift+F10), as the
+ * text channels' rows have it: "Channel settings" when `onOpenSettings` is
+ * given (an account that may manage channels), then `menuEntries` (the
+ * list's own entries, such as moving the channel).
  */
 export function ScopedVoiceChannelItem({
   channel,
@@ -40,8 +47,10 @@ export function ScopedVoiceChannelItem({
   speaking,
   participantName,
   onJoin,
+  onOpenStage,
+  active = false,
   onOpenSettings,
-  settingsOpen,
+  menuEntries = [],
 }: {
   channel: ScopedChannelSummary;
   participants: readonly ScopedVoiceParticipant[];
@@ -53,129 +62,272 @@ export function ScopedVoiceChannelItem({
   speaking: ReadonlySet<string>;
   participantName(participant: ScopedVoiceParticipant): string;
   onJoin(): void;
+  /** Opens this channel's voice stage (its route); the row then also opens it (D9). */
+  onOpenStage?(): void;
+  /** Whether the route shows this channel now. */
+  active?: boolean;
   /** Opens this channel's settings panel; `null` while the account may not manage channels. */
   onOpenSettings: (() => void) | null;
-  /** Whether the settings panel this gear opens currently names this channel. */
-  settingsOpen: boolean;
+  /** More entries for the row's actions menu, after "Channel settings". */
+  menuEntries?: readonly HubMenuEntry[];
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
-  const ordered = orderedScopedVoiceParticipants(participants);
+  const [menu, setMenu] = useState<MenuState>(null);
+  const ordered = useMemo(() => voiceJoinOrder(participants), [participants]);
   const label = connected
     ? text.connectedChannel(channel.name)
     : joining
       ? text.joiningChannel(channel.name)
       : text.joinChannel(channel.name);
+  const liveSinceMs = useEarliestSeen(
+    channel.channelId,
+    connected ? voiceChannelLiveSince(participants) : null,
+  );
+  const blocked = busy && !connected;
+  const entries: HubMenuEntry[] = [
+    ...(onOpenSettings === null
+      ? []
+      : [{ id: "settings", label: text.channelSettings, onSelect: onOpenSettings }]),
+    ...menuEntries,
+  ];
+
+  function activate(event: MouseEvent<HTMLButtonElement>) {
+    if (blocked) {
+      event.preventDefault();
+      return;
+    }
+    if (!connected) onJoin();
+    onOpenStage?.();
+  }
 
   return (
     <>
       <button
         type="button"
-        className="scoped-channel-link scoped-voice-channel-link"
+        data-scope="voice-channel"
+        data-part="row"
         data-connected={connected ? "true" : "false"}
+        data-active={active ? "" : undefined}
         data-private={channel.isPrivate ? "true" : undefined}
         aria-label={label}
+        aria-current={active ? "page" : undefined}
         aria-busy={joining || undefined}
-        disabled={busy && !connected}
-        onClick={onJoin}
+        aria-disabled={blocked || undefined}
+        aria-haspopup={entries.length > 0 ? "menu" : undefined}
+        onClick={activate}
+        onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
+          if (entries.length === 0) return;
+          event.preventDefault();
+          setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+        }}
+        onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+          if (entries.length === 0) return;
+          if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+        }}
       >
-        <Volume2 aria-hidden="true" size={15} />
-        <span className="scoped-channel-name">{channel.name}</span>
-        {channel.isPrivate && <Lock aria-hidden="true" size={13} />}
-      </button>
-      {onOpenSettings !== null && (
-        <HubIconButton
-          className="scoped-voice-channel-settings"
-          label={text.channelSettingsFor(channel.name)}
-          size="compact"
-          aria-pressed={settingsOpen}
-          onClick={onOpenSettings}
+        <span data-scope="voice-channel" data-part="icon" aria-hidden="true">
+          <Volume2 size={16} />
+        </span>
+        <span
+          data-scope="voice-channel"
+          data-part="name"
+          data-truncate=""
+          lang={userTextLang(channel.name)}
         >
-          <Settings aria-hidden="true" size={13} />
-        </HubIconButton>
-      )}
+          {channel.name}
+        </span>
+        {channel.isPrivate && (
+          <span data-scope="voice-channel" data-part="lock" aria-hidden="true">
+            <Lock size={13} />
+          </span>
+        )}
+        <span data-scope="voice-channel" data-part="end">
+          {liveSinceMs !== null && (
+            <span data-scope="voice-channel" data-part="live" aria-hidden="true">
+              <VoiceClock sinceMs={liveSinceMs} label={text.liveFor} />
+            </span>
+          )}
+          {ordered.length > 0 && (
+            <span data-scope="voice-channel" data-part="count" data-numeric="" aria-hidden="true">
+              <span>{ordered.length}</span>
+              <span data-scope="voice-channel" data-part="count-in">
+                {text.countIn}
+              </span>
+            </span>
+          )}
+          {!connected && (
+            <span data-scope="voice-channel" data-part="join-hint" aria-hidden="true">
+              {text.joinHint}
+            </span>
+          )}
+        </span>
+      </button>
       {ordered.length > 0 && (
         <ul
-          className="scoped-voice-participants"
+          data-scope="voice-channel"
+          data-part="participants"
           aria-label={text.participantsLabel(channel.name)}
         >
-          {ordered.map((participant) => (
-            <ScopedVoiceParticipantRow
-              key={scopedVoiceDeviceKey(participant.accountId, participant.deviceId)}
-              participant={participant}
-              name={participantName(participant)}
-              speaking={speaking.has(
-                scopedVoiceDeviceKey(participant.accountId, participant.deviceId),
-              )}
-            />
-          ))}
+          {ordered.map((participant, index) => {
+            const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
+            return (
+              <ScopedVoiceParticipantRow
+                key={key}
+                participant={participant}
+                name={participantName(participant)}
+                speaking={speaking.has(key)}
+                last={index === ordered.length - 1}
+              />
+            );
+          })}
         </ul>
+      )}
+      {menu !== null && (
+        <HubContextMenuLayer
+          label={text.channelActions(channel.name)}
+          items={entries}
+          position={menu.position}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+        />
       )}
     </>
   );
 }
 
 /**
- * One participant device: its avatar, ringed green while it speaks -- said
- * in words for assistive technology too -- its name, its mute and deafen
- * flags, and how this device's voice link to it stands. Only a relayed link
- * warns, with a tooltip saying why; a link still connecting or reconnecting
- * shows a quiet dot.
+ * One participant device under its voice channel: its avatar with the pack's
+ * speaking ring -- said in words for assistive technology too -- its name
+ * (this account shows its own profile name on any of its devices; in full,
+ * and the first word some dialects print), "(you)" on this device, its mute
+ * and deafen flags, and how this device's voice link to it stands. Only a
+ * relayed link warns, with a tooltip saying why; a link still connecting or
+ * reconnecting shows a quiet dot. `last` marks the list's last row (Night
+ * Transit's branch ends there).
  */
-export function ScopedVoiceParticipantRow({
+export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow({
   participant,
   name,
   speaking,
+  last = false,
 }: {
   participant: ScopedVoiceParticipant;
   name: string;
   speaking: boolean;
+  last?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const notice = scopedVoiceLinkNotice(participant.link);
+  const ownName = useCanonicalStore((state) => {
+    const account =
+      state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
+    return account?.state === "ready" && account.accountId === participant.accountId
+      ? (account.profile?.displayName ?? null)
+      : null;
+  });
+  const shown = ownName !== null && ownName.trim() !== "" ? ownName : name;
 
   return (
-    <li className="scoped-voice-participant" data-speaking={speaking ? "true" : "false"}>
+    <li
+      data-scope="voice-participant"
+      data-part="root"
+      data-speaking={speaking ? "true" : "false"}
+      data-local={participant.isLocal ? "" : undefined}
+      data-last={last ? "" : undefined}
+    >
+      <span data-scope="voice-participant" data-part="branch" aria-hidden="true" />
       <HubAvatar
-        className="scoped-voice-avatar"
-        size="compact"
-        label={name}
-        fallback={name}
-        aria-hidden="true"
-        data-speaking={speaking ? "true" : "false"}
+        seed={participant.accountId}
+        name={shown}
+        size="sm"
+        speaking={speaking}
+        standalone={false}
       />
-      <span className="scoped-voice-participant-name">{name}</span>
-      {speaking && <span className="hub-visually-hidden">{text.speaking}</span>}
-      {participant.muted && (
-        <span className="scoped-voice-flag" role="img" aria-label={text.muted}>
-          <MicOff aria-hidden="true" size={13} />
+      <span data-scope="voice-participant" data-part="name">
+        <span
+          data-scope="voice-participant"
+          data-part="name-full"
+          data-truncate=""
+          lang={userTextLang(shown)}
+        >
+          {shown}
         </span>
-      )}
-      {participant.deafened && (
-        <span className="scoped-voice-flag" role="img" aria-label={text.deafened}>
-          <HeadphoneOff aria-hidden="true" size={13} />
+        <span
+          data-scope="voice-participant"
+          data-part="name-first"
+          data-truncate=""
+          lang={userTextLang(shown)}
+          aria-hidden="true"
+        >
+          {voiceFirstName(shown)}
         </span>
-      )}
-      {notice === "relayed" && (
-        <HubTooltip label={text.linkRelayed(name)}>
+        {participant.isLocal && shown !== text.you && (
+          <small data-scope="voice-participant" data-part="you">
+            {text.youSuffix}
+          </small>
+        )}
+        {participant.isLocal && (
+          <span data-scope="voice-participant" data-part="you-tag" aria-hidden="true">
+            {text.youTag}
+          </span>
+        )}
+      </span>
+      {speaking && <HubVisuallyHidden>{text.speaking}</HubVisuallyHidden>}
+      <span data-scope="voice-participant" data-part="flags">
+        {speaking && (
+          <span data-scope="voice-participant" data-part="speaking-icon" aria-hidden="true">
+            <AudioLines size={14} />
+          </span>
+        )}
+        {participant.muted && (
           <span
-            className="scoped-voice-link-warning"
+            data-scope="voice-participant"
+            data-part="flag"
+            data-flag="muted"
             role="img"
-            tabIndex={0}
-            aria-label={text.linkRelayed(name)}
+            aria-label={text.muted}
           >
-            <TriangleAlert aria-hidden="true" size={13} />
+            <MicOff aria-hidden="true" size={14} />
           </span>
-        </HubTooltip>
-      )}
-      {(notice === "connecting" || notice === "reconnecting") && (
-        <span className="scoped-voice-link-pending" data-link={notice}>
-          <span className="hub-visually-hidden">
-            {notice === "connecting" ? text.linkConnecting : text.linkReconnecting}
+        )}
+        {participant.deafened && (
+          <span
+            data-scope="voice-participant"
+            data-part="flag"
+            data-flag="deafened"
+            role="img"
+            aria-label={text.deafened}
+          >
+            <HeadphoneOff aria-hidden="true" size={14} />
           </span>
-        </span>
-      )}
+        )}
+        {notice === "relayed" && (
+          <HubTooltip kind="description" content={text.linkRelayed(shown)}>
+            <span
+              data-scope="voice-participant"
+              data-part="flag"
+              data-flag="relayed"
+              role="img"
+              tabIndex={0}
+              aria-label={text.linkRelayed(shown)}
+            >
+              <TriangleAlert aria-hidden="true" size={14} />
+            </span>
+          </HubTooltip>
+        )}
+        {(notice === "connecting" || notice === "reconnecting") && (
+          <span data-scope="voice-participant" data-part="pending" data-link={notice}>
+            <HubVisuallyHidden>
+              {notice === "connecting" ? text.linkConnecting : text.linkReconnecting}
+            </HubVisuallyHidden>
+          </span>
+        )}
+      </span>
     </li>
   );
-}
+});

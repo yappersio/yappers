@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedVoiceDevicesResponse } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, hasPart, isChecked, textContent } from "../../test/markup";
 
 import { ScopedVoiceSettingsControls } from "./ScopedVoiceSettings";
 import {
@@ -18,7 +19,7 @@ const DEVICES: ScopedVoiceDevicesResponse = {
     { deviceId: "mic-2", name: "", isDefault: false },
   ],
   outputs: [{ deviceId: "speakers", name: "Speakers", isDefault: true }],
-  selectedInputDeviceId: "mic-2",
+  selectedInputDeviceId: "mic-1",
   selectedOutputDeviceId: null,
 };
 
@@ -60,56 +61,71 @@ function render({
   );
 }
 
+function comboboxText(html: string, name: string): string {
+  const node = byRole(html, "combobox", name);
+  if (node === null) throw new Error(`no select is named ${name}`);
+  return textContent(node);
+}
+
 describe("ScopedVoiceSettingsControls", () => {
-  it("lists the input and output devices with the system default and the selection", () => {
+  it("shows the selected input device and the system default output in Hub's own selects", () => {
     const html = render();
-    expect(html).toContain("Input device");
-    expect(html).toContain("Output device");
-    expect(html).toContain(">Desk microphone (default)<");
-    expect(html).toContain(">Unnamed device<");
-    expect(html).toMatch(/<option value="mic-2" selected="">/);
-    // The output follows the system default.
-    expect(html).toMatch(/<option value="" selected="">System default<\/option>/);
+    expect(html).not.toContain("<select");
+    expect(comboboxText(html, "Input device")).toContain("Desk microphone (default)");
+    expect(comboboxText(html, "Output device")).toContain("System default");
   });
 
-  it("offers voice activity by default and push to talk with its key once chosen", () => {
+  it("keeps a device that disappeared shown as unavailable instead of switching silently", () => {
+    const html = render({ devices: { ...DEVICES, selectedInputDeviceId: "unplugged" } });
+    expect(comboboxText(html, "Input device")).toContain("Unavailable device");
+  });
+
+  it("offers voice activity by default, with the key row disabled rather than removed", () => {
     const activity = render();
-    expect(activity).toMatch(/<input(?=[^>]*value="voice_activity")(?=[^>]*checked="")[^>]*>/);
-    expect(activity).not.toContain("Push-to-talk key");
+    expect(isChecked(activity, "Voice activity")).toBe(true);
+    expect(isChecked(activity, "Push to talk")).toBe(false);
+    expect(hasPart(activity, "voice-settings", "key-row")).toBe(true);
+    expect(activity).toContain("Choose Push to talk to use a key.");
+    const switchNode = byRole(activity, "switch", "Also while Hub isn't focused");
+    expect(switchNode).not.toBeNull();
+    expect(switchNode !== null && "disabled" in switchNode.attrs).toBe(true);
 
     const ptt = render({ pushToTalk: true });
-    expect(ptt).toMatch(/<input(?=[^>]*value="push_to_talk")(?=[^>]*checked="")[^>]*>/);
-    expect(ptt).toContain('aria-label="Push-to-talk key: `. Change key"');
-    expect(ptt).toContain("Also while Hub isn&#x27;t focused");
+    expect(isChecked(ptt, "Push to talk")).toBe(true);
+    expect(ptt).toContain("Press the button, then the key to hold while you talk.");
+    const enabledSwitch = byRole(ptt, "switch", "Also while Hub isn't focused");
+    expect(enabledSwitch !== null && "disabled" in enabledSwitch.attrs).toBe(false);
   });
 
-  it("says when the global shortcut could not be registered and push to talk stays in the window", () => {
-    const html = render({
+  it("says in the switch's message line when the global shortcut failed or holds", () => {
+    const failed = render({
       pushToTalk: true,
       shortcut: { ...DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE, global: true },
       globalShortcutStatus: "failed",
     });
-    expect(html).toContain('role="alert"');
-    expect(html).toContain("couldn&#x27;t be registered for every app");
+    expect(failed).toContain("couldn&#x27;t be registered for every app");
+    const active = render({
+      pushToTalk: true,
+      shortcut: { ...DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE, global: true },
+      globalShortcutStatus: "registered",
+    });
+    expect(active).toContain("Works in every app while you&#x27;re in a voice channel.");
     const turkish = render({
       pushToTalk: true,
       shortcut: { ...DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE, global: true },
       globalShortcutStatus: "failed",
       locale: "tr",
     });
-    expect(turkish).toContain("tüm uygulamalar için kaydedilemedi");
+    expect(turkish).toContain("t\u00fcm uygulamalar i\u00e7in kaydedilemedi");
   });
 
   it("waits while the devices load and shows the audio refusal's message", () => {
-    expect(render({ devices: null, devicesStatus: "loading" })).toContain(
-      "Loading audio devices…",
-    );
     const refused = render({
       devices: null,
       devicesStatus: "error",
       devicesErrorCode: "scoped_audio_unavailable",
     });
+    expect(byRole(refused, "alert")).not.toBeNull();
     expect(refused).toContain("can&#x27;t be listed right now");
-    expect(refused).toMatch(/<select disabled="">/);
   });
 });

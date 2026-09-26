@@ -1,382 +1,1517 @@
-/* Space voice (plan slice V9): voice channels and their participants in the
-   channel sidebar, the voice panel at the bottom left of the Spaces view,
-   and the voice settings shared by the panel's popover and the settings
-   page. Plan slice V9b adds the channel row's settings gear. */
+/*
+ * Space voice (plan 7.11, design-system 9.7 and 10.3): the anatomy every
+ * experience shares, drawn from the look's tokens -- the voice channel rows
+ * and their participants, the voice panel in the nav footer, the voice stage
+ * (header, top band, tile area, foot), the voice session in the context
+ * column and the voice settings. Imported into hub.features by
+ * styles/imports/p5.css; each experience's own dialect is a block in
+ * styles/skins/voice.css.
+ *
+ * The parts only some concepts print (the first name, the "You" tag, the
+ * kicker, the links chip, More, the live time in the header, the relay
+ * sentence, the members on the line, the status line's parts, the session's
+ * Relay parts) are hidden here and shown by the dialects that draw them.
+ *
+ * Motion: transform and opacity only. The speaking ripples, the level bar and
+ * the signal bars are functional indicators (5.4): they run only while
+ * someone speaks and stop under reduced motion. Nothing here changes a box's
+ * size when a voice state changes.
+ */
 
-/* The row (`ScopedChannelSidebar`'s `<li>`): the join button and, once the
-   account may manage channels, its settings gear sit side by side; the
-   participants list and the owner's reorder controls below still take a
-   row of their own, unchanged from plan slice V9. */
-.scoped-voice-channel {
+/* ------------------------------------------------------------------ */
+/* Channel rows.                                                       */
+
+[data-scope="voice-channel"][data-part="row"] {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  column-gap: var(--hub-space-1);
-  row-gap: 0;
+  gap: 9px;
+  inline-size: 100%;
+  min-width: 0;
+  block-size: var(--hub-layout-row-h);
+  margin-block: 1px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--hub-radius-row);
+  background: transparent;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-nav-item);
+  text-align: start;
+  cursor: pointer;
 }
 
-/* A voice channel is a button, not a link: it joins rather than opens. It
-   fills its row beside the gear (a zero basis, never `width: 100%`, which
-   would wrap the gear onto a line of its own). */
-.scoped-voice-channel-link {
-  flex: 1 1 0%;
+[data-scope="voice-channel"][data-part="row"]:hover {
+  background: var(--hub-surface-nav-hover);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="voice-channel"][data-part="row"][data-active] {
+  background: var(--hub-surface-selected);
+  box-shadow: var(--hub-surface-selected-edge);
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+[data-scope="voice-channel"][data-part="row"][aria-disabled="true"] {
+  cursor: default;
+}
+
+[data-scope="voice-channel"][data-part="icon"],
+[data-scope="voice-channel"][data-part="lock"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="voice-channel"][data-part="row"][data-connected="true"] [data-part="icon"] {
+  color: var(--hub-voice-live);
+}
+
+/* The line box holds descenders: the name never clips a "g" or a "Q". */
+[data-scope="voice-channel"][data-part="name"] {
+  flex: 0 1 auto;
   min-width: 0;
-  border: none;
+  overflow: hidden;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The row's end: how long it has been live (the dialects that print it), the count and the Join hint. */
+[data-scope="voice-channel"][data-part="end"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+[data-scope="voice-channel"][data-part="count"],
+[data-scope="voice-channel"][data-part="live"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-scope="voice-channel"][data-part="live"] {
+  display: none;
+  color: var(--hub-voice-live);
+  font-family: var(--hub-font-mono);
+}
+
+[data-scope="voice-channel"][data-part="count-in"] {
+  display: none;
+}
+
+/* The Join hint takes its room always and only shows on hover or focus. */
+[data-scope="voice-channel"][data-part="join-hint"] {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-positive-soft);
+  color: var(--hub-positive-ink);
+  font: var(--hub-type-meta);
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="voice-channel"][data-part="row"]:hover [data-part="join-hint"],
+[data-scope="voice-channel"][data-part="row"]:focus-visible [data-part="join-hint"] {
+  opacity: 1;
+}
+
+[data-scope="voice-channel"][data-part="participants"] {
+  margin: 1px 0 4px 20px;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="voice-participant"][data-part="root"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  block-size: 28px;
+  padding: 0 6px 0 8px;
+  border-radius: var(--hub-radius-sm);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-meta);
+  font-size: 13px;
+}
+
+[data-scope="voice-participant"][data-part="root"]:hover {
+  background: var(--hub-surface-nav-hover);
+}
+
+[data-scope="voice-participant"][data-part="root"][data-speaking="true"] [data-part="name"] {
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+[data-scope="voice-participant"][data-part="branch"] {
+  display: none;
+}
+
+[data-scope="voice-participant"][data-part="name"] {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-scope="voice-participant"][data-part="name"] > [data-truncate] {
+  min-width: 0;
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-participant"][data-part="name-first"],
+[data-scope="voice-participant"][data-part="you-tag"],
+[data-scope="voice-participant"][data-part="speaking-icon"] {
+  display: none;
+}
+
+[data-scope="voice-participant"][data-part="you"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+  font-size: 12px;
+}
+
+[data-scope="voice-participant"][data-part="flags"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="voice-participant"][data-part="speaking-icon"] {
+  color: var(--hub-voice-live);
+}
+
+[data-scope="voice-participant"][data-part="flag"] {
+  display: grid;
+  place-items: center;
+  color: var(--hub-danger);
+}
+
+[data-scope="voice-participant"][data-part="flag"][data-flag="relayed"] {
+  color: var(--hub-warning);
+}
+
+/* A link still connecting or reconnecting: a quiet dot, never a spinner. */
+[data-scope="voice-participant"][data-part="pending"] {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-tertiary);
+  opacity: 0.6;
+}
+
+/* ------------------------------------------------------------------ */
+/* The clock: one form per dialect.                                    */
+
+[data-scope="voice-clock"][data-part="root"] {
+  display: inline-flex;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-scope="voice-clock"][data-part="long"] {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Voice panel (nav footer).                                           */
+
+/* The footer's own inset (the pack's) places the card; the card adds none. */
+[data-scope="voice-panel"][data-part="root"] {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-voice-panel-bg);
+  box-shadow: var(--hub-voice-panel-edge);
+  color: var(--hub-voice-panel-fg);
+}
+
+[data-scope="voice-panel"][data-part="top"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+[data-scope="voice-panel"][data-part="signal"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-positive-soft);
+  color: var(--hub-voice-panel-live);
+}
+
+[data-scope="voice-panel"][data-part="bars"] {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  block-size: 12px;
+}
+
+[data-scope="voice-panel"][data-part="bars"] > i {
+  inline-size: 3px;
+  border-radius: var(--hub-radius-xs);
+  background: currentColor;
+  transform-origin: 50% 100%;
+}
+
+[data-scope="voice-panel"][data-part="bars"] > i:nth-child(1) {
+  block-size: 5px;
+  animation-delay: calc(var(--hub-motion-breathe) * -0.1333);
+}
+
+[data-scope="voice-panel"][data-part="bars"] > i:nth-child(2) {
+  block-size: 11px;
+  animation-delay: calc(var(--hub-motion-breathe) * -0.4);
+}
+
+[data-scope="voice-panel"][data-part="bars"] > i:nth-child(3) {
+  block-size: 8px;
+  animation-delay: calc(var(--hub-motion-breathe) * -0.6);
+}
+
+/* The bars move only while someone in the channel speaks. */
+[data-scope="voice-panel"][data-part="signal"][data-speaking] [data-part="bars"] > i {
+  animation-name: hub-voice-eq;
+  animation-duration: calc(var(--hub-motion-breathe) * 0.7333);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+
+@keyframes hub-voice-eq {
+  from {
+    transform: scaleY(0.45);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+[data-scope="voice-panel"][data-part="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+[data-scope="voice-panel"][data-part="state"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--hub-voice-panel-live);
+  font: var(--hub-type-meta);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-panel"][data-part="state"] > svg {
+  display: none;
+}
+
+[data-scope="voice-panel"][data-part="state"][data-state="no_audio"] {
+  color: var(--hub-voice-panel-danger);
+}
+
+[data-scope="voice-panel"][data-part="state"][data-state="joining"] {
+  color: var(--hub-voice-panel-fg-muted);
+}
+
+/* The reserved line: where the call is, push to talk's key; a notice takes the place's room. */
+[data-scope="voice-panel"][data-part="where"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  block-size: 16px;
+  color: var(--hub-voice-panel-fg-muted);
+  font: var(--hub-type-meta);
+  line-height: 16px;
+}
+
+[data-scope="voice-panel"][data-part="where"] > * {
+  min-width: 0;
+}
+
+[data-scope="voice-panel"][data-part="where"][data-notice] > :not([data-part="notice"], [data-voice-part="media-retry"]) {
+  display: none;
+}
+
+[data-scope="voice-panel"][data-part="place"] {
+  display: block;
+  flex: 1;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
+  color: inherit;
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
 
-.scoped-voice-channel-link:disabled {
+[data-scope="voice-panel"][data-part="place"] > [data-truncate],
+[data-scope="voice-panel"][data-part="notice"] > [data-truncate] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-panel"][data-part="place"]:hover [data-part="channel"] {
+  text-decoration: underline;
+}
+
+[data-scope="voice-panel"][data-part="channel"] {
+  font-weight: inherit;
+}
+
+[data-scope="voice-panel"][data-part="sep-dot"] {
+  display: none;
+}
+
+[data-scope="voice-panel"][data-part="ptt"] {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+[data-scope="voice-panel"][data-part="ptt"][data-transmitting] {
+  color: var(--hub-voice-panel-live);
+}
+
+[data-scope="voice-panel"][data-part="notice"] {
+  flex: 0 1 auto;
+  color: var(--hub-voice-panel-danger);
+}
+
+[data-scope="voice-panel"][data-part="where"][data-notice] > [data-part="notice"] {
+  flex: 1;
+}
+
+[data-voice-part="media-retry"] {
+  flex: none;
+}
+
+[data-scope="voice-panel"][data-part="ping"],
+[data-scope="voice-panel"][data-part="timer"] {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--hub-voice-panel-fg-muted);
+  font: 500 11px/1 var(--hub-font-mono);
+}
+
+[data-scope="voice-panel"][data-part="relay-chip"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  block-size: 22px;
+  padding: 0 7px 0 6px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-warning-soft);
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-warning);
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-meta);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-scope="voice-panel"][data-part="relayed-count"],
+[data-scope="voice-panel"][data-part="relay-peer"] {
+  display: none;
+}
+
+/* A second line only the dialects that print one show (Horizon's push to talk, Pixel City's links). */
+[data-scope="voice-panel"][data-part="line"] {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  block-size: 16px;
+  margin: 6px 0 0;
+  color: var(--hub-voice-panel-fg-muted);
+  font: var(--hub-type-meta);
+  font-size: 11.5px;
+}
+
+[data-scope="voice-panel"][data-part="links"],
+[data-scope="voice-panel"][data-part="ptt-line"] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+[data-scope="voice-panel"][data-part="controls"] {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-block-start: 8px;
+}
+
+[data-scope="voice-panel"] [data-voice-part^="panel-"] {
+  inline-size: 100%;
+  block-size: 34px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-voice-button-bg);
+  color: var(--hub-voice-button-fg);
+}
+
+/* The voice controls draw their own fills; the primitives' hover layer stays off. */
+[data-voice-part^="panel-"]::before,
+[data-voice-part^="bar-"]::before {
+  display: none;
+}
+
+[data-scope="voice-panel"] [data-voice-part^="panel-"]:hover {
+  background: var(--hub-voice-button-bg-hover);
+}
+
+[data-scope="voice-panel"] [data-voice-part^="panel-"][data-pressed] {
+  background: var(--hub-voice-toggle-on-bg);
+  color: var(--hub-voice-toggle-on-fg);
+}
+
+[data-scope="voice-panel"] [data-voice-part="panel-leave"] {
+  background: var(--hub-danger-fill);
+  color: var(--hub-danger-fill-fg);
+}
+
+[data-scope="voice-panel"] [data-voice-part="panel-leave"]:hover {
+  background: var(--hub-danger-fill-hover);
+  color: var(--hub-danger-fill-hover-fg);
+}
+
+/* Leave's word: read always, printed only by the dialects that print it (Relay). */
+[data-scope="voice-panel"][data-part="leave-label"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The settings glyph: the sliders most concepts draw; Open Sky draws the gear. */
+[data-scope="voice-settings"][data-part="icon-sliders"],
+[data-scope="voice-settings"][data-part="icon-gear"] {
+  display: grid;
+  place-items: center;
+}
+
+[data-scope="voice-settings"][data-part="icon-gear"] {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Voice stage header (the stage header slot).                         */
+
+[data-scope="voice-stage"][data-part="header"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  block-size: var(--hub-layout-header-h);
+  padding: 0 12px 0 20px;
+}
+
+[data-scope="voice-stage"][data-part="heading"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+[data-scope="voice-stage"][data-part="header-icon"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--hub-voice-live);
+}
+
+[data-scope="voice-stage"][data-part="kicker"] {
+  display: none;
+  align-items: center;
+  gap: 7px;
+}
+
+[data-scope="voice-stage"][data-part="title"] {
+  flex: none;
+  min-width: 0;
+  max-inline-size: 40%;
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-channel-title);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-stage"][data-part="title"]:focus {
+  outline: none;
+}
+
+[data-scope="voice-stage"][data-part="title"]:focus-visible {
+  border-radius: var(--hub-radius-xs);
+  box-shadow: var(--hub-focus-ring);
+}
+
+[data-scope="voice-stage"][data-part="meta"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding-inline-start: 12px;
+  border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+[data-scope="voice-stage"][data-part="meta-space"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-scope="voice-stage"][data-part="header-actions"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+[data-scope="voice-stage"][data-part="links-chip"],
+[data-scope="voice-stage"][data-part="header-live"],
+[data-scope="voice-stage"][data-part="more"] {
+  display: none;
+  align-items: center;
+}
+
+/*
+ * The encryption statements (voice media is end-to-end encrypted; relays forward sealed packets),
+ * each where a concept draws it: the title chip (Open Sky), the topic's clause (Aperture), the
+ * kicker's clause (Relay), the stage's chip (Aperture), the footer's part (Night Transit, Relay).
+ */
+[data-scope="voice-stage"]:is(
+    [data-part="e2ee-chip"],
+    [data-part="meta-e2ee-sep"],
+    [data-part="meta-e2ee"],
+    [data-part="top-e2ee"]
+  ) {
+  display: none;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Voice stage body: a top band (the live sign), the tile area (which  */
+/* scrolls when its rows do not fit), a line for the members on the    */
+/* line, and the foot (the stage bar, or Join voice).                  */
+
+/* `contain: inline-size`: the tiles never widen the stage track they sit in. */
+/*
+ * `--voice-pitch` is the card's width: the dialect's own (`--voice-pitch-max`) while a row of
+ * `--voice-row` cards fits the tile area, narrower in a narrow stage, never below
+ * `--voice-pitch-min` (then the rows wrap). `cqi` resolves against the tile area.
+ */
+[data-scope="voice-stage"][data-part="root"] {
+  --voice-pitch-max: 212px;
+  --voice-pitch-min: 150px;
+  --voice-gap: 18px;
+  --voice-pitch: clamp(
+    var(--voice-pitch-min),
+    calc((100cqi - (var(--voice-row, 4) - 1) * var(--voice-gap)) / var(--voice-row, 4)),
+    var(--voice-pitch-max)
+  );
+  position: relative;
+  contain: inline-size;
+  display: grid;
+  grid-template-areas: "top" "scroll" "line" "foot";
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+[data-scope="voice-stage"][data-part="decor"] {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-scope="voice-stage"][data-part="decor"] > * {
+  position: absolute;
+  inset: 0;
+}
+
+[data-scope="voice-stage"][data-part="top"] {
+  display: flex;
+  grid-area: top;
+  justify-content: center;
+  min-width: 0;
+  padding: 20px 24px 0;
+}
+
+[data-scope="voice-stage"][data-part="top"]:empty {
+  padding: 0;
+}
+
+[data-scope="voice-stage"][data-part="live"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  block-size: 30px;
+  margin: 0;
+  padding: 0 12px 0 10px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-chrome);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-meta);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-scope="voice-stage"][data-part="live-dot"] {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-voice-speaking);
+}
+
+/* Who speaks now: the dialects that sign it show it, its room reserved. */
+[data-scope="voice-stage"][data-part="now"] {
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-scope="voice-stage"][data-part="live"] [data-scope="voice-clock"] {
+  font-family: var(--hub-font-mono);
+  font-weight: 500;
+}
+
+/*
+ * A media error: one line over the top band, in room no tile uses, never
+ * reserving a band or moving anything; the voice panel carries the alert and
+ * the full sentence.
+ */
+[data-voice-part="media-error"] {
+  z-index: 3;
+  grid-area: top;
+  align-self: start;
+  justify-self: center;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  max-inline-size: min(640px, calc(100% - 48px));
+  margin-block-start: 12px;
+  padding: 6px 6px 6px 14px;
+  background: linear-gradient(var(--hub-danger-soft), var(--hub-danger-soft)), var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-float);
+}
+
+[data-voice-part="media-error"] > [data-scope="callout"] {
+  grid-row: 1;
+  grid-column: auto;
+  white-space: nowrap;
+}
+
+[data-voice-part="media-error"] > [data-part="body"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/*
+ * The tile area. It scrolls when the rows do not fit; its padding leaves
+ * room for the speaking glow and ripples. Auto margins place the tiles where
+ * each dialect wants them and fall back to the start when they overflow, so
+ * nothing is ever out of reach above the scroll origin.
+ */
+[data-scope="voice-stage"][data-part="scroll"] {
+  display: flex;
+  grid-area: scroll;
+  flex-direction: column;
+  min-width: 0;
+  min-block-size: 0;
+  padding: 24px 24px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+
+/* Rows of at most four (`--voice-row`, set by the stage), centred, at the dialect's card pitch. */
+[data-scope="voice-stage"][data-part="tiles"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--voice-gap);
+  inline-size: 100%;
+  max-inline-size: calc(var(--voice-row, 4) * var(--voice-pitch) + (var(--voice-row, 4) - 1) * var(--voice-gap));
+  margin: auto;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="voice-stage"][data-part="list"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  align-content: start;
+  gap: 4px 16px;
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-voice-part="empty"],
+[data-voice-part="error"] {
+  margin: auto;
+}
+
+/* The stage-level relay sentence repeats each relayed tile's own note; only dialects that draw it show it. */
+[data-scope="voice-stage"][data-part="relay-note"] {
+  display: none;
+}
+
+/* The members online but not in the call; only dialects that draw them show them. */
+[data-scope="voice-stage"][data-part="on-line"] {
+  display: none;
+  grid-area: line;
+}
+
+[data-scope="voice-stage"][data-part="foot"] {
+  display: grid;
+  grid-area: foot;
+  justify-items: center;
+  min-width: 0;
+  padding: 0 24px 24px;
+}
+
+[data-scope="voice-stage"][data-part="join"] {
+  display: flex;
+  justify-content: center;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tiles.                                                              */
+
+[data-scope="voice-tile"][data-part="root"] {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  inline-size: var(--voice-pitch);
+  min-width: 0;
+  padding: 22px 16px 16px;
+  border-radius: var(--hub-radius-stage);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-float);
+  text-align: center;
+  contain: layout;
+  animation: hub-voice-tile-in var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+@keyframes hub-voice-tile-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+[data-scope="voice-tile"][data-part="root"][data-speaking] {
+  outline: 2px solid var(--hub-voice-speaking-glow);
+  outline-offset: 0;
+}
+
+[data-scope="voice-tile"][data-part="frame"],
+[data-scope="voice-tile"][data-part="topline"],
+[data-scope="voice-tile"][data-part="relay-badge"],
+[data-scope="voice-tile"][data-part="name-first"],
+[data-scope="voice-tile"][data-part="name-you-tag"],
+[data-scope="voice-tile"][data-part="meter"] {
+  display: none;
+}
+
+[data-scope="voice-tile"][data-part="avatar"] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin-block-end: 14px;
+}
+
+[data-scope="voice-tile"][data-part="avatar"] > [data-scope="avatar"][data-part="root"] {
+  inline-size: 92px;
+  block-size: 92px;
+}
+
+[data-scope="voice-tile"][data-part="ripples"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+[data-scope="voice-tile"][data-part="ripples"] > i {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--hub-voice-speaking-glow);
+  border-radius: var(--hub-radius-avatar);
+  opacity: 0;
+}
+
+/* The ripples stay mounted and run only while the tile speaks. */
+[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="ripples"] > i {
+  animation: hub-voice-ripple calc(var(--hub-motion-breathe) * 1.7333) var(--hub-ease-standard) infinite;
+}
+
+[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="ripples"] > i:nth-child(2) {
+  animation-delay: calc(var(--hub-motion-breathe) * 0.8667);
+}
+
+@keyframes hub-voice-ripple {
+  from {
+    opacity: 0.8;
+    transform: scale(1.04);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+[data-scope="voice-tile"][data-part="badge"] {
+  position: absolute;
+  inset-block-end: -4px;
+  inset-inline-end: -8px;
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-danger);
+}
+
+[data-scope="voice-tile"][data-part="relay-chip"] {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  block-size: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-warning-soft);
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-warning);
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-meta);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-scope="voice-tile"][data-part="relay-chip-rtt"] {
+  display: none;
+}
+
+[data-scope="voice-tile"][data-part="name"] {
+  display: flex;
+  align-items: baseline;
+  align-self: stretch;
+  justify-content: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  color: var(--hub-text-primary);
+  font: 700 16px/1.2 var(--hub-font-display);
+}
+
+[data-scope="voice-tile"][data-part="name"] > [data-truncate] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-tile"][data-part="you"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+  font: 500 12px/1 var(--hub-font-ui);
+}
+
+[data-scope="voice-tile"][data-part="state"] {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  justify-content: center;
+  gap: 6px;
+  block-size: 20px;
+  margin-block-start: 5px;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
+  font-size: 13px;
+}
+
+[data-scope="voice-tile"][data-part="state"][data-state="speaking"] {
+  color: var(--hub-voice-live);
+  font-weight: 600;
+}
+
+[data-scope="voice-tile"][data-part="state"][data-state="muted"],
+[data-scope="voice-tile"][data-part="state"][data-state="deafened"] {
+  color: var(--hub-danger);
+  font-weight: 600;
+}
+
+/* A level meter some dialects print in the speaking chip. */
+[data-scope="voice-tile"][data-part="meter"] {
+  align-items: flex-end;
+  gap: 2px;
+  block-size: 12px;
+}
+
+[data-scope="voice-tile"][data-part="meter"] > i {
+  inline-size: 2.5px;
+  block-size: 100%;
+  border-radius: var(--hub-radius-xs);
+  background: currentColor;
+  transform-origin: 50% 100%;
+  animation: hub-voice-eq calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
+}
+
+[data-scope="voice-tile"][data-part="path"] {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: stretch;
+  margin-block-start: 12px;
+  padding-block-start: 10px;
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  color: var(--hub-text-tertiary);
+  font: 500 11px/1 var(--hub-font-mono);
+}
+
+[data-scope="voice-tile"][data-part="path"] > [data-numeric] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-tile"][data-part="path-dot"] {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-link-direct);
+}
+
+[data-scope="voice-tile"][data-part="path"][data-path="self"] [data-part="path-dot"] {
+  background: var(--hub-accent);
+}
+
+[data-scope="voice-tile"][data-part="path"][data-path="relayed"] {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="voice-tile"][data-part="path"][data-path="relayed"] [data-part="path-dot"] {
+  background: var(--hub-link-relay);
+}
+
+[data-scope="voice-tile"][data-part="path"][data-path="connecting"] [data-part="path-dot"],
+[data-scope="voice-tile"][data-part="path"][data-path="reconnecting"] [data-part="path-dot"] {
+  background: var(--hub-link-unknown);
+}
+
+/* The relay sentence stays readable to assistive technology in every dialect; only some draw it. */
+[data-scope="voice-tile"][data-part="relay-note"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-scope="voice-tile"][data-part="level"] {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  block-size: 3px;
+  overflow: hidden;
+  border-end-start-radius: var(--hub-radius-stage);
+  border-end-end-radius: var(--hub-radius-stage);
+}
+
+/* The level bar stays mounted and shows only while the tile speaks. */
+[data-scope="voice-tile"][data-part="level"] > i {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--hub-voice-speaking), transparent);
+  opacity: 0;
+}
+
+[data-scope="voice-tile"][data-part="root"][data-speaking] [data-part="level"] > i {
+  opacity: 1;
+  animation: hub-voice-level calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
+}
+
+@keyframes hub-voice-level {
+  from {
+    transform: scaleX(0.3);
+  }
+  to {
+    transform: scaleX(0.9);
+  }
+}
+
+/* The compact list past 25 participants. */
+[data-scope="voice-list-row"][data-part="root"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+  min-block-size: 52px;
+  padding: 6px 10px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+  contain: layout;
+}
+
+[data-scope="voice-list-row"][data-part="root"] > [data-scope="avatar"] {
+  grid-row: 1 / 3;
+}
+
+[data-scope="voice-list-row"][data-part="name"] {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+[data-scope="voice-list-row"][data-part="name"] > [data-truncate] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-list-row"][data-part="state"] {
+  display: flex;
+  grid-row: 1 / 3;
+  grid-column: 3;
+  align-items: center;
+  gap: 4px;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
+}
+
+[data-scope="voice-list-row"][data-part="state"][data-state="speaking"] {
+  color: var(--hub-voice-live);
+}
+
+[data-scope="voice-list-row"][data-part="state"]:is([data-state="muted"], [data-state="deafened"]) {
+  color: var(--hub-danger);
+}
+
+[data-scope="voice-list-row"][data-part="path"] {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  font: 500 11px/1.2 var(--hub-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="voice-list-row"][data-part="path"][data-path="relayed"] {
+  color: var(--hub-warning-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stage bar.                                                          */
+
+[data-scope="voice-stage-bar"][data-part="root"] {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  inline-size: 100%;
+}
+
+[data-scope="voice-stage-bar"][data-part="root"] > [data-scope="toolbar"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 60px;
+  padding: 0 8px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-chrome);
+  box-shadow: var(--hub-shadow-float);
+}
+
+[data-scope="voice-stage-bar"] [data-voice-part^="bar-"],
+[data-scope="voice-stage-bar"][data-part="ptt"] {
+  min-inline-size: 44px;
+  block-size: 44px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-voice-button-bg);
+  color: var(--hub-voice-button-fg);
+}
+
+[data-scope="voice-stage-bar"] [data-voice-part^="bar-"][data-pressed] {
+  background: var(--hub-voice-toggle-on-bg);
+  color: var(--hub-voice-toggle-on-fg);
+}
+
+[data-scope="voice-stage-bar"] [data-voice-part="bar-leave"] {
+  padding: 0 18px;
+  background: var(--hub-danger-fill);
+  color: var(--hub-danger-fill-fg);
+}
+
+[data-scope="voice-stage-bar"][data-part="ptt"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 0;
+  font: var(--hub-type-button);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-scope="voice-stage-bar"][data-part="ptt"][aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
 
-.scoped-voice-channel-link[data-connected="true"] {
-  background: var(--hub-surface-interactive-strong, var(--hub-surface-interactive));
-  color: var(--hub-text-primary);
+[data-scope="voice-stage-bar"][data-part="ptt-track"] {
+  position: relative;
+  flex: none;
+  inline-size: 30px;
+  block-size: 18px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-switch-track);
+  box-shadow: var(--hub-switch-edge);
 }
 
-.scoped-voice-channel-link[aria-busy="true"] {
-  color: var(--hub-text-quiet);
+[data-scope="voice-stage-bar"][data-part="ptt-thumb"] {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-switch-thumb);
+  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
 
-/* The settings gear (plan slice V9b): opens the channel's settings panel
-   without joining it. Hidden until its row is hovered or has keyboard focus
-   within it, or while it names the open settings panel (`aria-pressed`) --
-   opacity, never `display`/`visibility`, so it stays focusable and in the
-   tab order throughout. */
-.scoped-voice-channel-settings {
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+[data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-track"] {
+  background: var(--hub-switch-track-on);
 }
 
-.scoped-voice-channel:hover .scoped-voice-channel-settings,
-.scoped-voice-channel:focus-within .scoped-voice-channel-settings,
-.scoped-voice-channel-settings[aria-pressed="true"] {
-  opacity: 1;
+[data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+  background: var(--hub-switch-thumb-on);
+  transform: translateX(12px);
 }
 
-.scoped-channel-sidebar .scoped-voice-participants {
-  flex-basis: 100%;
-  padding-inline-start: var(--hub-space-6);
-  gap: 0;
+[dir="rtl"] [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+  transform: translateX(-12px);
 }
 
-.scoped-voice-channel > .scoped-channel-move-controls {
-  flex-basis: 100%;
-}
-
-.scoped-voice-participant {
-  min-width: 0;
+[data-scope="voice-stage-bar"][data-part="status"] {
   display: flex;
   align-items: center;
-  gap: var(--hub-space-2);
-  padding: var(--hub-space-1) var(--hub-space-2);
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-  line-height: var(--hub-type-caption-line);
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-meta);
+  white-space: nowrap;
 }
 
-.scoped-voice-participant[data-speaking="true"] {
+/* The status line's parts: each dialect shows the ones its concept prints. */
+[data-scope="voice-stage-bar"][data-part="status"] > span,
+[data-scope="voice-stage-bar"][data-part="mode-sentence"],
+[data-scope="voice-stage-bar"][data-part="mode-ptt"],
+[data-scope="voice-stage-bar"][data-part="mode-kv"],
+[data-scope="voice-stage-bar"][data-part="muted-hint"] {
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-scope="voice-stage-bar"][data-part="e2ee-short"],
+[data-scope="voice-stage-bar"][data-part="codec-code"] {
+  display: none;
+}
+
+[data-scope="voice-stage-bar"][data-part="muted-chip"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+[data-scope="voice-stage-bar"][data-part="muted-chip"] > svg {
+  color: var(--hub-danger);
+}
+
+/* ------------------------------------------------------------------ */
+/* Voice session (context column).                                     */
+
+[data-scope="voice-session"][data-part="root"] {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  padding: 16px 20px 20px;
+}
+
+[data-scope="voice-session"][data-part="header"] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+[data-scope="voice-session"][data-part="footer-sealed"],
+[data-scope="voice-session"][data-part="kicker"],
+[data-scope="voice-session"][data-part="title-links"],
+[data-scope="voice-session"][data-part="count-connected"],
+[data-scope="voice-session"][data-part="heading-peers"],
+[data-scope="voice-session"][data-part="heading-count"],
+[data-scope="voice-session"][data-part="heading-your-audio"],
+[data-scope="voice-session"][data-part="peer-kind"],
+[data-scope="voice-session"][data-part="peer-latency"],
+[data-scope="voice-session"][data-part="audio-summary"],
+[data-scope="voice-session"][data-part="footer"] {
+  display: none;
+}
+
+[data-scope="voice-session"][data-part="title"] {
+  margin: 0;
   color: var(--hub-text-primary);
+  font: var(--hub-type-panel-title);
 }
 
-/* The speaking ring: green around the avatar while the device speaks. The
-   row also says "Speaking" to assistive technology, never colour alone. */
-.scoped-voice-avatar {
-  width: var(--hub-space-6);
-  height: var(--hub-space-6);
-  font-size: var(--hub-type-caption-size);
-  transition: box-shadow var(--hub-motion-control) var(--hub-ease-standard);
+[data-scope="voice-session"][data-part="count"] {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
 }
 
-.scoped-voice-avatar[data-speaking="true"] {
-  border-color: var(--hub-state-success);
-  box-shadow: 0 0 0 2px var(--hub-state-success);
-}
-
-.scoped-voice-participant-name {
-  flex: 1 1 auto;
+/* The link map spans the column edge to edge. */
+[data-scope="voice-session"][data-part="map"] {
+  position: relative;
   min-width: 0;
+  margin-inline: -20px;
+}
+
+[data-scope="voice-session"][data-part="heading"] {
+  margin: 0 0 6px;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-section-label);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+[data-scope="voice-session"][data-part="peers"] {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="voice-session"][data-part="peer"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 11px;
+  align-items: center;
+  min-block-size: 46px;
+  padding: 4px 8px;
+  border-radius: var(--hub-radius-md);
+}
+
+[data-scope="voice-session"][data-part="peer"] > [data-scope="avatar"] {
+  grid-row: 1 / 4;
+}
+
+[data-scope="voice-session"][data-part="peer-name"] {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-size: 14px;
+  line-height: 18px;
+}
+
+[data-scope="voice-session"][data-part="peer-name"] > [data-truncate] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.scoped-voice-flag {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  color: var(--hub-state-danger);
+[data-scope="voice-session"][data-part="peer-path"] {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 5px;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
 }
 
-.scoped-voice-link-warning {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-state-warning-strong);
-  cursor: help;
+[data-scope="voice-session"][data-part="peer-path"][data-path="relayed"] {
+  color: var(--hub-warning-ink);
 }
 
-.scoped-voice-link-warning:focus-visible {
-  outline: 2px solid var(--hub-border-focus);
-  outline-offset: 1px;
+[data-scope="voice-session"][data-part="peer-since"] {
+  grid-column: 2;
+  color: var(--hub-text-tertiary);
+  font: 500 10.5px/1.3 var(--hub-font-mono);
 }
 
-/* A link still connecting or reconnecting: a quiet dot, nothing alarming. */
-.scoped-voice-link-pending {
-  flex-shrink: 0;
-  width: var(--hub-space-2);
-  height: var(--hub-space-2);
-  border-radius: var(--hub-radius-capsule);
-  background: var(--hub-text-quiet);
-}
+/* ------------------------------------------------------------------ */
+/* Voice settings (popover, session and settings page).                */
 
-/* The panel spans the rail and the sidebar under them; every other pane
-   keeps the full height. */
-.scoped-spaces-route[data-voice-panel-visible="true"] {
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-
-.scoped-spaces-route[data-voice-panel-visible="true"] > * {
-  grid-row: 1 / -1;
-}
-
-.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-space-rail,
-.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-channel-sidebar {
-  grid-row: 1;
-}
-
-.scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-voice-panel {
-  grid-row: 2;
-  grid-column: 1 / span 2;
-}
-
-.scoped-spaces-route[data-voice-panel-visible="true"][data-sidebar-visible="false"]
-  > .scoped-voice-panel {
-  grid-column: 1;
-}
-
-.scoped-voice-panel {
+[data-scope="voice-settings"][data-part="root"] {
+  display: grid;
+  gap: 12px;
   min-width: 0;
-  display: grid;
-  gap: var(--hub-space-2);
-  padding: var(--hub-space-3) var(--hub-space-4);
-  border-top: 1px solid var(--hub-border-quiet);
-  border-right: 1px solid var(--hub-border-quiet);
-  background: var(--hub-surface-sticky);
 }
 
-.scoped-voice-panel-status {
-  min-width: 0;
+/* Disabled under voice activity, never removed: the row keeps its room. */
+[data-scope="voice-settings"][data-part="key-row"] {
   display: grid;
-  gap: var(--hub-space-1);
+  gap: 8px;
 }
 
-.scoped-voice-panel-status p {
+[data-scope="voice-settings"][data-part="key-row"][data-state="disabled"] {
+  opacity: 0.72;
+}
+
+[data-scope="voice-settings"][data-part="error"] {
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-meta);
 }
 
-.scoped-voice-panel-state {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  font-family: var(--hub-font-heading);
-  font-size: var(--hub-type-control-size);
-  color: var(--hub-state-success);
+/* ------------------------------------------------------------------ */
+/* Reduced motion: functional indicators hold a static frame.          */
+
+:root[data-hub-motion="reduced"] [data-scope="voice-panel"][data-part="bars"] > i,
+:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="ripples"] > i,
+:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="level"] > i,
+:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="meter"] > i,
+:root[data-hub-motion="reduced"] [data-scope="voice-tile"][data-part="root"] {
+  animation: none;
 }
 
-.scoped-voice-panel-state[data-state="joining"] {
-  color: var(--hub-state-pending);
-}
-
-.scoped-voice-panel-state[data-state="no_audio"] {
-  color: var(--hub-state-warning);
-}
-
-.scoped-voice-panel-place,
-.scoped-voice-panel-ptt {
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-  line-height: var(--hub-type-caption-line);
-}
-
-.scoped-voice-panel-ptt[data-transmitting="true"] {
-  color: var(--hub-state-success);
-}
-
-.scoped-voice-panel-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-}
-
-.scoped-voice-panel-controls .hub-icon-button[aria-pressed="true"] {
-  color: var(--hub-state-danger);
-  border-color: var(--hub-state-danger);
-}
-
-.scoped-voice-panel-controls .scoped-voice-leave {
-  margin-inline-start: auto;
-  color: var(--hub-state-danger);
-}
-
-.scoped-voice-panel-notice,
-.scoped-voice-panel-error {
-  margin: 0;
-  display: grid;
-  justify-items: start;
-  gap: var(--hub-space-2);
-  padding: var(--hub-space-2) var(--hub-space-3);
-  border-radius: var(--hub-radius-control);
-  background: var(--hub-surface-danger-muted);
-  color: var(--hub-state-danger-text);
-  font-size: var(--hub-type-caption-size);
-  line-height: var(--hub-type-caption-line);
-}
-
-.scoped-voice-panel-notice p {
-  margin: 0;
-}
-
-/* The voice settings: the device selects, the input mode and the key. */
-.scoped-voice-settings {
-  min-width: min(100%, 280px);
-  display: grid;
-  gap: var(--hub-space-3);
-}
-
-.scoped-voice-setting {
-  display: grid;
-  gap: var(--hub-space-1);
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
-.scoped-voice-setting select {
-  min-height: var(--hub-control-compact);
-  padding-inline: var(--hub-space-3);
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-control);
-  background: var(--hub-surface-content);
-  color: var(--hub-text-primary);
-  font: inherit;
-  font-size: var(--hub-type-control-size);
-}
-
-.scoped-voice-input-mode {
-  margin: 0;
-  padding: 0;
-  border: none;
-  display: grid;
-  gap: var(--hub-space-1);
-}
-
-.scoped-voice-input-mode legend {
-  margin-bottom: var(--hub-space-1);
-  padding: 0;
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
-.scoped-voice-input-mode label,
-.scoped-voice-global {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  color: var(--hub-text-primary);
-  font-size: var(--hub-type-control-size);
-}
-
-.scoped-voice-key {
-  display: grid;
-  gap: var(--hub-space-2);
-}
-
-.scoped-voice-key-record {
-  justify-self: start;
-}
-
-.scoped-voice-key-record[data-recording="true"] {
-  border-color: var(--hub-border-focus);
-}
-
-.scoped-voice-settings-note,
-.scoped-voice-settings-error {
-  margin: 0;
-  font-size: var(--hub-type-caption-size);
-  line-height: var(--hub-type-caption-line);
-}
-
-.scoped-voice-settings-note {
-  color: var(--hub-text-quiet);
-}
-
-.scoped-voice-settings-error {
-  color: var(--hub-state-danger);
-}
-
-.scoped-create-channel-dialog .scoped-channel-access-kind-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .scoped-voice-avatar {
-    transition: none;
-  }
-
-  .scoped-voice-channel-settings {
-    transition: none;
-  }
-}
-
+/* Forced colours: state stays in words and system colours. */
 @media (forced-colors: active) {
-  .scoped-voice-avatar[data-speaking="true"] {
+  [data-scope="voice-tile"][data-part="root"],
+  [data-scope="voice-list-row"][data-part="root"],
+  [data-scope="voice-panel"][data-part="root"],
+  [data-scope="voice-stage-bar"][data-part="root"] > [data-scope="toolbar"] {
+    border: 1px solid CanvasText;
+  }
+
+  [data-scope="voice-tile"][data-part="root"][data-speaking] {
     outline: 2px solid Highlight;
-    outline-offset: 1px;
   }
 
-  .scoped-voice-channel-settings {
-    opacity: 1;
-  }
-}
-
-/* No hover on touch: the gear stays visible rather than needing a hover that
-   never comes. */
-@media (hover: none) {
-  .scoped-voice-channel-settings {
-    opacity: 1;
-  }
-}
-
-@media (max-width: 900px) {
-  /* One column: the panel follows the panes and stays in view at the bottom. */
-  .scoped-spaces-route[data-voice-panel-visible="true"] > *,
-  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-space-rail,
-  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-channel-sidebar,
-  .scoped-spaces-route[data-voice-panel-visible="true"] > .scoped-voice-panel,
-  .scoped-spaces-route[data-voice-panel-visible="true"][data-sidebar-visible="false"]
-    > .scoped-voice-panel {
-    grid-row: auto;
-    grid-column: auto;
+  [data-scope="voice-tile"][data-part="badge"],
+  [data-scope="voice-tile"][data-part="relay-badge"],
+  [data-scope="voice-tile"][data-part="you-tag"],
+  [data-scope="voice-tile"][data-part="name-you-tag"],
+  [data-scope="voice-participant"][data-part="you-tag"] {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    box-shadow: none;
+    color: CanvasText;
+    forced-color-adjust: none;
   }
 
-  .scoped-spaces-route[data-voice-panel-visible="true"] {
-    grid-template-rows: none;
+  /* The bars paint with their background: keep them, in the text colour. */
+  [data-scope="voice-panel"][data-part="signal"],
+  [data-scope="voice-tile"][data-part="meter"] {
+    background: Canvas;
+    color: CanvasText;
+    forced-color-adjust: none;
   }
 
-  .scoped-voice-panel {
-    position: sticky;
-    bottom: 0;
-    border-right: none;
+  [data-scope="voice-stage-bar"][data-part="ptt-track"] {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+
+  [data-scope="voice-stage-bar"][data-part="ptt-thumb"] {
+    background: ButtonText;
+  }
+
+  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-track"] {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] [data-part="ptt-thumb"] {
+    background: HighlightText;
+  }
+
+  :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed],
+  [data-scope="voice-stage-bar"][data-part="ptt"][data-state="on"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

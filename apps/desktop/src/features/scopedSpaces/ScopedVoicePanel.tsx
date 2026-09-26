@@ -5,21 +5,36 @@ import {
   Mic,
   MicOff,
   PhoneOff,
-  Settings,
+  SignalHigh,
+  TriangleAlert,
+  Waypoints,
 } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo } from "react";
+import { useNavigate } from "react-router";
 
-import type { ScopedVoiceChannel, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
+import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type {
+  ScopedVoiceChannel,
+  ScopedVoiceParticipant,
+  ScopedVoiceState,
+} from "../../bridge/scopedVoiceBridge";
+import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
-import { SolidSurface } from "../../shared/ui/material/Surfaces";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
-import { ScopedVoiceSettings } from "./ScopedVoiceSettings";
+import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
+import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
+import { voiceShortcut } from "./ScopedVoiceStageBar";
+import { useVoiceExperience } from "./ScopedVoiceTile";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
-import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
+import { scopedChannelsKey, scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 import {
   leaveScopedVoiceChannel,
   retryScopedVoiceMedia,
@@ -32,16 +47,58 @@ import {
   useScopedVoiceStore,
   type ScopedVoiceCommand,
 } from "./scopedVoiceStore";
+import {
+  voiceFirstName,
+  voiceJoinOrder,
+  voiceTilePath,
+  type VoicePeerLink,
+} from "./voiceStageModel";
+
+const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
+const NO_CONTACTS: readonly ContactSnapshot[] = [];
+
+/** How this device's voice links in its channel stand, as the panel shows them. */
+export interface VoicePanelLinks {
+  direct: number;
+  relayed: number;
+  /** The slowest measured round trip of the call's links, from presence. */
+  slowestRttMs: number | null;
+  /** The first relayed participant, named, with its round trip when measured. */
+  relayedPeer: { name: string; rttMs: number | null } | null;
+}
+
+function panelLinks(
+  participants: readonly ScopedVoiceParticipant[],
+  links: ReadonlyMap<string, VoicePeerLink>,
+  nameOf: (accountId: string) => string,
+): VoicePanelLinks {
+  let direct = 0;
+  let relayed = 0;
+  let slowestRttMs: number | null = null;
+  let relayedPeer: VoicePanelLinks["relayedPeer"] = null;
+  for (const participant of voiceJoinOrder(participants)) {
+    const path = voiceTilePath(participant);
+    if (path !== "direct" && path !== "relayed") continue;
+    const link = links.get(participant.accountId);
+    const rttMs = link !== undefined && link.path === path ? link.rttMs : null;
+    if (rttMs !== null && (slowestRttMs === null || rttMs > slowestRttMs)) slowestRttMs = rttMs;
+    if (path === "direct") {
+      direct += 1;
+    } else {
+      relayed += 1;
+      relayedPeer ??= { name: voiceFirstName(nameOf(participant.accountId)), rttMs };
+    }
+  }
+  return { direct, relayed, slowestRttMs, relayedPeer };
+}
 
 /**
- * The voice panel at the bottom left of the Spaces view while this device is
- * in a voice channel (plan slice V9): "Voice connected" with the channel and
- * its Space, mute, deafen, the device settings popover and disconnect. Mute
- * and deafen are toggles that state whether they are on. A media error shows
- * as a notice saying what to do, with a retry that opens the selected
- * devices again; a refused command shows its typed message. Reads the voice
- * store; the channel's name comes from its Space's cached channel list,
- * fetched here when the Space is not the one open.
+ * The voice panel in the nav footer (design-system 9.7, 10.3) while this
+ * device is in a voice channel, on every route: reads the voice store, the
+ * channel's name from its Space's cached channel list (fetched here when the
+ * Space is not the one open), the channel's participants for the relay chip
+ * and the link counts, and presence for the round trip (held while joined).
+ * Activating the channel line opens the voice stage.
  */
 export function ScopedVoicePanelContainer({
   accountId,
@@ -51,23 +108,73 @@ export function ScopedVoicePanelContainer({
   spaces: readonly ScopedSpaceSummary[];
 }) {
   const voice = useScopedVoiceStore((state) => state.voice);
+  const channel = voice?.channel ?? null;
+  if (voice === null || channel === null) return null;
+  return (
+    <ConnectedVoicePanel accountId={accountId} spaces={spaces} voice={voice} channel={channel} />
+  );
+}
+
+function ConnectedVoicePanel({
+  accountId,
+  spaces,
+  voice,
+  channel,
+}: {
+  accountId: string;
+  spaces: readonly ScopedSpaceSummary[];
+  voice: ScopedVoiceState;
+  channel: ScopedVoiceChannel;
+}) {
   const pending = useScopedVoiceStore((state) => state.pending);
   const errorCode = useScopedVoiceStore((state) => state.errorCode);
   const shortcut = useScopedVoiceStore((state) => state.shortcut);
   const globalShortcutStatus = useScopedVoiceStore((state) => state.globalShortcutStatus);
+  const speaking = useScopedVoiceStore(
+    (state) =>
+      state.speakers.spaceId === channel.spaceId &&
+      state.speakers.channelId === channel.channelId &&
+      state.speakers.speakers.length > 0,
+  );
+  const contacts = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.contacts
+      : NO_CONTACTS,
+  );
   const { messages } = useI18n();
-  const channel = voice?.channel ?? null;
-  const voiceSpaceId = channel?.spaceId ?? null;
-  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(voiceSpaceId ?? ""));
+  const navigate = useNavigate();
+  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
+  const participantsEntry = useScopedSpaceQuery(
+    accountId,
+    scopedVoiceParticipantsKey(channel.spaceId, channel.channelId),
+  );
   const channelsMissing = channelsEntry === null;
+  const participants =
+    participantsEntry?.kind === "voiceParticipants"
+      ? participantsEntry.participants
+      : NO_PARTICIPANTS;
+  const presence = useVoicePresence(channel.spaceId, true, voiceLinkSignature(participants));
+  const links = useMemo(() => {
+    const friends = new Map<string, string>();
+    for (const contact of contacts) {
+      if (contact.state === "accepted" && contact.profile !== null) {
+        friends.set(contact.accountId, contact.profile.displayName);
+      }
+    }
+    return panelLinks(
+      participants,
+      presence.links,
+      (member) => friends.get(member) ?? scopedAccountIdPrefix(member),
+    );
+  }, [participants, presence.links, contacts]);
 
   useEffect(() => {
-    if (voiceSpaceId === null || !channelsMissing) return;
-    void fetchScopedSpaceChannels(scopedSpaceQueryStore, voiceSpaceId);
-  }, [voiceSpaceId, channelsMissing]);
+    if (!channelsMissing) return;
+    void fetchScopedSpaceChannels(scopedSpaceQueryStore, channel.spaceId);
+  }, [channel.spaceId, channelsMissing]);
 
-  if (voice === null || channel === null) return null;
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
+  const self = participants.find((participant) => participant.isLocal);
   return (
     <ScopedVoicePanel
       voice={voice}
@@ -78,20 +185,53 @@ export function ScopedVoicePanelContainer({
       errorCode={errorCode}
       pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
       globalShortcutStatus={shortcut.global ? globalShortcutStatus : "inactive"}
-      settings={<ScopedVoiceSettings />}
+      links={links}
+      speaking={speaking}
+      selfSinceMs={self?.sinceMs ?? null}
+      onOpenStage={() =>
+        void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
+          state: productLocationState(accountId),
+        })
+      }
       onToggleMute={() =>
         void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")
       }
       onToggleDeafen={() =>
         void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen")
       }
-      onLeave={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)}
+      onLeave={(fromFocus) => void leaveFromPanel(fromFocus)}
       onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
     />
   );
 }
 
-/** The panel itself, presentational so it renders without the store. */
+/**
+ * Leaves from the panel. The panel goes with the call, so when its Leave had
+ * keyboard focus, focus moves to the channel's row in the channel list (8.2
+ * D), unless something else took it meanwhile.
+ */
+async function leaveFromPanel(fromFocus: boolean): Promise<void> {
+  const row = fromFocus
+    ? document.querySelector<HTMLElement>(
+        '[data-scope="voice-channel"][data-part="row"][data-connected="true"]',
+      )
+    : null;
+  await leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore);
+  if (row !== null && row.isConnected && document.activeElement === document.body) row.focus();
+}
+
+/**
+ * The panel itself, presentational so it renders without the store: a card
+ * with the state line ("Connecting...", "Voice connected", "Connected
+ * without audio" in the panel's live token) and the call's slowest round
+ * trip, the channel line ("channel / Space", a button that opens the voice
+ * stage) with push to talk's key at its end, the relay chip while any link
+ * is relayed, the link counts, and the controls Mute, Deafen
+ * (`aria-pressed`), Voice settings and Leave. The channel line is the
+ * reserved line: a notice (a media error with Try again, the global
+ * shortcut's failure, a refused command) takes its place, in the panel's
+ * one alert region, and the panel never grows.
+ */
 export function ScopedVoicePanel({
   voice,
   channel,
@@ -101,7 +241,10 @@ export function ScopedVoicePanel({
   errorCode,
   pushToTalkKey,
   globalShortcutStatus,
-  settings,
+  links,
+  speaking,
+  selfSinceMs,
+  onOpenStage,
   onToggleMute,
   onToggleDeafen,
   onLeave,
@@ -116,11 +259,16 @@ export function ScopedVoicePanel({
   pushToTalkKey: string;
   /** The global push-to-talk shortcut's standing, `inactive` when it is not asked for. */
   globalShortcutStatus: ScopedVoiceGlobalShortcutStatus;
-  /** The device settings the gear opens. */
-  settings: ReactNode;
+  links: VoicePanelLinks;
+  /** Whether anyone speaks in the channel now (the signal bars move only then). */
+  speaking: boolean;
+  /** This device's own `sinceMs` in the channel, in Unix milliseconds, once the participants loaded. */
+  selfSinceMs: number | null;
+  onOpenStage(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
-  onLeave(): void;
+  /** Leaves the channel; `fromFocus` when Leave had keyboard focus. */
+  onLeave(fromFocus: boolean): void;
   onRetryMedia(): void;
 }) {
   const { messages } = useI18n();
@@ -131,104 +279,220 @@ export function ScopedVoicePanel({
   const place =
     channelName !== null && spaceName !== null
       ? text.channelInSpace(channelName, spaceName)
-      : (channelName ?? spaceName);
+      : (channelName ?? spaceName ?? text.panelLabel);
+  const notice =
+    errorCode !== null
+      ? messages.scopedSpaces.errorMessage(errorCode)
+      : voice.mediaError !== null
+        ? text.mediaError(voice.mediaError)
+        : voice.pushToTalk && globalShortcutStatus === "failed"
+          ? text.globalShortcutFailed(pushToTalkKey)
+          : null;
+  const relayed = links.relayedPeer;
+  // Night Transit's concept names the relayed peer and says the audio stays encrypted.
+  const experience = useVoiceExperience();
+  const relayHint =
+    experience === "night" && relayed !== null
+      ? text.panelRelayHintSealed(relayed.name)
+      : text.relayChipHint;
 
   return (
-    <SolidSurface as="section" className="scoped-voice-panel" aria-label={text.panelLabel}>
-      <div className="scoped-voice-panel-status">
-        <p className="scoped-voice-panel-state" data-state={state} role="status">
-          <AudioLines aria-hidden="true" size={15} />
-          {state === "joining"
-            ? text.joining
-            : state === "no_audio"
-              ? text.connectedNoAudio
-              : text.connected}
-        </p>
-        {place !== null && <p className="scoped-voice-panel-place">{place}</p>}
-        {voice.pushToTalk && (
-          <p
-            className="scoped-voice-panel-ptt"
-            data-transmitting={voice.transmitHeld ? "true" : "false"}
-          >
-            {voice.transmitHeld ? text.transmitting : text.pushToTalkHint(pushToTalkKey)}
+    <section
+      data-scope="voice-panel"
+      data-part="root"
+      data-state={state}
+      aria-label={text.panelLabel}
+    >
+      <div data-scope="voice-panel" data-part="top">
+        <span
+          data-scope="voice-panel"
+          data-part="signal"
+          data-speaking={speaking ? "" : undefined}
+          aria-hidden="true"
+        >
+          <span data-scope="voice-panel" data-part="bars">
+            <i />
+            <i />
+            <i />
+          </span>
+        </span>
+        <div data-scope="voice-panel" data-part="text">
+          <p data-scope="voice-panel" data-part="state" data-state={state} role="status">
+            <AudioLines aria-hidden="true" size={15} />
+            {state === "joining"
+              ? text.joining
+              : state === "no_audio"
+                ? text.connectedNoAudio
+                : text.connected}
           </p>
+          <div
+            data-scope="voice-panel"
+            data-part="where"
+            data-notice={notice !== null ? "" : undefined}
+          >
+            <HubTooltip content={place} kind="truncation">
+              <button
+                type="button"
+                data-scope="voice-panel"
+                data-part="place"
+                aria-label={text.openStage(place)}
+                onClick={onOpenStage}
+              >
+                <span data-truncate="">
+                  {channelName !== null && (
+                    <b
+                      data-scope="voice-panel"
+                      data-part="channel"
+                      lang={userTextLang(channelName)}
+                    >
+                      {channelName}
+                    </b>
+                  )}
+                  {channelName !== null && spaceName !== null && (
+                    <>
+                      <span data-scope="voice-panel" data-part="sep-slash">
+                        {text.placeSeparator}
+                      </span>
+                      <span data-scope="voice-panel" data-part="sep-dot" aria-hidden="true">
+                        {" \u00b7 "}
+                      </span>
+                    </>
+                  )}
+                  {spaceName !== null && (
+                    <span data-scope="voice-panel" data-part="space" lang={userTextLang(spaceName)}>
+                      {spaceName}
+                    </span>
+                  )}
+                  {channelName === null && spaceName === null && text.panelLabel}
+                </span>
+              </button>
+            </HubTooltip>
+            {voice.pushToTalk && (
+              <span
+                data-scope="voice-panel"
+                data-part="ptt"
+                data-transmitting={voice.transmitHeld ? "" : undefined}
+              >
+                <span data-scope="voice-panel" data-part="ptt-label">
+                  {voice.transmitHeld ? text.transmitting : text.pttShort}
+                </span>
+                <HubKbd keys={pushToTalkKey.split(" + ")} />
+              </span>
+            )}
+            <HubTooltip content={notice ?? ""} kind="truncation" disabled={notice === null}>
+              <span data-scope="voice-panel" data-part="notice" role="alert">
+                <span data-truncate="">{notice}</span>
+              </span>
+            </HubTooltip>
+            {voice.mediaError !== null && errorCode === null && (
+              <HubButton
+                variant="link"
+                size="xs"
+                data-voice-part="media-retry"
+                busy={pending === "devices"}
+                onClick={onRetryMedia}
+              >
+                {text.retryMedia}
+              </HubButton>
+            )}
+          </div>
+        </div>
+        {links.slowestRttMs !== null && (
+          <HubTooltip kind="description" content={text.pingHint}>
+            <span
+              data-scope="voice-panel"
+              data-part="ping"
+              role="img"
+              tabIndex={0}
+              aria-label={text.pingLabel(links.slowestRttMs)}
+            >
+              <SignalHigh aria-hidden="true" size={14} />
+              <span aria-hidden="true" data-numeric="">
+                {text.rttShort(links.slowestRttMs)}
+              </span>
+            </span>
+          </HubTooltip>
+        )}
+        {selfSinceMs !== null && (
+          <span data-scope="voice-panel" data-part="timer">
+            <VoiceClock sinceMs={selfSinceMs} label={text.inCallFor} />
+          </span>
+        )}
+        {links.relayed > 0 && (
+          <HubTooltip kind="description" content={relayHint}>
+            <span
+              data-scope="voice-panel"
+              data-part="relay-chip"
+              role="img"
+              tabIndex={0}
+              aria-label={text.relayChipLabel(links.relayed)}
+            >
+              <TriangleAlert aria-hidden="true" size={13} />
+              <span data-scope="voice-panel" data-part="relay-count" aria-hidden="true">
+                {text.relayChip(links.relayed)}
+              </span>
+              <span data-scope="voice-panel" data-part="relayed-count" aria-hidden="true">
+                {text.relayedChip(links.relayed)}
+              </span>
+              {relayed !== null && (
+                <span data-scope="voice-panel" data-part="relay-peer" aria-hidden="true">
+                  {text.relayPeer(relayed.name)}
+                  {relayed.rttMs !== null && (
+                    <span data-scope="voice-panel" data-part="relay-peer-rtt" data-numeric="">
+                      {text.rttAfterDot(relayed.rttMs)}
+                    </span>
+                  )}
+                </span>
+              )}
+            </span>
+          </HubTooltip>
         )}
       </div>
-      <div className="scoped-voice-panel-controls">
+      <p data-scope="voice-panel" data-part="line">
+        {links.direct + links.relayed > 0 && (
+          <span data-scope="voice-panel" data-part="links" data-numeric="">
+            <Waypoints aria-hidden="true" size={13} />
+            {text.linkCounts(links.direct, links.relayed)}
+          </span>
+        )}
+        {voice.pushToTalk && (
+          <span data-scope="voice-panel" data-part="ptt-line">
+            {voice.transmitHeld ? text.transmitting : text.pushToTalkHint(pushToTalkKey)}
+          </span>
+        )}
+      </p>
+      <div data-scope="voice-panel" data-part="controls">
         <HubIconButton
+          data-voice-part="panel-mute"
           label={text.mute}
-          size="compact"
-          aria-pressed={channel.muted}
+          pressed={channel.muted}
           disabled={busy}
+          shortcut={voiceShortcut("mute", text)}
+          icon={channel.muted ? <MicOff size={18} /> : <Mic size={18} />}
           onClick={onToggleMute}
-        >
-          {channel.muted ? (
-            <MicOff aria-hidden="true" size={15} />
-          ) : (
-            <Mic aria-hidden="true" size={15} />
-          )}
-        </HubIconButton>
-        <HubIconButton
-          label={text.deafen}
-          size="compact"
-          aria-pressed={channel.deafened}
-          disabled={busy}
-          onClick={onToggleDeafen}
-        >
-          {channel.deafened ? (
-            <HeadphoneOff aria-hidden="true" size={15} />
-          ) : (
-            <Headphones aria-hidden="true" size={15} />
-          )}
-        </HubIconButton>
-        <HubPopover
-          label={text.settings}
-          trigger={{
-            render: (props) => (
-              <button
-                {...props}
-                className="hub-icon-button hub-icon-button-compact"
-                aria-label={text.settings}
-              >
-                <Settings aria-hidden="true" size={15} />
-              </button>
-            ),
-          }}
-          renderContent={() => settings}
         />
         <HubIconButton
-          label={text.leave}
-          size="compact"
-          className="scoped-voice-leave"
+          data-voice-part="panel-deafen"
+          label={text.deafen}
+          pressed={channel.deafened}
           disabled={busy}
-          onClick={onLeave}
+          shortcut={voiceShortcut("deafen", text)}
+          icon={channel.deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
+          onClick={onToggleDeafen}
+        />
+        <ScopedVoiceSettingsPopover part="panel-settings" />
+        <HubButton
+          variant="danger"
+          data-voice-part="panel-leave"
+          icon={<PhoneOff size={18} aria-hidden="true" />}
+          disabled={busy}
+          onClick={(event) => onLeave(event.currentTarget === document.activeElement)}
         >
-          <PhoneOff aria-hidden="true" size={15} />
-        </HubIconButton>
+          <span data-scope="voice-panel" data-part="leave-label">
+            {text.leaveShort}
+          </span>
+        </HubButton>
       </div>
-      {voice.mediaError !== null && (
-        <div className="scoped-voice-panel-notice" role="alert">
-          <p>{text.mediaError(voice.mediaError)}</p>
-          <HubButton
-            type="button"
-            size="compact"
-            busy={pending === "devices"}
-            onClick={onRetryMedia}
-          >
-            {text.retryMedia}
-          </HubButton>
-        </div>
-      )}
-      {voice.pushToTalk && globalShortcutStatus === "failed" && (
-        <p className="scoped-voice-panel-notice" role="alert">
-          {text.globalShortcutFailed(pushToTalkKey)}
-        </p>
-      )}
-      {errorCode !== null && (
-        <p className="scoped-voice-panel-error" role="alert">
-          {messages.scopedSpaces.errorMessage(errorCode)}
-        </p>
-      )}
-    </SolidSurface>
+    </section>
   );
 }

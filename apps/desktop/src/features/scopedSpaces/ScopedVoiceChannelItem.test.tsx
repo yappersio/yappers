@@ -1,277 +1,191 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceLink, ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
+import { byRole, countRole, hasPart } from "../../test/markup";
 
-import { ScopedChannelSidebar, type ScopedSidebarVoice } from "./ScopedChannelSidebar";
-import type { ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
+import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 
-const SPACE_ID = "a".repeat(64);
 const LOUNGE_ID = "1".repeat(64);
-const STAGE_ID = "2".repeat(64);
-const TEXT_ID = "3".repeat(64);
 const LOCAL_ACCOUNT_ID = "4".repeat(64);
 const FRIEND_ACCOUNT_ID = "5".repeat(64);
 const RELAYED_ACCOUNT_ID = "6".repeat(64);
 const RETRYING_ACCOUNT_ID = "7".repeat(64);
 
-const entry: ScopedSpaceChannelsEntry = {
-  kind: "channels",
-  status: "ready",
-  requestGeneration: 1,
-  errorCode: null,
-  spaceId: SPACE_ID,
-  categories: [],
-  channels: [
-    {
-      channelId: TEXT_ID,
-      name: "general",
-      mode: "read_write",
-      channelType: "text",
-      isPrivate: false,
-      unreadCount: 0,
-      categoryId: null,
-    },
-    {
-      channelId: LOUNGE_ID,
-      name: "lounge",
-      mode: "read_write",
-      channelType: "voice",
-      isPrivate: false,
-      unreadCount: 0,
-      categoryId: null,
-    },
-    {
-      channelId: STAGE_ID,
-      name: "stage",
-      mode: "read_write",
-      channelType: "voice",
-      isPrivate: false,
-      unreadCount: 0,
-      categoryId: null,
-    },
-  ],
+const lounge: ScopedChannelSummary = {
+  channelId: LOUNGE_ID,
+  name: "lounge",
+  mode: "read_write",
+  channelType: "voice",
+  isPrivate: false,
+  unreadCount: 0,
+  categoryId: null,
 };
 
 function participant(
   accountId: string,
+  sinceMs: number,
   overrides: Partial<ScopedVoiceParticipant> = {},
 ): ScopedVoiceParticipant {
   return {
     accountId,
-    deviceId: accountId.replace(/./g, "d"),
+    deviceId: `${accountId.slice(0, 1)}-device`,
     muted: false,
     deafened: false,
-    sinceMs: 1,
+    sinceMs,
     isLocal: false,
     link: { state: "connected", path: "direct", initiator: true },
     ...overrides,
   };
 }
 
-const LOCAL = participant(LOCAL_ACCOUNT_ID, { isLocal: true, link: null, sinceMs: 5 });
-const FRIEND = participant(FRIEND_ACCOUNT_ID, { muted: true, deafened: true });
+const connectedLink = (path: "direct" | "relayed"): ScopedVoiceLink => ({
+  state: "connected",
+  path,
+  initiator: false,
+});
 
-function voice(overrides: Partial<ScopedSidebarVoice> = {}): ScopedSidebarVoice {
-  return {
-    participants: { [LOUNGE_ID]: [FRIEND, LOCAL] },
-    connectedChannelId: LOUNGE_ID,
-    joiningChannelId: null,
-    busy: false,
-    speaking: new Set(),
-    participantName: (item) =>
-      item.isLocal ? "You" : item.accountId === FRIEND_ACCOUNT_ID ? "Friend One" : "Someone",
-    onJoin: () => {},
-    ...overrides,
-  };
-}
+const NAMES: Record<string, string> = {
+  [LOCAL_ACCOUNT_ID]: "You",
+  [FRIEND_ACCOUNT_ID]: "Mert",
+  [RELAYED_ACCOUNT_ID]: "Lena",
+  [RETRYING_ACCOUNT_ID]: "Aiko",
+};
 
-/** The channel-settings gear props (plan slice V9b), defaulted so every
- * existing call below keeps rendering with no gear at all. */
-function render(
-  sidebarVoice: ScopedSidebarVoice,
-  locale: "en" | "tr" = "en",
-  channelSettings: {
-    channelSettingsChannelId?: string | null;
-    onOpenChannelSettings?: ((channelId: string) => void) | null;
-  } = {},
-) {
+function render({
+  participants = [],
+  connected = false,
+  joining = false,
+  busy = false,
+  speaking = new Set<string>(),
+  active = false,
+  settings = false,
+  menuEntries = [],
+  channel = lounge,
+  locale = "en",
+}: {
+  participants?: ScopedVoiceParticipant[];
+  connected?: boolean;
+  joining?: boolean;
+  busy?: boolean;
+  speaking?: ReadonlySet<string>;
+  active?: boolean;
+  settings?: boolean;
+  menuEntries?: readonly HubMenuEntry[];
+  channel?: ScopedChannelSummary;
+  locale?: "en" | "tr";
+} = {}) {
   return renderToStaticMarkup(
-    <MemoryRouter>
-      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-        <ScopedChannelSidebar
-          accountId="acc-1"
-          spaceId={SPACE_ID}
-          isOwner={false}
-          canOpenSettings={false}
-          entry={entry}
-          activeChannelId={TEXT_ID}
-          activeSidePanel={null}
-          onOpenMembers={() => {}}
-          onOpenSettings={() => {}}
-          channelSettingsChannelId={channelSettings.channelSettingsChannelId ?? null}
-          onOpenChannelSettings={channelSettings.onOpenChannelSettings ?? null}
-          voice={sidebarVoice}
-        />
-      </I18nProvider>
-    </MemoryRouter>,
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <ScopedVoiceChannelItem
+        channel={channel}
+        participants={participants}
+        connected={connected}
+        joining={joining}
+        busy={busy}
+        speaking={speaking}
+        participantName={(item) => NAMES[item.accountId] ?? item.accountId.slice(0, 12)}
+        onJoin={() => {}}
+        onOpenStage={() => {}}
+        active={active}
+        onOpenSettings={settings ? () => {} : null}
+        menuEntries={menuEntries}
+      />
+    </I18nProvider>,
   );
 }
 
-/** The markup of one participant row, found by the name it shows. */
-function participantRow(html: string, name: string): string {
-  const row = html
-    .split('<li class="scoped-voice-participant"')
-    .find((part) => part.includes(`>${name}</span>`));
-  if (row === undefined) throw new Error(`no participant is named ${name}`);
-  return row.split("</li>")[0] ?? row;
-}
+const everyone = [
+  participant(FRIEND_ACCOUNT_ID, 20, { muted: true }),
+  participant(LOCAL_ACCOUNT_ID, 30, { isLocal: true, link: null }),
+  participant(RELAYED_ACCOUNT_ID, 10, { deafened: true, link: connectedLink("relayed") }),
+  participant(RETRYING_ACCOUNT_ID, 40, { link: { state: "retrying", reason: "failed" } }),
+];
 
-/**
- * The join button's own markup for the voice channel named `name`, up to
- * its own closing tag -- so a test can check the settings gear (plan slice
- * V9b), when it renders, is a sibling rather than nested inside it.
- */
-function joinButtonMarkup(html: string, name: string): string {
-  const button = html.split("<button").find((part) => part.includes(`>${name}<`));
-  if (button === undefined) throw new Error(`no join button is named ${name}`);
-  return button.split("</button>")[0] ?? button;
-}
-
-function withLink(link: ScopedVoiceLink): ScopedSidebarVoice {
-  return voice({
-    participants: {
-      [LOUNGE_ID]: [LOCAL, participant(RELAYED_ACCOUNT_ID, { link })],
-    },
-  });
-}
-
-describe("ScopedChannelSidebar voice channels", () => {
-  it("lists voice channels among the text channels as join buttons, not timeline links", () => {
-    const html = render(voice({ connectedChannelId: null, participants: {} }));
-    expect(html).toContain(`href="/spaces/${SPACE_ID}/channels/${TEXT_ID}"`);
-    expect(html).not.toContain(`href="/spaces/${SPACE_ID}/channels/${LOUNGE_ID}"`);
-    expect(html).toMatch(/<button[^>]*aria-label="Join voice channel lounge"[^>]*>/);
-    expect(html).toMatch(/<button[^>]*aria-label="Join voice channel stage"[^>]*>/);
-    expect(html).toContain(">lounge<");
+describe("ScopedVoiceChannelItem", () => {
+  it("is a join button named for the channel, with its participant count and a Join hint", () => {
+    const html = render({ participants: [participant(FRIEND_ACCOUNT_ID, 1)] });
+    const row = byRole(html, "button", "Join voice channel lounge");
+    expect(row).not.toBeNull();
+    expect(row?.attrs["data-connected"]).toBe("false");
+    expect(row?.attrs["aria-current"]).toBeUndefined();
+    expect(hasPart(html, "voice-channel", "join-hint")).toBe(true);
+    expect(html).toMatch(/data-part="count"[^>]*><span>1</);
   });
 
-  it("marks the channel this device is in and the one a join is moving to", () => {
-    const html = render(voice({ joiningChannelId: STAGE_ID, busy: true }));
-    expect(html).toMatch(
-      /<button(?=[^>]*data-connected="true")(?=[^>]*aria-label="Voice channel lounge, connected")[^>]*>/,
-    );
-    expect(html).toMatch(
-      /<button(?=[^>]*aria-busy="true")(?=[^>]*aria-label="Joining voice channel stage…")[^>]*>/,
-    );
-  });
-
-  it("lists each voice channel's participants under it, this device first, with their flags", () => {
-    const html = render(voice());
-    expect(html).toContain('aria-label="In lounge"');
-    expect(html.indexOf(">You</span>")).toBeLessThan(html.indexOf(">Friend One</span>"));
-    const friend = participantRow(html, "Friend One");
-    expect(friend).toContain('aria-label="Muted"');
-    expect(friend).toContain('aria-label="Deafened"');
-    expect(participantRow(html, "You")).not.toContain('aria-label="Muted"');
-    // Nobody is in stage, so it lists nobody.
-    expect(html).not.toContain('aria-label="In stage"');
-  });
-
-  it("rings a speaking participant's avatar and says it speaks", () => {
-    const html = render(
-      voice({ speaking: new Set([scopedVoiceDeviceKey(FRIEND.accountId, FRIEND.deviceId)]) }),
-    );
-    const friend = participantRow(html, "Friend One");
-    expect(friend).toMatch(/class="hub-avatar[^"]*scoped-voice-avatar"[^>]*data-speaking="true"/);
-    expect(friend).toContain(">Speaking<");
-    const local = participantRow(html, "You");
-    expect(local).toContain('data-speaking="false"');
-    expect(local).not.toContain(">Speaking<");
-  });
-
-  it("warns about a participant reached only through a relay, with a tooltip explaining it", () => {
-    const html = render(withLink({ state: "connected", path: "relayed", initiator: false }));
-    const row = participantRow(html, "Someone");
-    expect(row).toContain("scoped-voice-link-warning");
-    expect(row).toContain(
-      'aria-label="Connected to Someone through a relay, not directly; audio may lag."',
-    );
-    expect(row).toContain('tabindex="0"');
-  });
-
-  it("shows nothing alarming for a participant still connecting or reconnecting", () => {
-    for (const link of [
-      { state: "dialing" },
-      { state: "awaiting_peer" },
-      { state: "retrying", reason: "failed" },
-      { state: "connected", path: "direct", initiator: true },
-    ] as const) {
-      const row = participantRow(render(withLink(link)), "Someone");
-      expect(row).not.toContain("scoped-voice-link-warning");
-    }
-    expect(
-      participantRow(render(withLink({ state: "dialing" })), "Someone"),
-    ).toContain(">Connecting…<");
-    expect(
-      participantRow(render(withLink({ state: "retrying", reason: "busy" })), "Someone"),
-    ).toContain(">Reconnecting…<");
-  });
-
-  it("localizes the voice channel labels", () => {
-    const html = render(voice({ connectedChannelId: null }), "tr");
-    expect(html).toContain('aria-label="lounge ses kanalına katıl"');
-    expect(html).toContain('aria-label="Sesi kapalı"');
-  });
-});
-
-// Plan slice V9b: a hover gear on a voice channel's row opens its settings
-// panel. This project's vitest tests render components with
-// `renderToStaticMarkup` (no jsdom or testing-library is configured -- see
-// this file's own imports and every other `.test.tsx` in the repo), which
-// never invokes `onClick` handlers, so a real click cannot be simulated
-// here. What the tests below check instead is everything `renderToStaticMarkup`
-// *can* prove about the click contract: the gear exists only when given a
-// handler, carries the right accessible name and pressed state, and is a
-// separate sibling `<button>` that never nests inside the join button --
-// exactly the structural guarantee that makes clicking one unable to also
-// trigger the other.
-describe("ScopedChannelSidebar voice channel settings gear (plan slice V9b)", () => {
-  it("renders no settings gear while the account may not manage channels", () => {
-    const html = render(voice({ connectedChannelId: null, participants: {} }));
-    expect(html).not.toContain("scoped-voice-channel-settings");
-    expect(html).not.toContain("Channel settings for");
-  });
-
-  it("renders each voice channel's settings gear after its join button, never nested inside it, once given a handler", () => {
-    const html = render(voice({ connectedChannelId: null, participants: {} }), "en", {
-      channelSettingsChannelId: LOUNGE_ID,
-      onOpenChannelSettings: () => {},
+  it("names the connected channel, shows how long it has been live, and drops the Join hint", () => {
+    const html = render({
+      connected: true,
+      active: true,
+      participants: [participant(LOCAL_ACCOUNT_ID, Date.now() - 65_000, { isLocal: true })],
     });
-    expect(html).toMatch(/<button[^>]*aria-label="Channel settings for lounge"[^>]*>/);
-    expect(html).toMatch(/<button[^>]*aria-label="Channel settings for stage"[^>]*>/);
-    // Pressed only for the channel the settings panel currently names.
-    expect(html).toMatch(
-      /<button(?=[^>]*aria-label="Channel settings for lounge")(?=[^>]*aria-pressed="true")[^>]*>/,
-    );
-    expect(html).toMatch(
-      /<button(?=[^>]*aria-label="Channel settings for stage")(?=[^>]*aria-pressed="false")[^>]*>/,
-    );
-    // A separate, sibling button -- the join button's own markup contains
-    // no trace of the gear.
-    expect(joinButtonMarkup(html, "lounge")).not.toContain("Channel settings for lounge");
-    expect(joinButtonMarkup(html, "stage")).not.toContain("Channel settings for stage");
+    const row = byRole(html, "button", "Voice channel lounge, connected");
+    expect(row?.attrs["data-connected"]).toBe("true");
+    expect(row?.attrs["aria-current"]).toBe("page");
+    expect(hasPart(html, "voice-channel", "join-hint")).toBe(false);
+    expect(hasPart(html, "voice-channel", "live")).toBe(true);
   });
 
-  it("localizes the settings gear's accessible name", () => {
-    const html = render(voice({ connectedChannelId: null, participants: {} }), "tr", {
-      channelSettingsChannelId: null,
-      onOpenChannelSettings: () => {},
+  it("marks a join in flight busy and waits while another voice command runs", () => {
+    const joining = byRole(render({ joining: true }), "button", "Joining voice channel lounge\u2026");
+    expect(joining?.attrs["aria-busy"]).toBe("true");
+    // Waiting keeps the row focusable: aria-disabled, never the native attribute.
+    const waiting = byRole(render({ busy: true }), "button", "Join voice channel lounge");
+    expect(waiting?.attrs["aria-disabled"]).toBe("true");
+    expect(waiting !== null && "disabled" in waiting.attrs).toBe(false);
+    const connected = byRole(
+      render({ busy: true, connected: true }),
+      "button",
+      "Voice channel lounge, connected",
+    );
+    expect(connected?.attrs["aria-disabled"]).toBeUndefined();
+  });
+
+  it("lists the participants in join order, this device included, as every concept draws them", () => {
+    const html = render({ participants: everyone, connected: true });
+    const list = byRole(html, "list", "In lounge");
+    expect(list).not.toBeNull();
+    const names = [...html.matchAll(/data-scope="voice-participant" data-part="name"><span[^>]*>([^<]+)</g)].map(
+      (match) => match[1],
+    );
+    expect(names).toEqual(["Lena", "Mert", "You", "Aiko"]);
+    expect(countRole(html, "listitem")).toBe(4);
+  });
+
+  it("says who speaks, the flags, a relayed link's warning and a retrying link's pending state", () => {
+    const html = render({
+      participants: everyone,
+      connected: true,
+      speaking: new Set([scopedVoiceDeviceKey(LOCAL_ACCOUNT_ID, "4-device")]),
     });
-    expect(html).toContain('aria-label="lounge kanal ayarları"');
-    expect(html).toContain('aria-label="stage kanal ayarları"');
+    expect(html).toContain("Speaking");
+    expect(byRole(html, "img", "Muted")).not.toBeNull();
+    expect(byRole(html, "img", "Deafened")).not.toBeNull();
+    expect(
+      byRole(html, "img", "Connected to Lena through a relay, not directly; audio may lag."),
+    ).not.toBeNull();
+    expect(html).toContain("Reconnecting\u2026");
+  });
+
+  it("offers Channel settings and the list's entries in the row's actions menu, never a floating gear", () => {
+    const plain = byRole(render(), "button", "Join voice channel lounge");
+    expect(plain?.attrs["aria-haspopup"]).toBeUndefined();
+    const html = render({ settings: true });
+    expect(byRole(html, "button", "Join voice channel lounge")?.attrs["aria-haspopup"]).toBe("menu");
+    expect(byRole(html, "button", "Channel settings")).toBeNull();
+    const moves = render({ menuEntries: [{ id: "up", label: "Move up", onSelect: () => {} }] });
+    expect(byRole(moves, "button", "Join voice channel lounge")?.attrs["aria-haspopup"]).toBe(
+      "menu",
+    );
+  });
+
+  it("shows a lock on a private channel and localizes the row", () => {
+    const html = render({ channel: { ...lounge, isPrivate: true }, locale: "tr" });
+    expect(hasPart(html, "voice-channel", "lock")).toBe(true);
+    expect(byRole(html, "button", "lounge ses kanal\u0131na kat\u0131l")).not.toBeNull();
   });
 });

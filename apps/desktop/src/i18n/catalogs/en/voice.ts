@@ -1,40 +1,169 @@
-// Catalog for Space voice (plan slice V9): voice channels and their
-// participants in the channel sidebar, the voice panel, the device and
-// push-to-talk controls shared by the panel's popover and the settings
-// page's voice section, and the media-error notices with what to do about
-// each. Command refusals keep `scopedSpaces.errorMessage`, which covers
-// `scoped_audio_unavailable` with the other closed scoped codes. Plan slice
-// V9b adds the sidebar's per-channel settings gear's accessible name.
+// Catalog for Space voice (plan 7.11, design-system 10.3): voice channels
+// and their participants in the channel list, the voice stage (header,
+// tiles, stage bar, not joined and empty), the voice session in the context
+// column, the voice panel in the nav footer, the device and push-to-talk
+// controls shared by the settings popover and the settings page's voice
+// section, and the media-error notices with what to do about each. Command
+// refusals keep `scopedSpaces.errorMessage`, which covers
+// `scoped_audio_unavailable` with the other closed scoped codes.
 
 import type { ScopedVoiceMediaError } from "../../../bridge/scopedVoiceBridge";
 
 export const voiceMessages = {
-  // Channel sidebar.
+  // Channel list.
   joinChannel: (name: string) => `Join voice channel ${name}`,
   connectedChannel: (name: string) => `Voice channel ${name}, connected`,
-  joiningChannel: (name: string) => `Joining voice channel ${name}…`,
+  joiningChannel: (name: string) => `Joining voice channel ${name}\u2026`,
   participantsLabel: (name: string) => `In ${name}`,
-  channelSettingsFor: (name: string) => `Channel settings for ${name}`,
+  channelSettings: "Channel settings",
+  channelActions: (name: string) => `Actions for ${name}`,
+  countIn: "in",
+  joinHint: "Join",
   you: "You",
+  youSuffix: "(you)",
+  youTag: "You",
   speaking: "Speaking",
   muted: "Muted",
   deafened: "Deafened",
-  linkConnecting: "Connecting…",
-  linkReconnecting: "Reconnecting…",
+  listening: "Listening",
+  linkConnecting: "Connecting\u2026",
+  linkReconnecting: "Reconnecting\u2026",
   linkRelayed: (name: string) =>
     `Connected to ${name} through a relay, not directly; audio may lag.`,
-  voiceChannelPrompt: "This is a voice channel. Join it from the channel list.",
+
+  // Voice stage.
+  stageMeta: (count: number) => `Voice \u00b7 ${count} connected`,
+  invite: "Invite",
+  chat: "Chat",
+  openChat: (channel: string) => `Chat: open #${channel}`,
+  nowSpeaking: "Now speaking",
+  live: "Live",
+  liveFor: (minutes: number) =>
+    minutes === 0
+      ? "Live for under a minute"
+      : minutes === 1
+        ? "Live for 1 minute"
+        : `Live for ${minutes} minutes`,
+  inCallFor: (minutes: number) =>
+    minutes === 0
+      ? "In the call for under a minute"
+      : minutes === 1
+        ? "In the call for 1 minute"
+        : `In the call for ${minutes} minutes`,
+  stageMetaLoading: "Voice",
+  kickerChannel: (number: string) => `VC ${number}`,
+  kickerVoice: "Voice",
+  participantsError: "Who is in this channel couldn't be loaded.",
+  linkCountsList: (direct: number, relayed: number) =>
+    relayed === 0
+      ? `${direct} direct`
+      : `${direct} direct, ${relayed} ${relayed === 1 ? "relay" : "relays"}`,
+  onThisLine: (names: readonly string[], more: number, locale: string) => {
+    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(
+      more > 0 ? [...names, more === 1 ? "1 more" : `${more} more`] : names,
+    );
+    return `${list} ${names.length + more === 1 ? "is" : "are"} on this line`;
+  },
+  rttShort: (ms: number) => `${ms} ms`,
+  rttAfterDot: (ms: number) => ` \u00b7 ${ms} ms`,
+  pathSelf: "This device",
+  pathDirect: "Direct",
+  pathDirectRtt: (ms: number) => `Direct \u00b7 ${ms} ms`,
+  pathRelayed: "Through a relay",
+  pathRelayedRtt: (ms: number) => `Through a relay \u00b7 ${ms} ms`,
+  pathRelayShort: "Relay",
+  pathRelayShortRtt: (ms: number) => `Relay \u00b7 ${ms} ms`,
+  viaRelay: "Via relay",
+  relayedTag: "Relayed",
+  relayNote: "Connected through a relay, not directly; audio may lag.",
+  emptyTitle: "Nobody's here yet.",
+  emptyDescription: "Join to start.",
+  joinVoice: "Join voice",
+  callControls: "Call controls",
+  leaveShort: "Leave",
+  youAreMuted: "You're muted",
+  mutedHint: "you are muted",
+  holdToSpeak: "hold to speak",
+  modeKey: "Mode",
+  noiseSuppressionKey: "Noise suppression",
+  noiseSuppressionOn: "on",
+  voiceActivityOn: "Voice activity \u00b7 push to talk is off",
+  linkCounts: (direct: number, relayed: number) =>
+    relayed === 0
+      ? `${direct} direct`
+      : `${direct} direct \u00b7 ${relayed} ${relayed === 1 ? "relay" : "relays"}`,
+
+  // Voice session (context column).
+  sessionTitle: "Voice session",
+  sessionPeople: (count: number) => (count === 1 ? "1 person" : `${count} people`),
+  linksTitle: "Links",
+  connectedOf: (linked: number, total: number) => `${linked}/${total}`,
+  connectedWord: "connected",
+  perPeerHeading: "Per peer",
+  yourAudioHeading: "Your audio",
+  latencyKey: "Latency",
+  nodeLabel: (code: string) => `Node ${code}`,
+  connectionHeading: "Connection",
+  audioHeading: "Audio",
+  joinedAt: (time: string) => `Joined ${time}`,
+  relayNoticeTitle: "Through a relay",
+
+  // Encryption statements (owner decision 2026-09-26, D2 flipped: shown as the concepts draw them,
+  // only where true). Voice media frames are end-to-end encrypted; relays forward sealed packets.
+  // A protocol constant: every live session encodes Opus, mono, 48 kHz (hub-audio
+  // src/live_codec.rs). The bitrate adapts and is not reported, so it is never shown.
+  codec: "Opus 48 kHz",
+  codecCode: "opus \u00b7 48 kHz",
+  e2eeShort: "E2EE",
+  e2eeLong: "End-to-end encrypted",
+  e2eeAudioShort: "E2EE audio",
+  e2eeAudio: "End-to-end encrypted audio",
+  e2eeTopic: "end-to-end encrypted",
+  e2eeWord: "Encrypted",
+  e2eeVoiceHint: "Voice is end-to-end encrypted",
+  sealedRelays: "Relays forward sealed packets only",
+  relayNodeHint: "Relay \u00b7 forwards encrypted packets only",
+  tileRelayHint: (look: "night" | "lens") =>
+    look === "night"
+      ? "No direct path yet \u00b7 audio stays end-to-end encrypted"
+      : "No direct path yet. Audio stays end-to-end encrypted.",
+  panelRelayHintSealed: (name: string) =>
+    `No direct path to ${name} yet \u2014 audio goes through a relay and stays end-to-end encrypted`,
+  sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
+    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
+    const verb = names.length === 1 ? "is" : "are";
+    return look === "lens"
+      ? `${list} ${verb} reached through a relay until a direct path opens.`
+      : `${list} ${verb} reached through a relay.`;
+  },
+  sessionRelayBody: (look: "relay" | "lens") =>
+    look === "lens"
+      ? "Audio stays end-to-end encrypted."
+      : "Audio stays end-to-end encrypted; the relay forwards packets it can't read.",
 
   // Voice panel.
   panelLabel: "Voice",
   connected: "Voice connected",
-  joining: "Connecting…",
+  joining: "Connecting\u2026",
   connectedNoAudio: "Connected without audio",
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
+  placeSeparator: " / ",
+  openStage: (place: string) => `${place}. Open the voice stage`,
+  relayChip: (count: number) => (count === 1 ? "1 relay" : `${count} relays`),
+  relayedChip: (count: number) => `${count} relayed`,
+  relayPeer: (name: string) => `${name} via relay`,
+  pttShort: "PTT",
+  pingLabel: (ms: number) => `Slowest round trip in this call: ${ms} ms`,
+  pingHint: "The slowest round trip between this device and the others in the call.",
+  relayChipLabel: (count: number) =>
+    count === 1
+      ? "1 participant connected through a relay"
+      : `${count} participants connected through a relay`,
+  relayChipHint: "Connected through a relay, not directly; audio may lag.",
   mute: "Mute",
   deafen: "Deafen",
-  leave: "Disconnect",
   settings: "Voice settings",
+  closeSettings: "Close voice settings",
   pushToTalkHint: (key: string) => `Push to talk: hold ${key}`,
   transmitting: "Transmitting",
   retryMedia: "Try again",
@@ -57,19 +186,24 @@ export const voiceMessages = {
     }
   },
 
-  // Devices and push-to-talk (panel popover and settings section).
+  // Devices and push-to-talk (settings popover and settings section).
   inputDevice: "Input device",
   outputDevice: "Output device",
   systemDefault: "System default",
   defaultDevice: (name: string) => `${name} (default)`,
   unnamedDevice: "Unnamed device",
-  devicesLoading: "Loading audio devices…",
+  unavailableDevice: "Unavailable device",
+  unavailableDeviceHint: "This device isn't connected. Choose another one.",
+  devicesLoading: "Loading audio devices\u2026",
   inputMode: "Input mode",
   voiceActivity: "Voice activity",
   pushToTalk: "Push to talk",
   pushToTalkKey: "Push-to-talk key",
-  recordingKey: "Press a key… (Esc cancels)",
-  recordKeyLabel: (key: string) => `Push-to-talk key: ${key}. Change key`,
+  pushToTalkKeyHint: "Press the button, then the key to hold while you talk.",
+  pushToTalkOff: "Choose Push to talk to use a key.",
+  recordKey: "Choose a key",
+  recordingKey: "Press a key\u2026 (Esc cancels)",
+  clearKey: "Clear",
   globalShortcut: "Also while Hub isn't focused",
   globalShortcutHint: "Other apps don't receive this key while it's in use.",
   globalShortcutActive: "Works in every app while you're in a voice channel.",

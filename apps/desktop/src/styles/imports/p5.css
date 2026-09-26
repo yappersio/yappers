@@ -1,6 +1,7 @@
 /*
  * P5 import manifest (design-system 2.5): Spaces voice.
- * This package's pre-existing stylesheets are imported into hub.legacy by
- * styles/imports/legacy.css; the rule for leaving it is stated there.
+ * styles/features/scoped-voice.css was rewritten in place; importing it here,
+ * into hub.features, shadows its hub.legacy copy (styles/imports/legacy.css).
  */
+@import url("../features/scoped-voice.css") layer(hub.features);
 @import url("../skins/voice.css") layer(hub.skins);
