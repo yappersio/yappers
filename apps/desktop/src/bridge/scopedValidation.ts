@@ -171,6 +171,7 @@ export function assertClosedValue<Value extends string>(
  * `scopedRolesBridge.ts` (a role's) read one.
  */
 export const SCOPED_PERMISSIONS = [
+  "add_reactions",
   "ban",
   "delete_others_messages",
   "invite",

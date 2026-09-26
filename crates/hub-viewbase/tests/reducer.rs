@@ -4,8 +4,8 @@ use hub_core::{
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, ActivityRetentionCheckpoint, ContactAccepted, ContactRequested,
-        OperationCausalParents, PacketActivity, ProfileSet, RoomMembershipCreated,
-        RoomMembershipJoined, RoomMembershipReplaced,
+        OperationCausalParents, PacketActivity, ProfileSet, SpaceDirectoryJoined,
+        SpaceDirectoryLeft,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
@@ -16,13 +16,10 @@ use hub_core::{
         AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
         OperationId, PacketId, RoomId, RoomOperationId,
     },
-    limits::ROOM_MEMBERSHIP_FRONTIER_TIPS,
-    room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
-    room_join::RoomMembershipWitness,
     view::derive_account_view_id,
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
-        PacketKind, ReducedContactState, WireVersion,
+        PacketKind, ReducedContactState, SpaceDirectoryLeftReason, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -661,40 +658,35 @@ fn domain_invalid_intermediary_preserves_external_contact_causality() {
 }
 
 #[test]
-fn room_membership_replacement_frontier_is_causal_and_input_order_independent() {
+fn space_directory_folds_both_devices_records_in_any_input_order() {
     let fixture = Fixture::new();
-    let room_id = RoomId::from_bytes([70; 32]);
-    let root = fixture.room_membership_joined_operation(
-        &fixture.device_a,
-        1,
-        None,
-        room_id,
-        RoomOperationId::from_bytes([71; 32]),
-        fixture.account_id,
-    );
-    let root_id = operation_id(&root);
-    let replacement_a = fixture.room_membership_replaced_operation(
+    let first_room = RoomId::from_bytes([70; 32]);
+    let first = (first_room, RoomOperationId::from_bytes([71; 32]));
+    let second_room = RoomId::from_bytes([72; 32]);
+    let second = (second_room, RoomOperationId::from_bytes([73; 32]));
+    let hint_endpoint = IrohEndpointId::from_bytes([75; 32]);
+    let hint = (AccountId::from_bytes([74; 32]), hint_endpoint);
+    let joined_first =
+        fixture.space_directory_joined_operation(&fixture.device_a, 1, None, first, &[]);
+    let joined_first_id = operation_id(&joined_first);
+    let joined_second = fixture.space_directory_joined_operation(
         &fixture.device_a,
         2,
-        Some(root_id),
-        room_id,
-        2,
-        &[root_id],
-        RoomOperationId::from_bytes([72; 32]),
-        fixture.account_id,
+        Some(joined_first_id),
+        second,
+        &[],
     );
-    let replacement_b = fixture.room_membership_replaced_operation(
+    let left_second = fixture.space_directory_left_operation(&fixture.device_b, 1, None, second);
+    let left_second_id = operation_id(&left_second);
+    let rejoined_first = fixture.space_directory_joined_operation(
         &fixture.device_b,
-        1,
-        None,
-        room_id,
         2,
-        &[root_id],
-        RoomOperationId::from_bytes([73; 32]),
-        fixture.account_id,
+        Some(left_second_id),
+        first,
+        &[hint],
     );
-    let source_a = fixture.source(&fixture.device_a, &[root.clone(), replacement_a.clone()]);
-    let source_b = fixture.source(&fixture.device_b, std::slice::from_ref(&replacement_b));
+    let source_a = fixture.source(&fixture.device_a, &[joined_first, joined_second]);
+    let source_b = fixture.source(&fixture.device_b, &[left_second, rejoined_first]);
     let canonical = fixture
         .reduce(&[source_a.clone(), source_b.clone()], &fixture.documents)
         .unwrap();
@@ -703,327 +695,18 @@ fn room_membership_replacement_frontier_is_causal_and_input_order_independent() 
         .unwrap();
 
     assert_eq!(canonical.snapshot(), permuted.snapshot());
-    let frontier = canonical.room_memberships().memberships();
-    assert_eq!(frontier.len(), 2);
-    assert!(frontier.iter().all(|tip| tip.membership_epoch == 2));
-    assert!(frontier.iter().all(|tip| tip.room_id == room_id));
-
-    let replacement_a_id = operation_id(&replacement_a);
-    let replacement_b_id = operation_id(&replacement_b);
-    let merge = fixture.room_membership_replaced_operation(
-        &fixture.device_a,
-        3,
-        Some(replacement_a_id),
-        room_id,
-        3,
-        &[replacement_a_id, replacement_b_id],
-        RoomOperationId::from_bytes([74; 32]),
-        fixture.account_id,
-    );
-    let source_a = fixture.source(&fixture.device_a, &[root, replacement_a, merge.clone()]);
-    let source_b = fixture.source(&fixture.device_b, &[replacement_b]);
-    let merged = fixture
-        .reduce(&[source_a, source_b], &fixture.documents)
-        .unwrap();
-    assert_eq!(merged.room_memberships().memberships().len(), 1);
+    let directory = canonical.space_directory();
     assert_eq!(
-        merged.room_memberships().memberships()[0].membership_operation_id,
-        operation_id(&merge)
+        canonical.snapshot().id_body.space_directory.as_slice(),
+        directory.entries()
     );
-    assert_eq!(
-        merged.room_memberships().memberships()[0].membership_epoch,
-        3
-    );
-}
-
-#[test]
-fn invalid_room_membership_replacements_are_not_admitted() {
-    let fixture = Fixture::new();
-    let room_id = RoomId::from_bytes([80; 32]);
-    let root = fixture.room_membership_joined_operation(
-        &fixture.device_a,
-        1,
-        None,
-        room_id,
-        RoomOperationId::from_bytes([81; 32]),
-        fixture.account_id,
-    );
-    let root_id = operation_id(&root);
-    let wrong_epoch = fixture.room_membership_replaced_operation(
-        &fixture.device_a,
-        2,
-        Some(root_id),
-        room_id,
-        3,
-        &[root_id],
-        RoomOperationId::from_bytes([82; 32]),
-        fixture.account_id,
-    );
-    let missing = fixture.room_membership_replaced_operation(
-        &fixture.device_b,
-        1,
-        None,
-        room_id,
-        2,
-        &[OperationId::from_bytes([83; 32])],
-        RoomOperationId::from_bytes([84; 32]),
-        fixture.account_id,
-    );
-    let missing_id = operation_id(&missing);
-    let cross_room = fixture.room_membership_replaced_operation(
-        &fixture.device_b,
-        2,
-        Some(missing_id),
-        RoomId::from_bytes([85; 32]),
-        2,
-        &[root_id],
-        RoomOperationId::from_bytes([86; 32]),
-        fixture.account_id,
-    );
-    let source_a = fixture.source(&fixture.device_a, &[root.clone(), wrong_epoch.clone()]);
-    let source_b = fixture.source(&fixture.device_b, &[missing.clone(), cross_room.clone()]);
-    let reduction = fixture
-        .reduce(&[source_a, source_b], &fixture.documents)
-        .unwrap();
-
-    assert!(reduction.room_memberships().accepts(root_id));
-    assert!(
-        !reduction
-            .room_memberships()
-            .accepts(operation_id(&wrong_epoch))
-    );
-    assert!(!reduction.room_memberships().accepts(operation_id(&missing)));
-    assert!(
-        !reduction
-            .room_memberships()
-            .accepts(operation_id(&cross_room))
-    );
-    assert_eq!(reduction.room_memberships().memberships().len(), 1);
-    assert_eq!(
-        reduction.room_memberships().memberships()[0].membership_operation_id,
-        root_id
-    );
-}
-
-#[test]
-fn semantic_duplicate_membership_aliases_collapse_and_replace_together() {
-    let fixture = Fixture::new();
-    let room_id = RoomId::from_bytes([90; 32]);
-    let grant = RoomOperationId::from_bytes([91; 32]);
-    let root_a = fixture.room_membership_joined_operation(
-        &fixture.device_a,
-        1,
-        None,
-        room_id,
-        grant,
-        fixture.account_id,
-    );
-    let root_b = fixture.room_membership_joined_operation(
-        &fixture.device_b,
-        1,
-        None,
-        room_id,
-        grant,
-        fixture.account_id,
-    );
-    let root_a_id = operation_id(&root_a);
-    let replacement = fixture.room_membership_replaced_operation(
-        &fixture.device_a,
-        2,
-        Some(root_a_id),
-        room_id,
-        2,
-        &[root_a_id],
-        RoomOperationId::from_bytes([92; 32]),
-        fixture.account_id,
-    );
-    let source_a = fixture.source(&fixture.device_a, &[root_a, replacement.clone()]);
-    let source_b = fixture.source(&fixture.device_b, &[root_b]);
-    let reduction = fixture
-        .reduce(&[source_a, source_b], &fixture.documents)
-        .unwrap();
-
-    let frontier = reduction.room_memberships().memberships();
-    assert_eq!(frontier.len(), 1);
-    assert_eq!(
-        frontier[0].membership_operation_id,
-        operation_id(&replacement)
-    );
-    assert_eq!(frontier[0].membership_epoch, 2);
-}
-
-#[test]
-fn same_operation_id_with_different_witness_kinds_does_not_alias() {
-    let fixture = Fixture::new();
-    let room_id = RoomId::from_bytes([93; 32]);
-    let operation_id = RoomOperationId::from_bytes([94; 32]);
-    let admin = fixture.room_membership_joined_operation_with_witness(
-        &fixture.device_a,
-        1,
-        None,
-        room_id,
-        RoomMembershipWitness::admin_grant(operation_id),
-        fixture.account_id,
-    );
-    let open = fixture.room_membership_joined_operation_with_witness(
-        &fixture.device_b,
-        1,
-        None,
-        room_id,
-        RoomMembershipWitness::open_self_join(operation_id),
-        fixture.account_id,
-    );
-    let reduction = fixture
-        .reduce(
-            &[
-                fixture.source(&fixture.device_a, &[admin]),
-                fixture.source(&fixture.device_b, &[open]),
-            ],
-            &fixture.documents,
-        )
-        .unwrap();
-
-    assert_eq!(reduction.room_memberships().memberships().len(), 2);
-}
-
-#[test]
-fn maximum_room_membership_frontier_reduces_without_predecessor_clones() {
-    let fixture = Fixture::new();
-    let room_id = RoomId::from_bytes([93; 32]);
-    let mut operations = Vec::with_capacity(ROOM_MEMBERSHIP_FRONTIER_TIPS + 1);
-    let mut predecessor_ids = Vec::with_capacity(ROOM_MEMBERSHIP_FRONTIER_TIPS);
-    let mut previous_operation_id = None;
-    for index in 0..ROOM_MEMBERSHIP_FRONTIER_TIPS {
-        let operation = fixture.room_membership_joined_operation(
-            &fixture.device_a,
-            u64::try_from(index + 1).unwrap(),
-            previous_operation_id,
-            room_id,
-            RoomOperationId::from_bytes([u8::try_from(index + 1).unwrap(); 32]),
-            fixture.account_id,
-        );
-        let operation_id = operation_id(&operation);
-        previous_operation_id = Some(operation_id);
-        predecessor_ids.push(operation_id);
-        operations.push(operation);
-    }
-    let replacement = fixture.room_membership_replaced_operation(
-        &fixture.device_a,
-        u64::try_from(ROOM_MEMBERSHIP_FRONTIER_TIPS + 1).unwrap(),
-        previous_operation_id,
-        room_id,
-        2,
-        &predecessor_ids,
-        RoomOperationId::from_bytes([200; 32]),
-        fixture.account_id,
-    );
-    let replacement_id = operation_id(&replacement);
-    operations.push(replacement);
-
-    let source = fixture.source(&fixture.device_a, &operations);
-    let reduction = fixture.reduce(&[source], &fixture.documents).unwrap();
-
-    assert!(reduction.room_memberships().accepts(replacement_id));
-    assert_eq!(reduction.room_memberships().memberships().len(), 1);
-    assert_eq!(
-        reduction.room_memberships().memberships()[0].membership_operation_id,
-        replacement_id
-    );
-}
-
-#[test]
-fn created_room_requires_exact_trusted_genesis_and_is_input_order_independent() {
-    let fixture = Fixture::new();
-    let genesis = fixture.room_genesis_operation(&fixture.device_a, 1, None, 94);
-    let genesis_id = operation_id(&genesis);
-    let room_id = derive_room_id(&RoomGenesis {
-        version: WireVersion::new(),
-        source_operation: genesis.clone(),
-    })
-    .unwrap();
-    let joined = fixture.room_membership_joined_operation(
-        &fixture.device_a,
-        2,
-        Some(genesis_id),
-        room_id,
-        RoomOperationId::from_bytes([95; 32]),
-        fixture.account_id,
-    );
-    let joined_id = operation_id(&joined);
-    let wrong_carrier = fixture.room_membership_created_operation(
-        &fixture.device_a,
-        3,
-        Some(joined_id),
-        RoomId::from_bytes([96; 32]),
-        joined_id,
-    );
-    let wrong_carrier_id = operation_id(&wrong_carrier);
-    let wrong_schema_genesis = fixture.room_genesis_operation_with_schema(
-        &fixture.device_a,
-        4,
-        Some(wrong_carrier_id),
-        100,
-        2,
-    );
-    let wrong_schema_genesis_id = operation_id(&wrong_schema_genesis);
-    let wrong_schema = fixture.room_membership_created_operation(
-        &fixture.device_a,
-        5,
-        Some(wrong_schema_genesis_id),
-        RoomId::from_bytes([101; 32]),
-        wrong_schema_genesis_id,
-    );
-    let valid =
-        fixture.room_membership_created_operation(&fixture.device_b, 1, None, room_id, genesis_id);
-    let valid_id = operation_id(&valid);
-    let wrong_room = fixture.room_membership_created_operation(
-        &fixture.device_b,
-        2,
-        Some(valid_id),
-        RoomId::from_bytes([97; 32]),
-        genesis_id,
-    );
-    let wrong_room_id = operation_id(&wrong_room);
-    let missing = fixture.room_membership_created_operation(
-        &fixture.device_b,
-        3,
-        Some(wrong_room_id),
-        RoomId::from_bytes([98; 32]),
-        OperationId::from_bytes([99; 32]),
-    );
-    let source_a = fixture.source(
-        &fixture.device_a,
-        &[
-            genesis,
-            joined,
-            wrong_carrier,
-            wrong_schema_genesis,
-            wrong_schema,
-        ],
-    );
-    let source_b = fixture.source(&fixture.device_b, &[valid.clone(), wrong_room, missing]);
-    let canonical = fixture
-        .reduce(&[source_a.clone(), source_b.clone()], &fixture.documents)
-        .unwrap();
-    let permuted = fixture
-        .reduce(&[source_b, source_a], &fixture.documents)
-        .unwrap();
-
-    assert_eq!(canonical.snapshot(), permuted.snapshot());
-    assert_eq!(canonical.created_rooms().created_rooms().len(), 1);
-    assert_eq!(
-        canonical.created_rooms().created_rooms()[0].room_id,
-        room_id
-    );
-    assert_eq!(
-        canonical.created_rooms().created_rooms()[0].created_operation_id,
-        valid_id
-    );
-    assert_eq!(canonical.room_memberships().memberships().len(), 1);
-    assert_eq!(
-        canonical.room_memberships().memberships()[0].room_id,
-        room_id
-    );
+    assert_eq!(directory.entries().len(), 1);
+    let entry = &directory.entries()[0];
+    assert_eq!((entry.room_id, entry.membership_operation_id), first);
+    // The later joined record, device B's, supplies the hints and join time.
+    assert_eq!(entry.bootstrap.as_slice(), &[hint]);
+    assert_eq!(entry.joined_at_ms, 2_000);
+    assert!(directory.has_left(second.0, second.1));
 }
 
 struct Fixture {
@@ -1245,47 +928,25 @@ impl Fixture {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn room_membership_joined_operation(
+    fn space_directory_joined_operation(
         &self,
         device: &DeviceKeyBundle,
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
-        room_id: RoomId,
-        member_grant_operation_id: RoomOperationId,
-        provider_account_id: AccountId,
+        (room_id, membership_operation_id): (RoomId, RoomOperationId),
+        bootstrap: &[(AccountId, IrohEndpointId)],
     ) -> SignedOp {
-        self.room_membership_joined_operation_with_witness(
-            device,
-            source_seq,
-            previous_operation_id,
-            room_id,
-            RoomMembershipWitness::admin_grant(member_grant_operation_id),
-            provider_account_id,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn room_membership_joined_operation_with_witness(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        room_id: RoomId,
-        membership_witness: RoomMembershipWitness,
-        provider_account_id: AccountId,
-    ) -> SignedOp {
-        let body = RoomMembershipJoined {
+        let body = SpaceDirectoryJoined {
             version: WireVersion::new(),
             room_id,
-            membership_witness,
-            provider_account_id,
+            membership_operation_id,
+            bootstrap: BoundedVec::new(bootstrap.to_vec()).unwrap(),
         };
         self.domain_operation(
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+            AccountOperationKind::SPACE_DIRECTORY_JOINED,
             &[],
             encode_canonical_body(&body).unwrap(),
             DocumentKind::ACCOUNT_CORE,
@@ -1293,123 +954,24 @@ impl Fixture {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn room_membership_created_operation(
+    fn space_directory_left_operation(
         &self,
         device: &DeviceKeyBundle,
         source_seq: u64,
         previous_operation_id: Option<OperationId>,
-        room_id: RoomId,
-        creator_genesis_operation_id: OperationId,
+        (room_id, membership_operation_id): (RoomId, RoomOperationId),
     ) -> SignedOp {
-        let body = RoomMembershipCreated {
+        let body = SpaceDirectoryLeft {
             version: WireVersion::new(),
             room_id,
-            creator_genesis_operation_id,
+            membership_operation_id,
+            reason: SpaceDirectoryLeftReason::LEFT,
         };
         self.domain_operation(
             device,
             source_seq,
             previous_operation_id,
-            AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
-            &[],
-            encode_canonical_body(&body).unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    }
-
-    fn room_genesis_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        marker: u8,
-    ) -> SignedOp {
-        self.room_genesis_operation_with_schema(
-            device,
-            source_seq,
-            previous_operation_id,
-            marker,
-            1,
-        )
-    }
-
-    fn room_genesis_operation_with_schema(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        marker: u8,
-        schema_version: u16,
-    ) -> SignedOp {
-        let intent = RoomGenesisIntent {
-            version: WireVersion::new(),
-            nonce: [marker; 32],
-            visibility: RoomVisibility::UNLISTED,
-            join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
-            name: BoundedString::new(format!("Space {marker}")).unwrap(),
-            limits: RoomLimitProfile {
-                max_channels: 64,
-                max_categories: 64,
-                segment_max_operations: 2_048,
-                segment_max_bytes: 4_194_304,
-            },
-        };
-        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
-        let document_id =
-            derive_document_id(&self.document_descriptor(DocumentKind::ACCOUNT_CORE, 0)).unwrap();
-        let id_body = OperationIdBody {
-            version: WireVersion::new(),
-            account_id: self.account_id,
-            scope_id,
-            document_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: self.manifest_id,
-            source_seq,
-            previous_operation_id,
-            created_at_ms: source_seq * 1_000,
-            carrier_kind: DeviceOperationKind::ROOM_GENESIS,
-            schema_version,
-            payload: DomainOperationPayload::new(encode_canonical_body(&intent).unwrap()).unwrap(),
-        };
-        device
-            .sign_operation(SignedOpUnsigned {
-                version: WireVersion::new(),
-                operation_id: derive_operation_id(&id_body).unwrap(),
-                id_body,
-            })
-            .unwrap()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn room_membership_replaced_operation(
-        &self,
-        device: &DeviceKeyBundle,
-        source_seq: u64,
-        previous_operation_id: Option<OperationId>,
-        room_id: RoomId,
-        membership_epoch: u32,
-        predecessors: &[OperationId],
-        member_grant_operation_id: RoomOperationId,
-        provider_account_id: AccountId,
-    ) -> SignedOp {
-        let mut predecessors = predecessors.to_vec();
-        predecessors.sort_unstable();
-        let body = RoomMembershipReplaced {
-            version: WireVersion::new(),
-            room_id,
-            membership_epoch,
-            predecessor_membership_operation_ids: BoundedVec::new(predecessors).unwrap(),
-            membership_witness: RoomMembershipWitness::admin_grant(member_grant_operation_id),
-            provider_account_id,
-        };
-        self.domain_operation(
-            device,
-            source_seq,
-            previous_operation_id,
-            AccountOperationKind::ROOM_MEMBERSHIP_REPLACED,
+            AccountOperationKind::SPACE_DIRECTORY_LEFT,
             &[],
             encode_canonical_body(&body).unwrap(),
             DocumentKind::ACCOUNT_CORE,

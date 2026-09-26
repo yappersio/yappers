@@ -23,10 +23,15 @@ use hub_core::{
         ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES,
         ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
         ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
     },
     manifest_authority::ManifestAuthorityCommitment,
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
+    },
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_recovery::RoomScopedRecoveryTarget,
@@ -37,6 +42,7 @@ use hub_core::{
         RoomScopedSupportFetchResponseKind,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
+    typing_signal::{SignedTypingSignal, TypingFlags, TypingSignalUnsigned},
     voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, KeyWrapSuite,
@@ -714,6 +720,98 @@ fn voice_state_request_kind() -> RoomScopedFrameKind {
     }
 }
 
+// ---- Plan slice S44a presence and typing fixtures. ----
+
+fn presence_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/presence-state-vectors.txt"),
+        name,
+    )
+}
+
+fn typing_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/typing-signal-vectors.txt"),
+        name,
+    )
+}
+
+/// A well-formed state of `account`'s `device` in room [1; 32], whose topic
+/// is `space_topic()`.
+fn presence_state_unsigned(account: u8, device: u8) -> PresenceStateUnsigned {
+    PresenceStateUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        account_id: AccountId::from_bytes([account; 32]),
+        device_id: DeviceId::from_bytes([device; 32]),
+        device_generation: 1,
+        incarnation: PresenceIncarnation::from_bytes([device; 16]),
+        sequence: 1,
+        flags: PresenceFlags::NONE,
+        created_at_ms: 1_790_000_000_000,
+    }
+}
+
+fn signed_presence_state(unsigned: PresenceStateUnsigned) -> SignedPresenceState {
+    SignedPresenceState {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
+    }
+}
+
+fn presence_state(account: u8, device: u8) -> SignedPresenceState {
+    signed_presence_state(presence_state_unsigned(account, device))
+}
+
+fn presence_states_kind(states: Vec<SignedPresenceState>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceState {
+        topic: space_topic(),
+        states: RoomScopedPresenceStates::new(states).unwrap(),
+    }
+}
+
+fn presence_state_kind() -> RoomScopedFrameKind {
+    presence_states_kind(vec![presence_state(3, 5), presence_state(4, 5)])
+}
+
+fn presence_request_kind(with_last_seen: bool) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceRequest {
+        topic: space_topic(),
+        with_last_seen,
+    }
+}
+
+/// A well-formed signal of `account`'s device [5; 32] in channel [2; 32] of
+/// room [1; 32], whose topic is `channel_topic()`.
+fn typing_signal_unsigned(account: u8) -> TypingSignalUnsigned {
+    TypingSignalUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: RoomChannelId::from_bytes([2; 32]),
+        account_id: AccountId::from_bytes([account; 32]),
+        device_id: DeviceId::from_bytes([5; 32]),
+        device_generation: 1,
+        flags: TypingFlags::NONE,
+        created_at_ms: 1_790_000_000_000,
+    }
+}
+
+fn typing_kind_of(topic: RoomScopeId, unsigned: TypingSignalUnsigned) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::Typing {
+        topic,
+        signal: SignedTypingSignal {
+            version: WireVersion::new(),
+            unsigned,
+            device_signature: Ed25519Signature::from_bytes([9; 64]),
+        },
+    }
+}
+
+fn typing_kind() -> RoomScopedFrameKind {
+    typing_kind_of(channel_topic(), typing_signal_unsigned(3))
+}
+
 // ---- Plan slice M07e1 delivery evidence fixtures. ----
 
 /// `count` distinct, nonzero, ascending operation ids.
@@ -838,6 +936,10 @@ fn frame_round_trips_every_tag() {
         voice_state_kind(),
         voice_state_request_kind(),
         ops_admitted_kind(),
+        presence_state_kind(),
+        presence_request_kind(true),
+        presence_request_kind(false),
+        typing_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1566,7 +1668,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 27;
+        unknown[1] = 30;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1879,7 +1981,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 27;
+        unknown[1] = 30;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2030,7 +2132,7 @@ fn ops_admitted_frame_tag_is_twenty_six() {
         value
     );
     let mut unknown = encoded;
-    unknown[1] = 27;
+    unknown[1] = 30;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2094,4 +2196,256 @@ fn ops_admitted_needs_a_writer_lane_and_sorted_unique_nonzero_ids() {
     let last_id_at = encoded.len() - 32;
     encoded[last_id_at..].fill(0);
     assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Plan slice S44a (ADR 0055 owner decisions 77, 78 and 82): presence and
+// typing frames.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn presence_and_typing_frames_match_independent_vectors() {
+    let assert_vector = |kind: RoomScopedFrameKind, expected: Vec<u8>| {
+        let value = frame(kind);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, expected);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value
+        );
+    };
+    let state = decode_canonical_body(&presence_vector("state.signed")).unwrap();
+    let states = presence_states_kind(vec![state]);
+    assert_vector(states, presence_vector("frame"));
+    let request = presence_request_kind(true);
+    assert_vector(request, presence_vector("request_frame"));
+    let signal = decode_canonical_body(&typing_vector("typing.signed")).unwrap();
+    let typing = RoomScopedFrameKind::Typing {
+        topic: channel_topic(),
+        signal,
+    };
+    assert_vector(typing, typing_vector("frame"));
+}
+
+#[test]
+fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
+    let kinds = [
+        presence_state_kind(),
+        presence_request_kind(false),
+        typing_kind(),
+    ];
+    for (kind, tag) in kinds.into_iter().zip(27_u8..) {
+        let encoded = encode_canonical_body(&frame(kind)).unwrap();
+        // `version` is the first byte; the frame-kind tag is the next one.
+        assert_eq!(encoded[1], tag);
+        let mut unknown = encoded;
+        unknown[1] = 30;
+        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+    }
+}
+
+#[test]
+fn presence_and_typing_frames_meet_their_exact_bounds() {
+    // Thirty-two states with every varint at its widest fill the frame
+    // exactly.
+    let maximal = |account: u8| {
+        signed_presence_state(PresenceStateUnsigned {
+            device_generation: u32::MAX,
+            sequence: u64::MAX,
+            created_at_ms: u64::MAX,
+            ..presence_state_unsigned(account, 5)
+        })
+    };
+    let count = u8::try_from(ROOM_SCOPED_SESSION_PRESENCE_STATES).unwrap();
+    let full: Vec<_> = (1..=count).map(maximal).collect();
+    let mut encoded = encode_canonical_body(&frame(presence_states_kind(full.clone()))).unwrap();
+    assert_eq!(
+        encoded.len(),
+        ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, 6_563);
+    for with_last_seen in [false, true] {
+        assert_eq!(
+            encode_canonical_body(&frame(presence_request_kind(with_last_seen)))
+                .unwrap()
+                .len(),
+            ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES
+        );
+    }
+    let widest_signal = TypingSignalUnsigned {
+        device_generation: u32::MAX,
+        created_at_ms: u64::MAX,
+        ..typing_signal_unsigned(3)
+    };
+    assert_eq!(
+        encode_canonical_body(&frame(typing_kind_of(channel_topic(), widest_signal)))
+            .unwrap()
+            .len(),
+        ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, 244);
+
+    // One state more fails at construction, and at decode: the length
+    // prefix 32 becomes 33, followed by one more maximal state.
+    let mut over = full;
+    over.push(maximal(count + 1));
+    assert!(RoomScopedPresenceStates::new(over).is_err());
+    assert_eq!(encoded[34], 32);
+    encoded[34] = 33;
+    encoded.extend_from_slice(&encode_canonical_body(&maximal(count + 1)).unwrap());
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+
+    // `with_last_seen` is one strict Postcard bool byte.
+    let mut request = presence_vector("request_frame");
+    assert_eq!(request[34], 1);
+    request[34] = 2;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&request).is_err());
+}
+
+#[test]
+fn presence_state_frame_carries_only_valid_states_of_its_topic() {
+    presence_state_kind().validate_shape().unwrap();
+    assert!(matches!(
+        presence_states_kind(Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptyPresenceStates)
+    ));
+
+    // A state of another Space, or the right state on a channel's topic,
+    // belongs to another topic.
+    let other_room = PresenceStateUnsigned {
+        room_id: RoomId::from_bytes([8; 32]),
+        ..presence_state_unsigned(3, 5)
+    };
+    assert!(matches!(
+        presence_states_kind(vec![signed_presence_state(other_room)]).validate_shape(),
+        Err(RoomScopedSessionShapeError::PresenceStateTopicMismatch)
+    ));
+    let on_channel_topic = RoomScopedFrameKind::PresenceState {
+        topic: channel_topic(),
+        states: RoomScopedPresenceStates::new(vec![presence_state(3, 5)]).unwrap(),
+    };
+    assert!(matches!(
+        on_channel_topic.validate_shape(),
+        Err(RoomScopedSessionShapeError::PresenceStateTopicMismatch)
+    ));
+
+    // A malformed state: hidden while online, or a zero signature.
+    let hidden_online = PresenceStateUnsigned {
+        flags: PresenceFlags::HIDDEN,
+        ..presence_state_unsigned(4, 5)
+    };
+    let mut unsigned_state = presence_state(4, 5);
+    unsigned_state.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    for invalid in [signed_presence_state(hidden_online), unsigned_state] {
+        assert!(matches!(
+            presence_states_kind(vec![presence_state(3, 5), invalid]).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidPresenceState)
+        ));
+    }
+
+    // The same on decode: the vector frame with its state's signature zeroed.
+    let mut encoded = presence_vector("frame");
+    let signature_at = encoded.len() - 64;
+    encoded[signature_at..].fill(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn presence_state_frame_orders_states_by_account_then_device() {
+    presence_states_kind(vec![
+        presence_state(3, 5),
+        presence_state(3, 6),
+        presence_state(4, 1),
+    ])
+    .validate_shape()
+    .unwrap();
+
+    // A later incarnation of the same device is still the same device.
+    let restarted = signed_presence_state(PresenceStateUnsigned {
+        incarnation: PresenceIncarnation::from_bytes([0x70; 16]),
+        ..presence_state_unsigned(3, 5)
+    });
+    for states in [
+        vec![presence_state(4, 5), presence_state(3, 5)],
+        vec![presence_state(3, 6), presence_state(3, 5)],
+        vec![presence_state(3, 5), presence_state(3, 5)],
+        vec![presence_state(3, 5), restarted],
+    ] {
+        assert!(matches!(
+            presence_states_kind(states).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidPresenceStateOrder)
+        ));
+    }
+}
+
+#[test]
+fn typing_frame_carries_only_a_valid_signal_of_its_topic() {
+    typing_kind().validate_shape().unwrap();
+
+    // A signal of another channel or another Space, or the right signal on
+    // the Space's topic, belongs to another topic.
+    let other_channel = TypingSignalUnsigned {
+        channel_id: RoomChannelId::from_bytes([7; 32]),
+        ..typing_signal_unsigned(3)
+    };
+    let other_room = TypingSignalUnsigned {
+        room_id: RoomId::from_bytes([8; 32]),
+        ..typing_signal_unsigned(3)
+    };
+    for kind in [
+        typing_kind_of(channel_topic(), other_channel),
+        typing_kind_of(channel_topic(), other_room),
+        typing_kind_of(space_topic(), typing_signal_unsigned(3)),
+    ] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::TypingSignalTopicMismatch)
+        ));
+    }
+
+    // A malformed signal: a zero device generation, or a zero signature.
+    let zero_generation = TypingSignalUnsigned {
+        device_generation: 0,
+        ..typing_signal_unsigned(3)
+    };
+    let mut unsigned_signal = typing_kind();
+    if let RoomScopedFrameKind::Typing { signal, .. } = &mut unsigned_signal {
+        signal.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    }
+    for kind in [
+        typing_kind_of(channel_topic(), zero_generation),
+        unsigned_signal,
+    ] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidTypingSignal)
+        ));
+    }
+
+    // The same on decode: the vector frame with its signal's signature
+    // zeroed.
+    let mut encoded = typing_vector("frame");
+    let signature_at = encoded.len() - 64;
+    encoded[signature_at..].fill(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn presence_and_typing_frames_reject_zero_topics() {
+    let zero_topic = RoomScopeId::from_bytes([0; 32]);
+    let states = RoomScopedFrameKind::PresenceState {
+        topic: zero_topic,
+        states: RoomScopedPresenceStates::new(vec![presence_state(3, 5)]).unwrap(),
+    };
+    let request = RoomScopedFrameKind::PresenceRequest {
+        topic: zero_topic,
+        with_last_seen: true,
+    };
+    let typing = typing_kind_of(zero_topic, typing_signal_unsigned(3));
+    for kind in [states, request, typing] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+        ));
+    }
 }

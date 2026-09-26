@@ -163,8 +163,7 @@ pub fn build_account_view(
         relationship_heads: TrustedRelationshipLaneHeads::new(relationship_heads)?,
         profile: base.id_body.profile.clone(),
         contacts: ContactViews::new(contacts)?,
-        created_rooms: base.id_body.created_rooms.clone(),
-        room_memberships: base.id_body.room_memberships.clone(),
+        space_directory: base.id_body.space_directory.clone(),
         activity_retention: base.id_body.activity_retention.clone(),
         activity: base.id_body.activity.clone(),
     };

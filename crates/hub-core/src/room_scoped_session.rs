@@ -29,6 +29,14 @@
 //! frame `OpsAdmitted`: the ids of operations of one writer lane its sender
 //! admitted from a push. A decoded frame proves that the lane and ids are
 //! well formed, never that the sender holds any of them.
+//!
+//! Plan slice S44a (ADR 0055 owner decisions 77, 78 and 82) adds online
+//! presence on a Space's governance topic -- a frame of device-signed
+//! presence states ([`crate::presence_state`]) and a request for the states
+//! a peer holds -- and typing on a channel's topic, one device-signed typing
+//! signal ([`crate::typing_signal`]) per frame. A decoded frame proves that
+//! its states or signal are well formed and belong to the topic, never that
+//! they are signed, current or from a member who may send them.
 
 use std::fmt;
 
@@ -58,18 +66,21 @@ use crate::{
         ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
         ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
         ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
-        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
+    presence_state::SignedPresenceState,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_support_fetch::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
     },
     room_target_join::SignedRoomTargetJoinRequest,
+    typing_signal::SignedTypingSignal,
     voice_state::SignedVoiceState,
     wire::{
         Ed25519PublicKey, Ed25519Signature, RoomScopedAttachmentPermitNonce,
@@ -492,6 +503,57 @@ fn validate_voice_states(
     Ok(())
 }
 
+/// Every presence state must be well formed and belong to `topic`, its
+/// Space's governance topic, and the states run strictly ascending by
+/// account then device, so a frame carries at most one state per device.
+fn validate_presence_states(
+    topic: &RoomScopeId,
+    states: &[SignedPresenceState],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if states.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptyPresenceStates);
+    }
+    for state in states {
+        state
+            .validate_shape()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidPresenceState)?;
+        let state_topic = state
+            .unsigned
+            .topic()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidPresenceState)?;
+        if state_topic != *topic {
+            return Err(RoomScopedSessionShapeError::PresenceStateTopicMismatch);
+        }
+    }
+    let ascending = states.windows(2).all(|pair| {
+        let (first, second) = (&pair[0].unsigned, &pair[1].unsigned);
+        (first.account_id, first.device_id) < (second.account_id, second.device_id)
+    });
+    if !ascending {
+        return Err(RoomScopedSessionShapeError::InvalidPresenceStateOrder);
+    }
+    Ok(())
+}
+
+/// The typing signal must be well formed and belong to `topic`, its
+/// channel's topic.
+fn validate_typing_signal(
+    topic: &RoomScopeId,
+    signal: &SignedTypingSignal,
+) -> Result<(), RoomScopedSessionShapeError> {
+    signal
+        .validate_shape()
+        .map_err(|_| RoomScopedSessionShapeError::InvalidTypingSignal)?;
+    let signal_topic = signal
+        .unsigned
+        .topic()
+        .map_err(|_| RoomScopedSessionShapeError::InvalidTypingSignal)?;
+    if signal_topic != *topic {
+        return Err(RoomScopedSessionShapeError::TypingSignalTopicMismatch);
+    }
+    Ok(())
+}
+
 /// ADR 0055 plan slice S23c1, owner decision 21: closed refusal registry for
 /// `RoomScopedFrameKind::AttachmentPermitResponse`. Each value names exactly
 /// one failed grant condition -- see `hub_app::scoped_room`'s own provider
@@ -907,6 +969,10 @@ pub type RoomScopedGossipAnnouncements =
 /// Plan milestone M12: the signed states one [`RoomScopedFrameKind::VoiceState`]
 /// carries.
 pub type RoomScopedVoiceStates = BoundedVec<SignedVoiceState, ROOM_SCOPED_SESSION_VOICE_STATES>;
+/// Plan slice S44a: the signed states one
+/// [`RoomScopedFrameKind::PresenceState`] carries.
+pub type RoomScopedPresenceStates =
+    BoundedVec<SignedPresenceState, ROOM_SCOPED_SESSION_PRESENCE_STATES>;
 
 /// ADR 0055 plan slice M11b: what a [`RoomScopedFrameKind::HeadsDigest`]
 /// carries; see [`derive_room_scoped_heads_digest`] for what it covers.
@@ -1176,6 +1242,30 @@ pub enum RoomScopedFrameKind {
         scope: RoomScopeIdBody,
         operation_ids: RoomScopedAdmittedOpsList,
     },
+    /// Plan slice S44a (ADR 0055 owner decisions 77 and 78): online presence
+    /// on a Space's governance topic, 1 to 32 device-signed states of its
+    /// members' devices, strictly ascending by account then device. A device
+    /// sends it only to peers that read the Space topic and forwards a state
+    /// only after verifying and admitting it; nothing here shows either.
+    PresenceState {
+        topic: RoomScopeId,
+        states: RoomScopedPresenceStates,
+    },
+    /// Asks the receiver for the presence states it currently holds for the
+    /// Space `topic` names, and with `with_last_seen` also for its last-seen
+    /// evidence, as a device whose presence book is cold does.
+    PresenceRequest {
+        topic: RoomScopeId,
+        with_last_seen: bool,
+    },
+    /// Plan slice S44a (ADR 0055 owner decision 82): one device-signed typing
+    /// signal on its text channel's topic. A device sends it only to peers
+    /// that read the channel and forwards it only after verifying and
+    /// admitting it; nothing here shows either.
+    Typing {
+        topic: RoomScopeId,
+        signal: SignedTypingSignal,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -1423,6 +1513,18 @@ impl RoomScopedFrameKind {
                 }
                 validate_operation_id_selector(operation_ids.as_slice())
             }
+            Self::PresenceState { topic, states } => {
+                validate_gossip_topic(topic)?;
+                validate_presence_states(topic, states.as_slice())
+            }
+            Self::PresenceRequest {
+                topic,
+                with_last_seen: _,
+            } => validate_gossip_topic(topic),
+            Self::Typing { topic, signal } => {
+                validate_gossip_topic(topic)?;
+                validate_typing_signal(topic, signal)
+            }
         }
     }
 }
@@ -1656,6 +1758,30 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&26_u16)?;
                 tuple.serialize_element(scope)?;
                 tuple.serialize_element(operation_ids)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceState { topic, states } => {
+                tuple.serialize_element(&27_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(states)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::PresenceRequest {
+                topic,
+                with_last_seen,
+            } => {
+                tuple.serialize_element(&28_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(with_last_seen)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Typing { topic, signal } => {
+                tuple.serialize_element(&29_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(signal)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2114,6 +2240,54 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             operation_ids,
                         }
                     }
+                    27 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let states = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::PresenceState { topic, states }
+                    }
+                    28 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let with_last_seen = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::PresenceRequest {
+                            topic,
+                            with_last_seen,
+                        }
+                    }
+                    29 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let signal = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::Typing { topic, signal }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -2316,6 +2490,18 @@ pub enum RoomScopedSessionShapeError {
     VoiceStateTopicMismatch,
     #[error("room scoped voice states must be strictly ascending by account then device")]
     InvalidVoiceStateOrder,
+    #[error("room scoped presence state frame must carry at least one state")]
+    EmptyPresenceStates,
+    #[error("room scoped presence state is malformed")]
+    InvalidPresenceState,
+    #[error("room scoped presence state does not belong to the frame's topic")]
+    PresenceStateTopicMismatch,
+    #[error("room scoped presence states must be strictly ascending by account then device")]
+    InvalidPresenceStateOrder,
+    #[error("room scoped typing signal is malformed")]
+    InvalidTypingSignal,
+    #[error("room scoped typing signal does not belong to the frame's topic")]
+    TypingSignalTopicMismatch,
     #[error("room scoped ops-admitted scope must be a valid writer lane")]
     InvalidOpsAdmittedScope,
     #[error(transparent)]

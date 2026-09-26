@@ -233,7 +233,7 @@ const _: () = assert!(
     "channel key epoch sealed action must fit the scoped control body budget"
 );
 /// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
-/// plan slice S33a): `ALL_ASSIGNABLE` (0x0fff) is a two-byte Postcard varint,
+/// plan slice S33a): `ALL_ASSIGNABLE` (0x1fff) is a two-byte Postcard varint,
 /// and a mask with any other bit fails to decode.
 pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 2;
 const _: () = assert!(
@@ -299,6 +299,43 @@ pub const ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES: usize = 1 + 32 + 32 + 32;
 const _: () = assert!(
     ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the Space mailbox route must fit the scoped control body budget"
+);
+/// Bound on a channel's topic (ADR 0055 plan slice S41a): free text beside
+/// its name, a short paragraph that line feeds may split.
+pub const ROOM_CHANNEL_TOPIC_BYTES: usize = 1_024;
+/// Exact maximum canonical `CHANNEL_UPDATED` body (ADR 0055 plan slice
+/// S41a): V1 byte + Option tag, one-byte Postcard varint length prefix and a
+/// bounded channel name (`ROOM_CHANNEL_NAME_BYTES`, 100) + Option tag,
+/// two-byte length prefix and a bounded topic (`ROOM_CHANNEL_TOPIC_BYTES`,
+/// 1,024) = 1 + 102 + 1,027 = 1,130.
+pub const ROOM_CHANNEL_UPDATED_ACTION_BYTES: usize =
+    1 + (1 + 1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 2 + ROOM_CHANNEL_TOPIC_BYTES);
+/// Exact canonical `CHANNEL_ARCHIVED` body (ADR 0055 plan slice S41a): the
+/// V1 byte alone = 1.
+pub const ROOM_CHANNEL_ARCHIVED_ACTION_BYTES: usize = 1;
+/// Exact maximum canonical `SPACE_UPDATED` body (ADR 0055 plan slice S41a):
+/// V1 byte + two-byte length prefix + a bounded Space name
+/// (`ROOM_NAME_BYTES`, 128) = 131.
+pub const ROOM_SPACE_UPDATED_ACTION_BYTES: usize = 1 + 2 + ROOM_NAME_BYTES;
+/// Exact canonical `SPACE_ARCHIVED` body (ADR 0055 plan slice S41a): the V1
+/// byte alone = 1.
+pub const ROOM_SPACE_ARCHIVED_ACTION_BYTES: usize = 1;
+/// Exact canonical `MESSAGE_PINNED` body (ADR 0055 plan slice S41a): V1
+/// byte + the pinned message's 32-byte create operation = 33.
+pub const ROOM_MESSAGE_PINNED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `MESSAGE_UNPINNED` body (ADR 0055 plan slice S41a): V1
+/// byte + the 32-byte pin it ends = 33.
+pub const ROOM_MESSAGE_UNPINNED_ACTION_BYTES: usize = 1 + 32;
+const _: () = assert!(
+    ROOM_CHANNEL_TOPIC_BYTES >= 1 << 7
+        && ROOM_CHANNEL_TOPIC_BYTES < 1 << 14
+        && ROOM_NAME_BYTES >= 1 << 7
+        && ROOM_NAME_BYTES < 1 << 14,
+    "a full topic's and Space name's length prefix must be exactly two Postcard varint bytes"
+);
+const _: () = assert!(
+    ROOM_CHANNEL_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "the largest channel metadata action must fit the scoped control body budget"
 );
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
@@ -576,6 +613,93 @@ const _: () = assert!(
     "every voice presence frame must fit the scoped session frame budget"
 );
 
+/// Plan slice S44a (ADR 0055 owner decision 77): how often a device whose
+/// status sharing is on repeats its presence state in each of its Spaces.
+pub const PRESENCE_HEARTBEAT_INTERVAL_MS: u64 = 60_000;
+/// A receiver expires a device's presence this long after the state's
+/// creation time, clamped to its receipt time: two and a half heartbeats.
+pub const PRESENCE_EXPIRY_MS: u64 = 150_000;
+/// The oldest a signed presence state may be and still count as fresh. An
+/// older state is a replay or a stale copy; it is accepted only as last-seen
+/// evidence in a `PresenceRequest` answer and never forwarded.
+pub const PRESENCE_MAX_AGE_MS: u64 = 180_000;
+/// A device batches the presence states it forwards to one session for this
+/// long (owner decision 78).
+pub const PRESENCE_FORWARD_BATCH_MS: u64 = 1_000;
+/// A device answers one `PresenceRequest` with at most this many states.
+pub const PRESENCE_SNAPSHOT_MAX_STATES: usize = 1_024;
+/// A device answers one peer's `PresenceRequest` at most once per this
+/// interval.
+pub const PRESENCE_REQUEST_MIN_INTERVAL_MS: u64 = 60_000;
+/// A device keeps an account's last-seen evidence at most 30 days (owner
+/// decision 79).
+pub const LAST_SEEN_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const _: () = assert!(
+    PRESENCE_FORWARD_BATCH_MS < PRESENCE_HEARTBEAT_INTERVAL_MS
+        && PRESENCE_HEARTBEAT_INTERVAL_MS < PRESENCE_EXPIRY_MS
+        && PRESENCE_EXPIRY_MS < PRESENCE_MAX_AGE_MS,
+    "a presence state must outlive its heartbeat and expire before it goes stale"
+);
+/// Exact maximum canonical `PresenceStateUnsigned`: V1 byte + 32-byte room,
+/// account and device ids + five-byte device generation + 16-byte
+/// incarnation + ten-byte sequence + flags byte + ten-byte creation time =
+/// 139.
+pub const PRESENCE_STATE_UNSIGNED_BYTES: usize = 1 + 3 * 32 + 5 + 16 + 10 + 1 + 10;
+/// Exact maximum canonical `SignedPresenceState`: V1 byte + unsigned +
+/// 64-byte device signature = 204.
+pub const SIGNED_PRESENCE_STATE_BYTES: usize = 1 + PRESENCE_STATE_UNSIGNED_BYTES + 64;
+/// `PresenceState` carries at most this many signed states per frame (plan
+/// slice S44a).
+pub const ROOM_SCOPED_SESSION_PRESENCE_STATES: usize = 32;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_PRESENCE_STATES < 1 << 7,
+    "a full presence state list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact maximum canonical `PresenceState` frame: V1 byte + tag byte +
+/// 32-byte topic + one-byte length prefix + 32 maximal signed states =
+/// 1 + 1 + 32 + 1 + 32 * 204 = 6,563.
+pub const ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_PRESENCE_STATES * SIGNED_PRESENCE_STATE_BYTES;
+/// Exact canonical `PresenceRequest` frame: V1 byte + tag byte + 32-byte
+/// topic + `with_last_seen` byte = 35.
+pub const ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32 + 1;
+
+/// Plan slice S44a (ADR 0055 owner decision 82): a device repeats its typing
+/// signal at most this often while its user types.
+pub const TYPING_REPEAT_MS: u64 = 5_000;
+/// A receiver shows a typing signal this long after its receipt, unless a
+/// STOPPED signal ends it first.
+pub const TYPING_DISPLAY_MS: u64 = 8_000;
+/// The oldest a signed typing signal may be and still count as fresh.
+pub const TYPING_MAX_AGE_MS: u64 = 30_000;
+/// A receiver accepts a typing signal (other than STOPPED) from one account
+/// at most once per this interval; a dropped signal is not forwarded.
+pub const TYPING_MIN_ACCEPT_INTERVAL_MS: u64 = 2_500;
+/// A receiver holds at most this many typers per channel.
+pub const TYPING_MAX_HELD_PER_CHANNEL: usize = 32;
+const _: () = assert!(
+    TYPING_MIN_ACCEPT_INTERVAL_MS < TYPING_REPEAT_MS
+        && TYPING_REPEAT_MS < TYPING_DISPLAY_MS
+        && TYPING_DISPLAY_MS < TYPING_MAX_AGE_MS,
+    "a repeated typing signal must pass the rate limit and arrive before the last one expires"
+);
+/// Exact maximum canonical `TypingSignalUnsigned`: V1 byte + 32-byte room,
+/// channel, account and device ids + five-byte device generation + flags
+/// byte + ten-byte creation time = 145.
+pub const TYPING_SIGNAL_UNSIGNED_BYTES: usize = 1 + 4 * 32 + 5 + 1 + 10;
+/// Exact maximum canonical `SignedTypingSignal`: V1 byte + unsigned + 64-byte
+/// device signature = 210.
+pub const SIGNED_TYPING_SIGNAL_BYTES: usize = 1 + TYPING_SIGNAL_UNSIGNED_BYTES + 64;
+/// Exact maximum canonical `Typing` frame: V1 byte + tag byte + 32-byte
+/// topic + one maximal signed signal = 244.
+pub const ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES: usize = 1 + 1 + 32 + SIGNED_TYPING_SIGNAL_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every presence and typing frame must fit the scoped session frame budget"
+);
+
 /// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
 /// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
 /// device ids + five-byte device generation + 32-byte manifest id + 32-byte
@@ -665,13 +789,36 @@ pub const RECIPIENT_SLOTS: usize = ACTIVE_DEVICES;
 pub const CONTENT_KEY_SLOTS: usize = ACTIVE_DEVICES;
 pub const GOVERNANCE_HEADS_PARENTS: usize = 32;
 pub const ACCOUNT_OPERATION_CAUSAL_REFS: usize = 32;
-pub const ROOM_MEMBERSHIP_FRONTIER_TIPS: usize = 64;
-pub const ROOM_MEMBERSHIP_ACCOUNT_TIPS: usize = 1_024;
-pub const ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES: usize = 256 * 1_024;
+/// ADR 0055 plan slice S37a, owner decision 61: bound on the live
+/// incarnations one account's Space directory lists; its reduction refuses
+/// more rather than truncating.
+pub const SPACE_DIRECTORY_ROOMS: usize = 1_024;
+/// Bound on the member device endpoint hints one `SPACE_DIRECTORY_JOINED`
+/// record carries (hints only, never authority).
+pub const SPACE_DIRECTORY_BOOTSTRAP_HINTS: usize = 4;
+/// Exact maximum canonical `SPACE_DIRECTORY_JOINED` body: V1 byte + 32-byte
+/// room + 32-byte membership incarnation + one-byte Postcard varint length
+/// prefix + up to four (32-byte account, 32-byte endpoint) hints = 1 + 32 +
+/// 32 + 1 + 4 * 64 = 322.
+pub const SPACE_DIRECTORY_JOINED_BYTES: usize =
+    1 + 32 + 32 + 1 + SPACE_DIRECTORY_BOOTSTRAP_HINTS * 64;
+/// Exact canonical `SPACE_DIRECTORY_LEFT` body: V1 byte + 32-byte room +
+/// 32-byte membership incarnation + one closed reason byte = 66.
+pub const SPACE_DIRECTORY_LEFT_BYTES: usize = 1 + 32 + 32 + 1;
+/// Exact maximum canonical `SpaceDirectoryView`: 32-byte room + 32-byte
+/// membership incarnation + one-byte length prefix + up to four 64-byte
+/// hints + maximum u64 varint = 32 + 32 + 1 + 4 * 64 + 10 = 331.
+pub const SPACE_DIRECTORY_VIEW_BYTES: usize =
+    32 + 32 + 1 + SPACE_DIRECTORY_BOOTSTRAP_HINTS * 64 + 10;
+const _: () = assert!(
+    SPACE_DIRECTORY_BOOTSTRAP_HINTS < 128
+        && SPACE_DIRECTORY_JOINED_BYTES <= ACCOUNT_OPERATION_BODY_BYTES
+        && SPACE_DIRECTORY_ROOMS * SPACE_DIRECTORY_VIEW_BYTES <= ACCOUNT_VIEW_SNAPSHOT_BYTES,
+    "the Space directory must fit an account operation body and the account view"
+);
 pub const TRUSTED_SOURCE_HEADS: usize = 100_000;
 pub const CONTACT_VIEWS: usize = 10_000;
 pub const ACTIVITY_VIEWS: usize = 1_000;
-pub const ROOM_MEMBERSHIP_VIEWS: usize = 1_024;
 pub const ENDPOINT_DIRECT_ADDRESSES: usize = 8;
 pub const RELAY_URLS: usize = 4;
 pub const SYNC_OFFER_DOCUMENTS: usize = 256;

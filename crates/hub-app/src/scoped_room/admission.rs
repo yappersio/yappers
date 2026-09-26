@@ -17,9 +17,13 @@
 //!    An author whose authority is not registered anywhere yet is
 //!    [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`], never a
 //!    rejection (owner decision 17 extended to authority, not only direct
-//!    dependencies); a registered authority that itself rejects the exact
-//!    signature/device/manifest binding is
-//!    [`ScopedAdmissionRejectReason::Signature`].
+//!    dependencies); so is an operation signed under a manifest the
+//!    registered authority does not hold yet, which is
+//!    [`ScopedAdmissionPendingReason::StaleAuthorAuthority`] (ADR 0055 plan
+//!    slice S37b, owner decision 64: the author's account moved on, a device
+//!    added say, since this device last learned its authority). A registered
+//!    authority that itself rejects the exact signature/device/manifest
+//!    binding is [`ScopedAdmissionRejectReason::Signature`].
 //! 3. **Direct dependencies and S3 authorization** -- every operation that
 //!    passed steps 1-2 is folded, together with every durably admitted
 //!    operation across the scopes those candidates touch, into exactly one
@@ -137,6 +141,13 @@ pub enum ScopedAdmissionPendingReason {
     /// [`ScopedRoomUseCases::register_account_authority`]), so its
     /// historical signature cannot be checked.
     UnknownAuthorAuthority { account_id: AccountId },
+    /// ADR 0055 plan slice S37b, owner decision 64: the author's registered
+    /// authority lacks the manifest this operation names, so a newer one of
+    /// the author's account may hold it. Fetched through the same account
+    /// authority relay as [`Self::UnknownAuthorAuthority`], never rejected:
+    /// a manifest is content-addressed, so the named one either arrives with
+    /// a newer authority or never verifies.
+    StaleAuthorAuthority { account_id: AccountId },
     /// [`hub_room::authorize_scoped_operation`] reports evidence this
     /// operation needs that is not admitted anywhere in this batch or the
     /// durable store yet: each pair names the scope the missing reference
@@ -169,7 +180,9 @@ pub enum ScopedAdmissionRejectReason {
     /// historical authority -- a *registered* authority that itself
     /// rejects the exact signature/device/manifest binding, never simply
     /// "not yet known" (that is
-    /// [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`]).
+    /// [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`] or, for a
+    /// manifest the authority lacks,
+    /// [`ScopedAdmissionPendingReason::StaleAuthorAuthority`]).
     Signature(ScopedSupportSignatureError),
     /// The S3 authorization reducer ([`hub_room::authorize_scoped_operation`])
     /// rejects the operation outright.
@@ -524,14 +537,27 @@ impl ScopedRoomUseCases {
             #[cfg(test)]
             let _verify_signature_timer =
                 super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
-            if let Err(signature_error) =
-                hub_room::verify_scoped_support_signature(&record, &operation, authority)
-            {
-                report.rejected.push(ScopedAdmissionRejection {
-                    operation_id,
-                    reason: ScopedAdmissionRejectReason::Signature(signature_error),
-                });
-                continue;
+            match hub_room::verify_scoped_support_signature(&record, &operation, authority) {
+                Ok(_) => {}
+                // ADR 0055 plan slice S37b: the named manifest may belong to
+                // a newer authority of the author's account.
+                Err(ScopedSupportSignatureError::MissingManifest { .. }) => {
+                    report.pending.push(ScopedAdmissionPending {
+                        operation_id,
+                        reason: ScopedAdmissionPendingReason::StaleAuthorAuthority {
+                            account_id: author_account_id,
+                        },
+                    });
+                    pending_operations.push(operation);
+                    continue;
+                }
+                Err(signature_error) => {
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason: ScopedAdmissionRejectReason::Signature(signature_error),
+                    });
+                    continue;
+                }
             }
 
             signature_passed.insert(operation_id, operation);

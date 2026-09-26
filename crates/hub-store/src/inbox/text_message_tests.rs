@@ -880,8 +880,7 @@ fn install_checkpoint(store: &Store, fixture: &Fixture, state: Option<ContactSta
             None => Vec::new(),
         })
         .unwrap(),
-        created_rooms: BoundedVec::new(Vec::new()).unwrap(),
-        room_memberships: BoundedVec::new(Vec::new()).unwrap(),
+        space_directory: BoundedVec::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).unwrap(),
     };

@@ -148,11 +148,12 @@ pub use signing::{
     verify_media_admission_lease_signature, verify_media_key_grant_signature,
     verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
     verify_pairing_stable_device_proof, verify_peer_governance_page_signature,
-    verify_peer_governance_request_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_room_scoped_operation_signature,
-    verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
-    verify_root_governance, verify_space_mailbox_cancel_request_signature,
-    verify_space_mailbox_submit_request_signature, verify_stream_session_proof_signature,
+    verify_peer_governance_request_signature, verify_presence_state_signature,
+    verify_receipt_for_manifest, verify_relationship_event_signature,
+    verify_room_scoped_operation_signature, verify_room_scoped_session_proof_signature,
+    verify_room_target_join_request_signature, verify_root_governance,
+    verify_space_mailbox_cancel_request_signature, verify_space_mailbox_submit_request_signature,
+    verify_stream_session_proof_signature, verify_typing_signal_signature,
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{

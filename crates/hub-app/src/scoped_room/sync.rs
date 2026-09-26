@@ -348,7 +348,13 @@
 //! [`process_inbound_ops_push`]) can leave an operation pending purely
 //! because its author's account authority is not registered anywhere on
 //! this device yet
-//! ([`admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority`]).
+//! ([`admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority`]), or
+//! because the registered one lacks the manifest the operation names (ADR
+//! 0055 plan slice S37b,
+//! [`admission::ScopedAdmissionPendingReason::StaleAuthorAuthority`]): the
+//! author's account moved on since, and the peer that delivered the
+//! operation is asked for its newer authority the same way (never for the
+//! local account's own, which account sync brings).
 //! Until now the only way to learn an account's authority was the S11a
 //! handshake, where each side exchanges only its *own* authority -- so a
 //! member could read another member's messages only after a *direct*
@@ -2119,6 +2125,15 @@ async fn handle_inbound_frame(
             note_delivery_evidence(delivery.ops_admitted(app, scope, operation_ids.as_slice()));
             Ok(LoopControl::Continue)
         }
+        // Plan slice S44a: presence and typing frames exist on the wire, but
+        // this device sends none of them until the presence book (plan slice
+        // S44e) and the typing book (S45b) land, which also serve them here.
+        // Until then one arriving is a protocol step this device does not run.
+        RoomScopedFrameKind::PresenceState { .. }
+        | RoomScopedFrameKind::PresenceRequest { .. }
+        | RoomScopedFrameKind::Typing { .. } => Err(ScopedSyncError::Protocol(
+            "presence and typing frames are not served before plan slices S44e and S45b",
+        )),
         RoomScopedFrameKind::SupportFetchRequest(_)
         | RoomScopedFrameKind::SupportFetchResponse(_)
         | RoomScopedFrameKind::ObjectFetch { .. }
@@ -3317,9 +3332,9 @@ impl PeerKnowledge {
 /// operation ids should be chased with another `WantOps` (module doc
 /// "Unknown-reference rounds"); `unknown_author_authorities` names which
 /// author accounts this exact round left pending purely on an unregistered
-/// authority (module doc "Account authority relay", ADR 0055 plan slice
-/// S27a). Never both for the same underlying pending operation: admission's
-/// own steps 1-2 classify each candidate by exactly one
+/// or stale authority (module doc "Account authority relay", ADR 0055 plan
+/// slices S27a and S37b). Never both for the same underlying pending
+/// operation: admission's own steps 1-2 classify each candidate by exactly one
 /// [`admission::ScopedAdmissionPendingReason`] variant. `pub(super)`
 /// (struct and fields) so `sync_tests` can inspect both directly. `report`
 /// is the admission's own (ADR 0055 plan slice M11c): the verdicts a gossip
@@ -3415,6 +3430,7 @@ fn process_inbound_push(
     let report = use_cases
         .admit_batch_with_arrival(room_id, ops, store_objects, arrival)
         .map_err(ScopedSyncError::App)?;
+    let local_account_id = use_cases.local_account_id().map_err(ScopedSyncError::App)?;
 
     let still_pending: BTreeSet<RoomOperationId> = report
         .pending
@@ -3457,6 +3473,15 @@ fn process_inbound_push(
             // "Account authority relay".
             admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority { account_id } => {
                 unknown_author_authorities.insert(*account_id);
+            }
+            // ADR 0055 plan slice S37b: the same request, for a newer
+            // authority holding the operation's manifest. The local
+            // account's own authority lags only until account sync brings
+            // its governance, which no peer relays.
+            admission::ScopedAdmissionPendingReason::StaleAuthorAuthority { account_id } => {
+                if *account_id != local_account_id {
+                    unknown_author_authorities.insert(*account_id);
+                }
             }
         }
     }

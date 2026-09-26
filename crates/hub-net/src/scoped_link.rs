@@ -41,7 +41,7 @@ use tokio::{
     sync::{Mutex as TokioMutex, mpsc, watch},
 };
 
-use crate::{AuthenticatedTransportPeer, IrohEndpoint, IrohEndpointAddr};
+use crate::{AuthenticatedTransportPeer, HubTransportPath, IrohEndpoint, IrohEndpointAddr};
 
 /// A boxed, `Send` future returned by the object-safe transport-seam traits.
 ///
@@ -61,6 +61,17 @@ pub type ScopedRecvStream = Pin<Box<dyn AsyncRead + Send + Unpin>>;
 pub struct ScopedLinkClosed {
     pub code: u32,
     pub reason: Vec<u8>,
+}
+
+/// Plan slice S44b (ADR 0055 owner decision 81): the transport path a
+/// [`ScopedLink`] runs on and its round-trip time, as the link reports them
+/// at the moment it is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedLinkTransport {
+    pub path: HubTransportPath,
+    /// The path's current round-trip time estimate in whole milliseconds;
+    /// `None` while the link has none.
+    pub rtt_ms: Option<u32>,
 }
 
 /// Failure modes shared by every [`ScopedLink`], [`ScopedDialer`] and
@@ -124,6 +135,12 @@ pub trait ScopedLink: Send + Sync {
 
     /// Resolves once the link has closed, for any reason.
     fn closed(&self) -> ScopedLinkFuture<'_, ScopedLinkClosed>;
+
+    /// Plan slice S44b: the path this link runs on and its round-trip time,
+    /// read now. `None`, the default, for a link that cannot tell.
+    fn transport(&self) -> Option<ScopedLinkTransport> {
+        None
+    }
 }
 
 /// Establishes outbound [`ScopedLink`]s.
@@ -321,6 +338,23 @@ impl ScopedLink for IrohScopedLink {
         let connection = self.connection.clone();
         Box::pin(async move { scoped_link_closed_from_connection_error(connection.closed().await) })
     }
+
+    /// Direct when the connection's selected path is an IP path, relayed
+    /// when it runs through a relay, unknown while no path is selected; the
+    /// RTT is the selected path's current estimate.
+    fn transport(&self) -> Option<ScopedLinkTransport> {
+        let paths = self.connection.paths();
+        let selected = paths.iter().find(|path| path.is_selected());
+        let path = match &selected {
+            Some(path) if path.is_ip() => HubTransportPath::Direct,
+            Some(path) if path.is_relay() => HubTransportPath::Relay,
+            _ => HubTransportPath::Unknown,
+        };
+        let rtt_ms = selected
+            .and_then(|path| self.connection.rtt(path.id()))
+            .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
+        Some(ScopedLinkTransport { path, rtt_ms })
+    }
 }
 
 fn scoped_link_closed_from_connection_error(error: ConnectionError) -> ScopedLinkClosed {
@@ -418,6 +452,9 @@ struct MemoryNetworkState {
     listeners: HashMap<(CoreEndpointId, Vec<u8>), mpsc::UnboundedSender<Arc<MemoryScopedLink>>>,
     partitioned: HashSet<(CoreEndpointId, CoreEndpointId)>,
     links: HashMap<(CoreEndpointId, CoreEndpointId), Vec<Arc<MemoryLinkShared>>>,
+    /// What links between a pair report as their transport, set by
+    /// [`MemoryNetwork::set_transport`].
+    transports: HashMap<(CoreEndpointId, CoreEndpointId), ScopedLinkTransport>,
     sequence: u64,
 }
 
@@ -526,6 +563,26 @@ impl MemoryNetwork {
         self.lock_state().partitioned.remove(&pair);
     }
 
+    /// Plan slice S44b: makes every link between `a` and `b`, and every later
+    /// one, report `transport` from [`ScopedLink::transport`], at both ends.
+    /// A link between a pair this was never called for reports `None`.
+    pub fn set_transport(
+        &self,
+        a: CoreEndpointId,
+        b: CoreEndpointId,
+        transport: ScopedLinkTransport,
+    ) {
+        let pair = normalize_pair(a, b);
+        let links = {
+            let mut state = self.lock_state();
+            state.transports.insert(pair, transport);
+            state.links.get(&pair).cloned().unwrap_or_default()
+        };
+        for shared in links {
+            *shared.lock_transport() = Some(transport);
+        }
+    }
+
     fn lock_state(&self) -> std::sync::MutexGuard<'_, MemoryNetworkState> {
         self.state
             .lock()
@@ -571,6 +628,7 @@ impl MemoryNetwork {
                     delay: self.link_delay,
                     tap: self.write_tap.clone(),
                 },
+                state.transports.get(&pair).copied(),
             ));
             state.links.entry(pair).or_default().push(shared.clone());
             (listener, shared)
@@ -965,6 +1023,11 @@ impl ScopedLink for MemoryScopedLink {
     fn closed(&self) -> ScopedLinkFuture<'_, ScopedLinkClosed> {
         Box::pin(async move { self.shared.closed().await })
     }
+
+    /// What [`MemoryNetwork::set_transport`] last set for this link's pair.
+    fn transport(&self) -> Option<ScopedLinkTransport> {
+        *self.shared.lock_transport()
+    }
 }
 
 /// State shared by the two [`MemoryScopedLink`] ends of one dialed link.
@@ -977,6 +1040,9 @@ struct MemoryLinkShared {
     knobs: MemoryStreamKnobs,
     /// The index the next stream opened on this link gets.
     next_stream: AtomicU64,
+    /// What both ends report from [`ScopedLink::transport`]; see
+    /// `MemoryNetwork::set_transport`.
+    transport: StdMutex<Option<ScopedLinkTransport>>,
 }
 
 /// Which link one [`MemoryLinkShared`] is, and the endpoints at its ends.
@@ -1003,7 +1069,12 @@ struct MemoryStreamKnobs {
 }
 
 impl MemoryLinkShared {
-    fn new(link_secret: [u8; 32], ends: MemoryLinkEnds, knobs: MemoryStreamKnobs) -> Self {
+    fn new(
+        link_secret: [u8; 32],
+        ends: MemoryLinkEnds,
+        knobs: MemoryStreamKnobs,
+        transport: Option<ScopedLinkTransport>,
+    ) -> Self {
         let (closed_tx, _closed_rx) = watch::channel::<Option<ScopedLinkClosed>>(None);
         Self {
             link_secret,
@@ -1013,7 +1084,14 @@ impl MemoryLinkShared {
             ends,
             knobs,
             next_stream: AtomicU64::new(0),
+            transport: StdMutex::new(transport),
         }
+    }
+
+    fn lock_transport(&self) -> std::sync::MutexGuard<'_, Option<ScopedLinkTransport>> {
+        self.transport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// `write`, the half `writer` writes stream `stream` of this link with,

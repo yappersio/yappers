@@ -413,6 +413,16 @@ fn signature_domain_registry_is_exact() {
             b"hub.voice-link-responder-proof-signature.v1".as_slice(),
             MessageType::LiveAudio,
         ),
+        (
+            SignatureDomain::PresenceState,
+            b"hub.presence-state-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::TypingSignal,
+            b"hub.typing-signal-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {

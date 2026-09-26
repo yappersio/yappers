@@ -13,5 +13,6 @@ postcard.workspace = true
 serde.workspace = true
 sparse-merkle-tree.workspace = true
 thiserror.workspace = true
+unicode-segmentation = "=1.13.3"
 url.workspace = true
 zeroize.workspace = true

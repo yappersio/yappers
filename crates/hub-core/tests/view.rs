@@ -1,16 +1,17 @@
 use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
+    domain::SpaceDirectoryBootstrap,
     governance::GovernanceRefs,
     ids::{
-        AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, MailboxInboxId,
-        ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
+        AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
+        MailboxInboxId, ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
+    limits::{SPACE_DIRECTORY_ROOMS, SPACE_DIRECTORY_VIEW_BYTES},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
-    room_join::RoomMembershipWitness,
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ActivityRetentionView, ContactView,
-        CreatedRoomView, ReducedContactView, RelationshipEventProvenance, RoomMembershipView,
+        ReducedContactView, RelationshipEventProvenance, SpaceDirectoryView, SpaceDirectoryViews,
         TrustedRelationshipLaneHead, derive_account_view_id,
     },
     wire::{ContactState, ReducedContactState, WireVersion},
@@ -41,8 +42,7 @@ fn body() -> AccountReductionIdBody {
         source_heads: BoundedVec::new(Vec::new()).expect("heads"),
         profile: None,
         contacts: BoundedVec::new(Vec::new()).expect("contacts"),
-        created_rooms: BoundedVec::new(Vec::new()).expect("created rooms"),
-        room_memberships: BoundedVec::new(Vec::new()).expect("memberships"),
+        space_directory: BoundedVec::new(Vec::new()).expect("space directory"),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).expect("activity"),
     }
@@ -98,96 +98,87 @@ fn account_view_snapshot_round_trips_and_binds_exact_body() {
     assert!(encode_canonical_body(&wrong).is_err());
 }
 
-fn membership(marker: u8, epoch: u32) -> RoomMembershipView {
-    RoomMembershipView {
-        room_id: RoomId::from_bytes([1; 32]),
-        membership_epoch: epoch,
-        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-            [marker; 32],
-        )),
-        provider_account_id: AccountId::from_bytes([2; 32]),
-        membership_operation_id: OperationId::from_bytes([marker; 32]),
-        authored_at_ms: u64::from(marker),
-    }
+fn hint(marker: u8) -> (AccountId, IrohEndpointId) {
+    let endpoint_id = IrohEndpointId::from_bytes([marker.saturating_add(100); 32]);
+    (AccountId::from_bytes([marker; 32]), endpoint_id)
 }
 
-fn created_room(marker: u8) -> CreatedRoomView {
-    CreatedRoomView {
-        room_id: RoomId::from_bytes([marker; 32]),
-        creator_genesis_operation_id: OperationId::from_bytes([marker.saturating_add(10); 32]),
-        created_operation_id: OperationId::from_bytes([marker.saturating_add(20); 32]),
-        created_at_ms: u64::from(marker),
+fn directory_entry(room: u8, incarnation: u8, hints: u8) -> SpaceDirectoryView {
+    SpaceDirectoryView {
+        room_id: RoomId::from_bytes([room; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
+        bootstrap: BoundedVec::new((1..=hints).map(hint).collect()).unwrap(),
+        joined_at_ms: u64::from(room),
     }
 }
 
 #[test]
-fn created_room_view_shape_and_order_are_canonical() {
-    let value = created_room(1);
+fn space_directory_view_shape_and_order_are_canonical() {
+    let value = directory_entry(1, 2, 1);
     let encoded = encode_canonical_body(&value).unwrap();
     assert_eq!(
-        decode_canonical_body::<CreatedRoomView>(&encoded).unwrap(),
+        decode_canonical_body::<SpaceDirectoryView>(&encoded).unwrap(),
         value
     );
     assert_eq!(
-        <CreatedRoomView as hub_core::codec::CanonicalBody>::BODY_NAME,
-        "created-room-view-v1"
+        <SpaceDirectoryView as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "space-directory-view-v1"
     );
 
-    let mut id_body = body();
-    id_body.created_rooms = BoundedVec::new(vec![created_room(2), created_room(1)]).unwrap();
-    assert!(encode_canonical_body(&id_body).is_err());
-
-    let mut id_body = body();
-    id_body.created_rooms = BoundedVec::new(vec![created_room(1), created_room(1)]).unwrap();
-    assert!(encode_canonical_body(&id_body).is_err());
-
-    let mut invalid = created_room(1);
-    invalid.creator_genesis_operation_id = OperationId::from_bytes([0; 32]);
-    assert!(encode_canonical_body(&invalid).is_err());
-
-    let mut zero_time = created_room(1);
-    zero_time.created_at_ms = 0;
-    assert!(encode_canonical_body(&zero_time).is_ok());
-}
-
-#[test]
-fn room_membership_frontier_shape_and_body_are_canonical() {
-    let value = membership(1, 1);
-    let encoded = encode_canonical_body(&value).unwrap();
+    let mut maximal = directory_entry(1, 2, 4);
+    maximal.joined_at_ms = u64::MAX;
     assert_eq!(
-        decode_canonical_body::<RoomMembershipView>(&encoded).unwrap(),
-        value
+        encode_canonical_body(&maximal).unwrap().len(),
+        SPACE_DIRECTORY_VIEW_BYTES
     );
-    assert_eq!(
-        <RoomMembershipView as hub_core::codec::CanonicalBody>::BODY_NAME,
-        "room-membership-view-v1"
-    );
+    assert!(SpaceDirectoryBootstrap::new((1..=5).map(hint).collect()).is_err());
 
     let mut id_body = body();
-    id_body.room_memberships = BoundedVec::new(vec![membership(2, 1), membership(1, 1)]).unwrap();
+    let unsorted = vec![directory_entry(2, 1, 0), directory_entry(1, 1, 0)];
+    id_body.space_directory = BoundedVec::new(unsorted).unwrap();
     assert!(encode_canonical_body(&id_body).is_err());
 
-    let mut duplicate = membership(2, 1);
-    duplicate.membership_witness =
-        RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes([1; 32]));
     let mut id_body = body();
-    id_body.room_memberships = BoundedVec::new(vec![membership(1, 1), duplicate]).unwrap();
+    let duplicate = vec![directory_entry(1, 1, 0), directory_entry(1, 1, 1)];
+    id_body.space_directory = BoundedVec::new(duplicate).unwrap();
     assert!(encode_canonical_body(&id_body).is_err());
 
-    let mut different_kind = membership(2, 1);
-    different_kind.membership_witness =
-        RoomMembershipWitness::open_self_join(RoomOperationId::from_bytes([1; 32]));
+    // Two live incarnations of one room are two entries.
     let mut id_body = body();
-    id_body.room_memberships = BoundedVec::new(vec![membership(1, 1), different_kind]).unwrap();
+    let incarnations = vec![directory_entry(1, 1, 0), directory_entry(1, 2, 0)];
+    id_body.space_directory = BoundedVec::new(incarnations).unwrap();
     assert!(encode_canonical_body(&id_body).is_ok());
 
+    assert!(encode_canonical_body(&directory_entry(1, 0, 0)).is_err());
+    assert!(encode_canonical_body(&directory_entry(0, 1, 0)).is_err());
+
+    let mut unsorted_hints = directory_entry(1, 1, 2);
+    let mut hints = unsorted_hints.bootstrap.into_inner();
+    hints.reverse();
+    unsorted_hints.bootstrap = BoundedVec::new(hints).unwrap();
+    assert!(encode_canonical_body(&unsorted_hints).is_err());
+
+    let mut zero_hint = directory_entry(1, 1, 0);
+    let zero_endpoint = IrohEndpointId::from_bytes([0; 32]);
+    let zero_hints = vec![(AccountId::from_bytes([1; 32]), zero_endpoint)];
+    zero_hint.bootstrap = BoundedVec::new(zero_hints).unwrap();
+    assert!(encode_canonical_body(&zero_hint).is_err());
+
+    let at_limit = (0..SPACE_DIRECTORY_ROOMS)
+        .map(|index| {
+            let mut room = [0_u8; 32];
+            room[..4].copy_from_slice(&u32::try_from(index + 1).unwrap().to_be_bytes());
+            let mut entry = directory_entry(1, 1, 0);
+            entry.room_id = RoomId::from_bytes(room);
+            entry
+        })
+        .collect::<Vec<_>>();
     let mut id_body = body();
-    id_body.room_memberships =
-        BoundedVec::new((1..=64).map(|marker| membership(marker, 1)).collect()).unwrap();
+    id_body.space_directory = SpaceDirectoryViews::new(at_limit.clone()).unwrap();
     assert!(encode_canonical_body(&id_body).is_ok());
-    id_body.room_memberships =
-        BoundedVec::new((1..=65).map(|marker| membership(marker, 1)).collect()).unwrap();
-    assert!(encode_canonical_body(&id_body).is_err());
+    let mut over_limit = at_limit;
+    over_limit.push(directory_entry(u8::MAX, 1, 0));
+    assert!(SpaceDirectoryViews::new(over_limit).is_err());
 }
 
 #[test]

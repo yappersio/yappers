@@ -233,6 +233,8 @@ export const scopedSpacesMessages = {
   },
   permissionLabel: (permission: ScopedPermission): string => {
     switch (permission) {
+      case "add_reactions":
+        return "Add reactions";
       case "view_channel":
         return "View channels";
       case "send_message":

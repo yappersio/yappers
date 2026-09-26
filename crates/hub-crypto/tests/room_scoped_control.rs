@@ -397,7 +397,13 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
                 | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
                 | DecodedRoomScopedControlAction::SpaceMailboxRoute(_)
-                | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => {
+                | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
+                | DecodedRoomScopedControlAction::ChannelUpdated(_)
+                | DecodedRoomScopedControlAction::ChannelArchived(_)
+                | DecodedRoomScopedControlAction::SpaceUpdated(_)
+                | DecodedRoomScopedControlAction::SpaceArchived(_)
+                | DecodedRoomScopedControlAction::MessagePinned(_)
+                | DecodedRoomScopedControlAction::MessageUnpinned(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

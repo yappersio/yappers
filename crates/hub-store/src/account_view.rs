@@ -2727,7 +2727,7 @@ mod audit_tests {
         governance::{GovernanceRefs, RootGovernanceEnvelope},
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
         relationship_store::RelationshipQuarantineFrontier,
-        view::{CreatedRoomViews, RoomMembershipViews},
+        view::SpaceDirectoryViews,
         wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -2783,8 +2783,7 @@ mod audit_tests {
                 relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
                 profile: None,
                 contacts: BoundedVec::new(Vec::new()).unwrap(),
-                created_rooms: CreatedRoomViews::new(Vec::new()).unwrap(),
-                room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
+                space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
                 activity_retention: None,
                 activity: BoundedVec::new(Vec::new()).unwrap(),
             };

@@ -5,14 +5,19 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
+        RoomOperationId,
+    },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
-        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBERSHIP_FRONTIER_TIPS,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
     },
-    room_join::RoomMembershipWitness,
-    wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
+    wire::{
+        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
+        WireVersion,
+    },
 };
 
 pub type OperationCausalParents = BoundedVec<OperationId, ACCOUNT_OPERATION_CAUSAL_REFS>;
@@ -20,7 +25,10 @@ pub type AccountOperationBody = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
 pub type ProfileDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
 pub type ProfileText = BoundedString<ABOUT_STATUS_BYTES>;
 pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
-pub type RoomMembershipPredecessors = BoundedVec<OperationId, ROOM_MEMBERSHIP_FRONTIER_TIPS>;
+/// Member device endpoint hints of one `SPACE_DIRECTORY_JOINED` record, strictly
+/// sorted and unique.
+pub type SpaceDirectoryBootstrap =
+    BoundedVec<(AccountId, IrohEndpointId), SPACE_DIRECTORY_BOOTSTRAP_HINTS>;
 
 // Every relationship `peer_account` is checked against the owning account by
 // the reducer, which has the required owner context. Wire decoding cannot make
@@ -136,33 +144,33 @@ pub struct ActivityRetentionCheckpoint {
     pub minimum_generation: u32,
 }
 
-/// Personal-account navigation metadata. Room-core remains membership authority.
+/// One Space membership incarnation of the owning account, recorded in its
+/// account core so every device of the account learns its Spaces (ADR 0055
+/// plan slice S37a, owner decision 61). Navigation data only: the Space's
+/// own operations remain the only membership authority. The directory folds
+/// as a set of joined incarnations minus left ones, so the record carries no
+/// causal parents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomMembershipJoined {
+pub struct SpaceDirectoryJoined {
     pub version: WireVersion,
     pub room_id: RoomId,
-    pub membership_witness: RoomMembershipWitness,
-    pub provider_account_id: AccountId,
+    /// The account's membership incarnation: the Space genesis for its
+    /// owner, the accepting operation for anyone else.
+    pub membership_operation_id: RoomOperationId,
+    /// Up to four members' device endpoints known when this was authored,
+    /// for a device that holds no state of the Space yet. Hints only.
+    pub bootstrap: SpaceDirectoryBootstrap,
 }
 
-/// Creator-account navigation metadata. The reducer validates the referenced
-/// source operation as the accepted trusted `ROOM_GENESIS` for this room.
+/// Ends one incarnation a `SPACE_DIRECTORY_JOINED` record named. A later
+/// `SPACE_DIRECTORY_JOINED` for the same incarnation never revives it; a
+/// rejoin is a new incarnation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomMembershipCreated {
+pub struct SpaceDirectoryLeft {
     pub version: WireVersion,
     pub room_id: RoomId,
-    pub creator_genesis_operation_id: OperationId,
-}
-
-/// A causally replacing joined-membership discovery tip.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomMembershipReplaced {
-    pub version: WireVersion,
-    pub room_id: RoomId,
-    pub membership_epoch: u32,
-    pub predecessor_membership_operation_ids: RoomMembershipPredecessors,
-    pub membership_witness: RoomMembershipWitness,
-    pub provider_account_id: AccountId,
+    pub membership_operation_id: RoomOperationId,
+    pub reason: SpaceDirectoryLeftReason,
 }
 
 pub(crate) fn activity_retention_coordinates_are_valid(
@@ -199,12 +207,10 @@ impl AccountOperationPayload {
             decode_canonical_body::<PacketActivity>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT {
             decode_canonical_body::<ActivityRetentionCheckpoint>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_JOINED {
-            decode_canonical_body::<RoomMembershipJoined>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_CREATED {
-            decode_canonical_body::<RoomMembershipCreated>(bytes).map(|_| ())
-        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_REPLACED {
-            decode_canonical_body::<RoomMembershipReplaced>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED {
+            decode_canonical_body::<SpaceDirectoryJoined>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::SPACE_DIRECTORY_LEFT {
+            decode_canonical_body::<SpaceDirectoryLeft>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::new("unknown account operation kind"));
         };
@@ -272,68 +278,64 @@ canonical_domain_body!(
     ContactRemoved => "contact-removed-v1",
 );
 
-impl private::Sealed for RoomMembershipJoined {}
-impl CanonicalBody for RoomMembershipJoined {
-    const BODY_NAME: &'static str = "room-membership-joined-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+/// Whether a Space directory record's room and incarnation are both
+/// nonzero.
+fn space_directory_selectors_are_valid(
+    room_id: RoomId,
+    membership_operation_id: RoomOperationId,
+) -> bool {
+    room_id.as_bytes() != &[0; 32] && membership_operation_id.as_bytes() != &[0; 32]
+}
+
+impl private::Sealed for SpaceDirectoryJoined {}
+impl CanonicalBody for SpaceDirectoryJoined {
+    const BODY_NAME: &'static str = "space-directory-joined-v1";
+    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_JOINED_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.room_id.as_bytes() == &[0; 32] || self.provider_account_id.as_bytes() == &[0; 32] {
+        if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
             return Err(CanonicalShapeError::new(
-                "room membership selectors must be nonzero",
+                "space directory selectors must be nonzero",
             ));
         }
-        self.membership_witness
-            .validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid room membership witness"))?;
+        validate_space_directory_bootstrap(&self.bootstrap)
+    }
+}
+
+impl private::Sealed for SpaceDirectoryLeft {}
+impl CanonicalBody for SpaceDirectoryLeft {
+    const BODY_NAME: &'static str = "space-directory-left-v1";
+    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_LEFT_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if !space_directory_selectors_are_valid(self.room_id, self.membership_operation_id) {
+            return Err(CanonicalShapeError::new(
+                "space directory selectors must be nonzero",
+            ));
+        }
         Ok(())
     }
 }
 
-impl private::Sealed for RoomMembershipCreated {}
-impl CanonicalBody for RoomMembershipCreated {
-    const BODY_NAME: &'static str = "room-membership-created-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.room_id.as_bytes() == &[0; 32]
-            || self.creator_genesis_operation_id.as_bytes() == &[0; 32]
-        {
-            return Err(CanonicalShapeError::new(
-                "created room membership selectors must be nonzero",
-            ));
-        }
-        Ok(())
+/// A bootstrap hint list is strictly sorted, unique and free of zero
+/// selectors. Shared with the account view, which carries the list as is.
+pub(crate) fn validate_space_directory_bootstrap(
+    bootstrap: &SpaceDirectoryBootstrap,
+) -> Result<(), CanonicalShapeError> {
+    let hints = bootstrap.as_slice();
+    if !strictly_sorted(hints) {
+        return Err(CanonicalShapeError::new(
+            "space directory bootstrap hints must be strictly sorted and unique",
+        ));
     }
-}
-
-impl private::Sealed for RoomMembershipReplaced {}
-impl CanonicalBody for RoomMembershipReplaced {
-    const BODY_NAME: &'static str = "room-membership-replaced-v1";
-    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.room_id.as_bytes() == &[0; 32] || self.provider_account_id.as_bytes() == &[0; 32] {
-            return Err(CanonicalShapeError::new(
-                "replaced room membership selectors must be nonzero",
-            ));
-        }
-        self.membership_witness
-            .validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid room membership witness"))?;
-        if self.membership_epoch < 2 {
-            return Err(CanonicalShapeError::new(
-                "replacement membership epoch must be at least two",
-            ));
-        }
-        let predecessors = self.predecessor_membership_operation_ids.as_slice();
-        if predecessors.is_empty() || !strictly_sorted(predecessors) {
-            return Err(CanonicalShapeError::new(
-                "replacement predecessors must be nonempty, strictly sorted, and unique",
-            ));
-        }
-        Ok(())
+    if hints.iter().any(|(account_id, endpoint_id)| {
+        account_id.as_bytes() == &[0; 32] || endpoint_id.as_bytes() == &[0; 32]
+    }) {
+        return Err(CanonicalShapeError::new(
+            "space directory bootstrap hints must be nonzero",
+        ));
     }
+    Ok(())
 }
 
 impl private::Sealed for PacketActivity {}

@@ -1716,6 +1716,62 @@ fn unknown_author_authority_is_pending_not_rejected() {
     ));
 }
 
+/// ADR 0055 plan slice S37b, owner decision 64: an operation signed under a
+/// manifest the author's registered authority lacks waits for a newer
+/// authority of that account rather than being rejected.
+#[test]
+fn stale_author_manifest_is_pending_not_rejected() {
+    let owner = TestAccount::create("s37b-owner-1");
+    let importer = TestAccount::create("s37b-importer-1");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    // The owner's genesis, signed again under a manifest no authority of
+    // the owner's account names.
+    let genesis = space_ops(&owner.app, room_id)
+        .into_iter()
+        .next()
+        .expect("space genesis operation exists");
+    let mut id_body = genesis.unsigned.id_body;
+    id_body.author_manifest_id = ManifestId::from_bytes([37; 32]);
+    let stale = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![stale.clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), 1);
+    assert_eq!(report.pending[0].operation_id, stale.unsigned.operation_id);
+    assert!(matches!(
+        report.pending[0].reason,
+        admission::ScopedAdmissionPendingReason::StaleAuthorAuthority { account_id }
+            if account_id == owner_account
+    ));
+}
+
 #[test]
 fn missing_previous_is_pending_then_admitted() {
     let owner = TestAccount::create("s10-owner-4");

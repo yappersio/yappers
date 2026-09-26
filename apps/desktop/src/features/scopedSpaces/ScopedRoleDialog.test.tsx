@@ -41,11 +41,11 @@ function count(html: string, text: string): number {
 }
 
 describe("ScopedRoleDialog", () => {
-  it("creates a role from a name and twelve permissions grouped four ways", () => {
+  it("creates a role from a name and thirteen permissions grouped four ways", () => {
     const html = render({ kind: "create" });
     expect(html).toContain("Create a role");
     expect(html).toContain("Role name");
-    expect(count(html, 'type="checkbox"')).toBe(12);
+    expect(count(html, 'type="checkbox"')).toBe(13);
     for (const group of ["General", "Voice", "Moderation", "Management"]) {
       expect(html).toContain(`<legend>${group}</legend>`);
     }
@@ -63,8 +63,8 @@ describe("ScopedRoleDialog", () => {
     const ban = permissionRow(html, "Ban members");
     expect(ban).toContain('disabled=""');
     expect(ban).toContain("You don&#x27;t hold this permission, so you can&#x27;t grant it.");
-    // Twelve permissions, four of them held.
-    expect(count(html, "so you can&#x27;t grant it")).toBe(8);
+    // Thirteen permissions, four of them held.
+    expect(count(html, "so you can&#x27;t grant it")).toBe(9);
   });
 
   it("disables nothing for an account holding every permission", () => {

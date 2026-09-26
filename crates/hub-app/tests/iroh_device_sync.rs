@@ -19,7 +19,7 @@ use hub_app::{
     },
 };
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::{
         AutomergeMessageBytes, AutomergeSyncMessage, DeviceSyncBody, DeviceSyncRecord, SyncBudget,
@@ -28,7 +28,7 @@ use hub_core::{
     document::RelationshipDocumentIdBody,
     document::SyncDocumentDescriptor,
     domain::{
-        AccountOperationBody, AccountOperationPayload, OperationCausalParents, RoomMembershipJoined,
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents, SpaceDirectoryJoined,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
@@ -44,7 +44,6 @@ use hub_core::{
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecord,
-    room_join::RoomMembershipWitness,
     wire::{
         AccountOperationKind, DeviceOperationKind, DeviceSyncErrorCode, DocumentKind,
         RelationshipEventKind, WireVersion,
@@ -1341,24 +1340,24 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
 }
 
 #[tokio::test]
-async fn concurrent_signed_room_membership_converges_across_account_devices() {
+async fn concurrent_signed_space_directory_converges_across_account_devices() {
     let fixture = Fixture::new(131, true).await;
     let mut invalidations = fixture.app_a.subscribe_state_invalidations();
-    let joined = RoomMembershipJoined {
+    let hint_endpoint = IrohEndpointId::from_bytes([204; 32]);
+    let hint = (AccountId::from_bytes([203; 32]), hint_endpoint);
+    let joined = SpaceDirectoryJoined {
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([201; 32]),
-        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-            [202; 32],
-        )),
-        provider_account_id: AccountId::from_bytes([203; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([202; 32]),
+        bootstrap: BoundedVec::new(vec![hint]).unwrap(),
     };
-    let operation_a = signed_room_membership(
+    let operation_a = signed_space_directory_joined(
         &fixture.device_a,
         &fixture.descriptor,
         fixture.manifest_id,
         &joined,
     );
-    let operation_b = signed_room_membership(
+    let operation_b = signed_space_directory_joined(
         &fixture.device_b,
         &fixture.descriptor,
         fixture.manifest_id,
@@ -1372,13 +1371,13 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
             .publish(
                 &device
                     .prove_locally_authored(operation)
-                    .expect("prove room membership"),
+                    .expect("prove space directory record"),
                 None,
                 fixture.descriptor.clone(),
                 actor(device),
                 DocumentLimits::production(),
             )
-            .expect("publish room membership");
+            .expect("publish space directory record");
     }
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
@@ -1409,8 +1408,8 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
         ),
     )
     .await
-    .expect("room membership sync timeout")
-    .expect("room membership sync succeeds");
+    .expect("space directory sync timeout")
+    .expect("space directory sync succeeds");
     assert_eq!(
         report.applied_document,
         Some(DeviceSyncAppliedDocument::AccountCore)
@@ -1439,24 +1438,18 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
         )
         .expect("rebuild B");
     assert_eq!(
-        reduction_a.account.room_memberships().memberships(),
-        reduction_b.account.room_memberships().memberships()
+        reduction_a.account.space_directory().entries(),
+        reduction_b.account.space_directory().entries()
     );
-    let memberships = reduction_a.account.room_memberships().memberships();
-    assert_eq!(memberships.len(), 1);
-    assert_eq!(memberships[0].room_id, joined.room_id);
-    assert_eq!(memberships[0].membership_witness, joined.membership_witness);
+    let entries = reduction_a.account.space_directory().entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].room_id, joined.room_id);
     assert_eq!(
-        memberships[0].provider_account_id,
-        joined.provider_account_id
+        entries[0].membership_operation_id,
+        joined.membership_operation_id
     );
-    assert_eq!(
-        memberships[0].membership_operation_id,
-        operation_a
-            .unsigned
-            .operation_id
-            .max(operation_b.unsigned.operation_id)
-    );
+    assert_eq!(entries[0].bootstrap, joined.bootstrap);
+    assert_eq!(entries[0].joined_at_ms, 1);
 
     fixture.endpoint_a.close().await;
     timeout(TEST_TIMEOUT, router.shutdown())
@@ -1765,15 +1758,15 @@ fn signed_operation(
         .expect("sign operation")
 }
 
-fn signed_room_membership(
+fn signed_space_directory_joined(
     device: &DeviceKeyBundle,
     descriptor: &AccountDocumentDescriptor,
     manifest_id: ManifestId,
-    joined: &RoomMembershipJoined,
+    joined: &SpaceDirectoryJoined,
 ) -> SignedOp {
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
-        operation_kind: AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+        operation_kind: AccountOperationKind::SPACE_DIRECTORY_JOINED,
         causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
         operation_body: AccountOperationBody::new(encode_canonical_body(joined).unwrap()).unwrap(),
     };

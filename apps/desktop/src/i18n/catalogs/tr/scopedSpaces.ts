@@ -213,6 +213,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   },
   permissionLabel: (permission: ScopedPermission): string => {
     switch (permission) {
+      case "add_reactions":
+        return "Tepki ekle";
       case "view_channel":
         return "Kanalları görüntüle";
       case "send_message":

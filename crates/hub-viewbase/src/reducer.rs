@@ -4,9 +4,8 @@ use hub_core::{
     ids::{AccountId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, CreatedRoomViews,
-        ReducedContactViews, RoomMembershipViews, TrustedSourceHead, TrustedSourceHeads,
-        derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
+        SpaceDirectoryViews, TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
     },
     wire::WireVersion,
 };
@@ -14,16 +13,13 @@ use hub_core::{
 use crate::{
     activity::{ActivityProjection, project_activity},
     contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
-    created_room::{CreatedRoomReduceError, CreatedRoomReduction, reduce_created_rooms},
     domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
     error::ManifestError,
     external_evidence::ExternalContactEvidenceCatalog,
     governance::CompleteGovernance,
     profile::{ProfileReduceError, ProfileReduction, reduce_profile_with_external_causal},
-    room_membership::{
-        RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
-    },
     source::SourceReduction,
+    space_directory::{SpaceDirectoryReduceError, SpaceDirectoryReduction, reduce_space_directory},
 };
 
 pub const MAX_ACCOUNT_SOURCE_OPERATIONS: usize = 1_000_000;
@@ -58,8 +54,7 @@ pub struct AccountReduction {
     profile: ProfileReduction,
     contacts: ContactProjection,
     activity: ActivityProjection,
-    created_rooms: CreatedRoomReduction,
-    room_memberships: RoomMembershipReduction,
+    space_directory: SpaceDirectoryReduction,
     accepted_source_operations: BTreeSet<OperationId>,
 }
 
@@ -90,13 +85,8 @@ impl AccountReduction {
     }
 
     #[must_use]
-    pub fn created_rooms(&self) -> &CreatedRoomReduction {
-        &self.created_rooms
-    }
-
-    #[must_use]
-    pub fn room_memberships(&self) -> &RoomMembershipReduction {
-        &self.room_memberships
+    pub fn space_directory(&self) -> &SpaceDirectoryReduction {
+        &self.space_directory
     }
 
     #[must_use]
@@ -136,9 +126,7 @@ pub enum AccountReduceError {
     #[error(transparent)]
     Contacts(#[from] ContactProjectionError),
     #[error(transparent)]
-    CreatedRooms(#[from] CreatedRoomReduceError),
-    #[error(transparent)]
-    RoomMemberships(#[from] RoomMembershipReduceError),
+    SpaceDirectory(#[from] SpaceDirectoryReduceError),
     #[error("account snapshot exceeds a bounded vector limit")]
     SnapshotLimit,
     #[error("account view identifier encoding failed")]
@@ -222,8 +210,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
-    let created_rooms = reduce_created_rooms(input.account_id, input.sources, &domain.decoded)?;
-    let room_memberships = reduce_room_memberships(input.account_id, &domain.decoded)?;
+    let space_directory = reduce_space_directory(input.account_id, &domain.decoded)?;
     domain
         .decoded
         .retain(|operation| activity.retains(operation));
@@ -236,9 +223,7 @@ fn reduce_account_with_limits(
         profile: profile.profile.clone(),
         contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        created_rooms: CreatedRoomViews::new(created_rooms.created_rooms().to_vec())
-            .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        room_memberships: RoomMembershipViews::new(room_memberships.memberships().to_vec())
+        space_directory: SpaceDirectoryViews::new(space_directory.entries().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         activity_retention: activity
             .retention_floor
@@ -263,8 +248,7 @@ fn reduce_account_with_limits(
         profile,
         contacts,
         activity,
-        created_rooms,
-        room_memberships,
+        space_directory,
         accepted_source_operations,
     })
 }

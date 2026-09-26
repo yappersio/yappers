@@ -125,7 +125,8 @@ pub use scoped_attachment_permit::{
 pub use scoped_link::{
     IrohScopedAcceptHandler, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
     MemoryScopedDialer, MemoryScopedListener, ScopedDialer, ScopedLink, ScopedLinkClosed,
-    ScopedLinkError, ScopedLinkFuture, ScopedListener, ScopedRecvStream, ScopedSendStream,
+    ScopedLinkError, ScopedLinkFuture, ScopedLinkTransport, ScopedListener, ScopedRecvStream,
+    ScopedSendStream,
 };
 pub use space_blob_request::{
     SpaceBlobRequestTranslationError, translate_space_blob_get, translate_space_blob_get_request,

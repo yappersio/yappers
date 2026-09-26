@@ -61,6 +61,11 @@ pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,
     RoomScopedJoinRequestError, RoomScopedJoinRequestPut,
 };
+mod room_scoped_last_seen;
+pub use room_scoped_last_seen::{
+    MAX_ROOM_SCOPED_LAST_SEEN, MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen,
+    RoomScopedLastSeenError,
+};
 mod room_scoped_mailbox_fanout;
 pub use room_scoped_mailbox_fanout::{
     MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES, MAX_ROOM_SCOPED_MAILBOX_CANCEL_LANES_PER_ROOM,
@@ -78,9 +83,19 @@ pub use room_scoped_mailbox_intake::{
     MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,
     RoomScopedMailboxIntake, RoomScopedMailboxIntakeError,
 };
+mod room_scoped_reaction_cache;
+pub use room_scoped_reaction_cache::{
+    MAX_ROOM_SCOPED_REACTION_CACHE, MAX_ROOM_SCOPED_REACTIONS_PER_PUT,
+    RoomScopedReactionCacheEntry, RoomScopedReactionCacheError,
+};
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
     MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
+};
+mod room_scoped_room_origin;
+pub use room_scoped_room_origin::{
+    MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
+    RoomScopedRoomOriginRecord,
 };
 mod room_support_staging;
 pub use room_support_staging::{

@@ -5,27 +5,29 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
         ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
-        RoomMembershipCreated, RoomMembershipJoined, RoomMembershipReplaced,
+        SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
+        RoomOperationId,
+    },
     manifest::derive_manifest_id,
     packet::derive_packet_id,
-    room_join::RoomMembershipWitness,
-    view::{CreatedRoomView, RoomMembershipView},
+    view::SpaceDirectoryView,
     wire::{
-        AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion,
-        derive_capability_id, derive_encryption_key_id,
+        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
+        WireVersion, derive_capability_id, derive_encryption_key_id,
     },
 };
 
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(94);
+    let mut vectors = Vec::with_capacity(91);
 
     account_domain_vectors(&mut vectors);
 
@@ -270,7 +272,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 94, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 91, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -458,81 +460,46 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         &retention_checkpoint,
     );
 
-    let room_membership = RoomMembershipJoined {
+    let hint_endpoint = IrohEndpointId::from_bytes([43; 32]);
+    let hint = (AccountId::from_bytes([42; 32]), hint_endpoint);
+    let joined = SpaceDirectoryJoined {
         version,
         room_id: RoomId::from_bytes([40; 32]),
-        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-            [41; 32],
-        )),
-        provider_account_id: AccountId::from_bytes([42; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([41; 32]),
+        bootstrap: BoundedVec::new(vec![hint]).expect("fixture bootstrap hints must fit"),
     };
     domain_body_and_payload(
         vectors,
-        "BODY_ROOM_MEMBERSHIP_JOINED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_JOINED",
-        AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
+        "BODY_SPACE_DIRECTORY_JOINED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_SPACE_DIRECTORY_JOINED",
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
         empty_operation_parents(),
-        &room_membership,
-    );
-
-    let created_membership = RoomMembershipCreated {
-        version,
-        room_id: RoomId::from_bytes([43; 32]),
-        creator_genesis_operation_id: OperationId::from_bytes([44; 32]),
-    };
-    domain_body_and_payload(
-        vectors,
-        "BODY_ROOM_MEMBERSHIP_CREATED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_CREATED",
-        AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
-        empty_operation_parents(),
-        &created_membership,
+        &joined,
     );
     body(
         vectors,
-        "BODY_CREATED_ROOM_VIEW",
-        &CreatedRoomView {
-            room_id: created_membership.room_id,
-            creator_genesis_operation_id: created_membership.creator_genesis_operation_id,
-            created_operation_id: OperationId::from_bytes([49; 32]),
-            created_at_ms: 1_234,
+        "BODY_SPACE_DIRECTORY_VIEW",
+        &SpaceDirectoryView {
+            room_id: joined.room_id,
+            membership_operation_id: joined.membership_operation_id,
+            bootstrap: joined.bootstrap.clone(),
+            joined_at_ms: 1_234,
         },
     );
 
-    let membership_predecessors = [
-        OperationId::from_bytes([45; 32]),
-        OperationId::from_bytes([46; 32]),
-    ];
-    let replaced_membership = RoomMembershipReplaced {
+    let left = SpaceDirectoryLeft {
         version,
-        room_id: RoomId::from_bytes([43; 32]),
-        membership_epoch: 2,
-        predecessor_membership_operation_ids: BoundedVec::new(membership_predecessors.to_vec())
-            .expect("fixture membership predecessors must fit"),
-        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-            [47; 32],
-        )),
-        provider_account_id: AccountId::from_bytes([48; 32]),
+        room_id: RoomId::from_bytes([44; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([45; 32]),
+        reason: SpaceDirectoryLeftReason::REMOVED,
     };
     domain_body_and_payload(
         vectors,
-        "BODY_ROOM_MEMBERSHIP_REPLACED",
-        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_REPLACED",
-        AccountOperationKind::ROOM_MEMBERSHIP_REPLACED,
-        operation_parents(membership_predecessors),
-        &replaced_membership,
-    );
-    body(
-        vectors,
-        "BODY_ROOM_MEMBERSHIP_VIEW",
-        &RoomMembershipView {
-            room_id: replaced_membership.room_id,
-            membership_epoch: replaced_membership.membership_epoch,
-            membership_witness: replaced_membership.membership_witness,
-            provider_account_id: replaced_membership.provider_account_id,
-            membership_operation_id: OperationId::from_bytes([49; 32]),
-            authored_at_ms: 1_234,
-        },
+        "BODY_SPACE_DIRECTORY_LEFT",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_SPACE_DIRECTORY_LEFT",
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        empty_operation_parents(),
+        &left,
     );
 }
 

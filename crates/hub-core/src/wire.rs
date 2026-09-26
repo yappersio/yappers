@@ -696,7 +696,9 @@ closed_u16_registry!(
     }
 );
 closed_u16_registry!(
-    /// Account-domain operation registry.
+    /// Account-domain operation registry. Codes 12-14, the retired legacy
+    /// room-membership navigation records, are reserved and never reused
+    /// (ADR 0055 plan slice S37a, owner decision 61).
     AccountOperationKind {
         PROFILE_SET = 1,
         CONTACT_REQUESTED = 2,
@@ -709,9 +711,16 @@ closed_u16_registry!(
         CONTACT_REMOVED = 9,
         ACTIVITY_PACKET = 10,
         ACTIVITY_RETENTION_CHECKPOINT = 11,
-        ROOM_MEMBERSHIP_JOINED = 12,
-        ROOM_MEMBERSHIP_CREATED = 13,
-        ROOM_MEMBERSHIP_REPLACED = 14,
+        SPACE_DIRECTORY_JOINED = 15,
+        SPACE_DIRECTORY_LEFT = 16,
+    }
+);
+closed_u16_registry!(
+    /// Why an account's Space directory entry ended (ADR 0055 plan slice
+    /// S37a): the account left the Space itself, or a kick or ban removed it.
+    SpaceDirectoryLeftReason {
+        LEFT = 1,
+        REMOVED = 2,
     }
 );
 closed_u16_registry!(
