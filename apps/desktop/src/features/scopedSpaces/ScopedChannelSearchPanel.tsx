@@ -1,169 +1,237 @@
-import { Search } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { RotateCcw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
-import { formatDateTime } from "../../i18n/format";
+import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
-import { ScopedMessageRow } from "./ScopedMessageRow";
+import { useDelayed } from "./ScopedChannelView";
+import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
+import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import { scopedSearchPhase } from "./scopedSearchModel";
 import {
-  clearScopedSearch,
   loadMoreScopedSearchResults,
   scopedSearchStore,
   searchScopedChannelMessages,
   useScopedSearchQuery,
 } from "./scopedSearchQuery";
+import { scopedAuthor, scopedExcerpt, scopedTimeFormat, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
-/**
- * A per-channel search panel opened from the channel view (ADR 0055 plan
- * slice S7b2d, brief item 1): a query field, results rendered read-only
- * with the existing message row, and a "more results" action that follows
- * the backend's own cursor. `ScopedChannelView` renders this in place of
- * `ScopedChannelTimeline` while open, and unmounts it on close -- this
- * component's own cleanup effect below drops its cached search entry at
- * that point, so a closed-then-reopened panel (or a panel reopened for a
- * different channel) always starts from `"prompt"`, never stale results.
- */
-export function ScopedChannelSearchPanel({
-  accountId,
-  spaceId,
-  channelId,
-  channelName,
-  onClose,
-}: {
-  accountId: string;
+/** Loading skeletons appear only after this long (design-system 10.1). */
+const SKELETON_DELAY_MS = 150;
+const SKELETON_ROWS = 6;
+
+type JumpState = {
+  messageId: string;
+  busy: boolean;
+  outcome: Extract<ScopedJumpOutcome, "notLoaded" | "missing" | "failed"> | null;
+};
+
+export interface ScopedChannelSearchPanelProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  naming: ScopedAuthorNaming;
+  /** Closes the panel (and the search with it). */
   onClose(): void;
-}) {
+  /** Jumps the timeline to a result; resolves with the attempt's outcome. */
+  onJump(messageId: string): Promise<ScopedJumpOutcome>;
+  /** Escape in the list returns focus to the header's search field. */
+  onReturnToField(): void;
+}
+
+/**
+ * The channel search's results in the context column (design-system
+ * 10.2.1), titled "Results in #name" with a close button: the prompt before
+ * the first search, six row skeletons while it loads (after 150 ms), an
+ * error with the diagnostic code and Retry (the same query again), the
+ * empty result with the query quoted, and the results -- an arrow-key list
+ * the field's Down enters -- with More results at the end, which keeps
+ * focus while the next page appends above it, and "No more results" once
+ * the cursor ends. The count goes to the polite live region.
+ */
+export function ScopedChannelSearchPanel({
+  spaceId,
+  channelId,
+  channelName,
+  naming,
+  onClose,
+  onJump,
+  onReturnToField,
+}: ScopedChannelSearchPanelProps) {
   const { localeTag, messages } = useI18n();
-  const [queryInput, setQueryInput] = useState("");
-  const [rejection, setRejection] = useState<
-    "empty" | "too_long" | "control_characters" | null
-  >(null);
+  const text = messages.scopedSpaces;
   const entry = useScopedSearchQuery(spaceId, channelId);
+  const results = entry?.results ?? [];
   const phase = scopedSearchPhase(
-    entry === null
-      ? null
-      : { status: entry.status, errorCode: entry.errorCode, resultCount: entry.results.length },
+    entry === null ? null : { status: entry.status, errorCode: entry.errorCode, resultCount: results.length },
+  );
+  const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
+  const rows = useRef<(HTMLButtonElement | null)[]>([]);
+  const [jump, setJump] = useState<JumpState | null>(null);
+  const jumpGeneration = useRef(0);
+  const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
+
+  // The count, once per settled result list.
+  const settledCount = entry !== null && (entry.status === "ready" || entry.status === "error") ? results.length : null;
+  useEffect(() => {
+    if (settledCount === null) return;
+    announceMessage(text.searchResultCount(settledCount));
+  }, [settledCount, entry?.query, text]);
+
+  // A new query drops the last jump's state.
+  useEffect(() => {
+    jumpGeneration.current += 1;
+    setJump(null);
+  }, [entry?.query, entry?.requestGeneration]);
+
+  const runJump = useCallback(
+    async (messageId: string) => {
+      jumpGeneration.current += 1;
+      const mine = jumpGeneration.current;
+      setJump({ messageId, busy: true, outcome: null });
+      const outcome = await onJump(messageId);
+      if (mine !== jumpGeneration.current) return;
+      setJump({
+        messageId,
+        busy: false,
+        outcome: outcome === "notLoaded" || outcome === "missing" || outcome === "failed" ? outcome : null,
+      });
+    },
+    [onJump],
   );
 
-  useEffect(() => {
-    return () => clearScopedSearch(scopedSearchStore, spaceId, channelId);
-  }, [spaceId, channelId]);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function moveFocus(index: number, event: KeyboardEvent<HTMLButtonElement>) {
+    const last = results.length - 1;
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = Math.min(last, index + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, index - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = last;
+    else if (event.key === "Escape") {
+      event.preventDefault();
+      onReturnToField();
+      return;
+    }
+    if (next === null) return;
     event.preventDefault();
-    const result = await searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, queryInput);
-    setRejection(result.ok ? null : result.reason);
+    rows.current[next]?.focus();
   }
 
+  const retry = () => {
+    if (entry !== null) void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, entry.query);
+  };
+
   return (
-    <div className="scoped-channel-search-panel">
-      <header className="scoped-side-panel-header">
-        <h2>
-          <Search aria-hidden="true" size={16} />
-          {messages.scopedSpaces.searchPanelTitle}
+    <section data-scope="space-search" data-part="root" aria-labelledby={`space-search-title-${channelId}`}>
+      <header data-scope="space-search" data-part="header">
+        <h2 id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title">
+          {text.searchResultsTitle(channelName)}
         </h2>
-        <HubIconButton label={messages.scopedSpaces.searchClose} size="compact" onClick={onClose}>
-          <CloseIcon aria-hidden="true" size={15} />
-        </HubIconButton>
+        <HubIconButton label={text.searchClose} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
       </header>
 
-      <form className="scoped-search-form" onSubmit={(event) => void handleSubmit(event)}>
-        <label className="hub-visually-hidden" htmlFor="scoped-search-query-input">
-          {messages.scopedSpaces.searchQueryLabel}
-        </label>
-        <input
-          id="scoped-search-query-input"
-          type="text"
-          value={queryInput}
-          placeholder={messages.scopedSpaces.searchQueryPlaceholder(channelName)}
-          disabled={entry?.status === "loading"}
-          onChange={(event) => {
-            setQueryInput(event.target.value);
-            setRejection(null);
-          }}
-        />
-        <HubButton type="submit" variant="primary" size="compact" busy={entry?.status === "loading"}>
-          {entry?.status === "loading" ? messages.scopedSpaces.searching : messages.scopedSpaces.searchSubmit}
-        </HubButton>
-      </form>
-      {rejection !== null && (
-        <p className="scoped-search-error" role="alert">
-          {messages.scopedSpaces.searchQueryRejectionMessage(rejection)}
-        </p>
-      )}
+      <div data-scope="space-search" data-part="body" aria-busy={phase === "loading" || undefined}>
+        {phase === "prompt" && <HubEmptyState kind="no-results" size="panel" description={text.searchPrompt} />}
 
-      {phase === "prompt" && (
-        <p className="scoped-search-prompt">{messages.scopedSpaces.searchPrompt}</p>
-      )}
+        {phase === "loading" && skeletons && (
+          <HubSkeletonGroup label={text.searching}>
+            {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+              <span key={index} data-scope="space-search" data-part="skeleton-row">
+                <HubSkeleton width="short" />
+                <HubSkeleton width="long" />
+              </span>
+            ))}
+          </HubSkeletonGroup>
+        )}
 
-      {phase === "loading" && (
-        <div className="scoped-search-loading" role="status" aria-label={messages.scopedSpaces.searching}>
-          <HubSkeleton shape="line" width="long" />
-          <HubSkeleton shape="line" width="medium" />
-        </div>
-      )}
-
-      {phase === "error" && (
-        <HubEmptyState
-          title={messages.scopedSpaces.searchResultsErrorTitle}
-          description={messages.scopedSpaces.errorMessage(entry?.errorCode ?? null)}
-        >
-          <HubButton
-            type="button"
-            size="compact"
-            onClick={() =>
-              void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, entry?.query ?? queryInput)
+        {phase === "error" && (
+          <HubEmptyState
+            kind="error"
+            size="panel"
+            title={text.searchResultsErrorTitle}
+            description={text.errorMessage(entry?.errorCode ?? null)}
+            actions={
+              <>
+                <code data-scope="space-search" data-part="code" data-type="micro" data-selectable="">
+                  {safeDiagnosticCode(entry?.errorCode ?? null)}
+                </code>
+                <HubButton
+                  variant="secondary"
+                  size="sm"
+                  icon={<RotateCcw aria-hidden="true" size={16} />}
+                  onClick={retry}
+                >
+                  {text.retry}
+                </HubButton>
+              </>
             }
-          >
-            {messages.scopedSpaces.retry}
-          </HubButton>
-        </HubEmptyState>
-      )}
+          />
+        )}
 
-      {phase === "empty" && (
-        <HubEmptyState description={messages.scopedSpaces.searchResultsEmpty} />
-      )}
+        {phase === "empty" && (
+          <HubEmptyState
+            kind="no-results"
+            size="panel"
+            description={text.searchResultsEmpty(entry?.query ?? "")}
+          />
+        )}
 
-      {phase === "ready" && entry !== null && (
-        <ol
-          className="scoped-search-results"
-          aria-label={messages.scopedSpaces.searchResultsLabel(channelName)}
-        >
-          {entry.results.map((result) => (
-            <ScopedMessageRow
-              key={result.messageId}
-              accountId={accountId}
-              spaceId={spaceId}
-              channelId={channelId}
-              message={result}
-              timestamp={formatDateTime(result.createdAtMs, localeTag)}
-              readOnly
-            />
-          ))}
-        </ol>
-      )}
-
-      {entry !== null && entry.nextCursor !== null && (
-        <HubButton
-          type="button"
-          variant="quiet"
-          size="compact"
-          className="scoped-search-more"
-          busy={entry.status === "loadingMore"}
-          disabled={entry.status === "loadingMore"}
-          onClick={() => void loadMoreScopedSearchResults(scopedSearchStore, spaceId, channelId)}
-        >
-          {entry.status === "loadingMore" ? messages.scopedSpaces.searchLoadingMore : messages.scopedSpaces.searchMore}
-        </HubButton>
-      )}
-    </div>
+        {phase === "ready" && entry !== null && (
+          <>
+            <ul data-scope="space-search" data-part="list" aria-label={text.searchResultsLabel(channelName)}>
+              {results.map((message, index) => {
+                const author = scopedAuthor(message.authorAccountId, naming);
+                const state = jump?.messageId === message.messageId ? jump : null;
+                return (
+                  <ScopedSearchResultRow
+                    key={message.messageId}
+                    ref={(element) => {
+                      rows.current[index] = element;
+                    }}
+                    author={author.name}
+                    time={{
+                      label: timeFormat.format(message.createdAtMs),
+                      dateTime: new Date(message.createdAtMs).toISOString(),
+                    }}
+                    excerpt={scopedMatchExcerpt(scopedExcerpt(message), entry.query)}
+                    busy={state?.busy ?? false}
+                    outcome={state?.outcome ?? null}
+                    onActivate={() => void runJump(message.messageId)}
+                    onKeepLoading={() => void runJump(message.messageId)}
+                    onKeyDown={(event) => moveFocus(index, event)}
+                  />
+                );
+              })}
+            </ul>
+            <div data-scope="space-search" data-part="more">
+              {entry.status === "error" && (
+                <p data-scope="space-search" data-part="more-error" data-type="caption" role="alert">
+                  {text.searchMoreFailed}
+                </p>
+              )}
+              {entry.nextCursor !== null ? (
+                <HubButton
+                  variant="secondary"
+                  size="sm"
+                  state={entry.status === "loadingMore" ? "busy" : "idle"}
+                  busyLabel={text.searchLoadingMore}
+                  onClick={() => void loadMoreScopedSearchResults(scopedSearchStore, spaceId, channelId)}
+                >
+                  {text.searchMore}
+                </HubButton>
+              ) : (
+                <p data-scope="space-search" data-part="end" data-type="caption">
+                  {text.searchNoMore}
+                </p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </section>
   );
 }

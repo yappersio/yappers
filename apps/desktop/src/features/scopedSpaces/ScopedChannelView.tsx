@@ -1,162 +1,435 @@
-import { Search, Settings } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { RotateCcw, TriangleAlert } from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
-import type { ScopedChannelMode } from "../../bridge/scopedChannelAccessBridge";
+import { useStageComposer } from "../../app/shell/StageFrame";
+import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useDecor } from "../../shared/theme/decorSlots";
+import type { ExperienceId } from "../../shared/theme/experiences";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import type { OlderStatus } from "../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 
-import { ScopedChannelSearchPanel } from "./ScopedChannelSearchPanel";
+import type { ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
+import { ScopedErrorCode } from "./ScopedSpacesEmpty";
 import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { markScopedChannelReadIfNewest } from "./scopedSpaceActions";
+import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
+import { scopedLastEditable, scopedNewDividerId } from "./scopedTimelineAdapter";
 
-/** Hosts the selected channel's timeline, its own search panel and the composer, and marks the channel read up to the newest visible message while it is showing the latest page (ADR 0055 plan slice S7b2b, brief item 5; search added in S7b2d, brief item 1). `entry` is read by the `ScopedSpacesRoute` container from the query store and passed down so this stays presentational. ADR 0055 plan slice S36c: `mode` is how the local account may use the channel -- a read-only channel's composer is disabled with a note -- and `onOpenChannelSettings`, set only for an account holding `manage_channels`, toggles the route's channel settings panel. */
-export function ScopedChannelView({
-  accountId,
-  spaceId,
-  channelId,
-  channelName,
-  mode,
-  entry,
-  channelSettingsOpen,
-  onOpenChannelSettings,
-}: {
+/** Loading skeletons appear only after this long (design-system 10.1). */
+export const SKELETON_DELAY_MS = 150;
+const SKELETON_GROUPS = 8;
+
+/**
+ * How an experience's concept draws an empty channel: Sky's welcome under a
+ * window onto the place, Horizon's one-line caption above the composer; the
+ * others show the `ChannelStart` block (Night's pack draws its whole empty
+ * block there) (design-system 10.2).
+ */
+type EmptyVariant = "welcome" | "caption" | "start";
+const EMPTY_VARIANT: Partial<Record<ExperienceId, EmptyVariant>> = {
+  sky: "welcome",
+  horizon: "caption",
+};
+
+export interface ScopedChannelViewProps {
   accountId: string;
   spaceId: string;
-  channelId: string;
-  channelName: string;
-  mode: ScopedChannelMode;
+  spaceName: string;
+  place: PlaceRef;
+  channel: ScopedChannelSummary;
   entry: ScopedQueryEntry | null;
-  channelSettingsOpen: boolean;
-  onOpenChannelSettings: (() => void) | null;
-}) {
+  localName: string | null;
+  contacts: readonly ContactSnapshot[];
+  /** The Space's owner (the Owner label). */
+  ownerAccountId: string | null;
+  members: readonly ScopedSpaceMember[] | null;
+  roles: readonly ScopedRoleSummary[] | null;
+  canDeleteOthers: boolean;
+  /** A search result to jump to (its message is loaded) and highlight for 2 s. */
+  highlightId: string | null;
+  onHighlightEnd(messageId: string): void;
+  composerRef: RefObject<HTMLTextAreaElement | null>;
+}
+
+/**
+ * One text channel in the stage (design-system 10.2): the timeline over
+ * P1E's `HubTimeline` with the experience's `ChannelStart` at its head
+ * once the oldest page is loaded, and the composer. States: eight message
+ * group skeletons while the first page loads (after 150 ms), an error with
+ * Retry and its diagnostic code, a one-line notice over the top of the
+ * history when a refresh failed but the page stays (it reserves nothing and
+ * moves nothing), and the empty channel as its concept draws it (the
+ * composer takes focus there when writable).
+ *
+ * The "New messages" divider goes above the messages that were unread when
+ * the channel opened and fades, keeping its space until the channel is
+ * left, once something newer than that has been read. Marking read happens
+ * when the newest page is showing and settled, when the window becomes
+ * visible again, and when the reader reaches the newest message. Remounted
+ * per channel, so nothing of one channel (older-page state, the edit)
+ * reaches another; the draft is kept per channel by the composer.
+ *
+ * The root is a chat surface (`data-chat-surface`): the skins style the
+ * message composites inside any chat surface, so a direct conversation
+ * looks exactly like the same look's channel.
+ *
+ * The floating composers of some concepts sit over the history: the view
+ * publishes the composer's height (`--space-composer-block`), so the
+ * skins inset the history by it and a growing composer (the edit strip,
+ * a send error) never covers the newest line.
+ */
+export const ScopedChannelView = memo(function ScopedChannelView({
+  accountId,
+  spaceId,
+  spaceName,
+  place,
+  channel,
+  entry,
+  localName,
+  contacts,
+  ownerAccountId,
+  members,
+  roles,
+  canDeleteOthers,
+  highlightId,
+  onHighlightEnd,
+  composerRef,
+}: ScopedChannelViewProps) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const { effective } = useAppearance();
+  const ChannelStart = useDecor("ChannelStart");
+  const channelId = channel.channelId;
   const data = entry?.kind === "messages" ? entry : null;
-  const messageList = data?.messages ?? [];
-  const phase = scopedListPhase(entry, messageList.length);
-  const lastMarkedRef = useRef<string | null>(null);
-  const newestOperationId = messageList[0]?.createOperationId ?? null;
-  const [searchOpen, setSearchOpen] = useState(false);
+  const pages = useMemo(() => data?.messages ?? [], [data]);
+  const phase = scopedListPhase(entry, pages.length);
+  const [olderStatus, setOlderStatus] = useState<OlderStatus>("idle");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const lastMarked = useRef<string | null>(null);
+  const newestOperationId = pages[0]?.createOperationId ?? null;
+  const readOnly = channel.mode === "read_only";
+  useStageComposer(phase !== "error");
 
+  // What was unread when the channel opened decides the divider's place,
+  // once, from the first page that arrives.
+  const unreadAtOpen = useRef(channel.unreadCount);
+  const [divider, setDivider] = useState<{ id: string | null; newestAtOpen: string | null; read: boolean } | null>(
+    null,
+  );
   useEffect(() => {
-    lastMarkedRef.current = null;
-    // A search panel is scoped to the channel that opened it; switching
-    // channels closes it rather than silently reusing it for the new one.
-    setSearchOpen(false);
-  }, [spaceId, channelId]);
+    if (divider !== null || pages.length === 0) return;
+    setDivider({
+      id: scopedNewDividerId(pages, unreadAtOpen.current, accountId),
+      newestAtOpen: pages[0]?.createOperationId ?? null,
+      read: false,
+    });
+  }, [accountId, divider, pages]);
 
-  const entryStatus = entry?.status ?? null;
-
-  useEffect(() => {
-    if (entryStatus === null || entryStatus === "loading" || entryStatus === "error") return;
+  // The divider fades once something newer than what the channel opened
+  // with has been read: until then the reader is still going through the
+  // backlog it marks.
+  const markRead = useCallback(() => {
     if (document.visibilityState !== "visible") return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
       channelId,
       newestOperationId,
-      lastMarkedRef.current,
+      lastMarked.current,
     ).then((marked) => {
-      lastMarkedRef.current = marked;
+      lastMarked.current = marked;
+      setDivider((current) =>
+        current === null || current.read || marked === null || marked === current.newestAtOpen
+          ? current
+          : { ...current, read: true },
+      );
     });
-  }, [spaceId, channelId, entryStatus, newestOperationId]);
+  }, [channelId, newestOperationId, spaceId]);
+
+  const entryStatus = entry?.status ?? null;
+  const settled = entryStatus !== null && entryStatus !== "loading" && entryStatus !== "error";
+  useEffect(() => {
+    if (!settled) return undefined;
+    markRead();
+    // A window that comes back into view reads what arrived meanwhile.
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") markRead();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [markRead, settled]);
+
+  const loadOlder = useCallback(() => {
+    setOlderStatus("loading");
+    void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId).then(() => {
+      const latest = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+      setOlderStatus(latest?.status === "error" ? "error" : "idle");
+    });
+  }, [channelId, spaceId]);
+  const retry = useCallback(() => void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId), [
+    channelId,
+    spaceId,
+  ]);
+
+  const editing: ScopedMessage | null =
+    editingId === null ? null : (pages.find((message) => message.messageId === editingId) ?? null);
+  // The edited message left the loaded pages entirely: the edit ends.
+  useEffect(() => {
+    if (editingId !== null && editing === null && phase === "ready") setEditingId(null);
+  }, [editing, editingId, phase]);
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const edit = useCallback((message: ScopedMessage) => setEditingId(message.messageId), []);
+  const editLast = useCallback(() => {
+    const last = scopedLastEditable(pagesRef.current, accountId);
+    if (last !== null) setEditingId(last.messageId);
+  }, [accountId]);
+  const endEdit = useCallback(() => setEditingId(null), []);
+
+  const head = useMemo(
+    () => (
+      <div data-scope="space-channel" data-part="start">
+        <ChannelStart
+          channel={{ id: channelId, name: channel.name }}
+          space={{ id: spaceId, name: spaceName }}
+          place={place}
+        />
+        <p data-scope="space-channel" data-part="start-text" data-type="body">
+          {text.channelStartText(channel.name)}
+        </p>
+      </div>
+    ),
+    [ChannelStart, channel.name, channelId, place, spaceId, spaceName, text],
+  );
+
+  // An empty channel the reader can write in puts the caret in the composer.
+  const emptyWritable = phase === "empty" && !readOnly;
+  useEffect(() => {
+    if (emptyWritable) composerRef.current?.focus({ preventScroll: true });
+  }, [composerRef, emptyWritable]);
+
+  // The composer's height, for the skins whose composer floats over the history.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    const composer = element?.querySelector<HTMLElement>('[data-scope="space-composer"][data-part="root"]');
+    if (element === null || composer === null || composer === undefined) return undefined;
+    const publish = () => element.style.setProperty("--space-composer-block", `${composer.offsetHeight}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [phase]);
+
+  const degraded = entry?.status === "error" && pages.length > 0 && olderStatus !== "error";
+  // Space channel messages are end-to-end encrypted with the channel's keys and sync between members' devices.
+  const securityNote = useMemo<ChatSecurityWording>(
+    () => ({
+      statement: text.e2eeStatement,
+      abbreviation: text.e2eeAbbreviation,
+      tooltip: text.composerE2eeTooltip,
+      bandDetail: text.composerE2eeBandDetail,
+      footerDetail: text.composerE2eeFooterDetail,
+    }),
+    [text],
+  );
+  const variant = EMPTY_VARIANT[effective.experience] ?? "start";
 
   return (
-    <div className="scoped-channel-view">
-      {phase === "loading" && (
-        <div
-          className="scoped-channel-view-loading"
-          role="status"
-          aria-label={messages.scopedSpaces.timelineLoading}
-        >
-          <HubSkeleton width="long" />
-          <HubSkeleton width="medium" />
-          <HubSkeleton width="long" />
-        </div>
-      )}
+    <div ref={root} data-scope="space-channel" data-part="root" data-phase={phase} data-chat-surface="">
+      <div data-scope="space-channel" data-part="messages">
+        {phase === "loading" && <ScopedChannelSkeleton />}
 
-      {phase === "error" && (
-        <HubEmptyState
-          title={messages.scopedSpaces.timelineErrorTitle}
-          description={messages.scopedSpaces.errorMessage(entry?.errorCode ?? null)}
-        >
-          <HubButton
-            type="button"
-            onClick={() => void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId)}
-          >
-            {messages.scopedSpaces.retry}
-          </HubButton>
-        </HubEmptyState>
-      )}
-
-      {(phase === "empty" || phase === "ready") && (
-        <>
-          {entry?.status === "error" && messageList.length > 0 && (
-            <div className="scoped-channel-view-degraded" role="alert">
-              {messages.scopedSpaces.errorMessage(entry.errorCode)}
-            </div>
-          )}
-          <div className="scoped-channel-view-content">
-            <div className="scoped-channel-view-toolbar">
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="compact"
-                aria-pressed={searchOpen}
-                onClick={() => setSearchOpen((open) => !open)}
-              >
-                <Search aria-hidden="true" size={14} />
-                {searchOpen ? messages.scopedSpaces.searchClose : messages.scopedSpaces.searchOpen}
-              </HubButton>
-              {onOpenChannelSettings !== null && (
-                <HubButton
-                  type="button"
-                  variant="quiet"
-                  size="compact"
-                  aria-pressed={channelSettingsOpen}
-                  onClick={onOpenChannelSettings}
-                >
-                  <Settings aria-hidden="true" size={14} />
-                  {messages.scopedSpaces.channelSettings}
+        {phase === "error" && (
+          <HubEmptyState
+            kind="error"
+            size="page"
+            title={text.timelineErrorTitle}
+            description={text.errorMessage(entry?.errorCode ?? null)}
+            actions={
+              <>
+                <ScopedErrorCode code={entry?.errorCode ?? null} />
+                <HubButton variant="secondary" icon={<RotateCcw aria-hidden="true" size={16} />} onClick={retry}>
+                  {text.retry}
                 </HubButton>
-              )}
-            </div>
-            {searchOpen ? (
-              <ScopedChannelSearchPanel
-                accountId={accountId}
-                spaceId={spaceId}
-                channelId={channelId}
-                channelName={channelName}
-                onClose={() => setSearchOpen(false)}
-              />
-            ) : (
-              <ScopedChannelTimeline
-                accountId={accountId}
-                spaceId={spaceId}
-                channelId={channelId}
-                channelName={channelName}
-                messages={messageList}
-                hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
-                loadingOlder={entry?.status === "loadingMore"}
-                onLoadOlder={() =>
-                  void loadOlderScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId)
-                }
-              />
-            )}
+              </>
+            }
+          />
+        )}
+
+        {phase === "empty" && (
+          <div data-scope="space-channel" data-part="empty" data-variant={variant}>
+            {variant === "start" ? head : <EmptyChannel variant={variant} channelName={channel.name} place={place} />}
           </div>
-          <ScopedComposer
+        )}
+
+        {phase === "ready" && (
+          <ScopedChannelTimeline
             spaceId={spaceId}
             channelId={channelId}
-            channelName={channelName}
-            readOnly={mode === "read_only"}
+            channelName={channel.name}
+            localAccountId={accountId}
+            localName={localName}
+            contacts={contacts}
+            ownerAccountId={ownerAccountId}
+            members={members}
+            roles={roles}
+            canDeleteOthers={canDeleteOthers}
+            messages={pages}
+            hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
+            olderStatus={entry?.status === "loadingMore" ? "loading" : olderStatus}
+            onLoadOlder={loadOlder}
+            onReachNewest={markRead}
+            head={head}
+            newDividerId={divider?.id ?? null}
+            dividerRead={divider?.read ?? false}
+            editingId={editingId}
+            onEdit={edit}
+            highlightId={highlightId}
+            onHighlightEnd={onHighlightEnd}
           />
-        </>
+        )}
+
+        {degraded && (
+          <p data-scope="space-channel" data-part="notice" data-type="caption" role="status">
+            <TriangleAlert aria-hidden="true" size={14} data-scope="space-channel" data-part="notice-icon" />
+            <span data-scope="space-channel" data-part="notice-text" data-truncate="">
+              {text.timelineDegradedTitle}
+            </span>
+            <button type="button" data-scope="space-channel" data-part="notice-action" onClick={retry}>
+              {text.retry}
+            </button>
+          </p>
+        )}
+      </div>
+
+      {phase !== "error" && (
+        <ScopedComposer
+          spaceId={spaceId}
+          channelId={channelId}
+          channelName={channel.name}
+          readOnly={readOnly}
+          editing={editing}
+          onEditLast={editLast}
+          onEditEnd={endEdit}
+          inputRef={composerRef}
+          securityNote={securityNote}
+        />
       )}
     </div>
   );
+});
+
+/** The empty channel of the concepts that draw one of their own (design-system 10.2, 11). */
+function EmptyChannel({
+  variant,
+  channelName,
+  place,
+}: {
+  variant: Exclude<EmptyVariant, "start">;
+  channelName: string;
+  place: PlaceRef;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  if (variant === "caption") {
+    return (
+      <p data-scope="space-channel" data-part="empty-caption" data-type="section-label">
+        {text.emptyChannelCaption}
+      </p>
+    );
+  }
+  return (
+    <div data-scope="space-channel" data-part="welcome">
+      <PlaceWindow place={place} />
+      <h2 data-scope="space-channel" data-part="welcome-title">
+        {text.emptyChannelWelcome(channelName)}
+      </h2>
+      <p data-scope="space-channel" data-part="welcome-text" data-type="body">
+        {text.emptyChannelText}
+      </p>
+    </div>
+  );
+}
+
+/** Sky's round window onto the Space's place. */
+function PlaceWindow({ place }: { place: PlaceRef }) {
+  const art = usePlaceArt({ place, kind: "thumb", size: 96 });
+  return (
+    <span data-scope="space-channel" data-part="window" aria-hidden="true">
+      {art.status === "url" && <img src={art.url} alt="" draggable={false} />}
+    </span>
+  );
+}
+
+/**
+ * Eight message-group skeletons (design-system 10.2), shown only after
+ * 150 ms, stacked from the bottom as the history is.
+ */
+function ScopedChannelSkeleton() {
+  const { messages } = useI18n();
+  const shown = useDelayed(true, SKELETON_DELAY_MS);
+  if (!shown) return null;
+  return (
+    <HubSkeletonGroup label={messages.scopedSpaces.timelineLoading}>
+      <span data-scope="space-channel" data-part="skeleton">
+        {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
+          <span key={index} data-scope="space-channel" data-part="skeleton-group">
+            <HubSkeleton shape="circle" />
+            <span data-scope="space-channel" data-part="skeleton-lines">
+              <HubSkeleton width="short" />
+              <HubSkeleton width={index % 2 === 0 ? "long" : "medium"} />
+            </span>
+          </span>
+        ))}
+      </span>
+    </HubSkeletonGroup>
+  );
+}
+
+/** The stage while a Space's channel list loads: the channel view's frame with its skeletons. */
+export function ScopedChannelLoading() {
+  return (
+    <div data-scope="space-channel" data-part="root" data-phase="loading" data-chat-surface="">
+      <div data-scope="space-channel" data-part="messages">
+        <ScopedChannelSkeleton />
+      </div>
+    </div>
+  );
+}
+
+/** `value`, but true only once it has held for `delayMs` (a logic timer, cleared when it drops). */
+export function useDelayed(value: boolean, delayMs: number): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!value) {
+      setShown(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setShown(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [delayMs, value]);
+  return shown;
 }

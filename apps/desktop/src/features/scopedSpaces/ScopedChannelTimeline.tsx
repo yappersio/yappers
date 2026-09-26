@@ -1,124 +1,236 @@
-import { useEffect, useRef } from "react";
+import { memo, useCallback, useMemo, type CSSProperties, type ReactNode } from "react";
 
+import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import { formatDateTime } from "../../i18n/format";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { packPalette } from "../../shared/theme/packRegistry";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import { fnv1a32 } from "../../shared/ui/art/seed";
+import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
+import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
+import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 
 import { ScopedMessageRow } from "./ScopedMessageRow";
-import { chronologicalScopedMessages } from "./scopedSpaceViewModel";
+import {
+  groupScopedMessages,
+  scopedAuthor,
+  scopedDayDetail,
+  scopedDayDetailFormat,
+  scopedDayFormat,
+  scopedDayLabel,
+  scopedGroupKeyOf,
+  scopedMemberIndex,
+  scopedRoleLabel,
+  scopedTimeFormat,
+  type ScopedMessageGroup,
+} from "./scopedTimelineAdapter";
 
-const LOAD_OLDER_SCROLL_THRESHOLD_PX = 48;
-const NEAR_BOTTOM_THRESHOLD_PX = 24;
-
-/** Newest-first message pages rendered oldest-to-newest top-to-bottom, loading an older page when the user scrolls to the top of what is loaded (ADR 0055 plan slice S7b2b, brief item 5). Stays pinned to the newest message on new data while the reader is already at the bottom, and restores the reader's exact scroll offset after an older page is prepended so the message they were looking at does not jump. */
-export function ScopedChannelTimeline({
-  accountId,
-  spaceId,
-  channelId,
-  channelName,
-  messages: channelMessages,
-  hasOlder,
-  loadingOlder,
-  onLoadOlder,
-}: {
-  accountId: string;
+export interface ScopedChannelTimelineProps {
   spaceId: string;
   channelId: string;
   channelName: string;
+  localAccountId: string;
+  /** The reader's own profile name, when set. */
+  localName: string | null;
+  contacts: readonly ContactSnapshot[];
+  /** The Space's owner (the Owner label). */
+  ownerAccountId: string | null;
+  /** The Space's members and roles when both are loaded (role labels), else null. */
+  members: readonly ScopedSpaceMember[] | null;
+  roles: readonly ScopedRoleSummary[] | null;
+  canDeleteOthers: boolean;
+  /** The store's page list, newest first. */
   messages: readonly ScopedMessage[];
   hasOlder: boolean;
-  loadingOlder: boolean;
+  olderStatus: OlderStatus;
   onLoadOlder(): void;
-}) {
-  const { localeTag, messages: catalog } = useI18n();
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const scopeRef = useRef("");
-  const nearBottomRef = useRef(true);
-  const pendingOlderRestoreRef = useRef<{ height: number; top: number } | null>(null);
-  const scopeKey = `${spaceId}:${channelId}`;
-  const ordered = chronologicalScopedMessages(channelMessages);
+  onReachNewest(): void;
+  /** The beginning of the channel (`ChannelStart` and its sentence), shown once the oldest page is loaded. */
+  head: ReactNode;
+  /** The oldest message the reader had not seen when the channel opened ("New messages" divider). */
+  newDividerId: string | null;
+  /** The divider fades (keeping its space) once the channel is marked read. */
+  dividerRead: boolean;
+  editingId: string | null;
+  onEdit(message: ScopedMessage): void;
+  /** A message to jump to and highlight for 2 s (search results). */
+  highlightId: string | null;
+  onHighlightEnd(messageId: string): void;
+}
 
-  useEffect(() => {
-    const element = scrollRef.current;
-    const changedScope = scopeRef.current !== scopeKey;
-    scopeRef.current = scopeKey;
-    if (element === null || pendingOlderRestoreRef.current !== null) return;
-    if (!changedScope && !nearBottomRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      const current = scrollRef.current;
-      if (current !== null) {
-        current.scrollTop = current.scrollHeight;
-        nearBottomRef.current = true;
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [scopeKey, ordered.length]);
+/**
+ * The channel's messages over P1E's `HubTimeline` (design-system 6.46,
+ * 10.2): the timeline owns scrolling, older pages, anchoring, dividers, the
+ * jump pill, windowing and arrivals; this adapter hands it groups in
+ * reading order (`scopedTimelineAdapter.ts`) and renders each group with
+ * its author's name (a friend's name, the reader's own, else the id
+ * prefix), its label (Owner, Admin, else the first role) and its rows.
+ * Memoised with stable callbacks, so nothing outside the channel's own data
+ * re-renders its groups.
+ */
+export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
+  spaceId,
+  channelId,
+  channelName,
+  localAccountId,
+  localName,
+  contacts,
+  ownerAccountId,
+  members,
+  roles,
+  canDeleteOthers,
+  messages: pages,
+  hasOlder,
+  olderStatus,
+  onLoadOlder,
+  onReachNewest,
+  head,
+  newDividerId,
+  dividerRead,
+  editingId,
+  onEdit,
+  highlightId,
+  onHighlightEnd,
+}: ScopedChannelTimelineProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const groups = useMemo(() => groupScopedMessages(pages, newDividerId), [pages, newDividerId]);
+  const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
+  const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
+  const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
+  const memberIndex = useMemo(() => scopedMemberIndex(members), [members]);
+  const naming = useMemo(
+    () => ({ localAccountId, localName, youLabel: text.authorYou, contacts }),
+    [contacts, localAccountId, localName, text.authorYou],
+  );
+  const roleLabels = useMemo(() => ({ owner: text.ownerBadge, admin: text.adminBadge }), [text]);
+  // The author's colour in the look's people palette (design-system 11.3), where the look names authors by person.
+  const { effective } = useAppearance();
+  const people = packPalette(effective.look).people;
+  const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
+  // Sky keeps the tick in its own column; the other concepts write it after the text.
+  const metaPlacement = effective.experience === "sky" ? "end" : "inline";
+  const editingGroup = scopedGroupKeyOf(groups, editingId);
+  const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
 
-  useEffect(() => {
-    const pending = pendingOlderRestoreRef.current;
-    const element = scrollRef.current;
-    if (pending === null || element === null) return;
-    pendingOlderRestoreRef.current = null;
-    element.scrollTop = pending.top + (element.scrollHeight - pending.height);
-  }, [ordered.length]);
+  const renderGroup = useCallback(
+    (group: ScopedMessageGroup, info: TimelineGroupInfo) => {
+      const author = scopedAuthor(group.author, naming);
+      const own = group.author === localAccountId;
+      const roleLabel = scopedRoleLabel(group.author, memberIndex, roles, ownerAccountId, roleLabels);
+      return (
+        <div
+          data-scope="space-message-group"
+          data-part="root"
+          style={{ "--person-color": personColor(group.author) } as CSSProperties}
+        >
+          <HubMessageGroup
+            author={{ name: author.name, seed: group.author, roleLabel }}
+            time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
+            own={own}
+          >
+            {group.messages.map((message) => (
+              <ScopedMessageRow
+                key={message.messageId}
+                spaceId={spaceId}
+                channelId={channelId}
+                channelName={channelName}
+                message={message}
+                localAccountId={localAccountId}
+                time={{
+                  label: timeFormat.format(message.createdAtMs),
+                  dateTime: new Date(message.createdAtMs).toISOString(),
+                }}
+                editing={message.messageId === editingId}
+                highlighted={info.highlightedKey === message.messageId}
+                canDeleteOthers={canDeleteOthers}
+                onEdit={onEdit}
+                metaPlacement={metaPlacement}
+              />
+            ))}
+          </HubMessageGroup>
+        </div>
+      );
+    },
+    [
+      canDeleteOthers,
+      channelId,
+      channelName,
+      editingId,
+      localAccountId,
+      memberIndex,
+      metaPlacement,
+      naming,
+      onEdit,
+      ownerAccountId,
+      personColor,
+      roleLabels,
+      roles,
+      spaceId,
+      timeFormat,
+    ],
+  );
 
-  function requestOlder() {
-    if (!hasOlder || loadingOlder) return;
-    const element = scrollRef.current;
-    if (element !== null) {
-      pendingOlderRestoreRef.current = {
-        height: element.scrollHeight,
-        top: element.scrollTop,
+  const isOwn = useCallback((group: ScopedMessageGroup) => group.author === localAccountId, [localAccountId]);
+
+  const dayOf = useCallback(
+    (group: ScopedMessageGroup) => {
+      const now = Date.now();
+      const detail = scopedDayDetail(group.startedAtMs, now, dayDetailFormat);
+      return {
+        key: localDayKey(group.startedAtMs),
+        label: scopedDayLabel(group.startedAtMs, now, dayFormat, { today: text.today, yesterday: text.yesterday }),
+        ...(detail === null ? {} : { detail }),
       };
-    }
-    onLoadOlder();
-  }
-
-  function handleScroll() {
-    const element = scrollRef.current;
-    if (element === null) return;
-    nearBottomRef.current =
-      element.scrollHeight - element.scrollTop - element.clientHeight <=
-      NEAR_BOTTOM_THRESHOLD_PX;
-    if (element.scrollTop <= LOAD_OLDER_SCROLL_THRESHOLD_PX) {
-      requestOlder();
-    }
-  }
+    },
+    [dayDetailFormat, dayFormat, text.today, text.yesterday],
+  );
+  const newDivider = useMemo(
+    () => ({ label: text.newMessagesDivider, read: dividerRead }),
+    [dividerRead, text.newMessagesDivider],
+  );
+  const olderCopy = useMemo(
+    () => ({ loading: text.loadingOlder, failed: text.olderFailed, retry: text.retry }),
+    [text.loadingOlder, text.olderFailed, text.retry],
+  );
 
   return (
-    <div
-      ref={scrollRef}
-      className="scoped-channel-timeline"
-      tabIndex={-1}
-      aria-label={catalog.scopedSpaces.timelineLabel(channelName)}
-      onScroll={handleScroll}
-    >
-      {hasOlder && (
-        <button
-          type="button"
-          className="scoped-load-older"
-          disabled={loadingOlder}
-          onClick={requestOlder}
-        >
-          {loadingOlder ? catalog.scopedSpaces.loadingOlder : catalog.scopedSpaces.loadOlder}
-        </button>
-      )}
-      {ordered.length === 0 ? (
-        <p className="scoped-channel-timeline-empty">{catalog.scopedSpaces.timelineEmpty}</p>
-      ) : (
-        <ol>
-          {ordered.map((message) => (
-            <ScopedMessageRow
-              key={message.messageId}
-              accountId={accountId}
-              spaceId={spaceId}
-              channelId={channelId}
-              message={message}
-              timestamp={formatDateTime(message.createdAtMs, localeTag)}
-            />
-          ))}
-        </ol>
-      )}
-    </div>
+    <HubTimeline
+      groups={groups}
+      groupKey={groupKey}
+      renderGroup={renderGroup}
+      head={head}
+      hasOlder={hasOlder}
+      olderStatus={olderStatus}
+      onLoadOlder={onLoadOlder}
+      onReachNewest={onReachNewest}
+      jumpLabel={text.jumpToNewest}
+      newDividerKey={scopedGroupKeyOf(groups, newDividerId)}
+      newDivider={newDivider}
+      label={text.timelineLabel(channelName)}
+      highlightKey={highlightId}
+      onHighlightEnd={onHighlightEnd}
+      messageCount={messageCount}
+      messageKeys={messageKeys}
+      isOwn={isOwn}
+      dayOf={dayOf}
+      olderCopy={olderCopy}
+      announce={text.newMessagesAnnouncement}
+      keepMounted={keepMounted}
+    />
   );
+});
+
+function groupKey(group: ScopedMessageGroup): string {
+  return group.key;
+}
+
+function messageCount(group: ScopedMessageGroup): number {
+  return group.messages.length;
+}
+
+function messageKeys(group: ScopedMessageGroup): readonly string[] {
+  return group.messages.map((message) => message.messageId);
 }

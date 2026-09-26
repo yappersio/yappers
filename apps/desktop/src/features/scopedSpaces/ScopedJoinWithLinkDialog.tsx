@@ -1,165 +1,120 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import {
-  clearScopedJoinLinkPrefill,
-  useScopedJoinLinkPrefill,
-} from "../../app/open-intents/scopedJoinLinkPrefill";
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
+const DISPLAY_NAME_MAX = 200;
+
 /**
- * "Join with a link" (ADR 0055 plan slice S7b2c, brief item 2's "for
- * anyone" flow): accepts either an invite or a join link and redeems it
- * through `redeemScopedLinkAction`, which itself routes by the link's own
- * prefix. A native `<dialog>`, the same self-contained platform-modal
- * choice `ScopedNameDialog.tsx` already documents, so this does not need a
- * second registration in the Utility Layer or the compact-surface
- * inventory.
- *
- * Also where a link prefilled from outside the rail (a deep link or a DM
- * Join card, both via `scopedJoinLinkPrefill.ts`'s `openScopedSpaceJoin`)
- * lands in the text field: the moment `open` flips true, this reads and
- * consumes any pending prefill for `accountId` before showing the modal. It
- * only ever fills the field -- redemption still needs the user's own Join
- * click below.
+ * "Join with a link" (design-system 10.7, md): an invite or join link
+ * (prefilled from deep links and direct-message cards, never redeemed
+ * without the user's own Join) and an optional display name for a link
+ * that needs approval. A joined Space opens with its portal's route; a
+ * request that waits for approval turns the dialog into its pending state
+ * ("Request sent...") with Close. Errors sit in the feedback slot; an
+ * empty link is refused in the field's own line.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
   open,
+  prefill,
   onClose,
 }: {
   accountId: string;
   open: boolean;
+  /** A link to start from (a deep link or a direct-message card). */
+  prefill: string;
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   const navigate = useNavigate();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const pendingLink = useScopedJoinLinkPrefill(accountId);
-  const [linkText, setLinkText] = useState("");
+  const [link, setLink] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const linkRef = useRef<HTMLTextAreaElement>(null);
 
+  // Each opening starts from the prefill.
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null) return;
-    if (open && !dialog.open) {
-      if (pendingLink !== "") {
-        setLinkText(pendingLink);
-        clearScopedJoinLinkPrefill(accountId);
-      }
-      dialog.showModal();
-    }
-    if (!open && dialog.open) dialog.close();
-  }, [open, accountId, pendingLink]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null) return;
-    function handleClose() {
-      setLinkText("");
-      setDisplayName("");
-      setBusy(false);
-      setError(null);
-      setPending(false);
-      onClose();
-    }
-    dialog.addEventListener("close", handleClose);
-    return () => dialog.removeEventListener("close", handleClose);
-  }, [onClose]);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = linkText.trim();
-    if (trimmed.length === 0) {
-      setError(messages.scopedSpaces.joinLinkRequired);
-      return;
-    }
-    setBusy(true);
-    setError(null);
+    if (!open) return;
+    setLink(prefill);
+    setDisplayName("");
+    setLinkError(null);
     setPending(false);
-    const trimmedName = displayName.trim();
-    const result = await redeemScopedLinkAction(
-      scopedSpaceQueryStore,
-      trimmed,
-      trimmedName.length > 0 ? trimmedName : null,
-    );
-    setBusy(false);
-    if (result.outcome === "error") {
-      setError(messages.scopedSpaces.errorMessage(result.errorCode));
-      return;
-    }
-    if (result.outcome === "requestPending") {
-      setPending(true);
-      return;
-    }
-    dialogRef.current?.close();
-    void navigate(buildSpaceRoute(result.spaceId), {
-      state: productLocationState(accountId),
-    });
-  }
+  }, [open, prefill]);
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="scoped-name-dialog scoped-join-link-dialog"
-      aria-labelledby="scoped-join-link-dialog-title"
+    <HubFormDialog
+      open={open}
+      onClose={onClose}
+      title={text.joinWithLinkTitle}
+      size="md"
+      initialFocus={pending ? "close" : linkRef}
+      dirty={!pending && (link !== prefill || displayName.length > 0)}
+      submitLabel={text.join}
+      submitDisabled={pending}
+      cancelLabel={pending ? text.close : undefined}
+      feedback={null}
+      onSubmit={async () => {
+        const trimmed = link.trim();
+        if (trimmed.length === 0) {
+          setLinkError(text.joinLinkRequired);
+          return;
+        }
+        setLinkError(null);
+        const name = displayName.trim();
+        const result = await redeemScopedLinkAction(scopedSpaceQueryStore, trimmed, name.length > 0 ? name : null);
+        if (result.outcome === "error") return { ok: false, message: text.errorMessage(result.errorCode) };
+        if (result.outcome === "requestPending") {
+          setPending(true);
+          return { ok: true };
+        }
+        onClose();
+        void navigate(buildSpaceRoute(result.spaceId), { state: productLocationState(accountId) });
+        return { ok: true };
+      }}
     >
-      <form onSubmit={(event) => void handleSubmit(event)}>
-        <h2 id="scoped-join-link-dialog-title">{messages.scopedSpaces.joinWithLinkTitle}</h2>
-        {pending ? (
-          <p role="status" className="scoped-join-link-pending">
-            {messages.scopedSpaces.joinRequestPending}
-          </p>
-        ) : (
-          <>
-            <HubField label={messages.scopedSpaces.joinLinkLabel} error={error}>
-              <textarea
-                value={linkText}
-                disabled={busy}
-                autoFocus
-                rows={3}
-                onChange={(event) => setLinkText(event.target.value)}
-              />
-            </HubField>
-            <HubField
-              label={messages.scopedSpaces.joinDisplayNameLabel}
-              hint={messages.scopedSpaces.joinDisplayNameHint}
-            >
-              <input
-                type="text"
-                value={displayName}
-                disabled={busy}
-                maxLength={200}
-                onChange={(event) => setDisplayName(event.target.value)}
-              />
-            </HubField>
-          </>
-        )}
-        <div className="scoped-name-dialog-actions">
-          <HubButton
-            type="button"
-            variant="quiet"
-            disabled={busy}
-            onClick={() => dialogRef.current?.close()}
+      {pending ? (
+        <p data-scope="space-join" data-part="pending" data-type="body" role="status">
+          {text.joinRequestPending}
+        </p>
+      ) : (
+        <div data-scope="space-join" data-part="fields">
+          <HubField label={text.joinLinkLabel} error={linkError} messageLines={2} required>
+            <HubTextArea
+              ref={linkRef}
+              value={link}
+              rowsMin={3}
+              rowsMax={6}
+              spellCheck={false}
+              onChange={(event) => {
+                setLink(event.target.value);
+                if (linkError !== null) setLinkError(null);
+              }}
+            />
+          </HubField>
+          <HubField
+            label={text.joinDisplayNameLabel}
+            description={text.joinDisplayNameHint}
+            optionalLabel={text.optional}
           >
-            {pending ? messages.scopedSpaces.close : messages.scopedSpaces.cancel}
-          </HubButton>
-          {!pending && (
-            <HubButton type="submit" variant="primary" busy={busy}>
-              {busy ? messages.scopedSpaces.joining : messages.scopedSpaces.join}
-            </HubButton>
-          )}
+            <HubTextField
+              value={displayName}
+              maxLength={DISPLAY_NAME_MAX}
+              onChange={(event) => setDisplayName(event.target.value)}
+            />
+          </HubField>
         </div>
-      </form>
-    </dialog>
+      )}
+    </HubFormDialog>
   );
 }

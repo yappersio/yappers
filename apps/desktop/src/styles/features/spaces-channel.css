@@ -1,0 +1,1035 @@
+/*
+ * Spaces: text channel and navigation (plan 7.9, design-system 10.2, 10.2.1,
+ * 10.7 and 10.8): the anatomy every experience shares, drawn from the look's
+ * and the experience's tokens -- the scene hosts, the nav header's actions,
+ * the channel list, the channel header and its search field, the channel
+ * view (timeline, start block, composer, picked files, attachment cards),
+ * the search results, the edge screens and the dialogs' fields. Each
+ * experience's own dialect is a block in styles/skins/spaces.css. Imported
+ * into hub.features by styles/imports/p3.css.
+ *
+ * Motion: transform and opacity only, on the control and micro tokens.
+ * Nothing here changes a box's size when a state changes: hover toolbars
+ * overlay their rows, badges and labels sit in reserved boxes, and the
+ * search field opens over the header's middle items.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Scenes: the route and its scene hosts take no box of their own.     */
+
+[data-scope="spaces-route"][data-part="root"],
+[data-scope="space-scene"]:is([data-part="host"], [data-part="adopt"], [data-part="root"]) {
+  display: contents;
+}
+
+[data-scope="spaces-route"][data-part="nav-note"] {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-4);
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Nav header: the Space header decor, then Invite and the Space menu. */
+
+[data-scope="space-nav"][data-part="header"] {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-width: 0;
+}
+
+/* The member count under the name: shown only by the skins whose concept writes it (Sky, Aperture). */
+[data-scope="space-nav"][data-part="count"] {
+  display: none;
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-nav"][data-part="actions"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-0-5);
+  padding-inline-end: var(--hub-space-3);
+}
+
+/* ------------------------------------------------------------------ */
+/* Channel list.                                                        */
+
+[data-scope="channel-list"][data-part="root"] {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  padding: var(--hub-space-1) var(--hub-space-2-5) var(--hub-space-2-5);
+}
+
+[data-scope="channel-list"][data-part="decor"] {
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  pointer-events: none;
+}
+
+[data-scope="channel-list"][data-part="decor"]:empty {
+  display: none;
+}
+
+[data-scope="channel-list"][data-part="category"] {
+  margin-block-start: var(--hub-space-3);
+}
+
+[data-scope="channel-list"][data-part="category"]:first-of-type {
+  margin-block-start: var(--hub-space-1);
+}
+
+[data-scope="channel-list"][data-part="category"] > [data-scope="disclosure"] > [data-part="trigger"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  inline-size: 100%;
+  block-size: 26px;
+  padding: 0 var(--hub-space-1-5) 0 var(--hub-space-1);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="channel-list"][data-part="category"] > [data-scope="disclosure"] > [data-part="trigger"]
+  > [data-part="indicator"] {
+  color: var(--hub-text-disabled);
+}
+
+/* Every concept's open category shows its chevron pointing down, a folded one pointing to its name. */
+[data-scope="channel-list"] [data-scope="disclosure"][data-part="root"][data-state="open"] > [data-part="trigger"]
+  > [data-part="indicator"] {
+  transform: none;
+}
+
+[data-scope="channel-list"] [data-scope="disclosure"][data-part="root"][data-state="closed"] > [data-part="trigger"]
+  > [data-part="indicator"] {
+  transform: rotate(-90deg);
+}
+
+[data-scope="channel-list"][data-part="category-label"] {
+  display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="channel-list"][data-part="category-number"] {
+  display: none;
+}
+
+/* The rows follow their category at once (the disclosure's own inset is for prose). */
+[data-scope="channel-list"][data-part="category"] > [data-scope="disclosure"] > [data-part="content"]
+  > [data-part="content-inner"] {
+  padding-block-start: 0;
+}
+
+[data-scope="channel-list"][data-part="rows"] {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="channel-list"][data-part="skeleton"] {
+  display: grid;
+  gap: var(--hub-space-2-5);
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+}
+
+[data-scope="channel-list"][data-part="skeleton-row"] {
+  display: block;
+  block-size: 14px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Channel rows (text; voice rows are P5's inside the same row root).   */
+/* Hover and selection change at once: only transform and opacity animate. */
+
+[data-scope="channel-row"][data-part="root"] {
+  position: relative;
+  min-width: 0;
+}
+
+[data-scope="channel-row"][data-part="link"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  block-size: var(--hub-layout-row-h);
+  margin-block: 1px;
+  padding: 0 var(--hub-space-2) 0 var(--hub-space-2-5);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-nav-item);
+  text-decoration: none;
+}
+
+[data-scope="channel-row"][data-part="link"]:hover {
+  background: var(--hub-surface-nav-hover);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="channel-row"][data-unread] > [data-part="link"] {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="channel-row"][data-unread] > [data-part="link"] [data-part="name"] {
+  font-weight: 600;
+}
+
+[data-scope="channel-row"][data-part="link"][aria-current="page"] {
+  background: var(--hub-surface-selected);
+  box-shadow: var(--hub-surface-selected-edge);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="channel-row"][data-part="link"][aria-current="page"] [data-part="name"] {
+  font-weight: 600;
+}
+
+[data-scope="channel-row"][data-part="icon"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="channel-row"][data-private] [data-part="icon"] {
+  color: var(--hub-text-disabled);
+}
+
+[data-scope="channel-row"][data-part="link"][aria-current="page"] [data-part="icon"] {
+  color: var(--hub-accent);
+}
+
+/* The row's own font (the skins set it on the link); the name keeps its role's colour and weight hooks only. */
+[data-scope="channel-row"][data-part="name"] {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="channel-row"][data-part="end"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+[data-scope="channel-row"][data-part="end"]:empty {
+  display: none;
+}
+
+[data-scope="channel-row"][data-part="lock"] {
+  display: grid;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+/* The open row's settings gear: only the skins whose concept draws it show it (Pixel). */
+[data-scope="channel-row"][data-part="tool"] {
+  display: none;
+}
+
+/* The owner's moves: an overlay at the row's end, shown on hover and focus. */
+[data-scope="channel-row"][data-part="moves"] {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-end: var(--hub-space-1);
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  align-items: center;
+  block-size: var(--hub-layout-row-h);
+  padding-inline: var(--hub-space-0-5);
+  border-radius: var(--hub-radius-row);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="channel-row"][data-part="root"]:is(:hover, :focus-within) > [data-part="moves"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Channel header (the stage header's content).                         */
+
+[data-scope="channel-header"][data-part="root"] {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+  block-size: var(--hub-layout-header-h);
+  padding: 0 var(--hub-space-3) 0 var(--hub-space-5);
+}
+
+[data-scope="channel-header"][data-part="place"] {
+  display: none;
+}
+
+[data-scope="channel-header"][data-part="heading"] {
+  display: grid;
+  min-width: 0;
+}
+
+[data-scope="channel-header"][data-part="kicker"] {
+  display: none;
+  margin: 0;
+}
+
+[data-scope="channel-header"][data-part="title-row"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="channel-header"][data-part="icon"] {
+  flex: none;
+  color: var(--hub-accent);
+}
+
+/* The typeface's own "#": only the skins that set the sign in type show it (Relay). */
+[data-scope="channel-header"][data-part="glyph"] {
+  display: none;
+}
+
+/* The channel's encryption chip (Sky, Pixel); neutral until a skin draws it. */
+[data-scope="channel-header"][data-part="e2ee"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+  block-size: 24px;
+  padding: 0 var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-positive-soft);
+  color: var(--hub-positive-ink);
+  font: var(--hub-type-meta);
+  white-space: nowrap;
+}
+
+[data-scope="channel-header"][data-part="skeleton"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: min(240px, 100%);
+}
+
+[data-scope="channel-header"][data-part="title"] {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  outline: none;
+}
+
+[data-scope="channel-header"][data-part="label"] {
+  flex: none;
+  padding: 3px var(--hub-space-1-5);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="channel-header"][data-part="actions"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-0-5);
+  margin-inline-start: auto;
+}
+
+/* The search field: a button at rest, a field over the header's middle when open. */
+[data-scope="space-search-field"][data-part="root"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+[data-scope="space-search-field"][data-part="trigger"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-search-field"][data-part="trigger"]:hover {
+  background: var(--hub-surface-hover);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="space-search-field"][data-part="placeholder"] {
+  display: none;
+}
+
+[data-scope="space-search-field"][data-part="field"] {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 0;
+  z-index: var(--hub-layer-local-overlay);
+  inline-size: 260px;
+  translate: 0 -50%;
+  animation: space-search-open var(--hub-motion-control) var(--hub-ease-emphasis) both;
+}
+
+[data-scope="space-search-field"][data-part="field"] > [data-scope="search-field"][data-part="root"] {
+  display: block;
+}
+
+[data-scope="space-search-field"][data-part="root"][data-state="open"] {
+  min-block-size: var(--hub-control-md);
+}
+
+[data-scope="space-search-field"][data-part="message"] {
+  position: absolute;
+  inset-block-start: calc(100% + var(--hub-space-1));
+  inset-inline-start: 0;
+  color: var(--hub-danger-ink);
+  white-space: nowrap;
+}
+
+[data-scope="space-search-field"][data-part="message"]:empty {
+  display: none;
+}
+
+@keyframes space-search-open {
+  from {
+    opacity: 0;
+    transform: translateX(var(--hub-space-2));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Channel view (the stage content).                                    */
+
+/*
+ * `--space-history-end`: the room the history keeps under its last line.
+ * Zero where the composer sits under the history; the skins whose composer
+ * floats over it set it from the composer's live height
+ * (`--space-composer-block`, published by the view), so a growing composer
+ * (the edit strip, a send error) never covers the newest line.
+ */
+[data-scope="space-channel"][data-part="root"] {
+  --space-history-end: 0px;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  block-size: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+[data-scope="space-channel"][data-part="messages"] {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A failed refresh: one line over the top of the history, reserving nothing, moving nothing. */
+[data-scope="space-channel"][data-part="notice"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-2);
+  inset-inline-start: 50%;
+  z-index: var(--hub-layer-local-overlay);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  max-inline-size: calc(100% - 2 * var(--hub-space-4));
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-1) var(--hub-space-1) var(--hub-space-3);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-secondary);
+  translate: -50% 0;
+  animation: space-notice-in var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+[data-scope="space-channel"][data-part="notice-icon"] {
+  flex: none;
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="space-channel"][data-part="notice-text"] {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="space-channel"][data-part="notice-action"] {
+  flex: none;
+  padding: var(--hub-space-0-5) var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  color: var(--hub-accent-ink);
+  font: inherit;
+  font-weight: 600;
+}
+
+[data-scope="space-channel"][data-part="notice-action"]:hover {
+  background: var(--hub-surface-hover);
+}
+
+@keyframes space-notice-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-scope="space-channel"][data-part="messages"] > [data-scope="timeline"][data-part="root"] {
+  min-height: 0;
+}
+
+/* The empty channel, above the composer: the start block at the top of the history, or the concept's own design. */
+[data-scope="space-channel"][data-part="empty"] {
+  display: grid;
+  align-content: start;
+  min-height: 0;
+  padding-block-end: var(--space-history-end);
+  overflow: auto;
+}
+
+[data-scope="space-channel"][data-part="empty"][data-variant="welcome"] {
+  align-content: center;
+  justify-items: center;
+}
+
+[data-scope="space-channel"][data-part="empty"][data-variant="caption"] {
+  align-content: end;
+  justify-items: center;
+}
+
+[data-scope="space-channel"][data-part="welcome"] {
+  display: grid;
+  justify-items: center;
+  max-inline-size: 420px;
+  padding: var(--hub-space-10) var(--hub-space-5);
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+[data-scope="space-channel"][data-part="welcome-title"] {
+  margin: 0 0 var(--hub-space-1-5);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="space-channel"][data-part="welcome-text"] {
+  margin: 0;
+}
+
+[data-scope="space-channel"][data-part="window"] {
+  display: block;
+  inline-size: 96px;
+  block-size: 96px;
+  margin-block-end: var(--hub-space-4);
+  overflow: hidden;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-surface-sunken);
+}
+
+[data-scope="space-channel"][data-part="window"] > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+[data-scope="space-channel"][data-part="empty-caption"] {
+  margin: 0;
+  padding: var(--hub-space-3) var(--hub-space-5);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-channel"][data-part="start"] {
+  display: grid;
+  gap: var(--hub-space-1-5);
+  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-3);
+}
+
+[data-scope="space-channel"][data-part="start-text"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+/* Where the messages will sit: the skins give the avatar's inset and size and the text's gap. */
+[data-scope="space-channel"][data-part="skeleton"] {
+  display: grid;
+  align-content: end;
+  gap: var(--hub-space-5);
+  box-sizing: border-box;
+  block-size: 100%;
+  padding: var(--hub-space-4) var(--hub-space-5) calc(var(--hub-space-4) + var(--space-history-end, 0px))
+    var(--space-skeleton-x, var(--hub-space-5));
+}
+
+[data-scope="space-channel"][data-part="skeleton-group"] {
+  display: grid;
+  grid-template-columns: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
+  gap: var(--space-skeleton-gap, var(--hub-layout-msg-gap));
+  align-items: start;
+}
+
+[data-scope="space-channel"][data-part="skeleton-group"] > [data-scope="skeleton"] {
+  inline-size: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar));
+  block-size: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar));
+}
+
+[data-scope="space-channel"][data-part="skeleton-lines"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="space-composer"][data-part="root"] {
+  position: relative;
+  min-width: 0;
+  padding: 0 var(--hub-space-5) var(--hub-space-5);
+}
+
+[data-scope="space-composer"][data-part="enter-hint"] {
+  display: none;
+}
+
+/* The typing line's reserved room: the skins whose concept keeps one give it its height. */
+[data-scope="space-composer"][data-part="typing"] {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/*
+ * The composer's encryption statement (`ChatSecurityNote`), in any chat
+ * surface: a neutral line; the bar form sits over the composer bar, before
+ * Send, where the skins place it (--chat-security-bar-end, -bottom) and keep
+ * the text area clear of it.
+ */
+[data-scope="chat-security"][data-part="root"] {
+  --chat-security-icon-gap: var(--hub-space-1-5);
+  display: inline-flex;
+  align-items: center;
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+}
+
+[data-scope="chat-security"][data-part="icon"] {
+  flex: none;
+  inline-size: 13px;
+  block-size: 13px;
+  margin-inline-end: var(--chat-security-icon-gap);
+}
+
+[data-scope="chat-security"][data-part="root"][data-form="lock"] [data-part="icon"] {
+  margin-inline-end: 0;
+}
+
+[data-scope="chat-security"][data-part="separator"] {
+  white-space: pre;
+}
+
+[data-scope="chat-security"][data-part="root"][data-placement="bar"] {
+  position: absolute;
+  inset-inline-end: var(--chat-security-bar-end, 60px);
+  inset-block-end: var(--chat-security-bar-bottom, 30px);
+  z-index: var(--hub-layer-local-raised);
+}
+
+/* Closed strips take no room: the concepts' composers sit flush under the history. */
+[data-chat-surface] [data-scope="composer"][data-part="root"] {
+  gap: 0;
+}
+
+[data-chat-surface] [data-scope="composer"]:is([data-part="context"], [data-part="feedback"])[data-state="open"] {
+  margin-block-end: var(--hub-space-1);
+}
+
+/* Every concept hides the history's scrollbar and gives rows the full width (wheel, keys, the jump pill scroll). */
+[data-chat-surface] [data-scope="timeline"][data-part="viewport"] {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+
+/* A read-only channel: the strip in the composer's place (design-system 10.2). */
+[data-scope="space-composer"][data-part="read-only"] {
+  margin: 0;
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+/* The tick's state in words ("SENT"): only the skins whose concept writes it show it (Relay). */
+[data-scope="space-message"][data-part="tick-label"] {
+  display: none;
+}
+
+/* Picked files, in the composer's attachments slot. */
+[data-scope="space-picked-files"][data-part="root"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+}
+
+[data-scope="space-picked-files"][data-part="list"] {
+  display: contents;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="space-picked-files"][data-part="chip"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  max-inline-size: 280px;
+  block-size: var(--hub-control-sm);
+  padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="space-picked-files"][data-part="icon"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-picked-files"][data-part="name"] {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  unicode-bidi: isolate;
+}
+
+[data-scope="space-picked-files"][data-part="size"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-attachment"][data-part="root"] {
+  display: block;
+  margin-block: var(--hub-space-1-5) var(--hub-space-0-5);
+}
+
+[data-scope="space-attachment"][data-part="state"] {
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Search results (the context column).                                  */
+
+[data-scope="space-search"][data-part="root"] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: 100%;
+  min-height: 0;
+}
+
+[data-scope="space-search"][data-part="header"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  block-size: var(--hub-layout-header-h);
+  padding: 0 var(--hub-space-2-5) 0 var(--hub-space-4);
+}
+
+[data-scope="space-search"][data-part="title"] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="space-search"][data-part="body"] {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--hub-space-2) var(--hub-space-3);
+}
+
+[data-scope="space-search"][data-part="skeleton-row"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2-5) var(--hub-space-2-5);
+}
+
+[data-scope="space-search"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-anchor: auto;
+}
+
+[data-scope="space-search"][data-part="code"],
+[data-scope="space-error"][data-part="code"] {
+  font-family: var(--hub-font-mono);
+  color: var(--hub-text-tertiary);
+  user-select: text;
+}
+
+[data-scope="space-search"][data-part="more"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-1-5);
+  padding-block: var(--hub-space-3);
+}
+
+[data-scope="space-search"]:is([data-part="end"], [data-part="more-error"]) {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-search"][data-part="more-error"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="space-search-result"][data-part="root"] {
+  display: grid;
+}
+
+[data-scope="space-search-result"][data-part="row"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  inline-size: 100%;
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-body);
+  text-align: start;
+}
+
+[data-scope="space-search-result"][data-part="row"]:hover {
+  background: var(--hub-surface-hover);
+}
+
+[data-scope="space-search-result"][data-busy] > [data-part="row"] {
+  opacity: 0.7;
+}
+
+[data-scope="space-search-result"][data-part="header"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="space-search-result"][data-part="author"] {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-author-color);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="space-search-result"][data-part="time"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-search-result"][data-part="excerpt"] {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+[data-scope="space-search-result"][data-part="match"] {
+  padding-inline: 1px;
+  border-radius: var(--hub-radius-xs);
+  background: var(--hub-match-bg);
+  color: var(--hub-match-fg);
+}
+
+[data-scope="space-search-result"][data-part="message"] {
+  display: block;
+  min-block-size: 1lh;
+  padding-inline: var(--hub-space-2-5);
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Edge screens (the stage, design-system 10.8).                         */
+
+[data-scope="space-edge"][data-part="root"] {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--hub-space-6);
+  min-block-size: 100%;
+  padding: var(--hub-space-8) var(--hub-space-6);
+}
+
+[data-scope="space-edge"][data-part="root"] > [data-scope="callout"] {
+  max-inline-size: 520px;
+}
+
+[data-scope="space-edge"][data-part="cards"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--hub-space-3);
+  inline-size: min(720px, 100%);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="space-edge"][data-part="card-skeleton"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2-5);
+  padding: var(--hub-space-4);
+}
+
+[data-scope="space-card"][data-part="root"] {
+  display: grid;
+}
+
+[data-scope="space-card"][data-part="button"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2-5);
+  padding: var(--hub-space-4) var(--hub-space-3);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-primary);
+  transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="space-card"][data-part="button"]:hover {
+  transform: translateY(-2px);
+}
+
+[data-scope="space-card"][data-part="thumb"] {
+  position: relative;
+  display: block;
+  inline-size: 72px;
+  block-size: 72px;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-surface-sunken);
+}
+
+[data-scope="space-card"][data-part="thumb"] > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+[data-scope="space-card"][data-part="code"] {
+  position: absolute;
+  inset-block-end: calc(-1 * var(--hub-space-1));
+  inset-inline-end: calc(-1 * var(--hub-space-1));
+  padding: 2px var(--hub-space-1);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="space-card"][data-part="name"] {
+  max-inline-size: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------------ */
+/* Dialogs' fields.                                                       */
+
+:is([data-scope="space-join"], [data-scope="space-create-channel"])[data-part="fields"],
+[data-scope="channel-access"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-4);
+}
+
+[data-scope="space-join"][data-part="pending"] {
+  margin: 0;
+  color: var(--hub-text-body);
+}
+
+[data-scope="channel-access"][data-part="grantee"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="channel-access"][data-part="status"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-backdrop"][data-part="thumb"] {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+}
+
+[data-scope="space-backdrop"][data-part="thumb"] > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="space-search-field"][data-part="field"] {
+  animation: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="space-card"][data-part="button"]:hover {
+  transform: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="space-channel"][data-part="notice"] {
+  animation: none;
+}
+
+/* Forced colours: the open channel keeps an edge of its own, not a colour only. */
+@media (forced-colors: active) {
+  [data-scope="channel-row"][data-part="link"][aria-current="page"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [data-scope="space-channel"][data-part="notice"] {
+    border: 1px solid CanvasText;
+  }
+}

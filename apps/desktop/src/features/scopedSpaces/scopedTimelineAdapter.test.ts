@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+
+import {
+  groupScopedMessages,
+  scopedAttachmentCardState,
+  scopedAuthor,
+  scopedDayDetail,
+  scopedDayDetailFormat,
+  scopedDayFormat,
+  scopedDayLabel,
+  scopedDeliveryTick,
+  scopedExcerpt,
+  scopedGroupKeyOf,
+  scopedLastEditable,
+  scopedMemberIndex,
+  scopedNewDividerId,
+  scopedRoleLabel,
+  scopedTimeFormat,
+  type ScopedAuthorNaming,
+} from "./scopedTimelineAdapter";
+
+const LOCAL = "c".repeat(64);
+const PEER = "d".repeat(64);
+const MINUTE = 60_000;
+const BASE = new Date(2026, 8, 25, 12, 0).getTime();
+
+function message(id: string, author: string, atMs: number, overrides: Partial<ScopedMessage> = {}): ScopedMessage {
+  return {
+    messageId: id,
+    createOperationId: `op-${id}`,
+    authorAccountId: author,
+    authorDeviceId: "e".repeat(64),
+    createdAtMs: atMs,
+    edited: false,
+    content: { kind: "available", text: `text ${id}`, attachments: [] },
+    delivery: null,
+    ...overrides,
+  };
+}
+
+function ids(groups: ReturnType<typeof groupScopedMessages>): string[][] {
+  return groups.map((group) => group.messages.map((entry) => entry.messageId));
+}
+
+describe("groupScopedMessages", () => {
+  it("turns the store's newest-first order into reading order, grouped by author within five minutes", () => {
+    const newestFirst = [
+      message("m4", PEER, BASE + 12 * MINUTE),
+      message("m3", LOCAL, BASE + 3 * MINUTE),
+      message("m2", PEER, BASE + MINUTE),
+      message("m1", PEER, BASE),
+    ];
+    const groups = groupScopedMessages(newestFirst, null);
+    expect(ids(groups)).toEqual([["m1", "m2"], ["m3"], ["m4"]]);
+    expect(groups[0].key).toBe("m1");
+  });
+
+  it("opens a group of its own at the New messages divider", () => {
+    const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
+    expect(ids(groupScopedMessages(newestFirst, "m2"))).toEqual([["m1"], ["m2"]]);
+  });
+
+  it("never groups across a calendar day", () => {
+    const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
+    const dayOf = (timeMs: number) => (timeMs >= BASE + MINUTE ? "day-2" : "day-1");
+    expect(ids(groupScopedMessages(newestFirst, null, dayOf))).toEqual([["m1"], ["m2"]]);
+  });
+});
+
+describe("scopedNewDividerId", () => {
+  const newestFirst = [
+    message("m4", LOCAL, BASE + 4 * MINUTE),
+    message("m3", PEER, BASE + 3 * MINUTE),
+    message("m2", PEER, BASE + 2 * MINUTE),
+    message("m1", PEER, BASE + MINUTE),
+  ];
+
+  it("sits above the oldest unread message from someone else", () => {
+    expect(scopedNewDividerId(newestFirst, 3, LOCAL)).toBe("m2");
+  });
+
+  it("is nowhere when nothing is unread or only the reader's own sends are", () => {
+    expect(scopedNewDividerId(newestFirst, 0, LOCAL)).toBeNull();
+    expect(scopedNewDividerId(newestFirst, 1, LOCAL)).toBeNull();
+  });
+});
+
+describe("scopedGroupKeyOf", () => {
+  it("finds the group that holds a message, or null", () => {
+    const groups = groupScopedMessages([message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)], null);
+    expect(scopedGroupKeyOf(groups, "m2")).toBe("m1");
+    expect(scopedGroupKeyOf(groups, "zz")).toBeNull();
+    expect(scopedGroupKeyOf(groups, null)).toBeNull();
+  });
+});
+
+describe("scopedAuthor", () => {
+  function contact(accountId: string, state: ContactSnapshot["state"], displayName: string): ContactSnapshot {
+    return {
+      accountId,
+      state,
+      requestId: null,
+      profile: { displayName, about: null, status: null, hasAvatar: false, revision: null },
+      canAccept: false,
+      canIgnore: false,
+      canBlock: false,
+    };
+  }
+
+  const naming: ScopedAuthorNaming = {
+    localAccountId: LOCAL,
+    localName: "Ada",
+    youLabel: "You",
+    contacts: [contact(PEER, "accepted", "Grace"), contact("f".repeat(64), "pending", "Mallory")],
+  };
+
+  it("names the reader by their profile name, else You", () => {
+    expect(scopedAuthor(LOCAL, naming)).toEqual({ name: "Ada", kind: "self" });
+    expect(scopedAuthor(LOCAL, { ...naming, localName: "  " })).toEqual({ name: "You", kind: "self" });
+  });
+
+  it("names an accepted friend by their display name and anyone else by the id prefix", () => {
+    expect(scopedAuthor(PEER, naming)).toEqual({ name: "Grace", kind: "contact" });
+    // A pending request's self-chosen name is not trusted as a name.
+    expect(scopedAuthor("f".repeat(64), naming)).toEqual({ name: "f".repeat(12), kind: "id" });
+  });
+});
+
+describe("scopedRoleLabel", () => {
+  const ADMIN = "a".repeat(64);
+  const OWNER = "f".repeat(64);
+  const labels = { owner: "Owner", admin: "Admin" };
+  const roles: ScopedRoleSummary[] = [
+    { roleId: "r1", name: "Mods", permissions: [], memberCount: 1 },
+    { roleId: "r2", name: "Crew", permissions: [], memberCount: 1 },
+  ];
+  function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
+    return {
+      accountId,
+      isOwner: false,
+      isLocal: false,
+      membershipOperationId: "o".repeat(64),
+      isAdmin: false,
+      roleIds: [],
+      ...overrides,
+    };
+  }
+  const members = scopedMemberIndex([
+    member(PEER, { roleIds: ["r2", "r1"] }),
+    member(ADMIN, { isAdmin: true, roleIds: ["r1"] }),
+    member(OWNER, { isOwner: true }),
+  ]);
+
+  it("names the owner Owner and a system Admin Admin, before any role", () => {
+    expect(scopedRoleLabel(OWNER, members, roles, OWNER, labels)).toBe("Owner");
+    expect(scopedRoleLabel(ADMIN, members, roles, OWNER, labels)).toBe("Admin");
+  });
+
+  it("knows the owner from the Space summary before the members load", () => {
+    expect(scopedRoleLabel(OWNER, null, null, OWNER, labels)).toBe("Owner");
+  });
+
+  it("shows the member's first role in the Space's role order", () => {
+    expect(scopedRoleLabel(PEER, members, roles, OWNER, labels)).toBe("Mods");
+  });
+
+  it("guesses nothing while the members or roles are missing, or for a member without roles", () => {
+    expect(scopedRoleLabel(PEER, null, roles, OWNER, labels)).toBeNull();
+    expect(scopedRoleLabel(PEER, members, null, OWNER, labels)).toBeNull();
+    expect(scopedRoleLabel(LOCAL, members, roles, OWNER, labels)).toBeNull();
+  });
+});
+
+describe("message facts", () => {
+  it("maps the attachment wire state onto the card", () => {
+    expect(scopedAttachmentCardState("available")).toBe("available");
+    expect(scopedAttachmentCardState("not_downloaded")).toBe("downloadable");
+    expect(scopedAttachmentCardState("pending")).toBe("transferring");
+    expect(scopedAttachmentCardState("invalid")).toBe("unavailable");
+  });
+
+  it("ticks only what the backend reports, never a read state", () => {
+    expect(scopedDeliveryTick(message("m1", LOCAL, BASE, { delivery: "sent" }))).toBe("sent");
+    expect(scopedDeliveryTick(message("m1", LOCAL, BASE, { delivery: "delivered" }))).toBe("delivered");
+    expect(scopedDeliveryTick(message("m1", PEER, BASE))).toBeNull();
+  });
+
+  it("finds the reader's newest editable message for Up in an empty composer", () => {
+    const newestFirst = [
+      message("m3", PEER, BASE + 2 * MINUTE),
+      message("m2", LOCAL, BASE + MINUTE, { content: { kind: "deleted" } }),
+      message("m1", LOCAL, BASE),
+    ];
+    expect(scopedLastEditable(newestFirst, LOCAL)?.messageId).toBe("m1");
+    expect(scopedLastEditable([newestFirst[0]], LOCAL)).toBeNull();
+  });
+
+  it("folds whitespace in an excerpt and falls back to file names", () => {
+    const spaced = message("m1", PEER, BASE, { content: { kind: "available", text: " a \n\n b ", attachments: [] } });
+    expect(scopedExcerpt(spaced)).toBe("a b");
+    const files = message("m2", PEER, BASE, {
+      content: {
+        kind: "available",
+        text: null,
+        attachments: [
+          {
+            originOperationId: "f".repeat(64),
+            fileName: "notes.txt",
+            mediaType: "text/plain",
+            ciphertextBytes: 10,
+            plaintextBytes: 8,
+            state: "available",
+          },
+        ],
+      },
+    });
+    expect(scopedExcerpt(files)).toBe("notes.txt");
+    expect(scopedExcerpt(message("m3", PEER, BASE, { content: { kind: "keyPending" } }))).toBe("");
+  });
+});
+
+describe("time labels", () => {
+  const labels = { today: "Today", yesterday: "Yesterday" };
+
+  it("says Today and Yesterday, else the weekday and date", () => {
+    const format = scopedDayFormat("en");
+    expect(scopedDayLabel(BASE, BASE + MINUTE, format, labels)).toBe("Today");
+    expect(scopedDayLabel(BASE - 24 * 60 * MINUTE, BASE, format, labels)).toBe("Yesterday");
+    expect(scopedDayLabel(BASE - 3 * 24 * 60 * MINUTE, BASE, format, labels)).toBe("Tuesday, September 22");
+  });
+
+  it("writes the date out beside Today and Yesterday only", () => {
+    const format = scopedDayDetailFormat("en");
+    expect(scopedDayDetail(BASE, BASE + MINUTE, format)).toBe("Fri 25 Sep");
+    expect(scopedDayDetail(BASE - 3 * 24 * 60 * MINUTE, BASE, format)).toBeNull();
+  });
+
+  it("shows 24-hour times in every locale", () => {
+    const evening = new Date(2026, 8, 25, 18, 2).getTime();
+    expect(scopedTimeFormat("en").format(evening)).toBe("18:02");
+    expect(scopedTimeFormat("tr").format(evening)).toBe("18:02");
+  });
+});

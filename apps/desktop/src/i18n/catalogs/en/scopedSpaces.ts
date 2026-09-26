@@ -42,16 +42,13 @@ export const scopedSpacesMessages = {
     "Create a Space to start chatting with people you invite.",
   railErrorTitle: "Spaces unavailable",
   ownerBadge: "Owner",
-  spaceLink: (name: string) => `Open ${name}`,
   selectSpacePrompt: "Select a Space to see its channels.",
-  mainLabel: "Space content",
 
   createSpace: "Create Space",
   createSpaceDialogTitle: "Create a Space",
   spaceNameLabel: "Space name",
   spaceNameRequired: "Enter a Space name.",
 
-  sidebarLabel: "Channels",
   sidebarLoading: "Loading channels…",
   sidebarErrorTitle: "Channels unavailable",
   sidebarEmpty: "No channels yet.",
@@ -74,7 +71,6 @@ export const scopedSpacesMessages = {
   backToSpaces: "Back to Spaces",
 
   timelineLoading: "Loading messages…",
-  timelineEmpty: "No messages yet. Say hello.",
   timelineErrorTitle: "Messages unavailable",
   timelineLabel: (channelName: string) => `Messages in ${channelName}`,
   loadOlder: "Load older messages",
@@ -90,7 +86,6 @@ export const scopedSpacesMessages = {
   contentPendingMessage: "Message content is still downloading…",
   malformedMessage: "This message could not be displayed.",
   emptyMessageContent: "(no content)",
-  attachmentsLabel: "Attachments",
 
   // Received attachments (S7b2d, brief item 3).
   attachmentSave: "Save…",
@@ -114,7 +109,6 @@ export const scopedSpacesMessages = {
 
   // Composer attachments (S7b2d, brief item 2).
   attachFiles: "Attach files",
-  choosingFiles: "Choosing files…",
   selectedFiles: "Selected files",
   removeFile: (fileName: string) => `Remove ${fileName}`,
   clearSelectedFiles: "Clear selected files",
@@ -124,13 +118,10 @@ export const scopedSpacesMessages = {
   // Per-channel message search (S7b2d, brief item 1).
   searchOpen: "Search messages",
   searchClose: "Close search",
-  searchPanelTitle: "Search messages",
-  searchQueryLabel: "Search query",
   searchQueryPlaceholder: (channelName: string) => `Search in #${channelName}`,
-  searchSubmit: "Search",
   searching: "Searching…",
   searchPrompt: "Search this channel's messages.",
-  searchResultsEmpty: "No messages matched that search.",
+  searchResultsEmpty: (query: string) => `No messages matched “${query}”.`,
   searchResultsErrorTitle: "Search unavailable",
   searchResultsLabel: (channelName: string) => `Search results in ${channelName}`,
   searchMore: "More results",
@@ -142,9 +133,9 @@ export const scopedSpacesMessages = {
       case "empty":
         return "Enter a search query.";
       case "too_long":
-        return "Search query is too long (maximum 256 bytes).";
+        return "That search is too long: keep it under 256 bytes.";
       case "control_characters":
-        return "Search query contains unsupported characters.";
+        return "Remove control characters from the search.";
     }
   },
 
@@ -352,7 +343,7 @@ export const scopedSpacesMessages = {
   joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",
   join: "Join",
   joining: "Joining…",
-  joinRequestPending: "Your request is waiting for the owner's approval.",
+  joinRequestPending: "Request sent. You'll join once someone who can invite approves it.",
   close: "Close",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
@@ -415,7 +406,89 @@ export const scopedSpacesMessages = {
   channelTypeLabel: (type: "text" | "voice"): string =>
     type === "text" ? "Text channel" : "Voice channel",
   channelTypeDescription: (type: "text" | "voice"): string =>
-    type === "text" ? "Messages, files and search." : "Talk together live. No messages.",
+    type === "text" ? "Messages and files" : "Talk live",
+
+  // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
+  noSpacesNavNote: "Spaces you create or join appear in the switcher.",
+  pickSpaceTitle: "Pick a Space",
+  pickChannelTitle: "Pick a channel",
+  noChannelsTitle: "No channels yet",
+  channelMissingTitle: "This channel isn't here",
+  channelMissingDescription: "It was deleted, or you no longer have access to it.",
+  spaceDepartedTitle: "No longer a member",
+  invitePeople: "Invite people",
+  spaceMenu: (name: string) => `${name} menu`,
+  changeBackdrop: "Change backdrop…",
+  backdropTitle: (name: string) => `Backdrop for ${name}`,
+  backdropDescription: "Only on this device. Other members keep their own view.",
+  backdropLegend: "Backdrop",
+  backdropSave: "Save backdrop",
+  backdropScene: (index: number) => `Scene ${index}`,
+  backdropTokyo: "Tokyo",
+  backdropIstanbul: "Istanbul",
+  optional: "Optional",
+  channelActions: (channelName: string) => `Actions for #${channelName}`,
+  moveChannelToolbar: (channelName: string) => `Move #${channelName}`,
+  moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
+  channelKicker: (ordinal: string) => `CH ${ordinal}`,
+  privateLabel: "Private",
+  readOnlyLabel: "Read only",
+  timelineDegradedTitle: "Couldn't refresh this channel",
+  channelStartText: (channelName: string) => `This is the start of #${channelName}.`,
+  authorYou: "You",
+  today: "Today",
+  yesterday: "Yesterday",
+  jumpToNewest: (count: number) =>
+    count === 0 ? "Jump to newest" : count === 1 ? "1 new message" : `${count} new messages`,
+  newMessagesDivider: "New messages",
+  newMessagesAnnouncement: (count: number) => (count === 1 ? "1 new message" : `${count} new messages`),
+  olderFailed: "Couldn't load older messages.",
+  messageActions: "Message actions",
+  copyText: "Copy text",
+  deleteMessageTitle: "Delete this message?",
+  deleteMessageDetail: (channelName: string) =>
+    `It will be removed for everyone in #${channelName} as their devices receive the deletion.`,
+  deleteFailed: "Couldn't delete the message",
+  messageSentDescription: "On this device; no device of another person holds it yet",
+  messageDeliveredDescription: "Delivered to a device of another person",
+  removingFile: "Removing…",
+  clearingSelectedFiles: "Clearing…",
+  counter: (value: string, max: string) => `${value} / ${max}`,
+  sendFailed: (reason: string) => `Couldn't send. ${reason}`,
+  sent: "Sent",
+  editingMessage: "Editing message",
+  keyEscape: "Esc",
+  keyEnter: "Enter",
+  editHintCancel: "to cancel,",
+  editHintSave: "to save",
+  editedMessageDeleted: "This message was deleted",
+  composerLabel: (channelName: string) => `Message #${channelName}`,
+  enterToSend: "Enter to send",
+  searchClear: "Clear search",
+  searchResultsTitle: (channelName: string) => `Results in #${channelName}`,
+  searchResultCount: (count: number) => (count === 1 ? "1 result" : `${count} results`),
+  searchNoMore: "No more results",
+  searchMoreFailed: "Couldn't load more results.",
+  searchJumpFurther: "This message is further back than the loaded history.",
+  searchKeepLoading: "Keep loading",
+  searchJumpMissing: "This message is no longer in the channel's history.",
+  searchJumpFailed: "Couldn't load older messages. Try again.",
+  spaceMenuUnnamed: "Space menu",
+  memberCount: (display: string) => `${display} members`,
+  channelMoved: (channelName: string) => `Moved #${channelName}`,
+  emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,
+  emptyChannelText: "This is the start of the channel. Everything here syncs straight between members' devices.",
+  emptyChannelCaption: "No messages yet. Say hello.",
+  attachmentSavedOffline: "Saved offline",
+
+  // Encryption statements, where the concepts draw them (owner decision D2, flipped 2026-09-26).
+  e2eeStatement: "End-to-end encrypted",
+  e2eeAbbreviation: "E2EE",
+  e2eeShort: "Encrypted",
+  channelE2eeTooltip: "Messages in this channel are end-to-end encrypted",
+  composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
+  composerE2eeBandDetail: "delivered peer to peer",
+  composerE2eeFooterDetail: "Kept on your devices, synced peer to peer",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);

@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, hasPart } from "../../test/markup";
 
-import { ScopedMessageRow } from "./ScopedMessageRow";
+import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -26,16 +27,21 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
   };
 }
 
-function render(props: Partial<Parameters<typeof ScopedMessageRow>[0]> = {}) {
+function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
         <ScopedMessageRow
-          accountId={LOCAL_ACCOUNT_ID}
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
+          channelName="general"
           message={message()}
-          timestamp="Jan 1, 12:00 PM"
+          localAccountId={LOCAL_ACCOUNT_ID}
+          time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
+          editing={false}
+          highlighted={false}
+          canDeleteOthers={false}
+          onEdit={() => {}}
           {...props}
         />
       </I18nProvider>
@@ -43,13 +49,9 @@ function render(props: Partial<Parameters<typeof ScopedMessageRow>[0]> = {}) {
   );
 }
 
-describe("ScopedMessageRow attachments -- a peer file name is hostile, untrusted text", () => {
-  // Built from `String.fromCharCode` rather than a literal escape in this
-  // source file, so this test file's own source never embeds a raw
-  // right-to-left-override control character (which would itself visually
-  // scramble this file's following source text in an editor/diff/terminal
-  // -- the exact "Trojan Source" class of risk this test exists to prove
-  // the *rendered attachment name* is immune to).
+describe("ScopedMessageRow attachments: a peer file name is hostile, untrusted text", () => {
+  // Built from `String.fromCharCode`, so this source never embeds a raw
+  // right-to-left override (the "Trojan Source" risk the test guards).
   const RIGHT_TO_LEFT_OVERRIDE = String.fromCharCode(0x202e);
   const hostileFileName = `<img src=x onerror=alert(1)>${RIGHT_TO_LEFT_OVERRIDE}gnp.exe`;
 
@@ -74,48 +76,62 @@ describe("ScopedMessageRow attachments -- a peer file name is hostile, untrusted
     });
   }
 
-  it("never emits the file name as live markup -- it is escaped, inert text", () => {
+  it("never emits the file name as live markup: it is escaped, inert text", () => {
     const html = renderWithHostileAttachment();
     expect(html).not.toContain("<img src=x onerror=alert(1)>");
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
   });
 
-  it("isolates the file name against bidirectional-override disguise (dir=\"auto\")", () => {
+  it("drops the bidi override so the real extension shows, in its own direction", () => {
     const html = renderWithHostileAttachment();
-    const nameSpanIndex = html.indexOf('class="scoped-attachment-name"');
-    expect(nameSpanIndex).toBeGreaterThan(-1);
-    // `dir="auto"` sits on the very same element as the name class.
-    const surroundingMarkup = html.slice(Math.max(0, nameSpanIndex - 80), nameSpanIndex + 80);
-    expect(surroundingMarkup).toContain('dir="auto"');
+    expect(html).not.toContain(RIGHT_TO_LEFT_OVERRIDE);
+    expect(hasPart(html, "attachment-card", "name")).toBe(true);
+    expect(html).toContain('dir="auto"');
   });
 
-  it("still shows the (locale-formatted) size and a Save action for an available attachment", () => {
+  it("offers Save for an available attachment in its fixed card", () => {
     const html = renderWithHostileAttachment();
-    expect(html).toContain("Save");
+    expect(byRole(html, "button", "Save\u2026")).not.toBeNull();
   });
 });
 
-describe("ScopedMessageRow readOnly (search results, S7b2d brief item 1)", () => {
+describe("ScopedMessageRow actions (design-system 10.2)", () => {
   function ownMessage() {
-    return message({ authorAccountId: LOCAL_ACCOUNT_ID, content: { kind: "available", text: "mine", attachments: [] } });
+    return message({
+      authorAccountId: LOCAL_ACCOUNT_ID,
+      content: { kind: "available", text: "mine", attachments: [] },
+    });
   }
 
-  it("hides edit/delete for the local account's own message when readOnly", () => {
-    const html = render({ message: ownMessage(), readOnly: true });
-    expect(html).not.toContain("Edit message");
-    expect(html).not.toContain("Delete message");
+  it("puts Edit and Delete in the own message's toolbar", () => {
+    const html = render({ message: ownMessage() });
+    expect(byRole(html, "toolbar", "Message actions")).not.toBeNull();
+    expect(byRole(html, "button", "Edit message")).not.toBeNull();
+    expect(byRole(html, "button", "Delete message")).not.toBeNull();
   });
 
-  it("shows edit/delete for the local account's own message when not readOnly", () => {
-    const html = render({ message: ownMessage(), readOnly: false });
-    expect(html).toContain("Edit message");
-    expect(html).toContain("Delete message");
+  it("offers no Edit where editing is not offered (search results)", () => {
+    const html = render({ message: ownMessage(), onEdit: null });
+    expect(byRole(html, "button", "Edit message")).toBeNull();
+    expect(byRole(html, "button", "Delete message")).not.toBeNull();
   });
 
-  it("still renders attachment actions while readOnly -- only message mutation is suppressed", () => {
+  it("gives other people's messages no toolbar unless the reader may delete them", () => {
+    expect(byRole(render(), "toolbar", "Message actions")).toBeNull();
+    const moderator = render({ canDeleteOthers: true });
+    expect(byRole(moderator, "button", "Delete message")).not.toBeNull();
+    expect(byRole(moderator, "button", "Edit message")).toBeNull();
+  });
+
+  it("names the row by its author and time and marks the edit", () => {
+    const html = render({ editing: true, message: message({ edited: true }) });
+    expect(html).toContain("data-editing");
+    expect(html).toContain("(edited)");
+  });
+
+  it("keeps attachment actions on a message nobody may change", () => {
     const html = render({
       message: message({
-        authorAccountId: LOCAL_ACCOUNT_ID,
         content: {
           kind: "available",
           text: null,
@@ -131,32 +147,39 @@ describe("ScopedMessageRow readOnly (search results, S7b2d brief item 1)", () =>
           ],
         },
       }),
-      readOnly: true,
     });
-    expect(html).toContain("Download");
-    expect(html).not.toContain("Edit message");
+    expect(byRole(html, "button", "Download")).not.toBeNull();
+  });
+
+  it("says why a message has no text instead of showing it empty", () => {
+    expect(render({ message: message({ content: { kind: "keyPending" } }) })).toContain(
+      "Waiting for the decryption key",
+    );
+    expect(render({ message: message({ content: { kind: "deleted" } }) })).toContain("Message deleted");
   });
 });
 
-describe("ScopedMessageRow delivery (ADR 0055 plan slice M07e2, owner decision 57)", () => {
-  it("renders one tick labelled Sent for a sent message", () => {
-    const html = render({ message: message({ delivery: "sent" }) });
-    expect(html).toContain('class="scoped-message-delivery"');
-    expect(html).toContain('data-delivered="false"');
+describe("ScopedMessageRow delivery (owner decision 57: never a claim of reading)", () => {
+  it("marks a sent message Sent", () => {
+    const html = render({ message: message({ authorAccountId: LOCAL_ACCOUNT_ID, delivery: "sent" }) });
+    expect(html).toContain('data-scope="delivery-tick"');
+    expect(html).toContain('data-state="sent"');
     expect(html).toContain('aria-label="Sent"');
-    expect(html).toContain('title="Sent"');
   });
 
-  it("renders two ticks labelled Delivered for a delivered message", () => {
-    const html = render({ message: message({ delivery: "delivered" }) });
-    expect(html).toContain('class="scoped-message-delivery"');
-    expect(html).toContain('data-delivered="true"');
+  it("marks a delivered message Delivered, to a device of another person", () => {
+    const html = render({ message: message({ authorAccountId: LOCAL_ACCOUNT_ID, delivery: "delivered" }) });
+    expect(html).toContain('data-state="delivered"');
     expect(html).toContain('aria-label="Delivered"');
-    expect(html).toContain('title="Delivered"');
+    expect(html).toContain("Delivered to a device of another person");
   });
 
-  it("renders no tick for another account's message (delivery: null)", () => {
-    const html = render({ message: message({ delivery: null }) });
-    expect(html).not.toContain("scoped-message-delivery");
+  it("gives another account's message no tick", () => {
+    expect(render()).not.toContain('data-scope="delivery-tick"');
+  });
+
+  it("speaks Turkish", () => {
+    const html = render({ message: message({ authorAccountId: LOCAL_ACCOUNT_ID, delivery: "sent" }) }, "tr");
+    expect(byRole(html, "button", "Mesaj\u0131 d\u00fczenle")).not.toBeNull();
   });
 });

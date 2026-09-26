@@ -1,10 +1,11 @@
-import { Tags, UserRound } from "lucide-react";
-import { useId } from "react";
+import { Lock, Megaphone, Tags, UserRound, UsersRound } from "lucide-react";
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubCheckbox, HubCheckboxGroup } from "../../shared/ui/primitive/HubCheckbox";
+import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 
 import {
   SCOPED_CHANNEL_ACCESS_KINDS,
@@ -14,16 +15,17 @@ import {
   type ScopedChannelAccessKind,
 } from "./scopedChannelAccessModel";
 
+const KIND_ICON = { open: UsersRound, private: Lock, announcement: Megaphone } as const;
+
 /**
- * The create-channel dialog's access fields (ADR 0055 plan slice S36c, owner
- * decisions 32 and 34): the three access choices as radios -- open, private,
- * announcement -- each with a one-line description, and, for a private or
- * announcement channel, the roles and members to pick as checkboxes: who may
- * read and write a private channel, who may write an announcement channel.
- * Presentational, so it renders without the dialog or the store: `kind` and
- * `chosen` are the dialog's own state, `members` and `roles` what the Space's
- * member and role entries hold, and `loading` true while either is still
- * loading with nothing to show.
+ * The create-channel dialog's access fields (design-system 10.7, owner
+ * decisions 32 and 34): Open, Private and Announcement as choice cards with
+ * their descriptions and, for a private or announcement channel, the grantee
+ * checklist -- roles, then members -- naming who reads and writes a private
+ * channel, or who writes an announcement channel, with its loading and
+ * nothing-to-pick lines. Presentational: the dialog holds `kind` and
+ * `chosen`; `members` and `roles` are what the Space's entries hold, and
+ * `loading` is true while either still loads with nothing to show.
  */
 export function ScopedChannelAccessFields({
   kind,
@@ -45,73 +47,67 @@ export function ScopedChannelAccessFields({
   onToggle(grantee: ScopedChannelGrantee, checked: boolean): void;
 }) {
   const { messages } = useI18n();
-  const idPrefix = useId();
   const text = messages.scopedSpaces;
   const options = scopedCreationGranteeOptions(members, roles);
   const chosenKeys = new Set(chosen.map(scopedGranteeKey));
 
   return (
-    <>
-      <fieldset className="scoped-channel-access-kinds" disabled={disabled}>
-        <legend>{text.channelAccessLegend}</legend>
-        {SCOPED_CHANNEL_ACCESS_KINDS.map((candidate) => {
-          const hintId = `${idPrefix}-${candidate}-hint`;
-          return (
-            <label key={candidate} className="scoped-channel-access-kind">
-              <input
-                type="radio"
-                name={`${idPrefix}-kind`}
-                value={candidate}
-                checked={kind === candidate}
-                aria-describedby={hintId}
-                onChange={() => onKindChange(candidate)}
-              />
-              <span className="scoped-channel-access-kind-label">
-                {text.channelAccessLabel(candidate)}
-              </span>
-              <span id={hintId} className="scoped-channel-access-kind-hint">
-                {text.channelAccessDescription(candidate)}
-              </span>
-            </label>
-          );
+    <div data-scope="channel-access" data-part="root">
+      <HubChoiceCards
+        legend={text.channelAccessLegend}
+        value={kind}
+        disabled={disabled}
+        debounceMs={0}
+        onValueChange={(value) => {
+          const next = SCOPED_CHANNEL_ACCESS_KINDS.find((candidate) => candidate === value);
+          if (next !== undefined) onKindChange(next);
+        }}
+        options={SCOPED_CHANNEL_ACCESS_KINDS.map((candidate) => {
+          const Icon = KIND_ICON[candidate];
+          return {
+            value: candidate,
+            label: text.channelAccessLabel(candidate),
+            description: text.channelAccessDescription(candidate),
+            preview: <Icon aria-hidden="true" size={20} />,
+          };
         })}
-      </fieldset>
+      />
 
       {kind !== "open" && (
-        <fieldset className="scoped-channel-grantees" disabled={disabled}>
-          <legend>{text.channelGranteesLegend(kind)}</legend>
+        <HubCheckboxGroup legend={text.channelGranteesLegend(kind)}>
           {loading && options.length === 0 ? (
-            <p role="status">{text.channelGranteesLoading}</p>
+            <p data-scope="channel-access" data-part="status" data-type="caption" role="status">
+              {text.channelGranteesLoading}
+            </p>
           ) : options.length === 0 ? (
-            <p className="scoped-channel-grantees-empty">{text.channelGranteesEmpty}</p>
+            <p data-scope="channel-access" data-part="status" data-type="caption">
+              {text.channelGranteesEmpty}
+            </p>
           ) : (
-            <ul>
-              {options.map((grantee) => {
-                const key = scopedGranteeKey(grantee);
-                return (
-                  <li key={key}>
-                    <label className="scoped-channel-grantee-option">
-                      <input
-                        type="checkbox"
-                        checked={chosenKeys.has(key)}
-                        onChange={(event) => onToggle(grantee, event.target.checked)}
-                      />
-                      {grantee.kind === "role" ? (
-                        <Tags aria-hidden="true" size={13} />
-                      ) : (
-                        <UserRound aria-hidden="true" size={13} />
-                      )}
-                      <span className="scoped-channel-grantee-name">
+            options.map((grantee) => {
+              const key = scopedGranteeKey(grantee);
+              const Icon = grantee.kind === "role" ? Tags : UserRound;
+              return (
+                <HubCheckbox
+                  key={key}
+                  data-grantee={key}
+                  checked={chosenKeys.has(key)}
+                  disabled={disabled}
+                  onCheckedChange={(checked) => onToggle(grantee, checked)}
+                  label={
+                    <span data-scope="channel-access" data-part="grantee">
+                      <Icon aria-hidden="true" size={14} />
+                      <span data-scope="channel-access" data-part="grantee-name">
                         {scopedGranteeName(grantee, members, roles, text)}
                       </span>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+                    </span>
+                  }
+                />
+              );
+            })
           )}
-        </fieldset>
+        </HubCheckboxGroup>
       )}
-    </>
+    </div>
   );
 }

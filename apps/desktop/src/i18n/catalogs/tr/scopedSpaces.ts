@@ -20,16 +20,13 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     "Davet ettiğin kişilerle sohbete başlamak için bir Space oluştur.",
   railErrorTitle: "Space'ler kullanılamıyor",
   ownerBadge: "Sahip",
-  spaceLink: (name: string) => `${name} adlı Space'i aç`,
   selectSpacePrompt: "Kanallarını görmek için bir Space seç.",
-  mainLabel: "Space içeriği",
 
   createSpace: "Space oluştur",
   createSpaceDialogTitle: "Bir Space oluştur",
   spaceNameLabel: "Space adı",
   spaceNameRequired: "Bir Space adı gir.",
 
-  sidebarLabel: "Kanallar",
   sidebarLoading: "Kanallar yükleniyor…",
   sidebarErrorTitle: "Kanallar kullanılamıyor",
   sidebarEmpty: "Henüz kanal yok.",
@@ -52,7 +49,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   backToSpaces: "Space'lere dön",
 
   timelineLoading: "Mesajlar yükleniyor…",
-  timelineEmpty: "Henüz mesaj yok. Merhaba de.",
   timelineErrorTitle: "Mesajlar kullanılamıyor",
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
   loadOlder: "Daha eski mesajları yükle",
@@ -68,7 +64,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   contentPendingMessage: "Mesaj içeriği hâlâ indiriliyor…",
   malformedMessage: "Bu mesaj görüntülenemedi.",
   emptyMessageContent: "(içerik yok)",
-  attachmentsLabel: "Ekler",
 
   // Received attachments (S7b2d, brief item 3).
   attachmentSave: "Kaydet…",
@@ -92,7 +87,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   // Composer attachments (S7b2d, brief item 2).
   attachFiles: "Dosya ekle",
-  choosingFiles: "Dosyalar seçiliyor…",
   selectedFiles: "Seçilen dosyalar",
   removeFile: (fileName: string) => `${fileName} dosyasını kaldır`,
   clearSelectedFiles: "Seçilen dosyaları temizle",
@@ -102,13 +96,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Per-channel message search (S7b2d, brief item 1).
   searchOpen: "Mesajlarda ara",
   searchClose: "Aramayı kapat",
-  searchPanelTitle: "Mesajlarda ara",
-  searchQueryLabel: "Arama sorgusu",
   searchQueryPlaceholder: (channelName: string) => `#${channelName} içinde ara`,
-  searchSubmit: "Ara",
   searching: "Aranıyor…",
   searchPrompt: "Bu kanalın mesajlarında ara.",
-  searchResultsEmpty: "O aramayla eşleşen mesaj yok.",
+  searchResultsEmpty: (query: string) => `“${query}” ile eşleşen mesaj yok.`,
   searchResultsErrorTitle: "Arama kullanılamıyor",
   searchResultsLabel: (channelName: string) =>
     `${channelName} kanalındaki arama sonuçları`,
@@ -121,9 +112,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
       case "empty":
         return "Bir arama sorgusu gir.";
       case "too_long":
-        return "Arama sorgusu çok uzun (en fazla 256 bayt).";
+        return "Bu arama çok uzun: 256 baytın altında tut.";
       case "control_characters":
-        return "Arama sorgusu desteklenmeyen karakterler içeriyor.";
+        return "Aramadan denetim karakterlerini kaldır.";
     }
   },
 
@@ -333,7 +324,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     "Bu bağlantı onay gerektiriyorsa sahibine gösterilir. İsteğe bağlı.",
   join: "Katıl",
   joining: "Katılınıyor…",
-  joinRequestPending: "İsteğin, sahibinin onayını bekliyor.",
+  joinRequestPending: "İstek gönderildi. Davet etme izni olan biri onaylayınca katılacaksın.",
   close: "Kapat",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
@@ -398,7 +389,88 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   channelTypeLabel: (type: "text" | "voice"): string =>
     type === "text" ? "Metin kanalı" : "Ses kanalı",
   channelTypeDescription: (type: "text" | "voice"): string =>
-    type === "text" ? "Mesajlar, dosyalar ve arama." : "Birlikte canlı konuş. Mesaj yok.",
+    type === "text" ? "Mesajlar ve dosyalar" : "Canlı konuş",
+
+  // The Spaces route rebuilt on the shell (plan 7.9, design-system 10.2 and 10.8).
+  noSpacesNavNote: "Oluşturduğun ya da katıldığın Space'ler değiştiricide görünür.",
+  pickSpaceTitle: "Bir Space seç",
+  pickChannelTitle: "Bir kanal seç",
+  noChannelsTitle: "Henüz kanal yok",
+  channelMissingTitle: "Bu kanal burada değil",
+  channelMissingDescription: "Silindi ya da artık erişimin yok.",
+  spaceDepartedTitle: "Artık üye değilsin",
+  invitePeople: "Kişi davet et",
+  spaceMenu: (name: string) => `${name} menüsü`,
+  changeBackdrop: "Arka planı değiştir…",
+  backdropTitle: (name: string) => `${name} arka planı`,
+  backdropDescription: "Yalnızca bu cihazda. Diğer üyeler kendi görünümlerini korur.",
+  backdropLegend: "Arka plan",
+  backdropSave: "Arka planı kaydet",
+  backdropScene: (index: number) => `Sahne ${index}`,
+  backdropTokyo: "Tokyo",
+  backdropIstanbul: "İstanbul",
+  optional: "İsteğe bağlı",
+  channelActions: (channelName: string) => `#${channelName} işlemleri`,
+  moveChannelToolbar: (channelName: string) => `#${channelName} kanalını taşı`,
+  moveFailed: (channelName: string) => `#${channelName} taşınamadı`,
+  channelKicker: (ordinal: string) => `KN ${ordinal}`,
+  privateLabel: "Özel",
+  readOnlyLabel: "Salt okunur",
+  timelineDegradedTitle: "Bu kanal yenilenemedi",
+  channelStartText: (channelName: string) => `#${channelName} kanalının başlangıcı.`,
+  authorYou: "Sen",
+  today: "Bugün",
+  yesterday: "Dün",
+  jumpToNewest: (count: number) => (count === 0 ? "En yeni mesaja git" : `${count} yeni mesaj`),
+  newMessagesDivider: "Yeni mesajlar",
+  newMessagesAnnouncement: (count: number) => `${count} yeni mesaj`,
+  olderFailed: "Eski mesajlar yüklenemedi.",
+  messageActions: "Mesaj işlemleri",
+  copyText: "Metni kopyala",
+  deleteMessageTitle: "Bu mesaj silinsin mi?",
+  deleteMessageDetail: (channelName: string) =>
+    `#${channelName} kanalındaki herkes için, cihazlarına silme ulaştıkça kaldırılacak.`,
+  deleteFailed: "Mesaj silinemedi",
+  messageSentDescription: "Bu cihazda; henüz başka bir kişinin cihazında yok",
+  messageDeliveredDescription: "Başka bir kişinin cihazına teslim edildi",
+  removingFile: "Kaldırılıyor…",
+  clearingSelectedFiles: "Temizleniyor…",
+  counter: (value: string, max: string) => `${value} / ${max}`,
+  sendFailed: (reason: string) => `Gönderilemedi. ${reason}`,
+  sent: "Gönderildi",
+  editingMessage: "Mesaj düzenleniyor",
+  keyEscape: "Esc",
+  keyEnter: "Enter",
+  editHintCancel: "iptal,",
+  editHintSave: "kaydet",
+  editedMessageDeleted: "Bu mesaj silindi",
+  composerLabel: (channelName: string) => `#${channelName} kanalına mesaj`,
+  enterToSend: "Göndermek için Enter",
+  searchClear: "Aramayı temizle",
+  searchResultsTitle: (channelName: string) => `#${channelName} sonuçları`,
+  searchResultCount: (count: number) => `${count} sonuç`,
+  searchNoMore: "Başka sonuç yok",
+  searchMoreFailed: "Daha fazla sonuç yüklenemedi.",
+  searchJumpFurther: "Bu mesaj, yüklenen geçmişten daha geride.",
+  searchKeepLoading: "Yüklemeye devam et",
+  searchJumpMissing: "Bu mesaj artık kanalın geçmişinde yok.",
+  searchJumpFailed: "Eski mesajlar yüklenemedi. Yeniden dene.",
+  spaceMenuUnnamed: "Space menüsü",
+  memberCount: (display: string) => `${display} üye`,
+  channelMoved: (channelName: string) => `#${channelName} taşındı`,
+  emptyChannelWelcome: (channelName: string) => `#${channelName} kanalına hoş geldin`,
+  emptyChannelText: "Kanalın başlangıcı burası. Buradaki her şey doğrudan üyelerin cihazları arasında eşitlenir.",
+  emptyChannelCaption: "Henüz mesaj yok. Merhaba de.",
+  attachmentSavedOffline: "Çevrimdışı kayıtlı",
+
+  // Encryption statements, where the concepts draw them (owner decision D2, flipped 2026-09-26).
+  e2eeStatement: "Uçtan uca şifreli",
+  e2eeAbbreviation: "E2EE",
+  e2eeShort: "Şifreli",
+  channelE2eeTooltip: "Bu kanaldaki mesajlar uçtan uca şifreli",
+  composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
+  composerE2eeBandDetail: "eşten eşe iletilir",
+  composerE2eeFooterDetail: "Cihazlarında tutulur, eşten eşe eşitlenir",
 
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);

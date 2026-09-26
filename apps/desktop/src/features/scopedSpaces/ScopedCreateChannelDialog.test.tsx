@@ -6,9 +6,10 @@ import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridg
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, countRole, describedBy, isChecked } from "../../test/markup";
 
 import { ScopedChannelAccessFields } from "./ScopedChannelAccessFields";
-import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
+import { ScopedCreateChannelDialog, ScopedCreateChannelFields } from "./ScopedCreateChannelDialog";
 import type { ScopedChannelAccessKind } from "./scopedChannelAccessModel";
 
 const SPACE_ID = "a".repeat(64);
@@ -32,9 +33,7 @@ const MEMBERS: ScopedSpaceMember[] = [
   member("4"),
 ];
 
-const ROLES: ScopedRoleSummary[] = [
-  { roleId: "5".repeat(64), name: "Writers", permissions: [], memberCount: 1 },
-];
+const ROLES: ScopedRoleSummary[] = [{ roleId: "5".repeat(64), name: "Writers", permissions: [], memberCount: 1 }];
 
 function renderFields({
   kind,
@@ -65,57 +64,41 @@ function renderFields({
   );
 }
 
-/** The markup of the one checkbox row naming `name`. */
-function optionRow(html: string, name: string): string {
-  const row = html
-    .split('class="scoped-channel-grantee-option"')
-    .find((part) => part.includes(`>${name}</span>`));
-  if (row === undefined) throw new Error(`no option is named ${name}`);
-  return row;
-}
-
-function count(html: string, text: string): number {
-  return html.split(text).length - 1;
-}
-
 describe("ScopedChannelAccessFields", () => {
-  it("offers open, private and announcement channels, each with what it means", () => {
+  it("offers open, private and announcement channels as choice cards, each described", () => {
     const html = renderFields({ kind: "open" });
     expect(html).toContain("Who can use this channel");
-    expect(count(html, 'type="radio"')).toBe(3);
-    expect(html).toContain("Open channel");
-    expect(html).toContain("Every member reads and writes.");
-    expect(html).toContain("Private channel");
+    expect(countRole(html, "radio")).toBe(3);
+    expect(isChecked(html, "Open channel")).toBe(true);
+    expect(isChecked(html, "Private channel")).toBe(false);
+    expect(describedBy(html, "radio", "Open channel")).toBe("Every member reads and writes.");
     expect(html).toContain("The owner and Admins always can.");
-    expect(html).toContain("Announcement channel");
-    expect(html).toContain("Every member reads. Only the members and roles you pick write.");
-    expect(html).toMatch(/<input(?=[^>]*value="open")(?=[^>]*checked="")[^>]*>/);
+    expect(describedBy(html, "radio", "Announcement channel")).toBe(
+      "Every member reads. Only the members and roles you pick write.",
+    );
     // An open channel picks nobody.
-    expect(html).not.toContain('type="checkbox"');
+    expect(countRole(html, "checkbox")).toBe(0);
   });
 
   it("picks who reads and writes a private channel among the roles and the other plain members", () => {
-    const html = renderFields({
-      kind: "private",
-      chosen: [{ kind: "role", roleId: "5".repeat(64) }],
-    });
-    expect(html).toMatch(/<input(?=[^>]*value="private")(?=[^>]*checked="")[^>]*>/);
+    const html = renderFields({ kind: "private", chosen: [{ kind: "role", roleId: "5".repeat(64) }] });
+    expect(isChecked(html, "Private channel")).toBe(true);
     expect(html).toContain("Who can read and write");
     // One role and the two plain members: never the local account (the
     // creator), the owner or an Admin.
-    expect(count(html, 'type="checkbox"')).toBe(3);
-    expect(optionRow(html, "Writers")).toContain('checked=""');
-    expect(optionRow(html, "3".repeat(12))).not.toContain('checked=""');
-    expect(optionRow(html, "4".repeat(12))).not.toContain('checked=""');
+    expect(countRole(html, "checkbox")).toBe(3);
+    expect(isChecked(html, "Writers")).toBe(true);
+    expect(isChecked(html, "3".repeat(12))).toBe(false);
+    expect(isChecked(html, "4".repeat(12))).toBe(false);
     expect(html).not.toContain(`>${"1".repeat(12)}<`);
     expect(html).not.toContain(`>${"2".repeat(12)}<`);
   });
 
   it("picks who writes an announcement channel", () => {
     const html = renderFields({ kind: "announcement" });
-    expect(html).toMatch(/<input(?=[^>]*value="announcement")(?=[^>]*checked="")[^>]*>/);
+    expect(isChecked(html, "Announcement channel")).toBe(true);
     expect(html).toContain("Who can write");
-    expect(count(html, 'type="checkbox"')).toBe(3);
+    expect(countRole(html, "checkbox")).toBe(3);
   });
 
   it("says so while the members and roles load, and when there is nobody to pick", () => {
@@ -128,36 +111,62 @@ describe("ScopedChannelAccessFields", () => {
   });
 });
 
+describe("ScopedCreateChannelFields", () => {
+  function render(locale: "en" | "tr" = "en") {
+    return renderToStaticMarkup(
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+        <ScopedCreateChannelFields
+          name=""
+          onNameChange={() => {}}
+          nameError={null}
+          channelType="text"
+          onChannelTypeChange={() => {}}
+          kind="open"
+          onKindChange={() => {}}
+          chosen={[]}
+          onToggle={() => {}}
+          members={MEMBERS}
+          roles={ROLES}
+          loading={false}
+        />
+      </I18nProvider>,
+    );
+  }
+
+  it("asks for a name, the channel type and the access, text and open by default", () => {
+    const html = render();
+    expect(html).toContain("Channel name");
+    expect(html).toMatch(/maxlength="200"/i);
+    expect(html).toContain("Channel type");
+    expect(isChecked(html, "Text channel")).toBe(true);
+    expect(isChecked(html, "Voice channel")).toBe(false);
+    expect(describedBy(html, "radio", "Text channel")).toBe("Messages and files");
+    expect(describedBy(html, "radio", "Voice channel")).toBe("Talk live");
+    expect(isChecked(html, "Open channel")).toBe(true);
+    // Nothing is created, so no refusal shows.
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("speaks Turkish", () => {
+    const html = render("tr");
+    expect(html).toContain("Kanal ad\u0131");
+    expect(isChecked(html, "Metin kanal\u0131")).toBe(true);
+    expect(html).not.toContain("Channel name");
+    expect(countRole(html, "radio")).toBe(5);
+  });
+});
+
 describe("ScopedCreateChannelDialog", () => {
-  it("asks for a name, the channel type and the access choice, text and open by default", () => {
+  it("is a Hub dialog, never a native one, and renders nothing while closed", () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-          <ScopedCreateChannelDialog
-            accountId="acc-1"
-            spaceId={SPACE_ID}
-            open={false}
-            onClose={() => {}}
-          />
+          <ScopedCreateChannelDialog accountId="acc-1" spaceId={SPACE_ID} open={false} onClose={() => {}} />
         </I18nProvider>
       </MemoryRouter>,
     );
-    expect(html).toContain("<dialog");
-    expect(html).toContain("Create a channel");
-    expect(html).toContain("Channel name");
-    // Plan slice V9: text or voice, text by default.
-    expect(html).toContain("Channel type");
-    expect(html).toMatch(/<input(?=[^>]*value="text")(?=[^>]*checked="")[^>]*>/);
-    expect(html).toMatch(/<input(?=[^>]*value="voice")[^>]*>/);
-    expect(html).not.toMatch(/<input(?=[^>]*value="voice")(?=[^>]*checked="")[^>]*>/);
-    expect(html).toContain("Voice channel");
-    expect(html).toContain("Talk together live. No messages.");
-    expect(html).toMatch(/<input(?=[^>]*value="open")(?=[^>]*checked="")[^>]*>/);
-    expect(html).toContain("Private channel");
-    expect(html).toContain("Announcement channel");
-    expect(html).toContain(">Create<");
-    expect(html).toContain(">Cancel<");
-    // Nothing is created, so no refusal shows.
-    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain("<dialog");
+    expect(html).not.toContain("Channel name");
+    expect(byRole(html, "dialog")).toBeNull();
   });
 });

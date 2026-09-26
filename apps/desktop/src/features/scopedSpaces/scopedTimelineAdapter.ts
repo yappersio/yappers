@@ -1,0 +1,229 @@
+// The Space channel's timeline adapter (design-system 6.46, 6.47, 10.2):
+// pure functions that turn the store's newest-first message pages into what
+// P1E's `HubTimeline` and its rows take -- groups in reading order, author
+// names, role labels, day keys and labels, the "New messages" divider's
+// place, attachment card states and delivery ticks. No React, no store: the
+// timeline component composes these, and the tests cover them directly.
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedAttachmentState, ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { AttachmentCardState } from "../../shared/ui/composite/HubAttachmentCard";
+import { spaceDeliveryTick, type DeliveryTickState } from "../../shared/ui/composite/deliveryTickModel";
+import { groupMessages, localDayKey, type MessageGroup } from "../../shared/ui/composite/messageGrouping";
+
+import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+
+export type ScopedMessageGroup = MessageGroup<ScopedMessage>;
+
+/** A message's timeline key: its id, stable across edits and deletion. */
+export function scopedMessageKey(message: ScopedMessage): string {
+  return message.messageId;
+}
+
+/**
+ * Groups a newest-first page list (the store's order) into reading order:
+ * the same author within five minutes of the group's first message, never
+ * across a calendar day, and never across the "New messages" divider, which
+ * opens a group of its own at `dividerBeforeId`.
+ */
+export function groupScopedMessages(
+  newestFirst: readonly ScopedMessage[],
+  dividerBeforeId: string | null,
+  dayOf: (timeMs: number) => string = localDayKey,
+): ScopedMessageGroup[] {
+  const oldestFirst = [...newestFirst].reverse();
+  return groupMessages(oldestFirst, {
+    keyOf: scopedMessageKey,
+    authorOf: (message) => message.authorAccountId,
+    timeOf: (message) => message.createdAtMs,
+    dayOf,
+    breakBefore: (message) => message.messageId === dividerBeforeId,
+  });
+}
+
+/**
+ * Where the "New messages" divider goes when a channel opens with `unread`
+ * messages the reader has not seen: above the oldest of the newest `unread`
+ * loaded messages, or nowhere when nothing is unread. Other people's
+ * messages only: the reader's own sends never count as new.
+ */
+export function scopedNewDividerId(
+  newestFirst: readonly ScopedMessage[],
+  unread: number,
+  localAccountId: string,
+): string | null {
+  if (unread <= 0) return null;
+  const candidates = newestFirst.slice(0, unread).filter((message) => message.authorAccountId !== localAccountId);
+  return candidates.at(-1)?.messageId ?? null;
+}
+
+/** The key of the group that holds `messageId`, if loaded. */
+export function scopedGroupKeyOf(groups: readonly ScopedMessageGroup[], messageId: string | null): string | null {
+  if (messageId === null) return null;
+  return groups.find((group) => group.messages.some((message) => message.messageId === messageId))?.key ?? null;
+}
+
+export interface ScopedAuthorNaming {
+  localAccountId: string;
+  /** The reader's own profile name, when set. */
+  localName: string | null;
+  /** "You": the reader without a profile name. */
+  youLabel: string;
+  contacts: readonly ContactSnapshot[];
+}
+
+export type ScopedAuthorKind = "self" | "contact" | "id";
+
+export interface ScopedAuthor {
+  name: string;
+  kind: ScopedAuthorKind;
+}
+
+/**
+ * An author's name (design-system 10.2, Appendix B): the reader's own
+ * profile name (or "You"), a friend's display name, else the account id's
+ * 12-character prefix. Nothing else is known about a member.
+ */
+export function scopedAuthor(accountId: string, naming: ScopedAuthorNaming): ScopedAuthor {
+  if (accountId === naming.localAccountId) {
+    const own = naming.localName?.trim() ?? "";
+    return { name: own.length > 0 ? own : naming.youLabel, kind: "self" };
+  }
+  const contact = naming.contacts.find(
+    (candidate) => candidate.accountId === accountId && candidate.state === "accepted",
+  );
+  const display = contact?.profile?.displayName.trim() ?? "";
+  if (display.length > 0) return { name: display, kind: "contact" };
+  return { name: scopedAccountIdPrefix(accountId), kind: "id" };
+}
+
+/** Members by account id, for the per-group lookups of a timeline render. */
+export function scopedMemberIndex(
+  members: readonly ScopedSpaceMember[] | null,
+): ReadonlyMap<string, ScopedSpaceMember> | null {
+  return members === null ? null : new Map(members.map((member) => [member.accountId, member]));
+}
+
+export interface ScopedRoleLabels {
+  owner: string;
+  admin: string;
+}
+
+/**
+ * An author's label (design-system 10.2): Owner for the Space's owner (known
+ * from the Space summary), Admin for a system Admin, else the member's first
+ * role by the Space's role order once the members and the roles are loaded;
+ * null otherwise (no guess while either is missing).
+ */
+export function scopedRoleLabel(
+  accountId: string,
+  members: ReadonlyMap<string, ScopedSpaceMember> | null,
+  roles: readonly ScopedRoleSummary[] | null,
+  ownerAccountId: string | null,
+  labels: ScopedRoleLabels,
+): string | null {
+  const member = members?.get(accountId);
+  if (accountId === ownerAccountId || member?.isOwner === true) return labels.owner;
+  if (member === undefined || roles === null) return null;
+  if (member.isAdmin) return labels.admin;
+  if (member.roleIds.length === 0) return null;
+  const held = new Set(member.roleIds);
+  return roles.find((role) => held.has(role.roleId))?.name ?? null;
+}
+
+/** The attachment card's state for the wire state (design-system 6.49). */
+export function scopedAttachmentCardState(state: ScopedAttachmentState): AttachmentCardState {
+  switch (state) {
+    case "available":
+      return "available";
+    case "not_downloaded":
+      return "downloadable";
+    case "pending":
+      return "transferring";
+    case "invalid":
+      return "unavailable";
+  }
+}
+
+/** The Space double tick: only the reader's own messages carry one (owner decision 57). */
+export function scopedDeliveryTick(message: ScopedMessage): DeliveryTickState | null {
+  return spaceDeliveryTick(message.delivery);
+}
+
+/** Whether the message can be edited or deleted by its author from this view. */
+export function scopedMessageMutable(message: ScopedMessage, localAccountId: string): boolean {
+  return message.authorAccountId === localAccountId && message.content.kind === "available";
+}
+
+/** The newest message the reader wrote that can still be edited (Up in an empty composer). */
+export function scopedLastEditable(
+  newestFirst: readonly ScopedMessage[],
+  localAccountId: string,
+): ScopedMessage | null {
+  return newestFirst.find((message) => scopedMessageMutable(message, localAccountId)) ?? null;
+}
+
+export interface ScopedDayLabels {
+  today: string;
+  yesterday: string;
+}
+
+/** The date divider's weekday-and-date format for a locale (one per locale, not per group). */
+export function scopedDayFormat(localeTag: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(localeTag, { weekday: "long", day: "numeric", month: "long" });
+}
+
+/**
+ * The date divider's label: "Today", "Yesterday", else the weekday and date
+ * in the reader's language (`format`), relative to `nowMs`.
+ */
+export function scopedDayLabel(
+  timeMs: number,
+  nowMs: number,
+  format: Intl.DateTimeFormat,
+  labels: ScopedDayLabels,
+): string {
+  const day = localDayKey(timeMs);
+  if (day === localDayKey(nowMs)) return labels.today;
+  const yesterday = new Date(nowMs);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day === localDayKey(yesterday.getTime())) return labels.yesterday;
+  return format.format(timeMs);
+}
+
+/** The short weekday, day and month of the date beside "Today" (one per locale). */
+export function scopedDayDetailFormat(localeTag: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(localeTag, { weekday: "short", day: "numeric", month: "short" });
+}
+
+/**
+ * The date written out beside "Today" and "Yesterday" (Relay's "THU 25
+ * SEP"): weekday, day and month, short, in that order in every language;
+ * null for an older day, whose label is the date already.
+ */
+export function scopedDayDetail(timeMs: number, nowMs: number, format: Intl.DateTimeFormat): string | null {
+  const day = localDayKey(timeMs);
+  const yesterday = new Date(nowMs);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day !== localDayKey(nowMs) && day !== localDayKey(yesterday.getTime())) return null;
+  const parts = format.formatToParts(timeMs);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? "";
+  return [part("weekday"), part("day"), part("month")]
+    .filter((value) => value.length > 0)
+    .join(" ")
+    .replace(/\./g, "");
+}
+
+/** A message time as the concept mockups show it: 24-hour "18:02" in every locale. */
+export function scopedTimeFormat(localeTag: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(localeTag, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+/** A two-line excerpt source: the message text with runs of whitespace folded. */
+export function scopedExcerpt(message: ScopedMessage): string {
+  if (message.content.kind !== "available") return "";
+  const text = message.content.text ?? message.content.attachments.map((file) => file.fileName).join(", ");
+  return text.replace(/\s+/g, " ").trim();
+}

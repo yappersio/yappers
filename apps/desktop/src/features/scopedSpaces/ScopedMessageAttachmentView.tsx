@@ -1,32 +1,42 @@
-import { Download, Save } from "lucide-react";
-import { useState } from "react";
+import { Download } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
 import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
+
+type Busy = "idle" | "downloading" | "exporting";
+
+/** A file's type as the concepts write it: its extension ("PDF"), else the media subtype. */
+export function scopedFileKind(fileName: string, mediaType: string): string {
+  const dot = fileName.lastIndexOf(".");
+  const extension = dot > 0 ? fileName.slice(dot + 1) : "";
+  if (/^[a-z0-9]{1,8}$/i.test(extension)) return extension.toUpperCase();
+  const subtype = mediaType.split("/")[1]?.split(/[;+.-]/)[0] ?? "";
+  return /^[a-z0-9]{1,8}$/i.test(subtype) ? subtype.toUpperCase() : "";
+}
 
 /**
- * One received attachment (ADR 0055 plan slice S7b2d, brief item 3):
- * file name, locale-formatted size, and a state-appropriate action --
- * `available` downloads to a user-picked folder (`scopedExportAttachment`),
- * `not_downloaded` fetches its ciphertext (`scopedFetchAttachment`, then
- * this relies on the invalidation-driven message refetch already wired at
- * the route level to flip `attachment.state` to `available` -- this
- * component never marks it available itself), `pending`/`invalid` show a
- * state label with no action. `busy` is this row's own in-flight state,
- * shown independently of `attachment.state` so a slow fetch/export never
- * reads as done before the backend confirms it.
+ * One received attachment as P1E's fixed-size card (design-system 6.49,
+ * Appendix B: no inline previews, the DTO carries no dimensions or bytes):
+ * the meta line gives the file's type, its size and, for a file already on
+ * this device, "Saved offline"; the action is an icon button -- `available`
+ * saves to a folder the user picks, `not_downloaded` fetches its ciphertext
+ * (the channel's invalidation then refetches the page and flips the state;
+ * the card never marks it available itself) -- and `pending` and `invalid`
+ * show a label in the same fixed action box. Saved and error notes open the
+ * card's message line.
  *
- * `fileName` is another member's claimed data, not vetted by this device
- * (see `state/scoped_attachments.rs`'s own module doc, "An attachment's
- * file name is a peer's data, not this device's"): it is rendered as plain
- * text only (JSX text interpolation, never `dangerouslySetInnerHTML`) and
- * wrapped with `dir="auto"`/`unicode-bidi: isolate` (`.scoped-attachment-name`
- * in `scoped-spaces.css`) so an embedded bidi override control character
- * cannot visually disguise its real extension.
+ * The file name is another member's claimed data: the card renders it as
+ * plain text, drops bidi controls and keeps the extension visible. Only a
+ * newer action drops an older one's result: a card hidden with its Space
+ * still finishes what it started.
  */
 export function ScopedMessageAttachmentView({
   spaceId,
@@ -40,93 +50,96 @@ export function ScopedMessageAttachmentView({
   attachment: ScopedMessageAttachment;
 }) {
   const { localeTag, messages } = useI18n();
-  const [busy, setBusy] = useState<"idle" | "downloading" | "exporting">("idle");
-  const [error, setError] = useState<string | null>(null);
-  const [savedDestination, setSavedDestination] = useState<string | null>(null);
+  const text = messages.scopedSpaces;
+  const [busy, setBusy] = useState<Busy>("idle");
+  const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
+  const generation = useRef(0);
 
-  async function download() {
+  async function run(kind: Exclude<Busy, "idle">) {
     if (busy !== "idle") return;
-    setBusy("downloading");
-    setError(null);
-    const result = await downloadScopedAttachment(
-      spaceId,
-      channelId,
-      createOperationId,
-      attachment.originOperationId,
-    );
-    setBusy("idle");
-    if (!result.ok) setError(messages.scopedSpaces.errorMessage(result.errorCode));
-  }
-
-  async function save() {
-    if (busy !== "idle") return;
-    setBusy("exporting");
-    setError(null);
-    setSavedDestination(null);
-    const result = await saveScopedAttachment(
-      spaceId,
-      channelId,
-      createOperationId,
-      attachment.originOperationId,
-    );
-    setBusy("idle");
-    if (!result.ok) {
-      setError(messages.scopedSpaces.errorMessage(result.errorCode));
+    generation.current += 1;
+    const mine = generation.current;
+    setBusy(kind);
+    setNote(null);
+    if (kind === "downloading") {
+      const result = await downloadScopedAttachment(
+        spaceId,
+        channelId,
+        createOperationId,
+        attachment.originOperationId,
+      );
+      if (mine !== generation.current) return;
+      setBusy("idle");
+      if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
       return;
     }
-    if (result.destination !== null) setSavedDestination(result.destination);
+    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId);
+    if (mine !== generation.current) return;
+    setBusy("idle");
+    if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
+    else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
   }
 
+  let action: ReactNode;
+  switch (attachment.state) {
+    case "available":
+    case "not_downloaded": {
+      const exporting = attachment.state === "available";
+      const running = busy === (exporting ? "exporting" : "downloading");
+      action = (
+        <HubIconButton
+          label={
+            running
+              ? exporting
+                ? text.attachmentSaving
+                : text.attachmentDownloading
+              : exporting
+                ? text.attachmentSave
+                : text.attachmentDownload
+          }
+          size="md"
+          icon={running ? <HubSpinner size={16} /> : <Download aria-hidden="true" />}
+          aria-busy={running || undefined}
+          aria-disabled={busy !== "idle" || undefined}
+          onClick={() => void run(exporting ? "exporting" : "downloading")}
+        />
+      );
+      break;
+    }
+    case "pending":
+    case "invalid":
+      action = (
+        <span data-scope="space-attachment" data-part="state" data-type="meta">
+          {attachment.state === "pending" ? text.attachmentPending : text.attachmentUnavailable}
+        </span>
+      );
+      break;
+  }
+
+  const kind = scopedFileKind(attachment.fileName, attachment.mediaType);
+  const meta = [
+    kind,
+    formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
+    attachment.state === "available" ? text.attachmentSavedOffline : "",
+  ]
+    .filter((part) => part.length > 0)
+    .join(" \u00b7 ");
+
   return (
-    <li className="scoped-message-attachment" data-attachment-state={attachment.state}>
-      <span className="scoped-attachment-name" dir="auto">
-        {attachment.fileName}
-      </span>
-      <span className="scoped-attachment-size">
-        {formatBytes(attachment.plaintextBytes, localeTag, messages.common.units)}
-      </span>
-      {attachment.state === "available" && (
-        <HubButton
-          type="button"
-          variant="quiet"
-          size="compact"
-          busy={busy === "exporting"}
-          disabled={busy !== "idle"}
-          onClick={() => void save()}
-        >
-          <Save aria-hidden="true" size={13} />
-          {busy === "exporting" ? messages.scopedSpaces.attachmentSaving : messages.scopedSpaces.attachmentSave}
-        </HubButton>
-      )}
-      {attachment.state === "not_downloaded" && (
-        <HubButton
-          type="button"
-          variant="quiet"
-          size="compact"
-          busy={busy === "downloading"}
-          disabled={busy !== "idle"}
-          onClick={() => void download()}
-        >
-          <Download aria-hidden="true" size={13} />
-          {busy === "downloading" ? messages.scopedSpaces.attachmentDownloading : messages.scopedSpaces.attachmentDownload}
-        </HubButton>
-      )}
-      {attachment.state === "pending" && (
-        <span className="scoped-attachment-state">{messages.scopedSpaces.attachmentPending}</span>
-      )}
-      {attachment.state === "invalid" && (
-        <span className="scoped-attachment-state">{messages.scopedSpaces.attachmentUnavailable}</span>
-      )}
-      {savedDestination !== null && (
-        <p className="scoped-attachment-saved" role="status">
-          {messages.scopedSpaces.attachmentSaved(savedDestination)}
-        </p>
-      )}
-      {error !== null && (
-        <p className="scoped-attachment-error" role="alert">
-          {error}
-        </p>
-      )}
-    </li>
+    <div
+      data-scope="space-attachment"
+      data-part="root"
+      data-attachment-state={attachment.state}
+      data-kind={kind.toLowerCase()}
+    >
+      <HubAttachmentCard
+        name={attachment.fileName}
+        mediaType={attachment.mediaType}
+        size={meta}
+        state={scopedAttachmentCardState(attachment.state)}
+        action={action}
+        message={note}
+      />
+    </div>
   );
 }

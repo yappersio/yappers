@@ -1,65 +1,35 @@
 // Zustand v5's `useStore` reports `getInitialState()` (the store's value at
-// module load, frozen forever) as its `useSyncExternalStore` server
-// snapshot, not `getState()` -- so `renderToStaticMarkup` can never observe
-// anything written into `scopedSpaceQueryStore` after import time, no
-// matter what a test seeds into it first. `ScopedSpacesRoute` itself is
-// therefore only tested here for the parts that do not depend on seeded
-// store content: route-param resolution (which selection panes mount) and
-// the invalid-link state. "Renders the rail and channels from a mocked
-// store/bridge" is tested by rendering `ScopedSpaceRail`/
-// `ScopedChannelSidebar` directly from hand-built props shaped exactly like
-// what the store holds once a fetch completes -- the same
-// prop-driven-presentational pattern `SpaceLibrary.test.tsx` already uses
-// for the equivalent legacy piece, and the reason those two components take
-// `entry`/`spaces`/`channels` as props instead of reading the store
-// themselves.
+// module load) as its `useSyncExternalStore` server snapshot, so
+// `renderToStaticMarkup` never observes anything seeded into
+// `scopedSpaceQueryStore`. The route is therefore tested here for what does
+// not depend on seeded store content (route-param resolution, the edge
+// screens, the scene mounting without the shell), and the channel list from
+// hand-built entries shaped exactly like what the store holds once a fetch
+// completes.
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { ScopedChannelSidebar, type ScopedSidebarVoice } from "./ScopedChannelSidebar";
-import { ScopedSpaceRail } from "./ScopedSpaceRail";
+import { byRole, hasPart } from "../../test/markup";
+
+import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedSpacesEmpty, type ScopedSpacesEdge } from "./ScopedSpacesEmpty";
 import { ScopedSpacesRoute } from "./ScopedSpacesRoute";
-import type { ScopedQueryEntry, ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
+import type { ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
 
-/** A Space whose sidebar shows no voice activity. */
-const NO_VOICE: ScopedSidebarVoice = {
-  participants: {},
-  connectedChannelId: null,
-  joiningChannelId: null,
-  busy: false,
-  speaking: new Set(),
-  participantName: (participant) => participant.accountId.slice(0, 12),
-  onJoin: () => {},
-};
-
-function renderRouteAt(path: string) {
+function renderRouteAt(path: string, locale: "en" | "tr" = "en") {
+  const element = <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />;
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[path]}>
-      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
         <Routes>
-          <Route
-            path="/spaces"
-            element={
-              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
-            }
-          />
-          <Route
-            path="/spaces/:spaceId"
-            element={
-              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
-            }
-          />
-          <Route
-            path="/spaces/:spaceId/channels/:channelId"
-            element={
-              <ScopedSpacesRoute accountId="acc-1" contacts={[]} onSnapshot={() => {}} />
-            }
-          />
+          <Route path="/spaces" element={element} />
+          <Route path="/spaces/:spaceId" element={element} />
+          <Route path="/spaces/:spaceId/channels/:channelId" element={element} />
         </Routes>
       </I18nProvider>
     </MemoryRouter>,
@@ -67,99 +37,82 @@ function renderRouteAt(path: string) {
 }
 
 describe("ScopedSpacesRoute", () => {
-  it("selecting a Space by route mounts the channel sidebar alongside the rail", () => {
+  it("opens a Space as its scene: the channel list loads in the nav, nothing fabricated", () => {
     const html = renderRouteAt(`/spaces/${SPACE_ID}`);
-    expect(html).toContain("scoped-space-rail");
-    expect(html).toContain("scoped-channel-sidebar");
-    // Nothing has been fetched yet (no effect runs during this render), so
-    // both panes show their loading state rather than fabricated content.
-    expect(html).toContain("Loading Spaces");
-    expect(html).toContain("Loading channels");
-  });
-
-  it("bare /spaces mounts only the rail", () => {
-    const html = renderRouteAt("/spaces");
-    expect(html).toContain("scoped-space-rail");
-    expect(html).not.toContain("scoped-channel-sidebar");
-    expect(html).toContain("Select a Space");
-  });
-
-  it("a hostile spaceId resolves to the invalid-link state instead of reaching the bridge", () => {
-    const html = renderRouteAt("/spaces/%3Cscript%3E");
-    expect(html).toContain("That link isn&#x27;t valid");
+    expect(hasPart(html, "space-scene", "root")).toBe(true);
+    expect(hasPart(html, "channel-list", "root")).toBe(true);
+    expect(hasPart(html, "space-nav", "actions")).toBe(true);
+    expect(html).toContain('data-phase="loading"');
+    // Skeletons wait 150 ms (design-system 10.1): the first markup shows the phase only.
+    expect(html).not.toContain("Loading channels");
     expect(html).not.toContain("scoped-space-rail");
+  });
+
+  it("bare /spaces shows its first-load state until the list answers", () => {
+    const html = renderRouteAt("/spaces");
+    expect(html).toContain('data-edge="spaces-loading"');
+    expect(hasPart(html, "space-scene", "root")).toBe(false);
+  });
+
+  it("a hostile spaceId resolves to the invalid-link screen instead of reaching the bridge", () => {
+    const html = renderRouteAt("/spaces/%3Cscript%3E");
+    expect(html).toContain('data-edge="invalid"');
+    expect(html).toContain("That link isn&#x27;t valid");
+    expect(byRole(html, "button", "Back to Spaces")).not.toBeNull();
+    expect(hasPart(html, "space-scene", "root")).toBe(false);
+  });
+
+  it("speaks Turkish on the invalid-link screen", () => {
+    const html = renderRouteAt("/spaces/not-an-id", "tr");
+    expect(byRole(html, "button", "Space'lere d\u00f6n")).not.toBeNull();
   });
 });
 
-describe("ScopedSpaceRail (rendering a mocked store's Space-list entry)", () => {
-  it("renders every Space's name, marks the owner and the active selection", () => {
-    const entry: ScopedQueryEntry = {
-      kind: "spaceList",
-      status: "ready",
-      requestGeneration: 1,
-      errorCode: null,
+describe("ScopedSpacesEmpty", () => {
+  function render(edge: ScopedSpacesEdge) {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <ScopedSpacesEmpty edge={edge} accountId="acc-1" />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it("offers Create Space and Join with a link when there are no Spaces", () => {
+    const html = render({ kind: "no-spaces", onCreate: () => {}, onJoin: () => {} });
+    expect(byRole(html, "button", "Create Space")).not.toBeNull();
+    expect(byRole(html, "button", "Join with a link")).not.toBeNull();
+  });
+
+  it("lists the Spaces as cards with their codes in Select a Space", () => {
+    const html = render({
+      kind: "pick-space",
       spaces: [
         {
-          spaceId: "space-owned",
-          name: "My Space",
-          ownerAccountId: "acc-1",
-          isOwner: true,
-          isMember: true,
-          permissions: ["manage_roles", "send_message", "view_channel"],
-          isAdmin: false,
-          channelCount: 2,
-          avatar: null,
-        },
-        {
-          spaceId: "space-joined",
-          name: "Friend's Space",
-          ownerAccountId: "acc-2",
+          spaceId: SPACE_ID,
+          name: "Tokyo Crew",
+          ownerAccountId: null,
           isOwner: false,
           isMember: true,
-          permissions: ["send_message", "view_channel"],
+          permissions: [],
           isAdmin: false,
-          channelCount: 1,
+          channelCount: 3,
           avatar: null,
         },
       ],
-    };
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-          <ScopedSpaceRail
-            accountId="acc-1"
-            entry={entry}
-            spaces={entry.spaces}
-            activeSpaceId="space-owned"
-          />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-
-    expect(html).toContain("My Space");
-    expect(html).toContain("Friend&#x27;s Space");
-    expect(html).toContain(">Owner<");
-    expect(html).toContain('href="/spaces/space-owned"');
-    expect(html).toContain('data-active="true"');
-    expect(html).not.toContain("Loading Spaces");
+      codes: new Map([[SPACE_ID, "TKY"]]),
+    });
+    expect(html).toContain("Pick a Space");
+    expect(byRole(html, "list", "Spaces")).not.toBeNull();
+    expect(html).toContain(">Tokyo Crew<");
+    expect(html).toContain(">TKY<");
   });
 
-  it("shows the empty state once a successful fetch returned no Spaces", () => {
-    const entry: ScopedQueryEntry = {
-      kind: "spaceList",
-      status: "ready",
-      requestGeneration: 1,
-      errorCode: null,
-      spaces: [],
-    };
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-          <ScopedSpaceRail accountId="acc-1" entry={entry} spaces={[]} activeSpaceId={null} />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(html).toContain("No Spaces yet");
+  it("names the departed Space and leads back to Spaces", () => {
+    const html = render({ kind: "departed", name: "Film Club", onDismiss: () => {} });
+    expect(html).toContain("You&#x27;re no longer a member of Film Club.");
+    expect(byRole(html, "button", "Back to Spaces")).not.toBeNull();
   });
 });
 
@@ -202,105 +155,59 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     ],
   };
 
-  it("groups channels under their categories (uncategorised first), badges unread counts and locks a private channel", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
+  function render(isOwner: boolean, activeChannelId: string | null) {
+    const path = activeChannelId === null ? "/spaces/space-owned" : `/spaces/space-owned/channels/${activeChannelId}`;
+    return renderToStaticMarkup(
+      <MemoryRouter initialEntries={[path]}>
         <I18nProvider initialPreference="en" systemLanguages={["en"]}>
           <ScopedChannelSidebar
             accountId="acc-1"
             spaceId="space-owned"
-            isOwner={false}
-            canOpenSettings={false}
+            isOwner={isOwner}
             entry={entry}
-            activeChannelId="ch-in-cat"
-            activeSidePanel={null}
-            onOpenMembers={() => {}}
-            onOpenSettings={() => {}}
+            activeChannelId={activeChannelId}
             channelSettingsChannelId={null}
             onOpenChannelSettings={null}
-            voice={NO_VOICE}
+            onOpenStage={() => {}}
+            onCreateChannel={isOwner ? () => {} : null}
+            contacts={[]}
           />
         </I18nProvider>
       </MemoryRouter>,
     );
+  }
 
-    expect(html).toContain("off-topic");
-    expect(html).toContain("announcements");
-    expect(html).toContain("admins");
-    expect(html).toContain("General");
-    // Unread ceiling: 150 saturates the backend's 100-message counting cap.
-    expect(html).toContain('aria-label="5 unread"');
-    expect(html).toContain('aria-label="100+ unread"');
-    // ADR 0055 plan slice S36c: every listed channel is one the account
-    // reads, so every row links; a private one carries a lock and says so.
+  it("groups channels as open disclosures (uncategorised first) and marks private and read-only rows", () => {
+    const html = render(false, "ch-in-cat");
+    const channels = html.indexOf(">Channels<");
+    const general = html.indexOf(">General<");
+    expect(channels).toBeGreaterThan(-1);
+    expect(general).toBeGreaterThan(channels);
+    expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(html.match(/data-active=""/g)).toHaveLength(1);
     expect(html).toContain('href="/spaces/space-owned/channels/ch-private"');
-    expect(html.match(/data-private="true"/g)).toHaveLength(1);
+    expect(html.match(/data-private=""/g)).toHaveLength(1);
+    expect(html.match(/data-read-only=""/g)).toHaveLength(1);
     expect(html).toContain(">Private channel<");
-    expect(html).not.toContain("No access");
-    expect(html).toContain('href="/spaces/space-owned/channels/ch-in-cat"');
-    expect(html).toContain('data-active="true"');
-    // Not the Space owner: no create-channel trigger, no Space settings
-    // trigger, and no per-channel reorder controls.
-    expect(html).not.toContain("Create channel");
-    expect(html).not.toContain("Space settings");
+    expect(html).toContain(">Read only<");
+    // Not the owner: no reorder toolbar.
     expect(html).not.toContain("Move channel up");
-    // Members remains visible to every member, owner or not.
-    expect(html).toContain("Members");
   });
 
-  it("shows the create-channel trigger, Space settings and per-channel reorder controls only for the Space owner", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-          <ScopedChannelSidebar
-            accountId="acc-1"
-            spaceId="space-owned"
-            isOwner={true}
-            canOpenSettings={true}
-            entry={entry}
-            activeChannelId={null}
-            activeSidePanel={null}
-            onOpenMembers={() => {}}
-            onOpenSettings={() => {}}
-            channelSettingsChannelId={null}
-            onOpenChannelSettings={null}
-            voice={NO_VOICE}
-          />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(html).toContain("Create channel");
-    expect(html).toContain("Space settings");
+  it("badges unread counts, capped at 100+, and none on the open channel", () => {
+    const open = render(false, "ch-in-cat");
+    expect(open).toContain("5 unread");
+    expect(open).not.toContain("100+ unread");
+    const closed = render(false, null);
+    expect(closed).toContain("100+ unread");
+  });
+
+  it("gives the owner a move toolbar on every row, never inline buttons that change a row", () => {
+    const html = render(true, null);
+    expect(byRole(html, "toolbar", "Move #off-topic")).not.toBeNull();
     expect(html).toContain("Move channel up");
-    expect(html).toContain("Move channel down");
     expect(html).toContain("Move to category");
-  });
-
-  // ADR 0055 plan slice S36b: Space settings opens to a `manage_roles` holder
-  // for its Roles section; channel authoring stays the owner's.
-  it("shows Space settings, and nothing else of the owner's, to a member who may manage roles", () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-          <ScopedChannelSidebar
-            accountId="acc-1"
-            spaceId="space-owned"
-            isOwner={false}
-            canOpenSettings={true}
-            entry={entry}
-            activeChannelId={null}
-            activeSidePanel="settings"
-            onOpenMembers={() => {}}
-            onOpenSettings={() => {}}
-            channelSettingsChannelId={null}
-            onOpenChannelSettings={null}
-            voice={NO_VOICE}
-          />
-        </I18nProvider>
-      </MemoryRouter>,
-    );
-    expect(html).toContain("Space settings");
-    expect(html).not.toContain("Create channel");
-    expect(html).not.toContain("Move channel up");
+    expect(hasPart(html, "channel-row", "moves")).toBe(true);
   });
 });

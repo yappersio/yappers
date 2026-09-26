@@ -1,0 +1,865 @@
+// One Space's scene (design-system 8.6, 9.3, 10.2, 10.3): what the Spaces
+// route shows of a Space in the shell's regions -- the Space header and the
+// channel list in the nav column, the channel's header, the text channel or
+// the voice stage in the stage, and the side panel in the context column --
+// and the portal's arrival signal.
+//
+// A scene renders its region content into scene-owned host elements, and
+// the scene on screen adopts those hosts into the shell's slots. So the
+// route can keep up to two more scenes pre-rendered in hidden `<Activity>`
+// (the last Space for instant back navigation, and a portal's destination
+// while it travels), and showing one only moves its hosts: nothing
+// remounts, and a hidden scene's effects (fetches, timers, observers)
+// pause. A scene that leaves the screen parks its hosts in the route's
+// connected parking holder, saving their scroll offsets and focus, and gets
+// them back when it shows again. Without the shell (tests, galleries) the
+// scene renders inline through the slots' own fallbacks.
+
+import { ChevronDown, ImageIcon, Plus, Settings, UserPlus } from "lucide-react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router";
+
+import { ContextSlot, NavSlot, RegionHostsContext, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import { registerShortcut } from "../../app/shell/shortcuts";
+import { spaceArrivalKey, useSpaceTravel, useTravelArrival } from "../../app/shell/spaceTravel";
+import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
+import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { useDecor } from "../../shared/theme/decorSlots";
+import type { VoiceContextMode } from "../../shared/theme/themePack";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
+import { useSpaceArt } from "../../state/appearance/spaceArtStore";
+
+import { ScopedChannelHeader, ScopedChannelHeaderSkeleton } from "./ScopedChannelHeader";
+import type { ScopedChannelSearchFieldHandle } from "./ScopedChannelSearchField";
+import { ScopedChannelSearchPanel } from "./ScopedChannelSearchPanel";
+import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
+import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
+import { ScopedChannelLoading, ScopedChannelView } from "./ScopedChannelView";
+import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
+import { ScopedMemberPanel } from "./ScopedMemberPanel";
+import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
+import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
+import { ScopedVoiceStage } from "./ScopedVoiceStage";
+import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
+import { canManageScopedChannels } from "./scopedChannelAccessModel";
+import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import { jumpToScopedMessage, type ScopedJumpOutcome } from "./scopedSearchJump";
+import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
+import {
+  fetchScopedChannelAccess,
+  fetchScopedJoinRequests,
+  fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
+  fetchScopedSpaceRoles,
+} from "./scopedSpaceQueries";
+import {
+  scopedChannelAccessKey,
+  scopedChannelMessagesKey,
+  scopedChannelsKey,
+  scopedJoinRequestsKey,
+  scopedMembersKey,
+  scopedModerationKey,
+  scopedRolesKey,
+} from "./scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+
+const NO_PERMISSIONS: readonly ScopedPermission[] = [];
+
+/**
+ * The context column's content. `auto` is the default: Members beside a
+ * text channel, the voice session beside the voice stage; anything the
+ * reader opens replaces it until the Space changes.
+ */
+export type ScenePanel =
+  | { kind: "auto" }
+  | { kind: "none" }
+  | { kind: "members" }
+  | { kind: "settings" }
+  | { kind: "channel"; channelId: string }
+  | { kind: "search"; channelId: string; previous: ScenePanel };
+
+export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "voice";
+
+/**
+ * What the context column shows for a panel state on a channel of a type
+ * (pure). Beside a voice channel the pack decides (`voiceContext`): the
+ * voice session ("session"), the Space's own column, Members ("space"), or
+ * no column ("none"); what the reader opens still shows.
+ */
+export function resolveScenePanel(
+  panel: ScenePanel,
+  channelType: ScopedChannelSummary["channelType"] | null,
+  voiceContext: VoiceContextMode = "session",
+): ResolvedPanel {
+  const voice = channelType === "voice";
+  switch (panel.kind) {
+    case "auto":
+      if (!voice) return "members";
+      return voiceContext === "session" ? "voice" : voiceContext === "space" ? "members" : "none";
+    case "none":
+      return voice && voiceContext === "session" ? "voice" : "none";
+    default:
+      return panel.kind;
+  }
+}
+
+/** Spaces whose last channel this session remembers, oldest first (bounded). */
+const REMEMBERED_SPACES = 64;
+const lastChannelOfSpace = new Map<string, string>();
+
+/** Remembers the channel a Space shows (bounded, oldest out). */
+export function rememberChannel(spaceId: string, channelId: string): void {
+  lastChannelOfSpace.delete(spaceId);
+  lastChannelOfSpace.set(spaceId, channelId);
+  if (lastChannelOfSpace.size <= REMEMBERED_SPACES) return;
+  const oldest = lastChannelOfSpace.keys().next().value;
+  if (oldest !== undefined) lastChannelOfSpace.delete(oldest);
+}
+
+/** The channel a Space last showed this session, if any (a pre-rendered scene opens there). */
+export function rememberedChannel(spaceId: string): string | null {
+  return lastChannelOfSpace.get(spaceId) ?? null;
+}
+
+/** The channel a Space opens without one in its route: the last one shown this session, else its first text channel. */
+export function landingChannel(spaceId: string, channels: readonly ScopedChannelSummary[]): string | null {
+  const remembered = lastChannelOfSpace.get(spaceId);
+  if (remembered !== undefined && channels.some((channel) => channel.channelId === remembered)) return remembered;
+  const groups = groupScopedChannels(channels, []);
+  const ordered = groups.flatMap((group) => group.channels);
+  return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
+}
+
+/**
+ * The next channel for Alt+Up/Down (pure): from the current one, wrapping,
+ * skipping read channels for the unread variants; without a current channel
+ * Down starts at the first and Up at the last.
+ */
+export function stepChannel(
+  ordered: readonly ScopedChannelSummary[],
+  currentId: string | null,
+  direction: 1 | -1,
+  unreadOnly: boolean,
+): ScopedChannelSummary | null {
+  const count = ordered.length;
+  const index = ordered.findIndex((candidate) => candidate.channelId === currentId);
+  const start = index >= 0 ? index : direction > 0 ? -1 : count;
+  for (let offset = 1; offset <= count; offset += 1) {
+    const candidate = ordered[(((start + direction * offset) % count) + count) % count];
+    if (candidate === undefined || candidate.channelId === currentId) continue;
+    if (unreadOnly && candidate.unreadCount === 0) continue;
+    return candidate;
+  }
+  return null;
+}
+
+/** The route's parking holder for the region hosts of scenes off screen. */
+export const SceneParkingContext = createContext<HTMLElement | null>(null);
+
+type HostRegion = "navHeader" | "nav" | "stageHeader" | "stage" | "context";
+type SceneHosts = Record<HostRegion, HTMLElement>;
+
+/** The scene's own host elements, created once; null without the shell. */
+function useSceneHosts(): SceneHosts | null {
+  const shell = useContext(RegionHostsContext);
+  const [hosts] = useState<SceneHosts | null>(() => {
+    if (shell === null) return null;
+    const make = (region: HostRegion) => {
+      const element = document.createElement("div");
+      element.dataset.scope = "space-scene";
+      element.dataset.part = "host";
+      element.dataset.region = region;
+      return element;
+    };
+    return {
+      navHeader: make("navHeader"),
+      nav: make("nav"),
+      stageHeader: make("stageHeader"),
+      stage: make("stage"),
+      context: make("context"),
+    };
+  });
+  return hosts;
+}
+
+/** What a host holds that a move into the hidden parking holder loses. */
+interface HostState {
+  focus: HTMLElement | null;
+  scrolls: readonly (readonly [Element, number, number])[];
+}
+
+const parkedState = new WeakMap<HTMLElement, HostState>();
+
+function captureHostState(host: HTMLElement): HostState {
+  const active = host.ownerDocument.activeElement;
+  const scrolls = [...host.querySelectorAll("*")]
+    .filter((element) => element.scrollTop !== 0 || element.scrollLeft !== 0)
+    .map((element) => [element, element.scrollTop, element.scrollLeft] as const);
+  return { focus: active instanceof HTMLElement && host.contains(active) ? active : null, scrolls };
+}
+
+function restoreHostState(state: HostState): void {
+  for (const [element, top, left] of state.scrolls) {
+    if (!element.isConnected) continue;
+    element.scrollTop = top;
+    element.scrollLeft = left;
+  }
+  // Focus comes back only where nothing else took it (the travel's own focus wins).
+  const focus = state.focus;
+  const current = focus?.ownerDocument.activeElement ?? null;
+  if (focus !== null && focus.isConnected && (current === null || current === focus.ownerDocument.body)) {
+    focus.focus({ preventScroll: true });
+  }
+}
+
+/** Moves `host` into `parent`, keeping focus with `moveBefore` where both places are connected. */
+function moveHost(parent: HTMLElement, host: HTMLElement): void {
+  const move = (parent as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore;
+  if (typeof move === "function" && parent.isConnected && host.isConnected) {
+    try {
+      move.call(parent, host, null);
+      return;
+    } catch {
+      // A move across roots: fall back to an insertion.
+    }
+  }
+  parent.append(host);
+}
+
+/**
+ * Moves a scene host into the slot that renders this element, restoring
+ * what it held when it was parked; when the element goes (the scene left the
+ * screen), the host is parked, still connected, with its state saved.
+ */
+function Adopt({ host }: { host: HTMLElement }) {
+  const parking = useContext(SceneParkingContext);
+  const adopt = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element === null) return undefined;
+      if (host.parentElement !== element) {
+        const saved = parkedState.get(host);
+        parkedState.delete(host);
+        moveHost(element, host);
+        if (saved !== undefined) restoreHostState(saved);
+      }
+      return () => {
+        if (parking === null || !parking.isConnected || !host.isConnected) return;
+        parkedState.set(host, captureHostState(host));
+        moveHost(parking, host);
+      };
+    },
+    [host, parking],
+  );
+  return <div data-scope="space-scene" data-part="adopt" ref={adopt} />;
+}
+
+export interface SpaceSceneProps {
+  accountId: string;
+  spaceId: string;
+  /** The Space's summary once the list has it. */
+  space: ScopedSpaceSummary | null;
+  /** The Space's code among the reader's Spaces ("TKY"). */
+  code: string;
+  /** The routed channel, if any. */
+  channelId: string | null;
+  /** On screen (the route's selection), else pre-rendered hidden. */
+  active: boolean;
+  contacts: readonly ContactSnapshot[];
+  localName: string | null;
+  onSnapshot(snapshot: AppSnapshot): void;
+}
+
+export const SpaceScene = memo(function SpaceScene({
+  accountId,
+  spaceId,
+  space,
+  code,
+  channelId,
+  active,
+  contacts,
+  localName,
+  onSnapshot,
+}: SpaceSceneProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const navigate = useNavigate();
+  const travel = useSpaceTravel();
+  const hosts = useSceneHosts();
+  const SpaceHeader = useDecor("SpaceHeader");
+  const place = useSpaceArt(spaceId);
+
+  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
+  const channels = useMemo(() => (channelsEntry?.kind === "channels" ? channelsEntry.channels : []), [channelsEntry]);
+  const categories = useMemo(
+    () => (channelsEntry?.kind === "channels" ? channelsEntry.categories : []),
+    [channelsEntry],
+  );
+  const channelsPhase = scopedListPhase(channelsEntry, channels.length);
+  // The channel on screen: the routed one; without one, the landing channel at
+  // once (the URL follows in an effect), or the remembered one while the list
+  // loads, so a pre-rendered view is the one that stays.
+  const shownId =
+    channelId ?? (channelsPhase === "ready" ? landingChannel(spaceId, channels) : rememberedChannel(spaceId));
+  const channel = channels.find((candidate) => candidate.channelId === shownId) ?? null;
+  const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
+  const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
+  const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
+  const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(spaceId));
+  const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
+
+  const name = space?.name ?? "";
+  const isOwner = space?.isOwner ?? false;
+  const permissions = space?.permissions ?? NO_PERMISSIONS;
+  const canManageRoles = permissions.includes("manage_roles");
+  const canManageChannels = canManageScopedChannels(permissions);
+  const canOpenSettings = isOwner || canManageRoles || permissions.includes("manage_space");
+  const canInvite = isOwner || permissions.includes("invite");
+  const canDeleteOthers = permissions.includes("delete_others_messages");
+
+  // -- the side panel ---------------------------------------------------------
+  const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
+  // The search field is open for one channel; another channel starts closed.
+  const [searchOpenFor, setSearchOpenFor] = useState<string | null>(null);
+  const searchOpen = shownId !== null && searchOpenFor === shownId;
+  const voiceContext = useVoiceContextMode();
+  const resolved = resolveScenePanel(panel, channel?.channelType ?? null, voiceContext);
+
+  // A search belongs to its channel; channel settings close once their channel leaves the list.
+  useEffect(() => {
+    if (panel.kind === "search" && panel.channelId !== shownId) {
+      clearScopedSearch(scopedSearchStore, spaceId, panel.channelId);
+      setPanel(panel.previous);
+    } else if (
+      panel.kind === "channel" &&
+      channelsPhase === "ready" &&
+      !channels.some((candidate) => candidate.channelId === panel.channelId)
+    ) {
+      setPanel({ kind: "auto" });
+    }
+  }, [channels, channelsPhase, panel, shownId, spaceId]);
+
+  const toggleMembers = useCallback(() => {
+    setPanel(resolved === "members" ? { kind: "none" } : { kind: "members" });
+  }, [resolved]);
+
+  // -- search, jump and highlight ------------------------------------------------
+  const searchRef = useRef<ScopedChannelSearchFieldHandle>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [highlight, setHighlight] = useState<{ channelId: string; messageId: string } | null>(null);
+  // Bumped by every new jump, search, closed search and channel change: an older jump neither loads nor highlights.
+  const jumpGeneration = useRef(0);
+  const cancelJumps = useCallback(() => {
+    jumpGeneration.current += 1;
+    setHighlight(null);
+  }, []);
+  const jump = useCallback(
+    async (messageId: string): Promise<ScopedJumpOutcome> => {
+      if (shownId === null) return "stale";
+      jumpGeneration.current += 1;
+      const mine = jumpGeneration.current;
+      const outcome = await jumpToScopedMessage({
+        store: scopedSpaceQueryStore,
+        spaceId,
+        channelId: shownId,
+        messageId,
+        isCurrent: () => mine === jumpGeneration.current,
+      });
+      if (outcome === "loaded" && mine === jumpGeneration.current) setHighlight({ channelId: shownId, messageId });
+      return outcome;
+    },
+    [shownId, spaceId],
+  );
+  useEffect(
+    () => () => {
+      jumpGeneration.current += 1;
+    },
+    [shownId],
+  );
+  const endHighlight = useCallback((messageId: string) => {
+    setHighlight((current) => (current?.messageId === messageId ? null : current));
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpenFor(null);
+    cancelJumps();
+    if (panel.kind !== "search") return;
+    clearScopedSearch(scopedSearchStore, spaceId, panel.channelId);
+    setPanel(panel.previous);
+  }, [cancelJumps, panel, spaceId]);
+
+  // -- fetches while on screen (hidden scenes' effects pause) -----------------
+  useEffect(() => {
+    // Role labels need the members and the roles; Members is the default panel.
+    void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
+    void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId);
+  }, [spaceId]);
+  useEffect(() => {
+    if (resolved === "members") void fetchScopedSpaceModeration(scopedSpaceQueryStore, spaceId);
+    if (resolved === "settings" && isOwner) void fetchScopedJoinRequests(scopedSpaceQueryStore, spaceId);
+  }, [isOwner, resolved, spaceId]);
+  const settingsChannelId = panel.kind === "channel" && canManageChannels ? panel.channelId : null;
+  const accessEntry = useScopedSpaceQuery(accountId, scopedChannelAccessKey(spaceId, settingsChannelId ?? ""));
+  useEffect(() => {
+    if (settingsChannelId !== null) void fetchScopedChannelAccess(scopedSpaceQueryStore, spaceId, settingsChannelId);
+  }, [settingsChannelId, spaceId]);
+
+  // -- landing: the channel on screen is remembered; a bare Space route follows it --
+  useEffect(() => {
+    if (!active || shownId === null) return;
+    if (channelId !== null) {
+      rememberChannel(spaceId, channelId);
+      return;
+    }
+    if (channelsPhase !== "ready") return;
+    // The landing channel's page starts loading now, not after the URL follows.
+    if (scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, shownId)] === undefined) {
+      void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, shownId);
+    }
+    void navigate(buildSpaceChannelRoute(spaceId, shownId), { replace: true, state: productLocationState(accountId) });
+  }, [accountId, active, channelId, channelsPhase, navigate, shownId, spaceId]);
+
+  // -- arrival: once the channel on screen has what it shows -------------------
+  const messagesPhase = scopedListPhase(
+    messagesEntry,
+    messagesEntry?.kind === "messages" ? messagesEntry.messages.length : 0,
+  );
+  const arrived =
+    channelsPhase !== "loading" && (channel === null || channel.channelType === "voice" || messagesPhase !== "loading");
+  useTravelArrival(active ? spaceArrivalKey(spaceId) : null, arrived);
+
+  // -- keys (on screen only) ----------------------------------------------------
+  const ordered = useMemo(
+    () => groupScopedChannels(channels, categories).flatMap((group) => group.channels),
+    [categories, channels],
+  );
+  const latest = useRef({ ordered, shownId, channel });
+  latest.current = { ordered, shownId, channel };
+  useEffect(() => {
+    if (!active) return undefined;
+    const step = (direction: 1 | -1, unreadOnly: boolean) => {
+      const next = stepChannel(latest.current.ordered, latest.current.shownId, direction, unreadOnly);
+      if (next === null) return false;
+      travel({ spaceId, channelId: next.channelId, keyboard: true });
+      return true;
+    };
+    const unregister = [
+      registerShortcut({
+        id: "search",
+        scope: "route",
+        keys: [{ key: "f", ctrl: true }],
+        editable: true,
+        run: () => {
+          if (latest.current.channel?.channelType !== "text") return false;
+          searchRef.current?.focus();
+          return true;
+        },
+      }),
+      registerShortcut({
+        id: "previousChannel",
+        scope: "route",
+        keys: [{ key: "ArrowUp", alt: true }],
+        editable: true,
+        run: () => step(-1, false),
+      }),
+      registerShortcut({
+        id: "nextChannel",
+        scope: "route",
+        keys: [{ key: "ArrowDown", alt: true }],
+        editable: true,
+        run: () => step(1, false),
+      }),
+      registerShortcut({
+        id: "previousUnread",
+        scope: "route",
+        keys: [{ key: "ArrowUp", alt: true, shift: true }],
+        editable: true,
+        run: () => step(-1, true),
+      }),
+      registerShortcut({
+        id: "nextUnread",
+        scope: "route",
+        keys: [{ key: "ArrowDown", alt: true, shift: true }],
+        editable: true,
+        run: () => step(1, true),
+      }),
+    ];
+    return () => {
+      for (const release of unregister) release();
+    };
+  }, [active, spaceId, travel]);
+
+  // -- dialogs -------------------------------------------------------------------
+  const [createChannelOpen, setCreateChannelOpen] = useState(false);
+  const [backdropOpen, setBackdropOpen] = useState(false);
+
+  // -- stable handlers for the channel list and the channel view ----------------------
+  const openChannelSettings = useCallback((target: string) => {
+    setPanel((current) =>
+      current.kind === "channel" && current.channelId === target
+        ? { kind: "auto" }
+        : { kind: "channel", channelId: target },
+    );
+  }, []);
+  const openStage = useCallback(
+    (target: string) =>
+      void navigate(buildSpaceChannelRoute(spaceId, target), { state: productLocationState(accountId) }),
+    [accountId, navigate, spaceId],
+  );
+  const createChannel = useCallback(() => setCreateChannelOpen(true), []);
+  const openMembers = useCallback(() => setPanel({ kind: "members" }), []);
+
+  // -- region content --------------------------------------------------------------
+  const menuEntries: HubMenuEntry[] = [];
+  if (canOpenSettings) {
+    menuEntries.push({
+      id: "settings",
+      label: text.spaceSettings,
+      icon: <Settings aria-hidden="true" />,
+      onSelect: () => setPanel({ kind: "settings" }),
+    });
+  }
+  if (canManageChannels) {
+    menuEntries.push({
+      id: "create-channel",
+      label: text.createChannel,
+      icon: <Plus aria-hidden="true" />,
+      onSelect: createChannel,
+    });
+  }
+  menuEntries.push({
+    id: "backdrop",
+    label: text.changeBackdrop,
+    icon: <ImageIcon aria-hidden="true" />,
+    onSelect: () => setBackdropOpen(true),
+  });
+
+  const status =
+    channelsEntry === null || channelsPhase === "loading"
+      ? "loading"
+      : channelsEntry.status === "refreshing"
+        ? "refreshing"
+        : channelsEntry.status === "error"
+          ? "error"
+          : "ready";
+  const memberCount = membersEntry?.kind === "members" ? membersEntry.members.length : null;
+
+  const navHeader = (
+    <div data-scope="space-nav" data-part="header">
+      <SpaceHeader space={{ id: spaceId, name, code }} place={place} status={status} />
+      {memberCount !== null && memberCount > 0 && (
+        <p data-scope="space-nav" data-part="count" data-type="meta" data-numeric="">
+          {text.memberCount(new Intl.NumberFormat(localeTag).format(memberCount))}
+        </p>
+      )}
+      <div data-scope="space-nav" data-part="actions">
+        {canInvite && (
+          <HubIconButton
+            label={text.invitePeople}
+            size="md"
+            icon={<UserPlus aria-hidden="true" />}
+            onClick={openMembers}
+          />
+        )}
+        <HubMenu
+          label={name.length > 0 ? text.spaceMenu(name) : text.spaceMenuUnnamed}
+          items={menuEntries}
+          trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={18} /> }}
+        />
+      </div>
+    </div>
+  );
+
+  const nav = (
+    <ScopedChannelSidebar
+      accountId={accountId}
+      spaceId={spaceId}
+      isOwner={isOwner}
+      entry={channelsEntry}
+      activeChannelId={shownId}
+      channelSettingsChannelId={settingsChannelId}
+      onOpenChannelSettings={canManageChannels ? openChannelSettings : null}
+      onOpenStage={openStage}
+      onCreateChannel={canManageChannels ? createChannel : null}
+      contacts={contacts}
+    />
+  );
+
+  const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
+  const position = textChannel === null ? 0 : ordered.findIndex((candidate) => candidate === textChannel) + 1;
+  let stageHeader: ReactNode = null;
+  if (textChannel !== null) {
+    stageHeader = (
+      <ScopedChannelHeader
+        key={textChannel.channelId}
+        spaceId={spaceId}
+        channel={textChannel}
+        categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
+        position={position}
+        place={place}
+        membersOpen={resolved === "members"}
+        onToggleMembers={toggleMembers}
+        searchOpen={searchOpen}
+        onSearchOpenChange={(open) => {
+          if (open) setSearchOpenFor(textChannel.channelId);
+          else closeSearch();
+        }}
+        onSearchSubmitted={() => {
+          cancelJumps();
+          setPanel((current) =>
+            current.kind === "search"
+              ? current
+              : { kind: "search", channelId: textChannel.channelId, previous: current },
+          );
+        }}
+        onEnterResults={() => focusFirstResult()}
+        searchRef={searchRef}
+      />
+    );
+  } else if (channelsPhase === "loading") {
+    stageHeader = <ScopedChannelHeaderSkeleton />;
+  }
+
+  let stage: ReactNode = null;
+  if (channelsPhase === "loading") {
+    stage = <ScopedChannelLoading />;
+  } else if (channelsPhase === "error") {
+    stage = (
+      <ScopedSceneEmpty
+        kind="channels-error"
+        spaceId={spaceId}
+        errorCode={channelsEntry?.errorCode ?? null}
+        onCreateChannel={null}
+      />
+    );
+  } else if (channelsPhase === "empty") {
+    stage = (
+      <ScopedSceneEmpty
+        kind="no-channels"
+        spaceId={spaceId}
+        errorCode={null}
+        onCreateChannel={canManageChannels ? createChannel : null}
+      />
+    );
+  } else if (channel !== null && channel.channelType === "voice") {
+    stage = active ? (
+      <ScopedVoiceStage
+        accountId={accountId}
+        spaceId={spaceId}
+        channelId={channel.channelId}
+        onInvite={canInvite ? openMembers : null}
+      />
+    ) : null;
+  } else if (textChannel !== null) {
+    stage = (
+      <ScopedChannelView
+        key={textChannel.channelId}
+        accountId={accountId}
+        spaceId={spaceId}
+        spaceName={name}
+        place={place}
+        channel={textChannel}
+        entry={messagesEntry}
+        localName={localName}
+        contacts={contacts}
+        ownerAccountId={space?.ownerAccountId ?? null}
+        members={membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null}
+        roles={rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null}
+        canDeleteOthers={canDeleteOthers}
+        highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
+        onHighlightEnd={endHighlight}
+        composerRef={composerRef}
+      />
+    );
+  } else if (shownId !== null) {
+    stage = <ScopedSceneEmpty kind="channel-missing" spaceId={spaceId} errorCode={null} onCreateChannel={null} />;
+  } else {
+    stage = (
+      <ScopedSceneEmpty
+        kind="pick-channel"
+        spaceId={spaceId}
+        errorCode={null}
+        onCreateChannel={canManageChannels ? createChannel : null}
+      />
+    );
+  }
+
+  let context: { title: string; node: ReactNode } | null = null;
+  switch (resolved) {
+    case "members":
+      context = {
+        title: text.memberPanelTitle,
+        node: (
+          <ScopedMemberPanel
+            spaceId={spaceId}
+            isOwner={isOwner}
+            permissions={permissions}
+            entry={membersEntry}
+            moderationEntry={moderationEntry}
+            rolesEntry={rolesEntry}
+            contacts={contacts}
+            onSnapshot={onSnapshot}
+            onClose={() => setPanel({ kind: "none" })}
+          />
+        ),
+      };
+      break;
+    case "settings":
+      if (space !== null && canOpenSettings) {
+        context = {
+          title: text.settingsPanelTitle,
+          node: (
+            <ScopedSpaceSettingsPanel
+              spaceId={spaceId}
+              spaceName={space.name}
+              avatar={space.avatar}
+              isOwner={space.isOwner}
+              permissions={permissions}
+              channels={channels}
+              categories={categories}
+              requestsEntry={requestsEntry}
+              rolesEntry={rolesEntry}
+              onClose={() => setPanel({ kind: "auto" })}
+            />
+          ),
+        };
+      }
+      break;
+    case "channel":
+      if (settingsChannelId !== null) {
+        const target = channels.find((candidate) => candidate.channelId === settingsChannelId);
+        context = {
+          title: text.channelSettingsTitle(target?.name ?? ""),
+          node: (
+            <ScopedChannelSettingsPanel
+              key={settingsChannelId}
+              spaceId={spaceId}
+              channelId={settingsChannelId}
+              channelName={target?.name ?? ""}
+              accessEntry={accessEntry}
+              membersEntry={membersEntry}
+              rolesEntry={rolesEntry}
+              onClose={() => setPanel({ kind: "auto" })}
+            />
+          ),
+        };
+      }
+      break;
+    case "search":
+      if (textChannel !== null) {
+        context = {
+          title: text.searchResultsTitle(textChannel.name),
+          node: (
+            <ScopedChannelSearchPanel
+              spaceId={spaceId}
+              channelId={textChannel.channelId}
+              channelName={textChannel.name}
+              naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts }}
+              onClose={closeSearch}
+              onJump={jump}
+              onReturnToField={() => searchRef.current?.focus()}
+            />
+          ),
+        };
+      }
+      break;
+    case "voice":
+    case "none":
+      break;
+  }
+
+  const dialogs = (
+    <>
+      {canManageChannels && (
+        <ScopedCreateChannelDialog
+          accountId={accountId}
+          spaceId={spaceId}
+          open={createChannelOpen}
+          onClose={() => setCreateChannelOpen(false)}
+        />
+      )}
+      <SpaceBackdropDialog
+        spaceId={spaceId}
+        spaceName={name}
+        open={backdropOpen}
+        onClose={() => setBackdropOpen(false)}
+      />
+    </>
+  );
+
+  const voiceSession =
+    active && resolved === "voice" && channel !== null ? (
+      <ScopedVoiceSession accountId={accountId} spaceId={spaceId} channelId={channel.channelId} />
+    ) : null;
+
+  if (hosts === null) {
+    // No shell (tests, galleries): the slots' inline fallbacks.
+    if (!active) return null;
+    return (
+      <div data-scope="space-scene" data-part="root">
+        <NavSlot label={name} header={navHeader}>
+          {nav}
+        </NavSlot>
+        <StageHeaderSlot>{stageHeader}</StageHeaderSlot>
+        {stage}
+        {context !== null && <ContextSlot title={context.title}>{context.node}</ContextSlot>}
+        {voiceSession}
+        {dialogs}
+      </div>
+    );
+  }
+
+  // The adopting slots come first: their hosts are in place before the
+  // content's layout effects run (a revealed timeline restores its offset).
+  return (
+    <>
+      {active && (
+        <>
+          <NavSlot label={name} header={<Adopt host={hosts.navHeader} />}>
+            <Adopt host={hosts.nav} />
+          </NavSlot>
+          <StageHeaderSlot>
+            <Adopt host={hosts.stageHeader} />
+          </StageHeaderSlot>
+          <Adopt host={hosts.stage} />
+          {context !== null && (
+            <ContextSlot title={context.title}>
+              <Adopt host={hosts.context} />
+            </ContextSlot>
+          )}
+        </>
+      )}
+      {createPortal(navHeader, hosts.navHeader)}
+      {createPortal(nav, hosts.nav)}
+      {createPortal(stageHeader, hosts.stageHeader)}
+      {createPortal(stage, hosts.stage)}
+      {context !== null && createPortal(context.node, hosts.context)}
+      {active && voiceSession}
+      {active && dialogs}
+    </>
+  );
+
+  function focusFirstResult() {
+    const first = (hosts?.context ?? document).querySelector<HTMLElement>(
+      '[data-scope="space-search-result"][data-part="row"]',
+    );
+    first?.focus();
+  }
+});

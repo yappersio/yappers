@@ -1,0 +1,150 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+import { describe, expect, it } from "vitest";
+
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, hasPart } from "../../test/markup";
+
+import { landingChannel, rememberChannel, resolveScenePanel, SpaceScene, stepChannel } from "./SpaceScene";
+
+const SPACE_ID = "a".repeat(64);
+
+function channel(
+  channelId: string,
+  channelType: ScopedChannelSummary["channelType"],
+  unreadCount = 0,
+): ScopedChannelSummary {
+  return {
+    channelId,
+    name: channelId,
+    mode: "read_write",
+    channelType,
+    isPrivate: false,
+    unreadCount,
+    categoryId: null,
+  };
+}
+
+describe("resolveScenePanel", () => {
+  it("opens members beside a text channel and the voice session beside a voice channel", () => {
+    expect(resolveScenePanel({ kind: "auto" }, "text")).toBe("members");
+    expect(resolveScenePanel({ kind: "auto" }, "voice")).toBe("voice");
+    expect(resolveScenePanel({ kind: "auto" }, null)).toBe("members");
+  });
+
+  it("keeps a closed column closed on text, but never hides a voice session", () => {
+    expect(resolveScenePanel({ kind: "none" }, "text")).toBe("none");
+    expect(resolveScenePanel({ kind: "none" }, "voice")).toBe("voice");
+  });
+
+  it("lets the pack decide what stands beside a voice channel", () => {
+    expect(resolveScenePanel({ kind: "auto" }, "voice", "session")).toBe("voice");
+    expect(resolveScenePanel({ kind: "auto" }, "voice", "space")).toBe("members");
+    expect(resolveScenePanel({ kind: "auto" }, "voice", "none")).toBe("none");
+    expect(resolveScenePanel({ kind: "none" }, "voice", "space")).toBe("none");
+    expect(resolveScenePanel({ kind: "auto" }, "text", "none")).toBe("members");
+  });
+
+  it("shows an explicitly opened panel whatever the channel", () => {
+    expect(resolveScenePanel({ kind: "settings" }, "voice")).toBe("settings");
+    expect(resolveScenePanel({ kind: "channel", channelId: "c" }, "text")).toBe("channel");
+    expect(resolveScenePanel({ kind: "search", channelId: "c", previous: { kind: "auto" } }, "text")).toBe("search");
+  });
+});
+
+describe("landingChannel", () => {
+  it("lands on the first text channel, never on a voice channel", () => {
+    expect(landingChannel(SPACE_ID, [channel("lounge", "voice"), channel("general", "text")])).toBe("general");
+  });
+
+  it("lands nowhere in a Space without text channels", () => {
+    expect(landingChannel(SPACE_ID, [channel("lounge", "voice")])).toBeNull();
+    expect(landingChannel(SPACE_ID, [])).toBeNull();
+  });
+
+  it("goes back to the channel the Space last showed, while it still exists", () => {
+    const spaceId = "e".repeat(64);
+    rememberChannel(spaceId, "photos");
+    const channels = [channel("general", "text"), channel("photos", "text")];
+    expect(landingChannel(spaceId, channels)).toBe("photos");
+    expect(landingChannel(spaceId, [channel("general", "text")])).toBe("general");
+  });
+});
+
+describe("stepChannel (Alt+Up/Down)", () => {
+  const list = [channel("a", "text"), channel("b", "text", 3), channel("c", "voice"), channel("d", "text", 1)];
+
+  it("moves to the next or previous channel, wrapping at the ends", () => {
+    expect(stepChannel(list, "a", 1, false)?.channelId).toBe("b");
+    expect(stepChannel(list, "a", -1, false)?.channelId).toBe("d");
+    expect(stepChannel(list, "d", 1, false)?.channelId).toBe("a");
+  });
+
+  it("skips read channels for the unread variants", () => {
+    expect(stepChannel(list, "b", 1, true)?.channelId).toBe("d");
+    expect(stepChannel(list, "d", 1, true)?.channelId).toBe("b");
+  });
+
+  it("starts at the first (Down) or the last (Up) without a current channel", () => {
+    expect(stepChannel(list, null, 1, false)?.channelId).toBe("a");
+    expect(stepChannel(list, null, -1, false)?.channelId).toBe("d");
+  });
+
+  it("finds nothing in a list of one", () => {
+    expect(stepChannel([channel("a", "text")], "a", 1, false)).toBeNull();
+  });
+});
+
+describe("SpaceScene without the shell", () => {
+  function render(locale: "en" | "tr" = "en") {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+          <SpaceScene
+            accountId="acc-1"
+            spaceId={SPACE_ID}
+            space={{
+              spaceId: SPACE_ID,
+              name: "Tokyo Crew",
+              ownerAccountId: null,
+              isOwner: true,
+              isMember: true,
+              permissions: [],
+              isAdmin: false,
+              channelCount: 0,
+              avatar: null,
+            }}
+            code="TKY"
+            channelId={null}
+            active
+            contacts={[]}
+            localName={null}
+            onSnapshot={() => {}}
+          />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it("renders its regions inline: the Space's header actions and the loading channel list", () => {
+    const html = render();
+    expect(hasPart(html, "space-scene", "root")).toBe(true);
+    expect(hasPart(html, "space-nav", "actions")).toBe(true);
+    expect(byRole(html, "button", "Invite people")).not.toBeNull();
+    // Skeletons wait 150 ms (design-system 10.1): the first markup shows the phase only.
+    expect(html).not.toContain("Loading channels");
+    // Nothing is claimed before the channels answer.
+    expect(html).not.toContain("Pick a channel");
+  });
+
+  it("shows the header's shape while the channel list loads", () => {
+    expect(render()).toContain('data-scope="channel-header" data-part="root" data-skeleton=""');
+  });
+
+  it("speaks Turkish", () => {
+    const html = render("tr");
+    expect(byRole(html, "button", "Ki\u015fi davet et")).not.toBeNull();
+    expect(byRole(html, "button", "Invite people")).toBeNull();
+  });
+});
