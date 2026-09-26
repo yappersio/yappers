@@ -498,9 +498,13 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
 
+        // ADR 0055 plan slice S42c's fix: every operation below is judged by
+        // the channel's whole content, as every writer-lane operation is
+        // (`authoring::fetch_channel_content`): this lane's heads may be a
+        // reaction or a tombstone naming another lane's create.
         let mut attachment_refs = Vec::with_capacity(attachments.len());
         for attachment in &attachments {
-            let state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
+            let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
             let (author_seq, previous) = authoring::next_author_step(
                 store,
                 writer,
@@ -557,7 +561,7 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let full_state = authoring::fetch_state(&self.app, room_id, &[space, channel, writer])?;
+        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             writer,

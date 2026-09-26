@@ -36,12 +36,16 @@ impl ChannelPublicationKind {
     pub const MESSAGE_CREATED: Self = Self(2);
     pub const MESSAGE_EDITED: Self = Self(3);
     pub const ATTACHMENT: Self = Self(4);
+    /// ADR 0055 plan slice S42a: a reaction to the message create its
+    /// `original_create_operation_id` names, whose emoji and present flag
+    /// only its encrypted object carries.
+    pub const REACTION: Self = Self(5);
     pub const fn code(self) -> u16 {
         self.0
     }
     pub const fn from_code(code: u16) -> Result<Self, ChannelPublicationError> {
         match code {
-            1..=4 => Ok(Self(code)),
+            1..=5 => Ok(Self(code)),
             _ => Err(ChannelPublicationError::InvalidShape),
         }
     }
@@ -86,19 +90,19 @@ impl ChannelObjectPublication {
                 ChannelObjectKind::MESSAGE_REVISION
             }
             ChannelPublicationKind::ATTACHMENT => ChannelObjectKind::ATTACHMENT,
+            ChannelPublicationKind::REACTION => ChannelObjectKind::REACTION,
             _ => return Err(ChannelPublicationError::InvalidShape),
         };
         if self.commitment.identity.kind != expected {
             return Err(ChannelPublicationError::InvalidShape);
         }
-        match (self.kind, self.original_create_operation_id) {
-            (ChannelPublicationKind::MESSAGE_EDITED, Some(id)) if id.as_bytes() != &[0; 32] => {
-                Ok(())
-            }
-            (ChannelPublicationKind::MESSAGE_EDITED, _) => {
-                Err(ChannelPublicationError::InvalidShape)
-            }
-            (_, None) => Ok(()),
+        let names_create = matches!(
+            self.kind,
+            ChannelPublicationKind::MESSAGE_EDITED | ChannelPublicationKind::REACTION
+        );
+        match (names_create, self.original_create_operation_id) {
+            (true, Some(id)) if id.as_bytes() != &[0; 32] => Ok(()),
+            (false, None) => Ok(()),
             _ => Err(ChannelPublicationError::InvalidShape),
         }
     }

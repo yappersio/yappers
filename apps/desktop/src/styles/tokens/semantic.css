@@ -183,6 +183,7 @@
     0 0 0 var(--hub-focus-width) var(--hub-surface-canvas);
   --hub-depth-current-ring:
     0 0 0 var(--hub-space-1) color-mix(in srgb, currentColor 24%, transparent);
+  --hub-depth-success-ring: 0 0 0 2px var(--hub-state-success);
   --hub-material-solid-fill: var(--hub-surface-content);
   --hub-material-stage-fill:
     linear-gradient(90deg, rgb(240 238 231 / 12%), transparent 44%, rgb(217 231 228 / 6%)),

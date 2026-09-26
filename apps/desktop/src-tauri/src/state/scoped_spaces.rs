@@ -11,9 +11,10 @@ use hub_app::{
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
     ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError,
-    ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
+    ScopedReactionSummary, ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember,
+    ScopedSpaceSummary,
 };
-use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
+use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::RoomChannelType;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,10 @@ use super::scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelModeDto, parse_scoped_channel_access_choice,
     scoped_channel_mode_dto,
 };
-use super::scoped_roles::scoped_permission_names;
+use super::scoped_roles::{
+    ScopedOperationsResponse, scoped_operations_response, scoped_permission_names,
+};
+use super::scoped_space_settings::ScopedOperationResponse;
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Stable error-code buckets for every scoped-room failure the desktop
@@ -44,6 +48,11 @@ pub(crate) enum ScopedErrorKind {
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
     AudioUnavailable,
+    /// A channel's, or the Space's, history has reached the operations one
+    /// fold may hold (ADR 0055 plan slice S42c): a write that would add to it
+    /// is refused, reactions already near it, and a channel past it cannot
+    /// be read on this device.
+    ChannelHistoryFull,
     Internal,
 }
 
@@ -58,6 +67,7 @@ impl ScopedErrorKind {
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
+            Self::ChannelHistoryFull => "scoped_channel_history_full",
             Self::Internal => "scoped_internal",
         }
     }
@@ -149,9 +159,27 @@ pub struct ScopedRedeemInviteLinkResponse {
     space_id: String,
 }
 
+/// The accounts whose reaction with one emoji to one message counts, in the
+/// order they reacted (ADR 0055 plan slice S42d).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMessageReactorsResponse {
+    account_ids: Vec<String>,
+}
+
+/// A channel's pinned messages, newest pin first (ADR 0055 plan slice
+/// S42d): each exactly as a message page shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedPinnedMessagesResponse {
+    messages: Vec<ScopedMessageDto>,
+}
+
 /// `permissions` is the local account's own permission mask by name, in
 /// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
-/// `scoped_roles.rs`'s own doc).
+/// `scoped_roles.rs`'s own doc). `name` is the Space's current name and
+/// `archived` whether its owner deleted it (ADR 0055 plan slice S41d): the
+/// owner's own deleted Space is never listed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -164,6 +192,7 @@ struct ScopedSpaceSummaryDto {
     is_admin: bool,
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
+    archived: bool,
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -194,7 +223,9 @@ pub enum ScopedChannelType {
 /// use it and `is_private` whether no live grant to everyone stands there
 /// (ADR 0055 plan slice S36c; see `scoped_channel_access.rs`'s own doc).
 /// `channel_type` tells a voice channel, which carries no messages, from a
-/// text one (plan slice V9).
+/// text one (plan slice V9). `topic` is `null` while none is set, and
+/// `pinned_count` counts the messages this device shows as pinned (ADR 0055
+/// plan slices S41d and S42d); a deleted channel is never listed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedChannelSummaryDto {
@@ -205,6 +236,8 @@ struct ScopedChannelSummaryDto {
     is_private: bool,
     unread_count: u32,
     category_id: Option<String>,
+    topic: Option<String>,
+    pinned_count: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,7 +264,10 @@ struct ScopedSpaceMemberDto {
 /// owner decision 57): `null` for a message another account authored,
 /// `"sent"` for the local account's own message once committed on this
 /// device, `"delivered"` once a device of another account is known to hold
-/// it. Never a claim that it was read.
+/// it. Never a claim that it was read. `reactions` are the message's
+/// reaction chips, at most 20 in the order each emoji was first presented,
+/// counting only what this device decrypts, and `pinned` whether a live pin
+/// names it; a deleted message has neither (ADR 0055 plan slice S42d).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -243,6 +279,17 @@ pub(super) struct ScopedMessageDto {
     edited: bool,
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
+    reactions: Vec<ScopedReactionDto>,
+    pinned: bool,
+}
+
+/// One emoji's reaction chip on a message (ADR 0055 plan slice S42d).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedReactionDto {
+    emoji: String,
+    count: u32,
+    reacted_by_me: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,6 +356,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             encoded_bytes: avatar.encoded_bytes,
             available: avatar.available,
         }),
+        archived: summary.archived,
     }
 }
 
@@ -334,6 +382,8 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
         is_private: summary.is_private,
         unread_count: summary.unread_count,
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
+        topic: summary.topic.map(|topic| topic.into_inner()),
+        pinned_count: summary.pinned_count,
     }
 }
 
@@ -369,6 +419,20 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         edited: view.edited,
         content: scoped_message_content_dto(view.content),
         delivery: view.delivery.map(scoped_message_delivery_dto),
+        reactions: view
+            .reactions
+            .into_iter()
+            .map(scoped_reaction_dto)
+            .collect(),
+        pinned: view.pinned,
+    }
+}
+
+fn scoped_reaction_dto(reaction: ScopedReactionSummary) -> ScopedReactionDto {
+    ScopedReactionDto {
+        emoji: reaction.emoji,
+        count: reaction.count,
+        reacted_by_me: reaction.reacted_by_me,
     }
 }
 
@@ -486,6 +550,14 @@ pub(super) fn parse_scoped_operation_id(value: &str) -> Result<RoomOperationId, 
         .ok_or_else(scoped_invalid_input)
 }
 
+/// A message's `messageId`, the id every message DTO carries (ADR 0055 plan
+/// slice S42d): what a reaction, pin or unpin names the message by.
+fn parse_scoped_message_id(value: &str) -> Result<RoomMessageId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(RoomMessageId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
 pub(super) fn parse_scoped_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
     decode_hex_32(value)
         .map(AccountId::from_bytes)
@@ -510,6 +582,11 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::NotAdmin { .. }
         | E::ChannelAccessGrantNotFound { .. }
         | E::MessageNotFound { .. }
+        | E::MessageIdNotFound { .. }
+        | E::MessageNotPinned { .. }
+        | E::ReactionNotFound { .. }
+        | E::ChannelArchived { .. }
+        | E::SpaceArchived { .. }
         | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
         E::NoChannelAccess { .. } => ScopedErrorKind::NoChannelAccess,
@@ -542,7 +619,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::RoleAlreadyAssigned { .. }
         | E::AlreadyAdmin { .. }
         | E::MessageAlreadyDeleted { .. }
+        | E::MessageHeldBack { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
+        // The reducer's only refusal to fold a Space's operations these
+        // commands reach is its ceiling: they fold one Space's own.
+        E::ChannelHistoryFull { .. } | E::SpaceHistoryFull { .. } | E::ScopedSpace(_) => {
+            ScopedErrorKind::ChannelHistoryFull
+        }
         E::Store(_)
         | E::PeerGovernance(_)
         | E::Manifest(_)
@@ -552,12 +635,14 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Delivery(_)
         | E::Governance(_)
         | E::RoomAccountAuthority(_)
-        | E::ScopedSpace(_)
         | E::BlobStore(_)
         | E::PhysicalBlob(_)
         | E::AttachmentPermit(_)
-        | E::ContentStaging(_) => ScopedErrorKind::StorageUnavailable,
+        | E::ContentStaging(_)
+        | E::ReactionCache(_) => ScopedErrorKind::StorageUnavailable,
         E::Limit(_)
+        | E::ControlShape(_)
+        | E::Reaction(_)
         | E::TooManyAttachments { .. }
         | E::AttachmentFileSizeInvalid { .. }
         | E::AttachmentExportDestinationInvalid { .. }
@@ -834,7 +919,8 @@ impl DesktopState {
         })
     }
 
-    /// Ensures the writer lane first (ADR 0055 plan slice S7b1a).
+    /// Ensures the writer lane first (ADR 0055 plan slice S7b1a), and ends
+    /// this device's typing in the channel once sent (plan slice S45c).
     pub async fn scoped_send_message(
         &self,
         space_id: String,
@@ -859,6 +945,12 @@ impl DesktopState {
         })();
         device.lock();
         let sent = result.map_err(map_scoped_room_error)?;
+        // Plan slice S45c: sending ends this device's typing there, best
+        // effort.
+        let _ = self
+            .app
+            .scoped_rooms()
+            .set_typing(room_id, channel_id, false);
         Ok(ScopedMessageSentResponse {
             message_id: encode_id(sent.message_id.as_bytes()),
             operation_id: encode_id(sent.operation_id.as_bytes()),
@@ -1086,6 +1178,179 @@ impl DesktopState {
             space_id: encode_id(room_id.as_bytes()),
         })
     }
+
+    /// Reacts to the message `message_id` names with `emoji`, or withdraws
+    /// that reaction when `present` is false (ADR 0055 plan slice S42d). The
+    /// reaction is encrypted, so this unlocks the device. A toggle that
+    /// changes nothing authors nothing and answers the deciding reaction's
+    /// operation id; a channel whose history is nearly full refuses it
+    /// (`scoped_channel_history_full`).
+    pub async fn scoped_set_reaction(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        emoji: String,
+        present: bool,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().set_reaction(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            message_id,
+            &emoji,
+            present,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
+    /// Who reacted to the message `message_id` names with `emoji`, at most
+    /// `limit` (clamped to 100) accounts (ADR 0055 plan slice S42d).
+    /// Reactions decrypt with this device's key material, so this unlocks
+    /// the device.
+    pub async fn scoped_message_reactors(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+        emoji: String,
+        limit: usize,
+    ) -> Result<ScopedMessageReactorsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().message_reactors(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            message_id,
+            &emoji,
+            limit,
+        );
+        device.lock();
+        let reactors = result.map_err(map_scoped_projection_error)?;
+        Ok(ScopedMessageReactorsResponse {
+            account_ids: reactors
+                .iter()
+                .map(|account_id| encode_id(account_id.as_bytes()))
+                .collect(),
+        })
+    }
+
+    /// Pins the message `message_id` names (ADR 0055 plan slice S42d).
+    pub async fn scoped_pin_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().pin_message(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            message_id,
+            now,
+        );
+        device.lock();
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse::new(operation_id))
+    }
+
+    /// Unpins the message `message_id` names: one unpin per live pin of it,
+    /// in the order they were authored (ADR 0055 plan slice S42d).
+    pub async fn scoped_unpin_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        message_id: String,
+    ) -> Result<ScopedOperationsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let message_id = parse_scoped_message_id(&message_id)?;
+        let now = now_ms()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().unpin_message(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            message_id,
+            now,
+        );
+        device.lock();
+        let operation_ids = result.map_err(map_scoped_room_error)?;
+        Ok(scoped_operations_response(operation_ids))
+    }
+
+    /// A channel's pinned messages, newest pin first, at most 50 (ADR 0055
+    /// plan slice S42d). Reads decrypt with this device's key material, so
+    /// this unlocks the device.
+    pub async fn scoped_pinned_messages(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedPinnedMessagesResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result =
+            self.app
+                .scoped_rooms()
+                .pinned_messages(device.signing_device(), room_id, channel_id);
+        device.lock();
+        let messages = result.map_err(map_scoped_projection_error)?;
+        Ok(ScopedPinnedMessagesResponse {
+            messages: messages.into_iter().map(scoped_message_dto).collect(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1101,6 +1366,26 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
+    }
+
+    /// ADR 0055 plan slice S42c's fix: a history at the fold ceiling has one
+    /// code of its own, never a storage fault.
+    #[test]
+    fn a_full_history_maps_to_its_own_code() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let channel_id = RoomChannelId::from_bytes([2; 32]);
+        for error in [
+            ScopedRoomError::ChannelHistoryFull {
+                room_id,
+                channel_id,
+            },
+            ScopedRoomError::SpaceHistoryFull { room_id },
+        ] {
+            assert_eq!(
+                scoped_room_error_kind(&error),
+                ScopedErrorKind::ChannelHistoryFull
+            );
+        }
     }
 
     #[tokio::test]
@@ -1294,6 +1579,220 @@ mod tests {
         assert_eq!(channel_list[0]["isPrivate"], false);
     }
 
+    /// ADR 0055 plan slices S41d and S42d: the new fields cross with exactly
+    /// the keys the frontend validates; a reaction shows as its chip and
+    /// lists its reactor, and a withdrawal removes both; a pin shows in the
+    /// message's flag, the channel's count and the pinned list, and an
+    /// unpin ends it; a bad emoji and an unknown message are refused.
+    #[tokio::test]
+    async fn reactions_and_pins_cross_the_message_and_channel_dtos() {
+        async fn first_message(
+            state: &DesktopState,
+            space_id: &str,
+            channel_id: &str,
+        ) -> serde_json::Value {
+            let page = state
+                .scoped_channel_messages(space_id.to_owned(), channel_id.to_owned(), None, 16)
+                .await
+                .unwrap();
+            serde_json::to_value(page).unwrap()["messages"][0].clone()
+        }
+        async fn first_channel(state: &DesktopState, space_id: &str) -> serde_json::Value {
+            let channels = state
+                .scoped_space_channels(space_id.to_owned())
+                .await
+                .unwrap();
+            serde_json::to_value(channels).unwrap()["channels"][0].clone()
+        }
+
+        let (_directory, state) = ready_state().await;
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let local_account_id = encode_id(identity.account_id().as_bytes());
+        let created = state
+            .scoped_create_space("Marks Space".to_owned())
+            .await
+            .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let created_channel = state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                ScopedChannelAccessChoice::Open,
+            )
+            .await
+            .unwrap();
+        let channel_id = serde_json::to_value(created_channel).unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sent = state
+            .scoped_send_message(space_id.clone(), channel_id.clone(), "react".to_owned())
+            .await
+            .unwrap();
+        let message_id = serde_json::to_value(sent).unwrap()["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let thumbs_up = "\u{1f44d}".to_owned();
+
+        let listed = serde_json::to_value(state.scoped_list_spaces().await.unwrap()).unwrap();
+        let mut space_keys: Vec<&String> =
+            listed["spaces"][0].as_object().unwrap().keys().collect();
+        space_keys.sort_unstable();
+        assert_eq!(
+            space_keys,
+            [
+                "archived",
+                "avatar",
+                "channelCount",
+                "isAdmin",
+                "isMember",
+                "isOwner",
+                "name",
+                "ownerAccountId",
+                "permissions",
+                "spaceId",
+            ]
+        );
+        let message = first_message(&state, &space_id, &channel_id).await;
+        let mut message_keys: Vec<&String> = message.as_object().unwrap().keys().collect();
+        message_keys.sort_unstable();
+        assert_eq!(
+            message_keys,
+            [
+                "authorAccountId",
+                "authorDeviceId",
+                "content",
+                "createOperationId",
+                "createdAtMs",
+                "delivery",
+                "edited",
+                "messageId",
+                "pinned",
+                "reactions",
+            ]
+        );
+        assert_eq!(message["reactions"], serde_json::json!([]));
+        assert_eq!(message["pinned"], false);
+        let channel = first_channel(&state, &space_id).await;
+        let mut channel_keys: Vec<&String> = channel.as_object().unwrap().keys().collect();
+        channel_keys.sort_unstable();
+        assert_eq!(
+            channel_keys,
+            [
+                "categoryId",
+                "channelId",
+                "channelType",
+                "isPrivate",
+                "mode",
+                "name",
+                "pinnedCount",
+                "topic",
+                "unreadCount",
+            ]
+        );
+
+        let reacted = state
+            .scoped_set_reaction(
+                space_id.clone(),
+                channel_id.clone(),
+                message_id.clone(),
+                thumbs_up.clone(),
+                true,
+            )
+            .await
+            .unwrap();
+        let reacted = serde_json::to_value(reacted).unwrap();
+        assert_eq!(reacted["operationId"].as_str().unwrap().len(), 64);
+        let chip = serde_json::json!({
+            "emoji": thumbs_up.as_str(),
+            "count": 1,
+            "reactedByMe": true,
+        });
+        assert_eq!(
+            first_message(&state, &space_id, &channel_id).await["reactions"],
+            serde_json::json!([chip])
+        );
+        let reactors = state
+            .scoped_message_reactors(
+                space_id.clone(),
+                channel_id.clone(),
+                message_id.clone(),
+                thumbs_up.clone(),
+                10,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reactors).unwrap(),
+            serde_json::json!({ "accountIds": [local_account_id] })
+        );
+        state
+            .scoped_set_reaction(
+                space_id.clone(),
+                channel_id.clone(),
+                message_id.clone(),
+                thumbs_up,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            first_message(&state, &space_id, &channel_id).await["reactions"],
+            serde_json::json!([])
+        );
+
+        state
+            .scoped_pin_message(space_id.clone(), channel_id.clone(), message_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            first_message(&state, &space_id, &channel_id).await["pinned"],
+            true
+        );
+        assert_eq!(first_channel(&state, &space_id).await["pinnedCount"], 1);
+        let pinned = state
+            .scoped_pinned_messages(space_id.clone(), channel_id.clone())
+            .await
+            .unwrap();
+        let pinned = serde_json::to_value(pinned).unwrap();
+        assert_eq!(pinned["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(pinned["messages"][0]["messageId"], message_id.as_str());
+        let unpinned = state
+            .scoped_unpin_message(space_id.clone(), channel_id.clone(), message_id.clone())
+            .await
+            .unwrap();
+        let unpinned = serde_json::to_value(unpinned).unwrap();
+        assert_eq!(unpinned["operationIds"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            first_message(&state, &space_id, &channel_id).await["pinned"],
+            false
+        );
+        assert_eq!(first_channel(&state, &space_id).await["pinnedCount"], 0);
+
+        assert!(matches!(
+            state
+                .scoped_set_reaction(
+                    space_id.clone(),
+                    channel_id.clone(),
+                    message_id,
+                    "ab".to_owned(),
+                    true,
+                )
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert!(matches!(
+            state
+                .scoped_pin_message(space_id, channel_id, "0".repeat(64))
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
+    }
+
     /// ADR 0055 plan slice S17b: over a running local-only network, the
     /// invite link and the join link a device creates both carry its own
     /// endpoint's loopback address -- the only address a local-only peer can
@@ -1460,6 +1959,8 @@ mod tests {
                 },
                 edited: false,
                 delivery,
+                reactions: Vec::new(),
+                pinned: false,
             }
         }
 

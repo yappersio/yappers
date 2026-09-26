@@ -37,7 +37,9 @@
 //!    [`ScopedRoomUseCases::seal_retained_epochs`]).
 //!
 //! A channel this device does not read is skipped: it holds no key there and
-//! could state nothing of it in a record.
+//! could state nothing of it in a record. So is a deleted channel, and every
+//! channel of a deleted Space (ADR 0055 plan slice S41c): nothing is ever
+//! written or read there again, so none of its keys or records is owed.
 //!
 //! # When
 //!
@@ -410,7 +412,8 @@ impl ScopedRoomUseCases {
 
     /// [`Self::sweep_channels`] for one channel as `author`, this device's
     /// own account, recording `losses` (every loss for `None`): nothing
-    /// unless it reads the channel, then each step the module doc lists that
+    /// unless it reads the channel and neither the channel nor its Space is
+    /// deleted (ADR 0055 plan slice S41c), then each step the module doc lists that
     /// its standing allows, each against the state the step before left. The
     /// channel is folded once, and again only after a step committed
     /// something, so a sweep that finds nothing to do costs the room lock
@@ -432,10 +435,10 @@ impl ScopedRoomUseCases {
         ];
         let local_account_id = author.account_id();
         let mut state = authoring::fetch_state(&self.app, room_id, &scopes)?;
-        if state
+        let reads = state
             .channel_lane_basis(channel_id, local_account_id)
-            .is_none()
-        {
+            .is_some();
+        if !reads || state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(());
         }
         let manages_channels = state

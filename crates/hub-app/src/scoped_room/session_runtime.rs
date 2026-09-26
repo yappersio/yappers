@@ -1297,6 +1297,9 @@ async fn run(
     mut commands: mpsc::Receiver<RuntimeCommand>,
 ) {
     let local_account_id = identity.account_id();
+    // Plan slice S44e: a device that went offline announces itself again
+    // from this start on.
+    super::space_presence::network_started(&app);
     let (mut accept_rx, accept_loop_task) = spawn_accept_loop(listener, cancel.clone());
     let mut listener_closed = false;
     let mut commands_closed = false;
@@ -1826,6 +1829,9 @@ async fn run(
     permit_request_tasks.shutdown().await;
     sweeps.shutdown().await;
     let _ = accept_loop_task.await;
+    // Plan slice S44e: every session ended; each Space's presence and
+    // typing task ends with its books until the next start.
+    super::space_presence::network_stopped(&app);
 }
 
 /// Installs `handle` as the session for `key`, resolving a same-tick

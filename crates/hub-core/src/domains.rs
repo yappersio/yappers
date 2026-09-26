@@ -113,6 +113,8 @@ pub enum SignatureDomain {
     VoiceState,
     VoiceLinkInitiatorProof,
     VoiceLinkResponderProof,
+    PresenceState,
+    TypingSignal,
 }
 
 impl SignatureDomain {
@@ -216,6 +218,8 @@ impl SignatureDomain {
             Self::VoiceState => b"hub.voice-state-signature.v1",
             Self::VoiceLinkInitiatorProof => b"hub.voice-link-initiator-proof-signature.v1",
             Self::VoiceLinkResponderProof => b"hub.voice-link-responder-proof-signature.v1",
+            Self::PresenceState => b"hub.presence-state-signature.v1",
+            Self::TypingSignal => b"hub.typing-signal-signature.v1",
         }
     }
 
@@ -262,7 +266,9 @@ impl SignatureDomain {
             }
             Self::RoomScopedSessionInitiatorProof
             | Self::RoomScopedSessionResponderProof
-            | Self::VoiceState => MessageType::RoomScoped,
+            | Self::VoiceState
+            | Self::PresenceState
+            | Self::TypingSignal => MessageType::RoomScoped,
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof
             | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,

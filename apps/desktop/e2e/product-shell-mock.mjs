@@ -1,3 +1,9 @@
+import assert from "node:assert/strict";
+
+// `installTauriMock` below is handed to Playwright's `addInitScript`, which
+// serializes this one function's own source and runs it in the browser
+// before any page script -- it must stay self-contained (only its own
+// parameter, no closure over this module's other imports or exports).
 export function installTauriMock(initial) {
   window.__HUB_TEST_ONBOARDING_HANDOFF__ =
     initial.handoffMode ?? "skip";
@@ -810,7 +816,7 @@ export function installTauriMock(initial) {
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,
     contentPolicyCalls: () => structuredClone(contentPolicyCalls),
-    activeListeners: () => listeners.size,
+    listenerEventNames: () => [...listenerEvents.values()],
     resources: () => ({
       timeouts: activeTimeouts.size,
       intervals: activeIntervals.size,
@@ -1047,6 +1053,41 @@ export function installTauriMock(initial) {
       };
     },
   };
+}
+
+// The event names the desktop shell registers once an account is ready,
+// mounted unconditionally by `DesktopShell` regardless of which route is
+// open: the invalidation stream (`STATE_CHANGED_EVENT`,
+// `src/bridge/stateEvents.ts`), Space voice's two events kept for the whole
+// session rather than only the Spaces route (plan slice V9,
+// `SCOPED_VOICE_CHANGED_EVENT`/`SCOPED_VOICE_SPEAKING_EVENT` in
+// `src/bridge/scopedVoiceBridge.ts`, subscribed by
+// `src/features/scopedSpaces/useScopedVoiceOwner.ts`), and the relay
+// fallback/recovery notice the feedback host mounts unconditionally (plan
+// slice N1, `RELAY_STATUS_CHANGED_EVENT` in
+// `src/bridge/relaySettingsBridge.ts`, subscribed by
+// `src/app/shell/RelayStatusToast.tsx`).
+export const EXPECTED_SHELL_LISTENER_EVENTS = [
+  "app-state-changed",
+  "relay-status-changed",
+  "scoped-voice-changed",
+  "scoped-voice-speaking",
+].sort();
+
+/**
+ * Asserts a mock's currently active Tauri event listeners -- event names as
+ * `__HUB_TEST__.listenerEventNames()` reports them -- are exactly the
+ * shell's expected startup set, each registered once. Comparing the sorted
+ * names against the expected set catches both a leaked duplicate
+ * subscription (an extra entry) and a missing one in the same assertion.
+ */
+export function assertShellListeners(eventNames, context) {
+  const sorted = [...eventNames].sort();
+  assert.deepEqual(
+    sorted,
+    EXPECTED_SHELL_LISTENER_EVENTS,
+    `${context}: active listeners were ${JSON.stringify(sorted)}, expected exactly one each of ${JSON.stringify(EXPECTED_SHELL_LISTENER_EVENTS)}`,
+  );
 }
 
 export function mockState() {

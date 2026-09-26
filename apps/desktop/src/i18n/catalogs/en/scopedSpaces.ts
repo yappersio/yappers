@@ -224,6 +224,8 @@ export const scopedSpacesMessages = {
   },
   permissionLabel: (permission: ScopedPermission): string => {
     switch (permission) {
+      case "add_reactions":
+        return "Add reactions";
       case "view_channel":
         return "View channels";
       case "send_message":
@@ -510,6 +512,8 @@ export const scopedSpacesMessages = {
         return "Local storage is unavailable on this device right now.";
       case "scoped_audio_unavailable":
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
+      case "scoped_channel_history_full":
+        return "This channel's history is full. New changes can't be saved here, and reading it may not work on this device.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       case "scoped_avatar_invalid_type":

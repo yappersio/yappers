@@ -1,0 +1,1169 @@
+//! In-process tests for plan slice S44e: online presence
+//! (`super::space_presence`) over real sessions on
+//! `hub_net::scoped_link::MemoryNetwork` with a paused clock, which also
+//! moves the presence clock (`voice_presence::presence_now_ms`), so
+//! heartbeats and expiry run on virtual time. A member's side of its session
+//! with the owner is driven by hand ([`ManualPeer`]), so a test writes
+//! presence frames of its own -- stale, forged, foreign or requests -- and
+//! sees every frame the owner's session sends back.
+//!
+//! `TestAccount`, `endpoint_id_from_seed`, `dial_pair`, `invite_and_join`,
+//! `space_with_members`, `handshake_with_owner`, `ManualPeer`, `eventually`
+//! and `settle` are trimmed copies of `voice_presence_tests.rs`'s own
+//! helpers, per the convention of copying rather than sharing across sibling
+//! test modules.
+
+use std::{sync::Arc, time::Duration};
+
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
+    limits::{
+        LAST_SEEN_RETENTION_MS, PRESENCE_EXPIRY_MS, PRESENCE_HEARTBEAT_INTERVAL_MS,
+        PRESENCE_REQUEST_MIN_INTERVAL_MS,
+    },
+    message::MessageType,
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
+    },
+    room_scope::derive_room_scope_id,
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedPresenceStates,
+    },
+    wire::{Ed25519Signature, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{
+    EndpointMode, HubTransportPath, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkTransport,
+    ScopedListener, ScopedSendStream, read_frame_generic, write_frame_generic,
+};
+use hub_store::{LocalIdentity, RoomScopedLastSeen};
+use tokio::sync::mpsc;
+
+use crate::{HubApp, InitialVaultProtector};
+
+use super::{
+    EstablishedScopedSession, ScopedMemberPresence, authoring, scoped_session_accept,
+    scoped_session_initiate, space_presence, sync, voice_presence,
+};
+
+/// Bound on waiting for what the live path delivers: well inside a
+/// heartbeat, so no heartbeat can be what delivered it.
+const LIVE_BOUND: Duration = Duration::from_secs(10);
+
+/// Bound on a hand-driven member reading one frame: longer than any test
+/// here runs.
+const FRAME_BOUND: Duration = Duration::from_secs(900);
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`, with an owned `Arc<DeviceKeyBundle>` moved out of its vault
+/// session by binding one throwaway `LocalOnly` endpoint.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+        }
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Derives a valid Iroh endpoint identity from a byte seed, along with the
+/// raw `hub-core` identity `MemoryNetwork` keys endpoints by.
+fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
+    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
+    let public = secret.public();
+    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
+    (public, core_id)
+}
+
+/// One connected pair of `ScopedLink`s over `network`: the dialer's own link
+/// and the link the listener accepted.
+async fn dial_pair(
+    network: &MemoryNetwork,
+    dialer_seed: u8,
+    listener_seed: u8,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial scoped link"),
+        accept_result.expect("accept scoped link"),
+    )
+}
+
+/// Invites `member` into `owner`'s Space and admits its acceptance into
+/// `owner`'s store, `member` importing the Space's history first. Returns
+/// the acceptance's operation id.
+fn invite_and_join(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    base_ms: u64,
+) -> RoomOperationId {
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, member.account_id(), base_ms + 10)
+        .expect("invite member");
+    let space_ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read owner's space scope operations");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new())
+        .expect("member imports space ops");
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(&member.device, &ticket, base_ms + 20)
+        .expect("build join request");
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(&member.device, &ticket, request, base_ms + 30)
+        .expect("member accepts invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
+        .expect("owner imports acceptance");
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+    accept_op.unsigned.operation_id
+}
+
+/// One Space `owner` creates, every account of `members` invited and
+/// admitted in `owner`'s store, each pair holding the other's authority.
+fn space_with_members(owner: &TestAccount, members: &[&TestAccount], base_ms: u64) -> RoomId {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+    let mut step_ms = base_ms + 100;
+    for member in members {
+        invite_and_join(owner, member, room_id, step_ms);
+        step_ms += 100;
+    }
+    room_id
+}
+
+/// Completes a real handshake between `member`, dialing, and `owner` over a
+/// fresh link pair, and starts `owner`'s sync loop -- which only accepts the
+/// sync stream, so it runs once `member` opens and writes to it. Returns
+/// `member`'s link and `owner`'s session handle.
+async fn handshake_with_owner(
+    network: &MemoryNetwork,
+    member: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> (Arc<dyn ScopedLink>, sync::ScopedSyncHandle) {
+    let (member_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted): (Result<EstablishedScopedSession, _>, _) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            member_link.clone(),
+            room_id,
+            &member.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    initiated.expect("the member initiates");
+    let owner_session = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        owner_link,
+        accepted.expect("the owner accepts"),
+        Arc::clone(&owner.device),
+    );
+    (member_link, owner_session)
+}
+
+/// A member's side of a session with the owner, driven by hand (see the
+/// module doc): the member completes a real handshake as the dialer, the
+/// owner runs its real session, and every frame the owner sends arrives on
+/// `frames`.
+struct ManualPeer {
+    _link: Arc<dyn ScopedLink>,
+    send: ScopedSendStream,
+    frames: mpsc::UnboundedReceiver<RoomScopedFrameKind>,
+    owner_session: sync::ScopedSyncHandle,
+}
+
+impl ManualPeer {
+    async fn connect(
+        network: &MemoryNetwork,
+        member: &TestAccount,
+        owner: &TestAccount,
+        room_id: RoomId,
+        seeds: (u8, u8),
+    ) -> Self {
+        let (link, owner_session) =
+            handshake_with_owner(network, member, owner, room_id, seeds).await;
+        let (send, mut recv) = link.open_bi().await.expect("open the sync stream");
+        let (frames_tx, frames) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let read = read_frame_generic(&mut recv, &[MessageType::RoomScoped], FRAME_BOUND);
+                let Ok(frame) = read.await else {
+                    return;
+                };
+                let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(frame.body()) else {
+                    return;
+                };
+                if frames_tx.send(frame.kind).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            _link: link,
+            send,
+            frames,
+            owner_session,
+        }
+    }
+
+    /// Writes one frame to the owner; the first one starts its session.
+    async fn write(&mut self, kind: RoomScopedFrameKind) {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        };
+        let body = encode_canonical_body(&frame).expect("encode a frame");
+        write_frame_generic(&mut self.send, MessageType::RoomScoped, &body, LIVE_BOUND)
+            .await
+            .expect("write a frame");
+    }
+
+    /// What `wanted` picks from the next frame the owner sends that it picks
+    /// anything from, skipping the others; `None` when no such frame arrives
+    /// within `within` of virtual time, or the owner's session ended.
+    async fn next_frame<T>(
+        &mut self,
+        within: Duration,
+        mut wanted: impl FnMut(&RoomScopedFrameKind) -> Option<T>,
+    ) -> Option<T> {
+        let frames = &mut self.frames;
+        tokio::time::timeout(within, async move {
+            loop {
+                let kind = frames.recv().await?;
+                if let Some(found) = wanted(&kind) {
+                    return Some(found);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Writes `kind` as the first frame, and waits until the owner's session
+    /// has started, which its opening heads round shows.
+    async fn start(&mut self, kind: RoomScopedFrameKind) {
+        self.write(kind).await;
+        let started = self
+            .next_frame(LIVE_BOUND, |kind| {
+                matches!(kind, RoomScopedFrameKind::Heads { .. }).then_some(())
+            })
+            .await;
+        assert!(started.is_some(), "the owner's session never started");
+    }
+
+    async fn stop(self) {
+        let _ = self.owner_session.stop().await;
+    }
+}
+
+/// Waits until `done` holds, checking every 10 ms of virtual time for at most
+/// `within`. `false` when the bound passes first.
+async fn eventually(within: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if done() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Cooperatively yields long enough for already-queued, non-timer work to
+/// settle, without advancing the clock.
+async fn settle() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The presence clock's now.
+fn presence_now_ms() -> u64 {
+    voice_presence::presence_now_ms().expect("the presence clock is available")
+}
+
+/// The topic a Space's presence travels on: its governance scope's id.
+fn space_topic(room_id: RoomId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic")
+}
+
+/// A state of `account`'s device in `room_id`, signed by it.
+fn signed_state(
+    account: &TestAccount,
+    room_id: RoomId,
+    sequence: u64,
+    flags: PresenceFlags,
+    created_at_ms: u64,
+) -> SignedPresenceState {
+    account
+        .device
+        .sign_presence_state(PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id: account.account_id(),
+            device_id: account.device.device_id(),
+            device_generation: account.device.generation(),
+            incarnation: PresenceIncarnation::from_bytes([7; 16]),
+            sequence,
+            flags,
+            created_at_ms,
+        })
+        .expect("sign a presence state")
+}
+
+/// A `PresenceState` frame of `states` on `room_id`'s topic.
+fn presence_states(room_id: RoomId, states: Vec<SignedPresenceState>) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceState {
+        topic: space_topic(room_id),
+        states: RoomScopedPresenceStates::new(states).expect("bounded presence states"),
+    }
+}
+
+/// The state of `account_id` a `PresenceState` frame carries, if `kind` is
+/// one carrying any.
+fn carried_state(
+    kind: &RoomScopedFrameKind,
+    account_id: AccountId,
+) -> Option<PresenceStateUnsigned> {
+    let RoomScopedFrameKind::PresenceState { states, .. } = kind else {
+        return None;
+    };
+    states
+        .as_slice()
+        .iter()
+        .find(|state| state.unsigned.account_id == account_id)
+        .map(|state| state.unsigned)
+}
+
+/// What `account`'s book shows of `member` in `room_id` now.
+fn presence_of(account: &TestAccount, room_id: RoomId, member: AccountId) -> ScopedMemberPresence {
+    account
+        .app
+        .scoped_rooms()
+        .space_presence(room_id)
+        .expect("list the Space's presence")
+        .into_iter()
+        .find(|presence| presence.account_id == member)
+        .expect("the member is listed")
+}
+
+/// The last-seen row `account`'s store holds of `member` in `room_id`: its
+/// evidence or tombstone.
+fn stored_row(
+    account: &TestAccount,
+    room_id: RoomId,
+    member: AccountId,
+) -> Option<RoomScopedLastSeen> {
+    account
+        .app
+        .store()
+        .room_scoped_last_seen(room_id)
+        .expect("read the stored last seen")
+        .into_iter()
+        .find(|row| row.state.unsigned.account_id == member)
+}
+
+/// The last seen `account`'s store holds of `member` in `room_id`.
+fn stored_last_seen(account: &TestAccount, room_id: RoomId, member: AccountId) -> Option<u64> {
+    stored_row(account, room_id, member).map(|row| row.last_seen_ms)
+}
+
+/// A `PresenceRequest` frame on `room_id`'s topic, not asking for last
+/// seen: a harmless first frame too.
+fn presence_request(room_id: RoomId) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::PresenceRequest {
+        topic: space_topic(room_id),
+        with_last_seen: false,
+    }
+}
+
+/// Plan slice S44e: as a session starts, the owner sends its own state --
+/// the first of its incarnation -- and, its book being cold, asks for the
+/// member's with last seen; the member's own state shows it online, and the
+/// owner's own row is online while it holds the session.
+#[tokio::test(start_paused = true)]
+async fn a_session_announces_this_device_and_asks_a_cold_book() {
+    let owner = TestAccount::create("s44e-start-owner").await;
+    let member = TestAccount::create("s44e-start-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (owner_id, member_id) = (owner.account_id(), member.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (10, 11)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+
+    let announced = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner announces itself");
+    assert_eq!(announced.sequence, 1);
+    assert_eq!(announced.flags, PresenceFlags::NONE);
+    assert_eq!(announced.device_id, owner.device.device_id());
+    let asked = peer
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::PresenceRequest {
+                topic,
+                with_last_seen,
+            } => Some((*topic, *with_last_seen)),
+            _ => None,
+        })
+        .await
+        .expect("the owner's cold book asks");
+    assert_eq!(asked, (space_topic(room_id), true));
+
+    let online = || presence_of(&owner, room_id, member_id).online;
+    assert!(
+        eventually(LIVE_BOUND, online).await,
+        "the member never showed online"
+    );
+    let own = presence_of(&owner, room_id, owner_id);
+    assert!(own.online, "the owner's own row is online");
+    assert_eq!(own.link, None, "the local account never shows a link");
+
+    peer.stop().await;
+}
+
+/// Plan slice S44e: this device repeats its state every minute; turning
+/// sharing off sends one `OFFLINE | HIDDEN` state and then nothing, and
+/// turning it on again announces a fresh incarnation.
+#[tokio::test(start_paused = true)]
+async fn heartbeats_repeat_every_minute_until_sharing_stops() {
+    let owner = TestAccount::create("s44e-heartbeat-owner").await;
+    let member = TestAccount::create("s44e-heartbeat-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let owner_id = owner.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (12, 13)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+    let first = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner announces itself");
+
+    let heartbeat_bound = Duration::from_millis(PRESENCE_HEARTBEAT_INTERVAL_MS) + LIVE_BOUND;
+    let heartbeat = peer
+        .next_frame(heartbeat_bound, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner repeats its state");
+    assert_eq!(heartbeat.incarnation, first.incarnation);
+    assert_eq!(heartbeat.sequence, first.sequence + 1);
+    assert!(heartbeat.created_at_ms >= first.created_at_ms + PRESENCE_HEARTBEAT_INTERVAL_MS);
+
+    let rooms = owner.app.scoped_rooms();
+    // Turned off a while after the heartbeat, so its hidden state is created
+    // at the toggle time itself.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let hidden_since_ms = presence_now_ms();
+    rooms
+        .set_presence_sharing(Some(hidden_since_ms))
+        .expect("turn sharing off");
+    assert!(!rooms.presence_sharing());
+    let hidden = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner hides itself");
+    assert_eq!(hidden.flags, PresenceFlags::OFFLINE | PresenceFlags::HIDDEN);
+    assert_eq!(hidden.sequence, heartbeat.sequence + 1);
+    assert_eq!(hidden.created_at_ms, hidden_since_ms);
+    let quiet = Duration::from_millis(2 * PRESENCE_HEARTBEAT_INTERVAL_MS);
+    let more = peer
+        .next_frame(quiet, |kind| carried_state(kind, owner_id))
+        .await;
+    assert_eq!(more, None, "nothing follows the hidden state");
+    assert!(!presence_of(&owner, room_id, owner_id).online);
+
+    rooms.set_presence_sharing(None).expect("turn sharing on");
+    let again = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner announces itself again");
+    assert_ne!(again.incarnation, first.incarnation);
+    assert_eq!(again.sequence, 1);
+    assert_eq!(again.flags, PresenceFlags::NONE);
+
+    peer.stop().await;
+}
+
+/// Plan slice S44e: a member is online until its state expires, 150 seconds
+/// after it was created; then it shows its last seen, which the store keeps.
+/// While it is online, the owner shows its session's link.
+#[tokio::test(start_paused = true)]
+async fn a_member_is_online_until_its_state_expires() {
+    let owner = TestAccount::create("s44e-expiry-owner").await;
+    let member = TestAccount::create("s44e-expiry-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let transport = ScopedLinkTransport {
+        path: HubTransportPath::Direct,
+        rtt_ms: Some(24),
+    };
+    network.set_transport(
+        endpoint_id_from_seed(14).1,
+        endpoint_id_from_seed(15).1,
+        transport,
+    );
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (14, 15)).await;
+    // Created before it arrives, so its receipt never clamps it.
+    let created_at_ms = presence_now_ms() - 5;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, created_at_ms);
+    peer.start(presence_states(room_id, vec![state])).await;
+
+    let online = || presence_of(&owner, room_id, member_id).online;
+    assert!(
+        eventually(LIVE_BOUND, online).await,
+        "the member never showed online"
+    );
+    let shown = presence_of(&owner, room_id, member_id);
+    let link = shown
+        .link
+        .expect("the owner holds a session with the member");
+    assert_eq!(link.path, HubTransportPath::Direct);
+    assert_eq!(link.rtt_ms, Some(24));
+    assert_eq!(stored_last_seen(&owner, room_id, member_id), None);
+
+    let expiry = created_at_ms + PRESENCE_EXPIRY_MS;
+    tokio::time::sleep(Duration::from_millis(
+        expiry.saturating_sub(presence_now_ms()),
+    ))
+    .await;
+    let offline = || !presence_of(&owner, room_id, member_id).online;
+    assert!(
+        eventually(LIVE_BOUND, offline).await,
+        "the member never expired"
+    );
+    let shown = presence_of(&owner, room_id, member_id);
+    assert_eq!(shown.last_seen_ms, Some(created_at_ms));
+    assert_eq!(shown.link, None, "no link for a member that is not online");
+    // The view turns offline at the expiry itself; the Space's task stores
+    // the last seen when its own sweep runs at that same instant, which may
+    // come after this test task resumes.
+    let stored = || stored_last_seen(&owner, room_id, member_id) == Some(created_at_ms);
+    assert!(
+        eventually(LIVE_BOUND, stored).await,
+        "the owner never stored the member's last seen"
+    );
+
+    peer.stop().await;
+}
+
+/// Plan slice S44e: a stale state, a forged one, one of an account that is
+/// no member and one naming the owner's own device are all dropped; a valid
+/// one after them is held.
+#[tokio::test(start_paused = true)]
+async fn invalid_states_are_dropped() {
+    let owner = TestAccount::create("s44e-invalid-owner").await;
+    let member = TestAccount::create("s44e-invalid-member").await;
+    let stranger = TestAccount::create("s44e-invalid-stranger").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (owner_id, member_id) = (owner.account_id(), member.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (16, 17)).await;
+    peer.start(RoomScopedFrameKind::PresenceRequest {
+        topic: space_topic(room_id),
+        with_last_seen: false,
+    })
+    .await;
+    // Past the window in which the member's states answer the owner's own
+    // request, which would take a stale one as evidence.
+    tokio::time::sleep(Duration::from_millis(space_presence::ANSWER_WINDOW_MS)).await;
+
+    let now_ms = presence_now_ms();
+    let stale = signed_state(&member, room_id, 1, PresenceFlags::NONE, now_ms - 200_000);
+    let mut forged = signed_state(&member, room_id, 2, PresenceFlags::NONE, now_ms);
+    let mut signature = *forged.device_signature.as_bytes();
+    signature[0] ^= 0xFF;
+    forged.device_signature = Ed25519Signature::from_bytes(signature);
+    let foreign = signed_state(&stranger, room_id, 1, PresenceFlags::NONE, now_ms);
+    let own = signed_state(&owner, room_id, 9, PresenceFlags::NONE, now_ms);
+    for state in [stale, forged, foreign, own] {
+        peer.write(presence_states(room_id, vec![state])).await;
+    }
+    settle().await;
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    assert!(!presence.holds_state_of(room_id, member_id));
+    assert!(!presence.holds_state_of(room_id, stranger.account_id()));
+    assert!(!presence.holds_state_of(room_id, owner_id));
+    assert_eq!(presence.last_seen_of(room_id, member_id), None);
+
+    let valid = signed_state(&member, room_id, 3, PresenceFlags::NONE, now_ms + 1);
+    peer.write(presence_states(room_id, vec![valid])).await;
+    let held = || presence.holds_state_of(room_id, member_id);
+    assert!(
+        eventually(LIVE_BOUND, held).await,
+        "the valid state was dropped"
+    );
+
+    peer.stop().await;
+}
+
+/// Plan slice S44e: a request is answered at most once a minute per peer;
+/// the answer is what tells the member's own state back, since forwarding
+/// never sends a peer what it sent.
+#[tokio::test(start_paused = true)]
+async fn a_request_is_answered_once_a_minute() {
+    let owner = TestAccount::create("s44e-request-owner").await;
+    let member = TestAccount::create("s44e-request-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+    let request = || RoomScopedFrameKind::PresenceRequest {
+        topic: space_topic(room_id),
+        with_last_seen: false,
+    };
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (18, 19)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+    tokio::time::sleep(Duration::from_millis(space_presence::ANSWER_WINDOW_MS)).await;
+
+    peer.write(request()).await;
+    let answered = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, member_id))
+        .await
+        .expect("the request is answered with the held states");
+    assert_eq!(answered.sequence, 1);
+    peer.write(request()).await;
+    let again = peer
+        .next_frame(Duration::from_secs(20), |kind| {
+            carried_state(kind, member_id)
+        })
+        .await;
+    assert_eq!(again, None, "a second request within the minute is ignored");
+
+    let heartbeat = signed_state(&member, room_id, 2, PresenceFlags::NONE, presence_now_ms());
+    peer.write(presence_states(room_id, vec![heartbeat])).await;
+    tokio::time::sleep(Duration::from_millis(PRESENCE_REQUEST_MIN_INTERVAL_MS)).await;
+    peer.write(request()).await;
+    let later = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, member_id))
+        .await
+        .expect("a request a minute later is answered");
+    assert_eq!(later.sequence, 2);
+
+    peer.stop().await;
+}
+
+/// Plan slice S44e: a kick drops the kicked member's presence and erases its
+/// stored last seen at once.
+#[tokio::test(start_paused = true)]
+async fn a_kick_drops_the_member_and_its_last_seen() {
+    let owner = TestAccount::create("s44e-kick-owner").await;
+    let member = TestAccount::create("s44e-kick-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (20, 21)).await;
+    // Created before they arrive, so their receipt never clamps them.
+    let created_at_ms = presence_now_ms() - 5;
+    let online = signed_state(&member, room_id, 1, PresenceFlags::NONE, created_at_ms);
+    peer.start(presence_states(room_id, vec![online])).await;
+    let offline = signed_state(
+        &member,
+        room_id,
+        2,
+        PresenceFlags::OFFLINE,
+        created_at_ms + 1,
+    );
+    peer.write(presence_states(room_id, vec![offline])).await;
+    let stored = || stored_last_seen(&owner, room_id, member_id) == Some(created_at_ms + 1);
+    assert!(
+        eventually(LIVE_BOUND, stored).await,
+        "the last seen was never stored"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member_id, 5_000)
+        .expect("the owner kicks the member");
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    let dropped = || {
+        !presence.holds_state_of(room_id, member_id)
+            && presence.last_seen_of(room_id, member_id).is_none()
+            && stored_last_seen(&owner, room_id, member_id).is_none()
+    };
+    assert!(
+        eventually(LIVE_BOUND, dropped).await,
+        "the kicked member stayed"
+    );
+
+    peer.stop().await;
+}
+
+/// Review finding P-2: sharing turned off with no network, before any
+/// session, is signed as the next session starts: that session receives the
+/// owner's hidden state, created at the time sharing was turned off, and
+/// the owner's answers carry it too.
+#[tokio::test(start_paused = true)]
+async fn sharing_turned_off_without_a_network_reaches_the_next_session() {
+    let owner = TestAccount::create("p2-toggle-owner").await;
+    let member = TestAccount::create("p2-toggle-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let owner_id = owner.account_id();
+    // Turned off a minute ago, while no network ran.
+    let hidden_since_ms = presence_now_ms() - 60_000;
+    owner
+        .app
+        .scoped_rooms()
+        .set_presence_sharing(Some(hidden_since_ms))
+        .expect("turn sharing off");
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (40, 41)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+    let hidden = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner tells the new session it hides");
+    assert_eq!(hidden.flags, PresenceFlags::OFFLINE | PresenceFlags::HIDDEN);
+    assert_eq!(hidden.created_at_ms, hidden_since_ms);
+    assert!(!presence_of(&owner, room_id, owner_id).online);
+
+    tokio::time::sleep(Duration::from_millis(space_presence::ANSWER_WINDOW_MS)).await;
+    peer.write(presence_request(room_id)).await;
+    let answered = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the answer carries the owner's hidden state");
+    assert_eq!(answered, hidden);
+
+    peer.stop().await;
+}
+
+/// Review finding P-2: a member's tombstone survives this device's
+/// restart, and a member that missed the hiding answers the restarted
+/// device's cold request with older evidence and the state before the
+/// hiding, both of which it refuses.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_device_keeps_a_tombstone_and_refuses_older_evidence() {
+    let owner = TestAccount::create("p2-tombstone-owner").await;
+    let hider = TestAccount::create("p2-tombstone-hider").await;
+    let other = TestAccount::create("p2-tombstone-other").await;
+    let room_id = space_with_members(&owner, &[&hider, &other], 1_000);
+    let (hider_id, other_id) = (hider.account_id(), other.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut from_hider = ManualPeer::connect(&network, &hider, &owner, room_id, (42, 43)).await;
+    // Created before they arrive, so their receipt never clamps them.
+    let created_at_ms = presence_now_ms() - 5;
+    let online = signed_state(&hider, room_id, 1, PresenceFlags::NONE, created_at_ms);
+    from_hider
+        .start(presence_states(room_id, vec![online]))
+        .await;
+    let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+    let hidden = signed_state(&hider, room_id, 2, flags, created_at_ms + 1);
+    from_hider
+        .write(presence_states(room_id, vec![hidden]))
+        .await;
+    let tombstone = || stored_row(&owner, room_id, hider_id).map(|row| row.state) == Some(hidden);
+    assert!(
+        eventually(LIVE_BOUND, tombstone).await,
+        "the tombstone was never stored"
+    );
+    from_hider.stop().await;
+
+    // The owner's session runtime stops and starts again: its books go.
+    space_presence::network_stopped(&owner.app);
+    space_presence::network_started(&owner.app);
+    let restarted = presence_of(&owner, room_id, hider_id);
+    assert!(!restarted.online);
+    assert_eq!(restarted.last_seen_ms, None, "the tombstone survived");
+
+    let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (44, 45)).await;
+    from_other.start(presence_request(room_id)).await;
+    let asked = from_other
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::PresenceRequest { with_last_seen, .. } => Some(*with_last_seen),
+            _ => None,
+        })
+        .await;
+    assert_eq!(asked, Some(true), "the restarted owner asks for last seen");
+    let older = signed_state(
+        &hider,
+        room_id,
+        1,
+        PresenceFlags::OFFLINE,
+        created_at_ms - 3_600_000,
+    );
+    from_other
+        .write(presence_states(room_id, vec![older]))
+        .await;
+    from_other
+        .write(presence_states(room_id, vec![online]))
+        .await;
+    // Its own state after them shows once they were all taken.
+    let own = signed_state(&other, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    from_other.write(presence_states(room_id, vec![own])).await;
+    let other_online = || presence_of(&owner, room_id, other_id).online;
+    assert!(
+        eventually(LIVE_BOUND, other_online).await,
+        "the answering member never showed online"
+    );
+    let shown = presence_of(&owner, room_id, hider_id);
+    assert!(!shown.online, "the state before the hiding is a replay");
+    assert_eq!(shown.last_seen_ms, None, "older evidence is refused");
+    let stored = stored_row(&owner, room_id, hider_id).map(|row| row.state);
+    assert_eq!(stored, Some(hidden), "the store keeps the tombstone");
+
+    from_other.stop().await;
+}
+
+/// Review findings P-3 and D-3: going offline holds until the session
+/// runtime starts again. A session starting meanwhile announces nothing of
+/// this device, whose own row stays offline; the first session after the
+/// start announces it under a fresh incarnation.
+#[tokio::test(start_paused = true)]
+async fn a_session_after_going_offline_announces_nothing() {
+    let owner = TestAccount::create("p3-offline-owner").await;
+    let member = TestAccount::create("p3-offline-member").await;
+    let other = TestAccount::create("p3-offline-other").await;
+    let room_id = space_with_members(&owner, &[&member, &other], 1_000);
+    let owner_id = owner.account_id();
+    let announcement = |kind: &RoomScopedFrameKind| {
+        carried_state(kind, owner_id).filter(|state| !state.flags.contains(PresenceFlags::OFFLINE))
+    };
+
+    let network = MemoryNetwork::new();
+    let mut first = ManualPeer::connect(&network, &member, &owner, room_id, (46, 47)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    first.start(presence_states(room_id, vec![state])).await;
+    let announced = first
+        .next_frame(LIVE_BOUND, announcement)
+        .await
+        .expect("the owner announces itself");
+
+    owner.app.scoped_rooms().go_offline();
+    let offline = first
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner goes offline");
+    assert_eq!(offline.flags, PresenceFlags::OFFLINE);
+
+    let mut second = ManualPeer::connect(&network, &other, &owner, room_id, (48, 49)).await;
+    let state = signed_state(&other, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    second.start(presence_states(room_id, vec![state])).await;
+    let quiet = Duration::from_millis(2 * PRESENCE_HEARTBEAT_INTERVAL_MS);
+    let meanwhile = second.next_frame(quiet, announcement).await;
+    assert_eq!(meanwhile, None, "announced while offline");
+    assert!(!presence_of(&owner, room_id, owner_id).online);
+    second.stop().await;
+
+    space_presence::network_started(&owner.app);
+    let mut third = ManualPeer::connect(&network, &other, &owner, room_id, (50, 51)).await;
+    let state = signed_state(&other, room_id, 2, PresenceFlags::NONE, presence_now_ms());
+    third.start(presence_states(room_id, vec![state])).await;
+    let again = third
+        .next_frame(LIVE_BOUND, announcement)
+        .await
+        .expect("the owner announces itself after the start");
+    assert_ne!(again.incarnation, announced.incarnation);
+
+    first.stop().await;
+    third.stop().await;
+}
+
+/// Review finding P-5: a stored last seen past the 30-day retention is shown
+/// no more at once, and the Space's task prunes it from memory and the store
+/// on its daily deadline while the app keeps running.
+#[tokio::test(start_paused = true)]
+async fn a_last_seen_past_the_retention_goes_while_the_app_runs() {
+    let owner = TestAccount::create("p5-retention-owner").await;
+    let member = TestAccount::create("p5-retention-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+    // Seen half a day short of the retention, before the Space's book starts.
+    let seen_ms = presence_now_ms() - LAST_SEEN_RETENTION_MS + 12 * 3_600_000;
+    let evidence = signed_state(&member, room_id, 1, PresenceFlags::OFFLINE, seen_ms);
+    let row = RoomScopedLastSeen {
+        last_seen_ms: seen_ms,
+        state: evidence,
+    };
+    owner
+        .app
+        .store()
+        .put_room_scoped_last_seen(&[row])
+        .expect("store the last seen");
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (52, 53)).await;
+    peer.start(presence_request(room_id)).await;
+    let shown = presence_of(&owner, room_id, member_id);
+    assert_eq!(shown.last_seen_ms, Some(seen_ms));
+    peer.stop().await;
+
+    tokio::time::sleep(Duration::from_secs(13 * 3_600)).await;
+    let shown = presence_of(&owner, room_id, member_id);
+    assert_eq!(shown.last_seen_ms, None, "past the retention");
+    assert!(
+        stored_last_seen(&owner, room_id, member_id).is_some(),
+        "the daily prune is still to come"
+    );
+
+    tokio::time::sleep(Duration::from_secs(11 * 3_600)).await;
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    let pruned = || {
+        stored_last_seen(&owner, room_id, member_id).is_none()
+            && presence.last_seen_of(room_id, member_id).is_none()
+    };
+    assert!(
+        eventually(LIVE_BOUND, pruned).await,
+        "the daily prune never ran"
+    );
+}
+
+/// Review finding P-7: a Space's presence task ends, and its book goes, once
+/// the Space admits the local account's removal.
+#[tokio::test(start_paused = true)]
+async fn a_kick_of_the_local_account_ends_its_presence_task() {
+    let owner = TestAccount::create("p7-kick-owner").await;
+    let member = TestAccount::create("p7-kick-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+
+    // The member's device is the one under test: the owner's side of the
+    // session is driven by hand.
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &owner, &member, room_id, (54, 55)).await;
+    let state = signed_state(&owner, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+    let presence = member.app.scoped_room_runtime.space_presence();
+    let wake = presence.task_wake(room_id).expect("a task runs");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, member.account_id(), 5_000)
+        .expect("the owner kicks the member");
+    let space_ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .expect("read the owner's Space operations");
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new())
+        .expect("the member admits its kick");
+    let book_gone = || presence.task_wake(room_id).is_none();
+    assert!(
+        eventually(LIVE_BOUND, book_gone).await,
+        "the book outlived the local account's removal"
+    );
+
+    // The session still holds the book's wake (review finding R2-6); once it
+    // ends, only this test holds it, so the task has ended too.
+    peer.stop().await;
+    let ended = || Arc::strong_count(&wake) == 1;
+    assert!(
+        eventually(LIVE_BOUND, ended).await,
+        "the task outlived the local account's removal"
+    );
+}
+
+/// Review finding P-7: the session runtime's stop ends the Space's presence
+/// task and takes its book; the Space's next session starts it again and
+/// announces this device under a fresh incarnation.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_network_ends_the_presence_task_until_the_next_session() {
+    let owner = TestAccount::create("p7-stop-owner").await;
+    let member = TestAccount::create("p7-stop-member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let owner_id = owner.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (56, 57)).await;
+    let state = signed_state(&member, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    peer.start(presence_states(room_id, vec![state])).await;
+    let first = peer
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner announces itself");
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    let wake = presence.task_wake(room_id).expect("a task runs");
+    peer.stop().await;
+
+    space_presence::network_stopped(&owner.app);
+    let ended = || presence.task_wake(room_id).is_none() && Arc::strong_count(&wake) == 1;
+    assert!(
+        eventually(LIVE_BOUND, ended).await,
+        "the task outlived the network"
+    );
+
+    let mut again = ManualPeer::connect(&network, &member, &owner, room_id, (58, 59)).await;
+    let state = signed_state(&member, room_id, 2, PresenceFlags::NONE, presence_now_ms());
+    again.start(presence_states(room_id, vec![state])).await;
+    let announced = again
+        .next_frame(LIVE_BOUND, |kind| carried_state(kind, owner_id))
+        .await
+        .expect("the owner announces itself again");
+    assert_ne!(announced.incarnation, first.incarnation);
+    assert!(
+        presence.task_wake(room_id).is_some(),
+        "the next session starts the task again"
+    );
+
+    again.stop().await;
+}
+
+/// Review finding R2-1: the hider's clock runs 120 s ahead. Its heartbeat
+/// from 30 s before it hid -- answered to the restarted owner by a member
+/// that missed the hiding, once too old to count as online -- has a later
+/// time than the tombstone's receipt, and is refused all the same: the
+/// device's own order decides. The restarted book holds the tombstone
+/// before its first session reads anything.
+#[tokio::test(start_paused = true)]
+async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
+    let owner = TestAccount::create("r21-clock-owner").await;
+    let hider = TestAccount::create("r21-clock-hider").await;
+    let other = TestAccount::create("r21-clock-other").await;
+    let room_id = space_with_members(&owner, &[&hider, &other], 1_000);
+    let (hider_id, other_id) = (hider.account_id(), other.account_id());
+    let ahead_ms = 120_000;
+
+    let network = MemoryNetwork::new();
+    let mut from_hider = ManualPeer::connect(&network, &hider, &owner, room_id, (60, 61)).await;
+    let heartbeat_ms = presence_now_ms() + ahead_ms;
+    let heartbeat = signed_state(&hider, room_id, 1, PresenceFlags::NONE, heartbeat_ms);
+    from_hider
+        .start(presence_states(room_id, vec![heartbeat]))
+        .await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+    let hidden_ms = presence_now_ms() + ahead_ms;
+    let hidden = signed_state(&hider, room_id, 2, flags, hidden_ms);
+    from_hider
+        .write(presence_states(room_id, vec![hidden]))
+        .await;
+    let tombstone = || stored_row(&owner, room_id, hider_id).map(|row| row.state) == Some(hidden);
+    assert!(
+        eventually(LIVE_BOUND, tombstone).await,
+        "the tombstone was never stored"
+    );
+    from_hider.stop().await;
+
+    // The owner's network restarts, and the heartbeat grows too old to
+    // count as online: an answer can only offer it as evidence.
+    space_presence::network_stopped(&owner.app);
+    space_presence::network_started(&owner.app);
+    let too_old_ms = heartbeat_ms + PRESENCE_EXPIRY_MS + 1_000;
+    tokio::time::sleep(Duration::from_millis(too_old_ms - presence_now_ms())).await;
+
+    let mut from_other = ManualPeer::connect(&network, &other, &owner, room_id, (62, 63)).await;
+    let own = signed_state(&other, room_id, 1, PresenceFlags::NONE, presence_now_ms());
+    from_other.start(presence_states(room_id, vec![own])).await;
+    let asked = from_other
+        .next_frame(LIVE_BOUND, |kind| match kind {
+            RoomScopedFrameKind::PresenceRequest { with_last_seen, .. } => Some(*with_last_seen),
+            _ => None,
+        })
+        .await;
+    assert_eq!(asked, Some(true), "the restarted owner asks for last seen");
+    from_other
+        .write(presence_states(room_id, vec![heartbeat]))
+        .await;
+    // A later state of its own shows once the heartbeat was taken or not.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let later = signed_state(&other, room_id, 2, PresenceFlags::NONE, presence_now_ms());
+    from_other
+        .write(presence_states(room_id, vec![later]))
+        .await;
+    let taken = || {
+        owner
+            .app
+            .scoped_room_runtime
+            .space_presence()
+            .last_seen_of(room_id, other_id)
+            .is_some_and(|seen| seen.state == later)
+    };
+    assert!(
+        eventually(LIVE_BOUND, taken).await,
+        "the answering member's later state never arrived"
+    );
+    let shown = presence_of(&owner, room_id, hider_id);
+    assert!(!shown.online);
+    assert_eq!(shown.last_seen_ms, None, "the heartbeat is refused");
+    let stored = stored_row(&owner, room_id, hider_id).map(|row| row.state);
+    assert_eq!(stored, Some(hidden), "the store keeps the tombstone");
+
+    from_other.stop().await;
+}

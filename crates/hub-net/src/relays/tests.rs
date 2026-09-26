@@ -1,0 +1,174 @@
+use std::time::Duration;
+
+use iroh::test_utils::run_relay_server;
+
+use super::*;
+
+const INVALID: Result<&str, CustomRelaysError> = Err(CustomRelaysError::Invalid { index: 0 });
+const SCHEME: Result<&str, CustomRelaysError> = Err(CustomRelaysError::Scheme { index: 0 });
+const TOO_LONG: Result<&str, CustomRelaysError> = Err(CustomRelaysError::TooLong { index: 0 });
+
+/// How single entries read: the canonical URL each becomes, or why it is
+/// refused. The desktop's `relaySettingsModel.test.ts` runs the same table
+/// against its own copy of the rules; change both together.
+#[test]
+fn custom_relay_urls_follow_the_shared_rules() {
+    // Nine 60-character labels: a valid host whose URL is over 512 bytes.
+    let too_long = format!("https://{}org", format!("{}.", "a".repeat(60)).repeat(9));
+    let cases = [
+        (
+            "https://relay.example.org",
+            Ok("https://relay.example.org/"),
+        ),
+        (
+            "  https://relay.example.org/  ",
+            Ok("https://relay.example.org/"),
+        ),
+        (
+            "https://RELAY.Example.org:8443/",
+            Ok("https://relay.example.org:8443/"),
+        ),
+        (
+            "https://relay.example.org:443",
+            Ok("https://relay.example.org/"),
+        ),
+        ("https://203.0.113.9", Ok("https://203.0.113.9/")),
+        ("http://localhost:3340", Ok("http://localhost:3340/")),
+        ("http://127.0.0.1:3340", Ok("http://127.0.0.1:3340/")),
+        ("http://[::1]:3340", Ok("http://[::1]:3340/")),
+        ("", INVALID),
+        ("   ", INVALID),
+        ("relay.example.org", INVALID),
+        ("https://", INVALID),
+        ("https://user:secret@relay.example.org", INVALID),
+        ("https://relay.example.org/?token=1", INVALID),
+        ("https://relay.example.org/#top", INVALID),
+        ("https://relay.example.org/relay", INVALID),
+        ("http://relay.example.org", SCHEME),
+        ("http://192.0.2.7:3340", SCHEME),
+        ("ftp://relay.example.org", SCHEME),
+        ("wss://relay.example.org", SCHEME),
+        (too_long.as_str(), TOO_LONG),
+    ];
+    for (entry, expected) in cases {
+        let parsed = CustomRelays::parse(&[entry]).map(|relays| relays.urls()[0].to_string());
+        assert_eq!(parsed, expected.map(str::to_owned), "{entry:?}");
+    }
+}
+
+#[test]
+fn custom_relay_lists_hold_one_to_three_distinct_urls() {
+    let none: [&str; 0] = [];
+    assert_eq!(CustomRelays::parse(&none), Err(CustomRelaysError::Empty));
+    assert_eq!(
+        CustomRelays::parse(&[
+            "https://a.example.org",
+            "https://b.example.org",
+            "https://c.example.org",
+            "https://d.example.org",
+        ]),
+        Err(CustomRelaysError::TooMany)
+    );
+    let three = CustomRelays::parse(&[
+        "https://a.example.org",
+        "https://b.example.org",
+        "https://c.example.org",
+    ])
+    .unwrap();
+    assert_eq!(three.urls().len(), 3);
+    assert_eq!(three.urls()[2].as_str(), "https://c.example.org/");
+    assert!(three.contains(&"https://b.example.org/".parse().unwrap()));
+    assert_eq!(
+        CustomRelays::parse(&["https://a.example.org", "https://A.example.org:443/"]),
+        Err(CustomRelaysError::Duplicate { index: 1 })
+    );
+    assert_eq!(
+        CustomRelays::parse(&["https://a.example.org", "http://relay.example.org"]),
+        Err(CustomRelaysError::Scheme { index: 1 })
+    );
+    assert_eq!(CustomRelaysError::Duplicate { index: 1 }.index(), Some(1));
+    assert_eq!(CustomRelaysError::TooMany.index(), None);
+}
+
+#[test]
+fn only_a_custom_choice_changes_the_relay_mode() {
+    assert_eq!(RelayChoice::default(), RelayChoice::Default);
+    assert_eq!(RelayChoice::Default.relay_mode(), None);
+    let custom = CustomRelays::parse(&["https://relay.example.org"]).unwrap();
+    assert_eq!(
+        RelayChoice::Custom(custom.clone()).relay_mode(),
+        Some(RelayMode::custom(custom.urls().iter().cloned()))
+    );
+    assert_eq!(
+        custom.relay_map(),
+        RelayMode::custom(custom.urls().iter().cloned()).relay_map()
+    );
+    assert!(!default_relay_map().is_empty());
+}
+
+#[test]
+fn every_published_change_takes_the_next_seq() {
+    let publisher = RelayStatusPublisher::default();
+    let mut statuses = publisher.subscribe();
+    let custom = RelayChoice::Custom(CustomRelays::parse(&["https://relay.example.org"]).unwrap());
+    let update = |seq, choice: &RelayChoice, status| RelayStatusUpdate {
+        seq,
+        choice: choice.clone(),
+        status,
+    };
+    let none = RelayChoice::Default;
+    assert_eq!(
+        *statuses.borrow_and_update(),
+        update(0, &none, RelayRouteStatus::Off)
+    );
+    assert!(!publisher.publish(&none, RelayRouteStatus::Off));
+    assert!(!statuses.has_changed().unwrap());
+    assert!(publisher.publish(&custom, RelayRouteStatus::CustomConnecting));
+    assert!(statuses.has_changed().unwrap());
+    assert_eq!(
+        *statuses.borrow_and_update(),
+        update(1, &custom, RelayRouteStatus::CustomConnecting)
+    );
+    assert!(
+        !publisher
+            .clone()
+            .publish(&custom, RelayRouteStatus::CustomConnecting)
+    );
+    assert!(!statuses.has_changed().unwrap());
+    // The same status from a runtime on other relays is a change.
+    assert!(publisher.publish(&none, RelayRouteStatus::CustomConnecting));
+    assert!(publisher.publish(&none, RelayRouteStatus::Off));
+    assert_eq!(publisher.current(), update(3, &none, RelayRouteStatus::Off));
+}
+
+#[tokio::test]
+async fn a_probe_answers_from_a_live_relay() {
+    let (_map, url, server) = run_relay_server().await.expect("start a local test relay");
+    let connect_time = tokio::time::timeout(
+        Duration::from_secs(30),
+        probe_relay_with(url, Duration::from_secs(20), RelayTls::insecure_for_tests()),
+    )
+    .await
+    .expect("the probe finished within its own timeout")
+    .expect("the live test relay answered the probe");
+    assert!(connect_time < Duration::from_secs(20));
+    server.shutdown().await.expect("stop the test relay");
+}
+
+#[tokio::test]
+async fn a_probe_of_a_closed_port_is_unreachable() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let url = format!("https://127.0.0.1:{port}").parse().unwrap();
+    let probed = tokio::time::timeout(
+        Duration::from_secs(20),
+        probe_relay_with(url, Duration::from_secs(2), RelayTls::insecure_for_tests()),
+    )
+    .await
+    .expect("the probe gave up within its own timeout");
+    assert!(
+        matches!(probed, Err(RelayProbeError::Unreachable { .. })),
+        "{probed:?}"
+    );
+}

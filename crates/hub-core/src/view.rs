@@ -1,38 +1,35 @@
 //! Canonical deterministic account-view checkpoint bodies.
 
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
-    codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
+    domain::{
+        PacketActivity, SpaceDirectoryBootstrap, activity_retention_coordinates_are_valid,
+        validate_space_directory_bootstrap,
     },
-    domain::{PacketActivity, activity_retention_coordinates_are_valid},
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
-        OperationId, RelationshipEventId, RoomId,
+        OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEW_BYTES,
         CONTACT_VIEWS, DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
-        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS,
-        ROOM_MEMBERSHIP_ACCOUNT_TIPS, ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES,
-        ROOM_MEMBERSHIP_FRONTIER_TIPS, ROOM_MEMBERSHIP_VIEWS, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES,
-        TRUSTED_SOURCE_HEADS,
+        RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS, SPACE_DIRECTORY_ROOMS,
+        SPACE_DIRECTORY_VIEW_BYTES, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifest,
-    room_join::RoomMembershipWitness,
     wire::{ContactState, ReducedContactState, WireVersion},
 };
 
 pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
 pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
 pub type ActivityViews = BoundedVec<ActivityView, ACTIVITY_VIEWS>;
-pub type CreatedRoomViews = BoundedVec<CreatedRoomView, ROOM_MEMBERSHIP_VIEWS>;
-pub type RoomMembershipViews = BoundedVec<RoomMembershipView, ROOM_MEMBERSHIP_ACCOUNT_TIPS>;
+pub type SpaceDirectoryViews = BoundedVec<SpaceDirectoryView, SPACE_DIRECTORY_ROOMS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
 
@@ -81,22 +78,16 @@ pub struct ActivityRetentionView {
     pub minimum_generation: u32,
 }
 
+/// One live incarnation of the account's Space directory (ADR 0055 plan
+/// slice S37a, owner decision 61): joined by a `SPACE_DIRECTORY_JOINED`
+/// record and not ended by any `SPACE_DIRECTORY_LEFT`. `bootstrap` and
+/// `joined_at_ms` come from the selected joined record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CreatedRoomView {
+pub struct SpaceDirectoryView {
     pub room_id: RoomId,
-    pub creator_genesis_operation_id: OperationId,
-    pub created_operation_id: OperationId,
-    pub created_at_ms: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomMembershipView {
-    pub room_id: RoomId,
-    pub membership_epoch: u32,
-    pub membership_witness: RoomMembershipWitness,
-    pub provider_account_id: AccountId,
-    pub membership_operation_id: OperationId,
-    pub authored_at_ms: u64,
+    pub membership_operation_id: RoomOperationId,
+    pub bootstrap: SpaceDirectoryBootstrap,
+    pub joined_at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,8 +130,7 @@ pub struct AccountReductionIdBody {
     pub source_heads: TrustedSourceHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ReducedContactViews,
-    pub created_rooms: CreatedRoomViews,
-    pub room_memberships: RoomMembershipViews,
+    pub space_directory: SpaceDirectoryViews,
     pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
@@ -215,31 +205,15 @@ impl ActivityRetentionView {
     }
 }
 
-impl RoomMembershipView {
-    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
-        if self.membership_epoch == 0
-            || self.room_id.as_bytes() == &[0; 32]
-            || self.provider_account_id.as_bytes() == &[0; 32]
-            || self.membership_operation_id.as_bytes() == &[0; 32]
-        {
-            return Err(ViewShapeError::InvalidRoomMembership);
-        }
-        self.membership_witness
-            .validate_shape()
-            .map_err(|_| ViewShapeError::InvalidRoomMembership)?;
-        Ok(())
-    }
-}
-
-impl CreatedRoomView {
+impl SpaceDirectoryView {
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.room_id.as_bytes() == &[0; 32]
-            || self.creator_genesis_operation_id.as_bytes() == &[0; 32]
-            || self.created_operation_id.as_bytes() == &[0; 32]
+            || self.membership_operation_id.as_bytes() == &[0; 32]
         {
-            return Err(ViewShapeError::InvalidCreatedRoom);
+            return Err(ViewShapeError::InvalidSpaceDirectory);
         }
-        Ok(())
+        validate_space_directory_bootstrap(&self.bootstrap)
+            .map_err(|_| ViewShapeError::InvalidSpaceDirectory)
     }
 }
 
@@ -336,8 +310,7 @@ impl AccountReductionIdBody {
             }
             contact.validate_shape()?;
         }
-        validate_created_room_views(&self.created_rooms)?;
-        validate_room_membership_views(&self.room_memberships)?;
+        validate_space_directory_views(&self.space_directory)?;
         if let Some(retention) = &self.activity_retention {
             retention.validate_shape()?;
         }
@@ -379,65 +352,19 @@ fn compare_activity(left: &ActivityView, right: &ActivityView) -> Ordering {
         .then_with(|| left.operation_id.cmp(&right.operation_id))
 }
 
-pub(crate) fn validate_room_membership_views(
-    memberships: &RoomMembershipViews,
+/// A Space directory is sorted and unique by `(room_id,
+/// membership_operation_id)`, and every entry is well formed.
+pub(crate) fn validate_space_directory_views(
+    directory: &SpaceDirectoryViews,
 ) -> Result<(), ViewShapeError> {
-    let memberships = memberships.as_slice();
-    if !memberships.windows(2).all(|pair| {
+    if !directory.as_slice().windows(2).all(|pair| {
         (pair[0].room_id, pair[0].membership_operation_id)
             < (pair[1].room_id, pair[1].membership_operation_id)
     }) {
-        return Err(ViewShapeError::RoomMembershipsNotSortedUnique);
+        return Err(ViewShapeError::SpaceDirectoryNotSortedUnique);
     }
-    let mut room_id = None;
-    let mut room_tips = 0_usize;
-    let mut semantic_tips = BTreeSet::new();
-    let mut canonical_bytes = 0_usize;
-    for membership in memberships {
-        membership.validate_shape()?;
-        if room_id == Some(membership.room_id) {
-            room_tips += 1;
-        } else {
-            room_id = Some(membership.room_id);
-            room_tips = 1;
-        }
-        if room_tips > ROOM_MEMBERSHIP_FRONTIER_TIPS {
-            return Err(ViewShapeError::RoomMembershipTipLimit);
-        }
-        if !semantic_tips.insert((
-            membership.room_id,
-            membership.membership_epoch,
-            membership.membership_witness,
-            membership.provider_account_id,
-        )) {
-            return Err(ViewShapeError::DuplicateRoomMembershipTip);
-        }
-        canonical_bytes = canonical_bytes
-            .checked_add(
-                encode_canonical_body(membership)
-                    .map_err(|_| ViewShapeError::InvalidRoomMembership)?
-                    .len(),
-            )
-            .ok_or(ViewShapeError::RoomMembershipByteLimit)?;
-        if canonical_bytes > ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES {
-            return Err(ViewShapeError::RoomMembershipByteLimit);
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_created_room_views(
-    created_rooms: &CreatedRoomViews,
-) -> Result<(), ViewShapeError> {
-    if !created_rooms
-        .as_slice()
-        .windows(2)
-        .all(|pair| pair[0].room_id < pair[1].room_id)
-    {
-        return Err(ViewShapeError::CreatedRoomsNotSortedUnique);
-    }
-    for created_room in created_rooms.as_slice() {
-        created_room.validate_shape()?;
+    for entry in directory.as_slice() {
+        entry.validate_shape()?;
     }
     Ok(())
 }
@@ -466,20 +393,10 @@ pub enum ViewShapeError {
     ContactsNotSortedUnique,
     #[error("account cannot contain itself as a contact")]
     SelfContact,
-    #[error("room membership metadata is invalid")]
-    InvalidRoomMembership,
-    #[error("created-room metadata is invalid")]
-    InvalidCreatedRoom,
-    #[error("created rooms are not sorted and unique by room id")]
-    CreatedRoomsNotSortedUnique,
-    #[error("room memberships are not sorted and unique by room id")]
-    RoomMembershipsNotSortedUnique,
-    #[error("a room membership frontier exceeds its tip limit")]
-    RoomMembershipTipLimit,
-    #[error("room membership projection contains a semantic duplicate tip")]
-    DuplicateRoomMembershipTip,
-    #[error("room membership projection exceeds its canonical byte limit")]
-    RoomMembershipByteLimit,
+    #[error("space directory entry is invalid")]
+    InvalidSpaceDirectory,
+    #[error("space directory is not sorted and unique by room and incarnation")]
+    SpaceDirectoryNotSortedUnique,
     #[error("activity is not in canonical selector and descending-sequence order")]
     ActivityNotSortedUnique,
     #[error("derived account view id does not match its canonical body")]
@@ -510,27 +427,15 @@ pub fn derive_account_view_id(
 
 impl private::Sealed for AccountReductionIdBody {}
 
-impl private::Sealed for RoomMembershipView {}
+impl private::Sealed for SpaceDirectoryView {}
 
-impl private::Sealed for CreatedRoomView {}
-
-impl CanonicalBody for CreatedRoomView {
-    const BODY_NAME: &'static str = "created-room-view-v1";
-    const MAX_BODY_BYTES: usize = ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES;
+impl CanonicalBody for SpaceDirectoryView {
+    const BODY_NAME: &'static str = "space-directory-view-v1";
+    const MAX_BODY_BYTES: usize = SPACE_DIRECTORY_VIEW_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        CreatedRoomView::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid created-room-view-v1"))
-    }
-}
-
-impl CanonicalBody for RoomMembershipView {
-    const BODY_NAME: &'static str = "room-membership-view-v1";
-    const MAX_BODY_BYTES: usize = ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES;
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        RoomMembershipView::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid room-membership-view-v1"))
+        SpaceDirectoryView::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid space-directory-view-v1"))
     }
 }
 

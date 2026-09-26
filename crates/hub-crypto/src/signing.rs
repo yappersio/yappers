@@ -13,6 +13,9 @@ mod space_mailbox_request;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
 pub(crate) use media_key_grant::sign_media_key_grant;
 pub use media_key_grant::verify_media_key_grant_signature;
+mod presence_state;
+pub(crate) use presence_state::sign_presence_state;
+pub use presence_state::verify_presence_state_signature;
 pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
 pub(crate) use space_mailbox_request::{
@@ -21,6 +24,9 @@ pub(crate) use space_mailbox_request::{
 pub use space_mailbox_request::{
     verify_space_mailbox_cancel_request_signature, verify_space_mailbox_submit_request_signature,
 };
+mod typing_signal;
+pub(crate) use typing_signal::sign_typing_signal;
+pub use typing_signal::verify_typing_signal_signature;
 mod voice_link;
 pub(crate) use voice_link::sign_voice_link_device_proof;
 pub use voice_link::verify_voice_link_device_proof_signature;

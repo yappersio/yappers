@@ -22,6 +22,8 @@ function channel(
     isPrivate: false,
     unreadCount: overrides.unreadCount ?? 0,
     categoryId,
+    topic: null,
+    pinnedCount: 0,
   };
 }
 
@@ -51,6 +53,8 @@ function minimalMessage(id: string) {
     edited: false,
     content: { kind: "deleted" as const },
     delivery: null,
+    reactions: [],
+    pinned: false,
   };
 }
 

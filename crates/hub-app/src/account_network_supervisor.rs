@@ -629,7 +629,7 @@ impl AccountNetworkSupervisor {
                     Arc::clone(&self.app),
                     self.mode,
                     mailbox,
-                    self.config,
+                    self.config.clone(),
                     content.clone(),
                 )
                 .await
@@ -639,7 +639,7 @@ impl AccountNetworkSupervisor {
                     Arc::clone(&self.app),
                     self.mode,
                     mailbox,
-                    self.config,
+                    self.config.clone(),
                 )
                 .await
             }

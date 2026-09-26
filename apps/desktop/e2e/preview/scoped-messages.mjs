@@ -11,11 +11,7 @@
 
 import { base64UrlFromHex, hexCursor, parseHexCursor } from "./ids.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import {
-  CIPHERTEXT_OVERHEAD_BYTES,
-  channelModeFor,
-  publicMessageView,
-} from "./scoped-state.mjs";
+import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor } from "./scoped-state.mjs";
 
 const MAX_PAGE_LIMIT = 200;
 /** How long a sent message stays "sent" before a device of another account holds it. */
@@ -173,23 +169,8 @@ export function messageHandlers(context) {
       }
       const start = Math.max(0, end - limit);
       return {
-        messages: channel.messages.slice(start, end).reverse().map(publicMessageView),
+        messages: channel.messages.slice(start, end).reverse(),
         nextCursor: start > 0 ? hexCursor(start) : null,
-      };
-    },
-    // Not folded into `scoped_channel_messages`/`scoped_search_messages`
-    // themselves (`ScopedMessageDto.reactions`/`.pinned`, planned): today's
-    // frozen `parseScopedMessage` (scopedMessageDto.ts) is strict about its
-    // keys, so a caller that wants them fetches this alongside either one
-    // and matches rows by `messageId`.
-    scoped_channel_message_marks(args) {
-      const { channel } = readableTextChannel(args);
-      return {
-        marks: channel.messages.map((message) => ({
-          messageId: message.messageId,
-          reactions: message.reactions.map((reaction) => ({ ...reaction })),
-          pinned: message.pinned,
-        })),
       };
     },
     scoped_send_message(args) {
@@ -335,7 +316,7 @@ export function messageHandlers(context) {
       if (offset === null) refuse("scoped_invalid_input");
       const limit = clampLimit(args.limit);
       return {
-        results: matches.slice(offset, offset + limit).map(publicMessageView),
+        results: matches.slice(offset, offset + limit),
         nextCursor: offset + limit < matches.length ? hexCursor(offset + limit) : null,
       };
     },

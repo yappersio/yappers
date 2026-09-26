@@ -76,6 +76,18 @@ pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS: TableDefinition<&[u8], &
     TableDefinition::new("room_scoped_mailbox_cancel_recipients");
 pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_PENDING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_mailbox_cancel_pending");
+// ADR 0055 plan slice S42s: this device's decrypted reactions, by room,
+// channel, target message create and reaction (schema 69).
+pub(crate) const ROOM_SCOPED_REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_cache");
+// ADR 0055 plan slice S44c, owner decision 79: each member account's
+// last-seen evidence, by room and account (schema 69).
+pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_last_seen");
+// ADR 0055 plan slice S37a, owner decision 67: how this device came to hold
+// each Space and when it first admitted its genesis, by room (schema 69).
+pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_room_origin");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -290,7 +302,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 124] = [
+pub(crate) const TABLE_NAMES: [&str; 127] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -321,6 +333,9 @@ pub(crate) const TABLE_NAMES: [&str; 124] = [
     "room_scoped_mailbox_cancel_lanes",
     "room_scoped_mailbox_cancel_recipients",
     "room_scoped_mailbox_cancel_pending",
+    "room_scoped_reaction_cache",
+    "room_scoped_last_seen",
+    "room_scoped_room_origin",
     "meta",
     "local_source_log",
     "local_source_heads",

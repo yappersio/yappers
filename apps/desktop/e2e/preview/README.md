@@ -121,30 +121,24 @@ real pairing needs a second device.
 
 ### Wave 3: channels, reactions, pins, presence and typing (S37, S41, S42, S44, S45)
 
-Planned for master's backend (`backend-dto-contract.md`); mocked here first so
-the wave-3 screen packages can build against them. Every field is real,
-mutable state, never a hardcoded number a later read could contradict.
+Mocked here to match master's backend (`backend-dto-contract.md`). Every
+field is real, mutable state, never a hardcoded number a later read could
+contradict.
 
-**Not folded into the existing DTOs.** `ScopedSpaceSummaryDto.archived`,
-`ScopedChannelSummaryDto.topic`/`.pinnedCount`, `ScopedMessageDto.reactions`/
-`.pinned` and `ScopedSpaceListResponse.syncing` are the contract's planned
-home for this data, but `scoped_list_spaces`, `scoped_space_channels`,
-`scoped_channel_messages` and `scoped_search_messages` still answer their
-*current* shape byte for byte: their bridge parsers (`scopedSpacesBridge.ts`'s
-`parseScopedSpaceSummary`/`parseScopedChannelSummary`/
-`parseScopedSpaceListResponse`, `scopedMessageDto.ts`'s `parseScopedMessage`)
-are strict (`exactKeys`) and "frozen" (`ownership.json`) -- no redesign
-package may edit them, and an unrecognized key throws "shape is invalid"
-rather than being ignored. Adding these fields to those responses directly
-breaks every scoped Space, channel and message read in the whole app, not
-just this harness's own tests, until the real backend lands and updates that
-bridge to match. Until then, the same state answers through its own small
-command instead, for a caller to fetch alongside the original read and merge
-by id:
+**Not folded into the existing DTOs.** `ScopedSpaceListResponse.syncing` is
+the contract's planned home for the `syncing-space` scenario's placeholder
+rows, but `scoped_list_spaces` still answers its real shape byte for byte:
+its bridge parser (`scopedSpacesBridge.ts`'s `parseScopedSpaceListResponse`)
+is strict (`exactKeys`) and "frozen" (`ownership.json`) -- no redesign
+package may edit it, and an unrecognized key throws "shape is invalid"
+rather than being ignored. `archived` (`ScopedSpaceSummaryDto`), `topic`/
+`pinnedCount` (`ScopedChannelSummaryDto`) and `reactions`/`pinned`
+(`ScopedMessageDto`) landed on the real bridge with master's wave B2, so they
+are folded straight into `scoped_list_spaces`, `scoped_space_channels`,
+`scoped_channel_messages` and `scoped_search_messages` themselves now. Until
+`syncing` lands too, its state answers through its own small command
+instead, for a caller to fetch alongside the original read and merge by id:
 
-- `scoped_space_archived({ spaceId })` -> `{ archived }`.
-- `scoped_channel_settings({ spaceId, channelId })` -> `{ topic, pinnedCount }`.
-- `scoped_channel_message_marks({ spaceId, channelId })` -> `{ marks: [{ messageId, reactions, pinned }] }`.
 - `scoped_syncing_spaces()` -> `{ syncing }` (the `syncing-space` scenario's
   two placeholder rows; every other scenario answers `[]`).
 
@@ -159,8 +153,8 @@ shape is free to match the contract exactly):
 - `scoped_rename_space({ spaceId, name })` needs `manage_space`.
   `scoped_delete_space({ spaceId })` is owner-only and irreversible: it
   archives the Space and drops the owner from its members, so it disappears
-  from the owner's own list while other members keep theirs (and can still
-  read `scoped_space_archived`).
+  from the owner's own list while other members keep theirs and see it in
+  their own `scoped_list_spaces` summary as `archived`.
 - `scoped_set_reaction({ spaceId, channelId, messageId, emoji, present })`:
   reacting needs only channel read access, unconditionally (the contract's
   `add_reactions`, on by default, so a read-only announcement reader may
@@ -171,8 +165,7 @@ shape is free to match the contract exactly):
   account ids. `scoped_pin_message` / `scoped_unpin_message({ spaceId,
   channelId, messageId })` need `delete_others_messages`.
   `scoped_pinned_messages({ spaceId, channelId })` answers the newest 50, in
-  the contract's full message shape (reactions and all) -- safe here
-  specifically, since nothing existing reads this command yet.
+  the contract's full message shape (reactions and all).
 - `scoped_space_presence(spaceId)` answers every member's `online`,
   `lastSeenMs` and `link` (`{ path, rttMs }`, `rttMs` only for a "direct
   session" peer, never for a relayed one): derived from membership and this

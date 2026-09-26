@@ -1,0 +1,87 @@
+// Turkish catalog mirror of ../en/network.ts (see that file's own doc).
+
+import type { RelayTestError } from "../../../bridge/relaySettingsBridge";
+import type {
+  RelayListError,
+  RelayUrlError,
+} from "../../../features/settings/relaySettingsModel";
+import type { MessageCatalog } from "../../types";
+
+export const networkMessages: MessageCatalog["network"] = {
+  section: "Ağ",
+  title: "Ağ",
+  description:
+    "Cihazların başkalarına doğrudan bağlanamadığında bağlantıların aktarma sunucuları üzerinden geçer.",
+  explanation:
+    "Başkaları hangi aktarma sunucusunu kullanırsa kullansın sana ulaşmaya devam eder. Sunucun yanıt vermezse Hub kendiliğinden varsayılan sunuculara geçer, sunucun yeniden yanıt verince de ona döner.",
+  choicesLabel: "Aktarma sunucularını seç",
+  defaultRelays: "Varsayılan aktarma sunucuları",
+  defaultRelaysHint:
+    "Hub'ın üzerine kurulduğu ağ kitaplığı iroh'un geliştiricileri işletir. Kurman gereken bir şey yok.",
+  ownRelays: "Kendi aktarma sunucuların",
+  ownRelaysHint: "Kendi işlettiğin en fazla üç sunucu.",
+  statusLabel: "Şu an",
+  statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",
+  statusLocalOnly: "Yerel ağda aktarma sunucusu kullanılmıyor.",
+  statusDefault: "Varsayılan aktarma sunucuları kullanılıyor.",
+  statusConnecting: "Sunucuna bağlanılıyor...",
+  statusFallbackConnecting: "Varsayılan aktarma sunucularına bağlanılıyor...",
+  statusCustom: (host: string) => `Kendi sunucun kullanılıyor (${host}).`,
+  statusFallenBack:
+    "Sunucun yanıt vermiyor, bu yüzden Hub şimdilik varsayılan sunucuları kullanıyor.",
+  urlLabel: (position: number) => `${position}. sunucu`,
+  urlPlaceholder: "https://relay.example.org",
+  addRelay: "Sunucu ekle",
+  removeRelay: (position: number) => `${position}. sunucuyu kaldır`,
+  test: "Dene",
+  testing: "Deneniyor...",
+  connected: (time: string) => `${time} ms içinde bağlandı`,
+  testFailed: (error: RelayTestError): string => {
+    switch (error) {
+      case "invalid_url":
+        return "Bu, Hub'ın kullanabileceği bir sunucu adresi değil.";
+      case "unreachable":
+        return "Sunucu yanıt vermedi.";
+      case "unavailable":
+        return "Sunucu şu an denenemiyor. Birazdan yeniden dene.";
+    }
+  },
+  urlError: (error: RelayUrlError): string => {
+    switch (error) {
+      case "invalid":
+        return "https://relay.example.org gibi, sunucu adı ve bağlantı noktasından sonra başka bir şey içermeyen bir adres gir.";
+      case "scheme":
+        return "https:// ile başlayan bir adres kullan. http:// yalnızca bu bilgisayardaki bir sunucu için geçerli.";
+      case "too_long":
+        return "Bu adres fazla uzun.";
+      case "duplicate":
+        return "Bu sunucu listede zaten var.";
+    }
+  },
+  listError: (error: RelayListError): string => {
+    switch (error) {
+      case "empty":
+        return "En az bir sunucu ekle.";
+      case "too_many":
+        return "Hub en fazla üç sunucu kabul ediyor.";
+    }
+  },
+  refusal: (code: string): string => {
+    switch (code) {
+      case "relay_settings_unavailable":
+        return "Ağ ayarları şu an değiştirilemiyor. Birazdan yeniden dene.";
+      default:
+        return "Ağ ayarları kaydedilemedi. Yeniden dene.";
+    }
+  },
+  save: "Kaydet",
+  saved: "Ağ ayarları kaydedildi.",
+  loadError: "Ağ ayarları yüklenemedi.",
+  toastFellBack: (host: string | null): string =>
+    host === null
+      ? "Aktarma sunucuların yanıt vermiyor. Hub varsayılan sunuculara geçti."
+      : `${host} sunucun yanıt vermiyor. Hub varsayılan sunuculara geçti.`,
+  toastRecovered: (host: string) =>
+    `${host} sunucun yeniden yanıt veriyor. Hub artık onu kullanıyor.`,
+  toastDismiss: "Kapat",
+};

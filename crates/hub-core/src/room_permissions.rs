@@ -26,7 +26,10 @@ impl RoomPermissions {
     pub const MANAGE_CHANNELS: Self = Self(1 << 9);
     pub const MANAGE_ROLES: Self = Self(1 << 10);
     pub const MANAGE_SPACE: Self = Self(1 << 11);
-    pub const ALL_ASSIGNABLE: Self = Self(0x0fff);
+    /// ADR 0055 plan slice S42a: react to a message of a channel one reads,
+    /// read-only (announcement) access included, as in comparable chat apps.
+    pub const ADD_REACTIONS: Self = Self(1 << 12);
+    pub const ALL_ASSIGNABLE: Self = Self(0x1fff);
 
     pub const fn from_bits(bits: u16) -> Result<Self, RoomPermissionShapeError> {
         if bits & !Self::ALL_ASSIGNABLE.0 != 0 {

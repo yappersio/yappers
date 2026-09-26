@@ -20,7 +20,13 @@
 //! the gossip state per room. It asserts nothing about the budgets; the
 //! coordinator compares its line against them.
 //!
-//! Both tests are `#[ignore]` (never run by an ordinary `cargo test`) and
+//! [`b1_presence_bandwidth_by_online_count`] (plan slice S44g) runs the same
+//! runtimes over an idle Space whose members are all online and reports what
+//! online presence costs each device: the presence and typing frames and
+//! bytes it writes, against the design's budget of 20 KB/s, which it
+//! asserts for the mean device.
+//!
+//! All three tests are `#[ignore]` (never run by an ordinary `cargo test`) and
 //! **must each run alone**, one process per test, in release mode -- see
 //! `super::metrics`'s own module doc for exactly why (the phase timers and
 //! the writer-queue watch are process-wide, and the default test harness
@@ -29,6 +35,7 @@
 //! ```text
 //! cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::b1_measurement_tests::b1_admission_and_read_cost_by_channel_depth
 //! cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::b1_measurement_tests::b1_delivery_latency_by_member_count
+//! cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::b1_measurement_tests::b1_presence_bandwidth_by_online_count
 //! ```
 //!
 //! Env vars (all optional, each read once):
@@ -65,6 +72,25 @@
 //! - `RUST_LOG`: when set, [`b1_delivery_latency_by_member_count`] installs a
 //!   `tracing` subscriber, so the session runtime's own diagnostics show why
 //!   a session graph did not form (see [`init_test_logging`]).
+//! - `HUB_B1_PRESENCE_ONLINE` (default `100,500`): comma-separated Space
+//!   sizes, every member online, [`b1_presence_bandwidth_by_online_count`]
+//!   runs, one configuration per value.
+//! - `HUB_B1_PRESENCE_WARM_UP_S` (default `70`): seconds
+//!   [`b1_presence_bandwidth_by_online_count`] waits once the session graph
+//!   formed, so every cold snapshot and every device's first announcement
+//!   are past before it counts.
+//! - `HUB_B1_PRESENCE_WINDOW_S` (default `180`): seconds it counts, three
+//!   heartbeats.
+//!
+//! [`b1_presence_bandwidth_by_online_count`] prints one line per
+//! configuration, `B1P` and then `key=value` fields in the same style:
+//! `online`; `online_at_owner`, the members the owner shows online at the
+//! window's end; `sessions_mean`; `window_s`; `frames_per_min.<kind>` and
+//! `bytes_per_min.<kind>` for `presence`, `presence_request` and `typing`,
+//! what one device wrote per minute on average; `presence_bytes_per_s.mean`
+//! and `.max`, the presence and typing bytes one device wrote per second on
+//! average and at most; `presence_frames_per_s.mean`; and
+//! `budget_bytes_per_s`.
 //!
 //! [`b1_delivery_latency_by_member_count`] prints one line per configuration,
 //! `B1D` and then space-separated `key=value` fields, always the same keys in
@@ -171,10 +197,11 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// Parses `HUB_B1_MEMBERS` into a list of total Space sizes (owner
-/// included); falls back to `[10]` when unset, empty or unparseable.
-fn env_member_counts() -> Vec<usize> {
-    let parsed: Vec<usize> = std::env::var("HUB_B1_MEMBERS")
+/// Parses the comma-separated counts `name` holds -- `HUB_B1_MEMBERS`'s
+/// total Space sizes (owner included), or `HUB_B1_PRESENCE_ONLINE`'s online
+/// members; falls back to `default` when unset, empty or unparseable.
+fn env_counts(name: &str, default: &[usize]) -> Vec<usize> {
+    let parsed: Vec<usize> = std::env::var(name)
         .ok()
         .map(|value| {
             value
@@ -183,7 +210,11 @@ fn env_member_counts() -> Vec<usize> {
                 .collect()
         })
         .unwrap_or_default();
-    if parsed.is_empty() { vec![10] } else { parsed }
+    if parsed.is_empty() {
+        default.to_vec()
+    } else {
+        parsed
+    }
 }
 
 /// Sum of every regular file's size under `path`, recursively -- "the data
@@ -727,7 +758,7 @@ impl DeliveryKnobs {
             .and_then(|value| value.trim().parse().ok());
         let link_delay_ms = env_usize("HUB_B1_LINK_DELAY_MS", 0);
         Self {
-            member_counts: env_member_counts(),
+            member_counts: env_counts("HUB_B1_MEMBERS", &[10]),
             online,
             senders: env_usize("HUB_B1_SENDERS", 1).max(1),
             rate: env_usize("HUB_B1_RATE", 10),
@@ -1602,8 +1633,9 @@ impl Drop for DeliveryLog {
 /// The kinds [`WireCount`] splits the frames each device writes into, in
 /// the order a report line prints them: the gossip frames (M11b), the
 /// anti-entropy frames (digests, heads, `WantOps` and the `OpsPush` that
-/// answers it), the handshake stream's frames, and every other frame.
-const WIRE_KINDS: [&str; 10] = [
+/// answers it), the online presence and typing frames (plan slices S44e and
+/// S45b), the handshake stream's frames, and every other frame.
+const WIRE_KINDS: [&str; 13] = [
     "push",
     "ihave",
     "graft",
@@ -1612,15 +1644,21 @@ const WIRE_KINDS: [&str; 10] = [
     "heads",
     "want",
     "ops",
+    "presence",
+    "presence_request",
+    "typing",
     "handshake",
     "other",
 ];
 
+/// [`WIRE_KINDS`]' indices of the presence and typing frames.
+const WIRE_PRESENCE: [usize; 3] = [8, 9, 10];
+
 /// [`WIRE_KINDS`]' index of the handshake stream's frames.
-const WIRE_HANDSHAKE: usize = 8;
+const WIRE_HANDSHAKE: usize = 11;
 
 /// [`WIRE_KINDS`]' index of every frame of no other kind.
-const WIRE_OTHER: usize = 9;
+const WIRE_OTHER: usize = 12;
 
 /// The [`WIRE_KINDS`] index of a sync-stream frame whose canonical body
 /// starts with `prefix`. The body is postcard: the frame's `WireVersion`
@@ -1637,6 +1675,9 @@ fn wire_kind(prefix: &[u8]) -> usize {
         [1, 1] => 5,
         [1, 3] => 6,
         [1, 2] => 7,
+        [1, 27] => 8,
+        [1, 28] => 9,
+        [1, 29] => 10,
         _ => WIRE_OTHER,
     }
 }
@@ -2056,6 +2097,146 @@ async fn measure_delivery(
         line.count(&format!("phase.{name}.calls"), snapshot.calls)
             .measure(&format!("phase.{name}.mean_us"), mean_us);
     }
+    line.0
+}
+
+/// The design's budget for online presence (plan slice S44g): presence and
+/// typing bytes one online device writes per second.
+const PRESENCE_BUDGET_BYTES_PER_SECOND: f64 = 20_000.0;
+
+/// Plan slice S44g (ADR 0055 owner decisions 77 and 78): for each Space
+/// size in `HUB_B1_PRESENCE_ONLINE`, every member online, builds the Space
+/// ([`prepare_space`]), starts every member's full runtime over one
+/// [`MemoryNetwork`] whose write tap counts what each device writes
+/// ([`WireCount`]), waits for the session graph and
+/// `HUB_B1_PRESENCE_WARM_UP_S` more, then counts `HUB_B1_PRESENCE_WINDOW_S`
+/// seconds of an idle Space. Prints one `B1P` line per configuration (see
+/// this module's own top doc) and asserts that the mean device writes at
+/// most [`PRESENCE_BUDGET_BYTES_PER_SECOND`] of presence and typing frames.
+#[ignore = "plan slice S44g measurement: run alone via --exact, \
+            see this crate's scoped_room::b1_measurement_tests module doc"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn b1_presence_bandwidth_by_online_count() {
+    init_test_logging();
+    let warm_up = Duration::from_secs(env_usize("HUB_B1_PRESENCE_WARM_UP_S", 70) as u64);
+    let window = Duration::from_secs(env_usize("HUB_B1_PRESENCE_WINDOW_S", 180) as u64);
+    let settle_bound = env_usize("HUB_B1_SETTLE_SECS", DEFAULT_B1_SETTLE_SECS) as u64;
+    for online in env_counts("HUB_B1_PRESENCE_ONLINE", &[100, 500]) {
+        assert!(
+            online >= 2,
+            "HUB_B1_PRESENCE_ONLINE entries must be at least 2: got {online}"
+        );
+        let knobs = DeliveryKnobs {
+            member_counts: vec![online],
+            online: Some(online),
+            senders: 1,
+            rate: 0,
+            duration: window,
+            channels: 1,
+            link_delay: None,
+            settle_bound: Duration::from_secs(settle_bound),
+        };
+        let prepared = prepare_space(&knobs, online, online).await;
+        println!(
+            "{}",
+            measure_presence(&knobs, prepared, warm_up, window).await
+        );
+    }
+}
+
+/// Runs one configuration of [`b1_presence_bandwidth_by_online_count`] over
+/// `prepared` and returns its report line.
+async fn measure_presence(
+    knobs: &DeliveryKnobs,
+    prepared: PreparedSpace,
+    warm_up: Duration,
+    window: Duration,
+) -> String {
+    let PreparedSpace {
+        online,
+        room_id,
+        lanes,
+    } = prepared;
+    assert_wire_layout(room_id, lanes[0].channel_id);
+
+    let wire = WireCount::default();
+    let network = MemoryNetwork::new().with_write_tap(wire.tap());
+    let runtimes: Vec<ScopedRoomSessionRuntime> = online
+        .iter()
+        .map(|account| {
+            ScopedRoomSessionRuntime::spawn(
+                Arc::clone(&account.app),
+                account.identity,
+                Arc::clone(&account.device),
+                network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
+                network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                    as Arc<dyn ScopedListener>,
+            )
+        })
+        .collect();
+    let accounts: Vec<AccountId> = online.iter().map(RuntimeAccount::account_id).collect();
+    let topology = settle_session_topology(&runtimes, &accounts, room_id, knobs.settle_bound).await;
+    tokio::time::sleep(warm_up).await;
+
+    wire.start();
+    let window_start = Instant::now();
+    tokio::time::sleep(window).await;
+    let written = wire.stop();
+    let seconds = window_start.elapsed().as_secs_f64().max(f64::MIN_POSITIVE);
+    let online_at_owner = online[0]
+        .app
+        .scoped_rooms()
+        .space_presence(room_id)
+        .map(|members| members.iter().filter(|member| member.online).count())
+        .unwrap_or(0);
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+
+    let devices = online.len() as f64;
+    let minutes = seconds / 60.0;
+    let mut totals: WireTallies = Default::default();
+    let mut max_device_bytes = 0_u64;
+    for tallies in written.values() {
+        for kind in WIRE_PRESENCE {
+            totals[kind].frames += tallies[kind].frames;
+            totals[kind].bytes += tallies[kind].bytes;
+        }
+        let device_bytes: u64 = WIRE_PRESENCE.iter().map(|kind| tallies[*kind].bytes).sum();
+        max_device_bytes = max_device_bytes.max(device_bytes);
+    }
+    let all_bytes: u64 = WIRE_PRESENCE.iter().map(|kind| totals[*kind].bytes).sum();
+    let all_frames: u64 = WIRE_PRESENCE.iter().map(|kind| totals[*kind].frames).sum();
+    let mean_bytes_per_second = all_bytes as f64 / devices / seconds;
+
+    let mut line = ReportLine(String::from("B1P"));
+    line.count("online", online.len())
+        .count("online_at_owner", online_at_owner)
+        .measure("sessions_mean", topology.member_live_sessions_mean())
+        .measure("window_s", seconds);
+    for kind in WIRE_PRESENCE {
+        let frames = totals[kind].frames as f64 / devices / minutes;
+        line.measure(&format!("frames_per_min.{}", WIRE_KINDS[kind]), frames);
+    }
+    for kind in WIRE_PRESENCE {
+        let bytes = totals[kind].bytes as f64 / devices / minutes;
+        line.measure(&format!("bytes_per_min.{}", WIRE_KINDS[kind]), bytes);
+    }
+    line.measure("presence_bytes_per_s.mean", mean_bytes_per_second)
+        .measure(
+            "presence_bytes_per_s.max",
+            max_device_bytes as f64 / seconds,
+        )
+        .measure(
+            "presence_frames_per_s.mean",
+            all_frames as f64 / devices / seconds,
+        )
+        .measure("budget_bytes_per_s", PRESENCE_BUDGET_BYTES_PER_SECOND);
+    assert!(
+        mean_bytes_per_second <= PRESENCE_BUDGET_BYTES_PER_SECOND,
+        "online presence is over its budget: {}",
+        line.0
+    );
     line.0
 }
 

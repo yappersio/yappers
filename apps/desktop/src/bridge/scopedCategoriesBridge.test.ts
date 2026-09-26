@@ -29,6 +29,8 @@ const message = {
   edited: false,
   content: { kind: "available" as const, text: "needle", attachments: [] },
   delivery: null,
+  reactions: [],
+  pinned: false,
 };
 
 beforeEach(() => {

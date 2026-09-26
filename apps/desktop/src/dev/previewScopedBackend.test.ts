@@ -31,6 +31,12 @@ import {
 } from "../bridge/backend";
 import { getMailboxSettings, setMailboxSettings } from "../bridge/mailboxSettingsBridge";
 import {
+  getRelaySettings,
+  RELAY_STATUS_CHANGED_EVENT,
+  setRelaySettings,
+  testRelay,
+} from "../bridge/relaySettingsBridge";
+import {
   scopedExportAttachment,
   scopedFetchAttachment,
   scopedSendAttachments,
@@ -536,20 +542,65 @@ describe("preview scoped backend writes", () => {
     const operator = await setMailboxSettings({ choice: "operator" });
     expect(operator).toMatchObject({ choice: "operator", effective: "operator" });
   });
+
+  it("switches the relay choice, tests a relay and reports the status", async () => {
+    const { emitted, runScheduled } = installScenario("default");
+    expect(await getRelaySettings()).toEqual({
+      choice: "default",
+      urls: [],
+      status: { kind: "default", home: null, seq: 1 },
+      applies: true,
+    });
+    await expect(testRelay("https://relay.example.org")).resolves.toEqual({
+      ok: true,
+      connectMs: 284,
+      error: null,
+    });
+    await expect(testRelay("relay.example.org")).resolves.toMatchObject({ error: "invalid_url" });
+    await expect(
+      setRelaySettings({ choice: "custom", urls: ["https://a.example.org", "ftp://b.example.org"] }),
+    ).rejects.toEqual({ code: "relay_url_invalid", entry: 1 });
+    const custom = await setRelaySettings({ choice: "custom", urls: ["https://Relay.example.org"] });
+    expect(custom).toMatchObject({
+      choice: "custom",
+      urls: ["https://relay.example.org/"],
+      status: { kind: "custom_connecting", home: null, seq: 2 },
+    });
+    runScheduled();
+    expect((await getRelaySettings()).status).toEqual({
+      kind: "custom",
+      home: "https://relay.example.org/",
+      seq: 3,
+    });
+    expect(
+      emitted
+        .filter((entry) => entry.event === RELAY_STATUS_CHANGED_EVENT)
+        .map((entry) => (entry.payload as { status: { kind: string } }).status.kind),
+    ).toEqual(["custom_connecting", "custom"]);
+    expect(await setRelaySettings({ choice: "default" })).toMatchObject({
+      choice: "default",
+      urls: [],
+      status: { kind: "default", home: null, seq: 4 },
+    });
+  });
 });
 
 // The wave-3 commands below have no typed bridge wrapper yet (P0's brief:
 // backend-dto-contract.md), so their tests call `backend.invoke` directly --
 // the same primitive a wrapper would use -- rather than importing one that
-// does not exist. See scoped-spaces.mjs/scoped-messages.mjs/scoped-presence.mjs
-// for why the read side of each is its own small command instead of a new
-// field on `scoped_list_spaces`/`scoped_space_channels`/`scoped_channel_messages`.
+// does not exist. `archived`, `topic`/`pinnedCount` and `reactions`/`pinned`
+// now land straight on `scoped_list_spaces`/`scoped_space_channels`/
+// `scoped_channel_messages` themselves (scoped-spaces.mjs/
+// scoped-messages.mjs), so the tests below read those typed wrappers rather
+// than a separate settings/marks command.
 describe("preview scoped backend channel and Space settings", () => {
   it("updates and clears a channel's topic and name, needing manage_channels", async () => {
     const { backend } = installScenario("default");
-    expect(
-      await backend.invoke("scoped_channel_settings", { spaceId: TOKYO, channelId: TOKYO_GENERAL }),
-    ).toEqual({
+    const channelOf = async (channelId: string) =>
+      (await scopedSpaceChannels(TOKYO)).channels.find(
+        (channel) => channel.channelId === channelId,
+      );
+    expect(await channelOf(TOKYO_GENERAL)).toMatchObject({
       topic: "Trip planning, food and everyday chatter for the crew",
       pinnedCount: 2,
     });
@@ -559,19 +610,15 @@ describe("preview scoped backend channel and Space settings", () => {
       name: "chat",
       topic: "New topic",
     });
-    const { channels } = await scopedSpaceChannels(TOKYO);
-    expect(channels.find((channel) => channel.channelId === TOKYO_GENERAL)?.name).toBe("chat");
-    expect(
-      await backend.invoke("scoped_channel_settings", { spaceId: TOKYO, channelId: TOKYO_GENERAL }),
-    ).toEqual({ topic: "New topic", pinnedCount: 2 });
+    expect(await channelOf(TOKYO_GENERAL)).toMatchObject({
+      name: "chat",
+      topic: "New topic",
+      pinnedCount: 2,
+    });
     await backend.invoke("scoped_update_channel", { spaceId: TOKYO, channelId: TOKYO_GENERAL, topic: "" });
-    expect(
-      await backend.invoke("scoped_channel_settings", { spaceId: TOKYO, channelId: TOKYO_GENERAL }),
-    ).toEqual({ topic: null, pinnedCount: 2 });
+    expect(await channelOf(TOKYO_GENERAL)).toMatchObject({ topic: null, pinnedCount: 2 });
     const created = await scopedCreateChannel(TOKYO, "asks", { kind: "open" }, "text");
-    expect(
-      await backend.invoke("scoped_channel_settings", { spaceId: TOKYO, channelId: created.channelId }),
-    ).toEqual({ topic: null, pinnedCount: 0 });
+    expect(await channelOf(created.channelId)).toMatchObject({ topic: null, pinnedCount: 0 });
     await expect(
       backend.invoke("scoped_update_channel", { spaceId: HUB_DEV, channelId: HUB_DEV_RELEASES, name: "x" }),
     ).rejects.toEqual({ code: "scoped_rejected" });
@@ -591,13 +638,11 @@ describe("preview scoped backend channel and Space settings", () => {
   it("renames and deletes a Space; the owner's own deleted Space disappears, a non-owner is refused", async () => {
     const { backend } = installScenario("default");
     await backend.invoke("scoped_rename_space", { spaceId: ISTANBUL, name: "Istanbul Crew" });
-    expect((await scopedListSpaces()).spaces.map((space) => space.name)).toContain("Istanbul Crew");
+    const renamed = (await scopedListSpaces()).spaces.find((space) => space.spaceId === ISTANBUL);
+    expect(renamed).toMatchObject({ name: "Istanbul Crew", archived: false });
 
     await expect(backend.invoke("scoped_delete_space", { spaceId: TOKYO })).rejects.toEqual({
       code: "scoped_rejected",
-    });
-    expect(await backend.invoke("scoped_space_archived", { spaceId: ISTANBUL })).toEqual({
-      archived: false,
     });
     await backend.invoke("scoped_delete_space", { spaceId: ISTANBUL });
     expect((await scopedListSpaces()).spaces.map((space) => space.spaceId)).not.toContain(ISTANBUL);
@@ -605,48 +650,28 @@ describe("preview scoped backend channel and Space settings", () => {
 });
 
 describe("preview scoped backend reactions and pins", () => {
-  it("mirrors the mockups' own reaction data, kept off the frozen message shape", async () => {
-    const { backend } = installScenario("mockup-relay");
+  it("mirrors the mockups' own reaction data on the message itself", async () => {
+    installScenario("mockup-relay");
     const relaySpace = previewIds.space("relay-tky");
     const relayGeneral = previewIds.channel("relay-tky", "general");
     const jonas = (await allMessages(relaySpace, relayGeneral)).find(
       (message) => message.authorAccountId === previewIds.account("relay-jonas"),
     );
     if (jonas === undefined) throw new Error("no message from relay-jonas");
-    expect((jonas as unknown as { reactions?: unknown }).reactions).toBeUndefined();
-    const { marks } = (await backend.invoke("scoped_channel_message_marks", {
-      spaceId: relaySpace,
-      channelId: relayGeneral,
-    })) as {
-      marks: Array<{
-        messageId: string;
-        reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
-        pinned: boolean;
-      }>;
-    };
-    const jonasMarks = marks.find((mark) => mark.messageId === jonas.messageId);
-    expect(jonasMarks?.reactions).toEqual([
+    expect(jonas.reactions).toEqual([
       { emoji: "🔥", count: 4, reactedByMe: true },
       { emoji: "🙏", count: 2, reactedByMe: false },
     ]);
-    expect(jonasMarks?.pinned).toBe(false);
+    expect(jonas.pinned).toBe(false);
   });
 
   it("reacts to a message, toggles the reaction off, and lists reactors", async () => {
     const { backend } = installScenario("default");
     const sent = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "Reacting to this");
-    const marksOf = async () => {
-      const { marks } = (await backend.invoke("scoped_channel_message_marks", {
-        spaceId: TOKYO,
-        channelId: TOKYO_GENERAL,
-      })) as {
-        marks: Array<{
-          messageId: string;
-          reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
-        }>;
-      };
-      return marks.find((mark) => mark.messageId === sent.messageId);
-    };
+    const reactionsOf = async () =>
+      (await allMessages(TOKYO, TOKYO_GENERAL)).find(
+        (message) => message.messageId === sent.messageId,
+      )?.reactions;
 
     await backend.invoke("scoped_set_reaction", {
       spaceId: TOKYO,
@@ -655,7 +680,7 @@ describe("preview scoped backend reactions and pins", () => {
       emoji: "❤",
       present: true,
     });
-    expect((await marksOf())?.reactions).toEqual([{ emoji: "❤", count: 1, reactedByMe: true }]);
+    expect(await reactionsOf()).toEqual([{ emoji: "❤", count: 1, reactedByMe: true }]);
     const { accountIds } = (await backend.invoke("scoped_message_reactors", {
       spaceId: TOKYO,
       channelId: TOKYO_GENERAL,
@@ -672,7 +697,7 @@ describe("preview scoped backend reactions and pins", () => {
       emoji: "❤",
       present: false,
     });
-    expect((await marksOf())?.reactions).toEqual([]);
+    expect(await reactionsOf()).toEqual([]);
 
     await expect(
       backend.invoke("scoped_set_reaction", {
@@ -711,25 +736,19 @@ describe("preview scoped backend reactions and pins", () => {
       emoji: "❤",
       present: true,
     });
-    const { marks } = (await backend.invoke("scoped_channel_message_marks", {
-      spaceId: HUB_DEV,
-      channelId: HUB_DEV_RELEASES,
-    })) as { marks: Array<{ messageId: string; reactions: unknown[] }> };
-    expect(marks.find((mark) => mark.messageId === releaseNote.messageId)?.reactions).toEqual([
-      { emoji: "❤", count: 1, reactedByMe: true },
-    ]);
+    const reacted = (await allMessages(HUB_DEV, HUB_DEV_RELEASES)).find(
+      (message) => message.messageId === releaseNote.messageId,
+    );
+    expect(reacted?.reactions).toEqual([{ emoji: "❤", count: 1, reactedByMe: true }]);
   });
 
   it("pins and unpins a message, keeping pinnedCount and scoped_pinned_messages in step", async () => {
     const { backend } = installScenario("default");
     const sent = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "pin me");
     const pinnedCount = async () =>
-      (
-        (await backend.invoke("scoped_channel_settings", {
-          spaceId: TOKYO,
-          channelId: TOKYO_GENERAL,
-        })) as { pinnedCount: number }
-      ).pinnedCount;
+      (await scopedSpaceChannels(TOKYO)).channels.find(
+        (channel) => channel.channelId === TOKYO_GENERAL,
+      )?.pinnedCount;
     expect(await pinnedCount()).toBe(2);
 
     await backend.invoke("scoped_pin_message", {
@@ -769,15 +788,11 @@ describe("preview scoped backend reactions and pins", () => {
       messageId: sent.messageId,
     });
     await scopedDeleteMessage(TOKYO, TOKYO_GENERAL, sent.operationId);
-    const { marks } = (await backend.invoke("scoped_channel_message_marks", {
-      spaceId: TOKYO,
-      channelId: TOKYO_GENERAL,
-    })) as { marks: Array<{ messageId: string; reactions: unknown[]; pinned: boolean }> };
-    expect(marks.find((mark) => mark.messageId === sent.messageId)).toEqual({
-      messageId: sent.messageId,
-      reactions: [],
-      pinned: false,
-    });
+    const deleted = (await allMessages(TOKYO, TOKYO_GENERAL)).find(
+      (message) => message.messageId === sent.messageId,
+    );
+    expect(deleted?.reactions).toEqual([]);
+    expect(deleted?.pinned).toBe(false);
   });
 });
 

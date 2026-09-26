@@ -12,6 +12,7 @@ pub mod endpoint;
 pub mod frame_io;
 pub mod live_audio;
 pub mod protocols;
+pub mod relays;
 pub mod resources;
 mod room_branding;
 mod room_gossip;
@@ -91,6 +92,11 @@ pub use protocols::{
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
     reserve_fetch_response_components, reserve_space_fetch_response_bytes,
 };
+pub use relays::{
+    CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask,
+    RelayFallbackTimings, RelayProbeError, RelayRouteStatus, RelayStatusPublisher,
+    RelayStatusUpdate, default_relay_map, probe_relay, spawn_relay_fallback,
+};
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
     AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE, AUTHORITY_TRANSFER_HARD_MAX,
@@ -119,7 +125,8 @@ pub use scoped_attachment_permit::{
 pub use scoped_link::{
     IrohScopedAcceptHandler, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
     MemoryScopedDialer, MemoryScopedListener, ScopedDialer, ScopedLink, ScopedLinkClosed,
-    ScopedLinkError, ScopedLinkFuture, ScopedListener, ScopedRecvStream, ScopedSendStream,
+    ScopedLinkError, ScopedLinkFuture, ScopedLinkTransport, ScopedListener, ScopedRecvStream,
+    ScopedSendStream,
 };
 pub use space_blob_request::{
     SpaceBlobRequestTranslationError, translate_space_blob_get, translate_space_blob_get_request,

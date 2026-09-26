@@ -23,7 +23,7 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, VaultError};
 use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
-use hub_net::{EndpointMode, FilesystemBlobStore};
+use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
 use hub_store::{LocalIdentity, StoreError, VaultAccessError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
@@ -31,7 +31,8 @@ use zeroize::Zeroizing;
 
 use crate::network::{
     DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError,
-    DesktopNetworkDiagnosticSnapshot, DesktopPairingNetworkError,
+    DesktopNetworkDiagnosticSnapshot, DesktopNetworkRestartError, DesktopNetworkShutdownError,
+    DesktopPairingNetworkError,
 };
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
@@ -79,7 +80,14 @@ mod device_unlock;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
+mod presence_settings;
+use presence_settings::DesktopPresenceSettings;
+pub use presence_settings::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 mod profile;
+mod relay_settings;
+use relay_settings::DesktopRelaySettings;
+pub(crate) use relay_settings::RelayStatusDto;
+pub use relay_settings::{RelaySetting, RelaySettingsResponse, RelayTestResponse};
 mod scoped_attachments;
 mod scoped_channel_access;
 mod scoped_moderation;
@@ -87,6 +95,7 @@ mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
 mod scoped_voice;
+mod settings_file;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
@@ -109,9 +118,9 @@ pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
-    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageSentResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMembersResponse,
+    ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
+    ScopedMessageSentResponse, ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse,
+    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -183,6 +192,13 @@ pub struct DesktopState {
     /// The account's mailbox choice (plan slice M07i; see
     /// `state/mailbox_settings.rs`).
     mailbox_settings: DesktopMailboxSettings,
+    /// The relay choice (plan slice N1; see `state/relay_settings.rs`).
+    relay_settings: DesktopRelaySettings,
+    /// What the account endpoint's relays do, for this whole process.
+    relay_status: RelayStatusPublisher,
+    /// Status sharing and typing indicators (plan slices S44f and S45c; see
+    /// `state/presence_settings.rs`).
+    presence_settings: DesktopPresenceSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +578,11 @@ pub enum DesktopStateError {
     /// rotation's grace ends (plan slice M07i).
     MailboxRotationInGrace,
     MailboxSettingsUnavailable,
+    /// A custom relay list breaks the relay URL rules (plan slice N1).
+    RelayUrlsInvalid(hub_net::CustomRelaysError),
+    RelaySettingsUnavailable,
+    /// The presence settings could not be saved (plan slice S44f).
+    PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),
 }
 
@@ -906,7 +927,9 @@ impl DesktopState {
                 .map_or(EndpointMode::Public, DesktopNetworkConfig::mode),
             None,
         );
-        Ok(Self {
+        let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
+        let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let state = Self {
             app,
             session_id,
             revision: AtomicU64::new(0),
@@ -965,7 +988,12 @@ impl DesktopState {
             shutting_down: AtomicBool::new(false),
             voice,
             mailbox_settings,
-        })
+            relay_settings,
+            relay_status: RelayStatusPublisher::default(),
+            presence_settings,
+        };
+        state.apply_presence_settings();
+        Ok(state)
     }
 
     pub fn snapshot(&self) -> Result<AppSnapshot, DesktopStateError> {
@@ -1137,6 +1165,8 @@ impl DesktopState {
                 embedded.mode,
                 mailbox,
                 adopted,
+                self.relay_settings.choice(),
+                self.relay_status.clone(),
             ));
         }
         let status = if network.is_running() {
@@ -1215,6 +1245,12 @@ impl DesktopState {
         &self,
     ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
         self.app.subscribe_state_invalidations()
+    }
+
+    /// Every change of what the account endpoint's relays do (plan slice N1).
+    #[must_use]
+    pub(crate) fn subscribe_relay_status(&self) -> tokio::sync::watch::Receiver<RelayStatusUpdate> {
+        self.relay_status.subscribe()
     }
 
     #[must_use]
@@ -2169,6 +2205,10 @@ impl DesktopState {
         &self,
         operation_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
+        // Plan slice S44f: peers see this device go offline at once, its
+        // going-offline states enqueued before the sessions end; best effort
+        // and without waiting, so it costs the deadlines below nothing.
+        self.app.scoped_rooms().go_offline();
         self.app.close_content_operations();
         let shutdown_generation = {
             let _operation = self.operations.lock().await;
@@ -2473,6 +2513,38 @@ impl DesktopState {
             return None;
         }
         self.commit_network_condition(&mut current, next)
+    }
+
+    /// Restarts a running network so a changed setting applies (plan slices
+    /// M07i and N1: the mailbox and relay choices apply at a start only), the
+    /// network state following it as through any start; `true` once it runs
+    /// again.
+    async fn restart_network_for_settings(
+        &self,
+        network: &mut DesktopNetwork,
+        generation: u64,
+    ) -> bool {
+        if network.is_running() {
+            self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::healthy(NetworkStatus::Starting),
+            );
+        }
+        let condition = match network.restart(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
+            Ok(false) => return false,
+            Err(
+                DesktopNetworkRestartError::Start(error)
+                | DesktopNetworkRestartError::Shutdown(DesktopNetworkShutdownError::Supervisor(
+                    error,
+                )),
+            ) => NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class())),
+            Err(DesktopNetworkRestartError::Shutdown(_)) => {
+                NetworkCondition::failed(DesktopNetworkFailure::NetworkShutdown)
+            }
+        };
+        self.set_network_condition_for_generation(generation, condition);
+        condition.status == NetworkStatus::Ready
     }
 
     fn commit_network_condition(

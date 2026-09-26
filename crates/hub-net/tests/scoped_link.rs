@@ -9,9 +9,9 @@ use std::{
 
 use hub_core::{ids::IrohEndpointId, message::MessageType};
 use hub_net::{
-    EndpointConfig, EndpointMode, IrohScopedDialer, IrohScopedListener, MemoryNetwork,
-    ScopedDialer, ScopedLinkError, ScopedListener, read_frame_generic,
-    scoped_link::{MemoryStreamWrite, MemoryWriteTap},
+    EndpointConfig, EndpointMode, HubTransportPath, IrohScopedDialer, IrohScopedListener,
+    MemoryNetwork, ScopedDialer, ScopedLinkError, ScopedListener, read_frame_generic,
+    scoped_link::{MemoryStreamWrite, MemoryWriteTap, ScopedLinkTransport},
     write_frame_generic,
 };
 use iroh::SecretKey;
@@ -507,6 +507,61 @@ async fn memory_write_tap_sees_every_write_with_its_writer_and_stream() {
     );
 }
 
+/// Plan slice S44b: a memory link reports what the test set for its pair, at
+/// both ends, from the moment it is set; a pair nobody set reports nothing.
+#[tokio::test]
+async fn memory_link_reports_the_transport_its_test_sets() {
+    let network = MemoryNetwork::new();
+    let (server_public, server_id) = endpoint_id_from_seed(1);
+    let (_client_public, client_id) = endpoint_id_from_seed(2);
+    let (_other_public, other_id) = endpoint_id_from_seed(3);
+    let listener = network.listen(server_id, TEST_ALPN);
+    let dialer = network.dialer(client_id);
+    let server_addr = iroh::EndpointAddr::new(server_public);
+
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(server_addr.clone(), TEST_ALPN),
+        listener.accept()
+    );
+    let client_link = dial_result.expect("dial succeeds");
+    let server_link = accept_result.expect("accept succeeds");
+    assert_eq!(client_link.transport(), None);
+    assert_eq!(server_link.transport(), None);
+
+    // An open link follows the setting at both ends.
+    let relayed = ScopedLinkTransport {
+        path: HubTransportPath::Relay,
+        rtt_ms: Some(80),
+    };
+    network.set_transport(server_id, client_id, relayed);
+    assert_eq!(client_link.transport(), Some(relayed));
+    assert_eq!(server_link.transport(), Some(relayed));
+
+    // Setting the pair again, in either order, moves it and every later link.
+    let direct = ScopedLinkTransport {
+        path: HubTransportPath::Direct,
+        rtt_ms: Some(3),
+    };
+    network.set_transport(client_id, server_id, direct);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(server_addr.clone(), TEST_ALPN),
+        listener.accept()
+    );
+    let later_link = dial_result.expect("dial succeeds");
+    accept_result.expect("accept succeeds");
+    assert_eq!(later_link.transport(), Some(direct));
+    assert_eq!(client_link.transport(), Some(direct));
+
+    // Another pair's link reports nothing.
+    let other_dialer = network.dialer(other_id);
+    let (dial_result, accept_result) = tokio::join!(
+        other_dialer.dial(server_addr.clone(), TEST_ALPN),
+        listener.accept()
+    );
+    assert_eq!(dial_result.expect("dial succeeds").transport(), None);
+    assert_eq!(accept_result.expect("accept succeeds").transport(), None);
+}
+
 /// Bounds one `.await` so a regression in the transport seam fails the test
 /// promptly instead of hanging until the outer test-runner kill bound.
 async fn with_timeout<F>(future: F) -> F::Output
@@ -572,6 +627,11 @@ async fn iroh_link_round_trips_frames_local_only() {
     .await
     .expect("read frame");
     assert_eq!(frame.body(), b"local-only-hello");
+
+    // Plan slice S44b: loopback is a direct path with an RTT estimate.
+    let transport = client_link.transport().expect("transport");
+    assert_eq!(transport.path, HubTransportPath::Direct);
+    assert!(transport.rtt_ms.is_some());
 
     client_link.close(0, b"test complete");
     with_timeout(client_endpoint.close()).await;

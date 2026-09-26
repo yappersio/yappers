@@ -93,6 +93,9 @@ fn channel_object_identity_and_commitment_match_independent_vectors() {
         ("metadata", ChannelObjectKind::CHANNEL_METADATA, 1, 4300),
         ("message", ChannelObjectKind::MESSAGE_REVISION, 1, 4300),
         ("attachment", ChannelObjectKind::ATTACHMENT, 1, 4300),
+        // ADR 0055 plan slice S42a: a reaction's object, in its reactor's
+        // own writer lane with no message identity, like an attachment's.
+        ("reaction", ChannelObjectKind::REACTION, 1, 4300),
         (
             "maximum",
             ChannelObjectKind::MESSAGE_REVISION,
@@ -197,11 +200,21 @@ fn channel_object_rejects_wrong_scope_owner_options_and_mutable_binding() {
     for kind in [
         ChannelObjectKind::ATTACHMENT,
         ChannelObjectKind::CHANNEL_METADATA,
+        ChannelObjectKind::REACTION,
     ] {
         let mut bad = identity(kind);
         bad.message = Some(message());
         assert!(bad.validate_shape().is_err());
     }
+    // A reaction lives in its own author's writer lane only.
+    let mut foreign_lane = identity(ChannelObjectKind::REACTION);
+    foreign_lane.scope.subject_account_id = Some(AccountId::from_bytes([9; 32]));
+    assert!(foreign_lane.validate_shape().is_err());
+    let mut channel_scope = identity(ChannelObjectKind::REACTION);
+    channel_scope.scope.kind = RoomScopeKind::CHANNEL_AUTHORITY;
+    channel_scope.scope.subject_account_id = None;
+    channel_scope.scope.authority_grant_id = None;
+    assert!(channel_scope.validate_shape().is_err());
     let object = commitment(base, 4300);
     for field in 0..7 {
         let mut changed = object.clone();
@@ -268,9 +281,14 @@ fn channel_object_id_binds_each_valid_identity_field() {
 }
 #[test]
 fn channel_object_rejects_unknown_and_noncanonical_encodings() {
-    for kind in [0, 4, u16::MAX] {
+    // 4 is REACTION since ADR 0055 plan slice S42a.
+    for kind in [0, 5, u16::MAX] {
         assert!(ChannelObjectKind::from_code(kind).is_err());
     }
+    assert_eq!(
+        ChannelObjectKind::from_code(4).unwrap(),
+        ChannelObjectKind::REACTION
+    );
     let bytes = vector("message.identity");
     for version in [0, 2] {
         let mut bad = bytes.clone();

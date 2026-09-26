@@ -62,7 +62,10 @@
 //! decision 32): see "Channel access" below. So are voice channels (plan
 //! milestone M12): see "Voice channels" below. So are Space mailbox routes
 //! (plan milestone M07): see "Space mailbox routes" below. So is history
-//! entitlement (plan slice S35): see "History entitlement" below.
+//! entitlement (plan slice S35): see "History entitlement" below. So are
+//! channel and Space names, topics and deletion, pins and reactions (plan
+//! slices S41b and S42b): see "Channel and Space settings", "Pins" and
+//! "Reactions" below.
 //!
 //! # Two phases
 //!
@@ -350,6 +353,50 @@
 //! epoch current at the anchor, whose key the reader holds: like Matrix's
 //! `joined` history visibility it relies on honest clients, and any member
 //! can hand history on anyway.
+//!
+//! # Channel and Space settings
+//!
+//! A channel's name and topic are `CHANNEL_UPDATED` controls in its own
+//! authority scope (ADR 0055 plan slice S41b), so only its readers ever
+//! learn them, and the Space's name is a `SPACE_UPDATED` in the Space scope.
+//! Each field is a plain overwrite in canonical order, as for categories,
+//! and an empty topic clears the topic. A channel update needs
+//! `manage_channels` and access to the channel, a Space update
+//! `manage_space`, and one whose author lost them concurrently has no
+//! effect.
+//!
+//! `CHANNEL_ARCHIVED` deletes a channel and `SPACE_ARCHIVED`, which only the
+//! owner authors, the Space: terminal and idempotent, the first one the fold
+//! applies is kept ([`ScopedSpaceState::is_channel_archived`],
+//! [`ScopedSpaceState::is_archived`]). Nothing admits differently once
+//! either stands -- an update concurrent with or after a deletion is
+//! admitted but never shown -- while nobody takes part in a deleted
+//! channel's voice ([`ScopedSpaceState::voice_standing`]) or types in it
+//! ([`ScopedSpaceState::typing_standing`]). Hiding what a deletion deletes
+//! is the read side's.
+//!
+//! # Pins
+//!
+//! A channel's pins are an observed-remove set in its authority scope (ADR
+//! 0055 plan slice S41b): `MESSAGE_PINNED` names a message create, which
+//! governance cannot read and never resolves, and `MESSAGE_UNPINNED` names
+//! one pin of the same channel in its causal past, which it ends. A pin
+//! concurrent with an unpin stays live, and a pin following a live pin of
+//! the same message is refused as a duplicate. Both need
+//! `delete_others_messages` and access to the channel
+//! ([`ScopedSpaceState::live_pins`]).
+//!
+//! # Reactions
+//!
+//! A reaction is a `REACTION` publication in its reactor's writer lane (ADR
+//! 0055 plan slice S42b) naming its target create in clear, whose emoji and
+//! present flag only its encrypted object carries. It needs lane standing,
+//! its bound epoch, `add_reactions` and read access, and waits until its
+//! target is admitted, which must be a `MESSAGE_CREATED` of the same
+//! channel (see [`authorize_reaction`]). Admitting one is a set insert
+//! ([`ScopedSpaceState::reactions`]), so reactions are message-kind folds
+//! [`extend_scoped_space`] continues exactly; which of them counts is
+//! decided on read, after decryption.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -364,6 +411,7 @@ use hub_core::{
         ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
         validate_channel_message_edit_context,
     },
+    channel_reaction::validate_channel_reaction_context,
     channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
     fractional_index::OrderKey,
     ids::{
@@ -372,7 +420,7 @@ use hub_core::{
     },
     room::RoomName,
     room_category::derive_room_category_id,
-    room_channel::RoomChannelName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind},
@@ -382,18 +430,20 @@ use hub_core::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAccessRevokedAction, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        SpaceMailboxRouteAction, decode_room_scoped_control_action, validate_admin_removal_context,
+        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomScopedSpaceAvatar, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
+        decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_channel_key_epoch_sealed_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        validate_channel_key_epoch_sealed_context, validate_message_unpin_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
@@ -429,13 +479,19 @@ pub struct ScopedSpaceInvite {
     pub cancelled: bool,
 }
 
-/// One created channel's authority-scope founding record. Its type is the
-/// one its `CHANNEL_CREATED` names, which no later operation changes.
+/// One created channel's authority-scope record. Its type is the one its
+/// `CHANNEL_CREATED` names, which no later operation changes; its name and
+/// topic are the ones the fold applied last, and `archived` names the first
+/// `CHANNEL_ARCHIVED` it applied, which deletes the channel for good (ADR
+/// 0055 plan slice S41b; see "Channel and Space settings" in the module
+/// documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceChannel {
     pub operation_id: RoomOperationId,
     pub name: RoomChannelName,
+    pub topic: Option<RoomChannelTopic>,
     pub channel_type: RoomChannelType,
+    pub archived: Option<RoomOperationId>,
 }
 
 /// How an account may take part in a voice channel (plan milestone M12; see
@@ -612,6 +668,16 @@ pub struct ScopedSpaceMailboxRoute {
     pub operation_id: RoomOperationId,
     pub membership_operation_id: RoomOperationId,
     pub route: SpaceMailboxRouteAction,
+}
+
+/// One `MESSAGE_PINNED` with effect (ADR 0055 plan slice S41b): the message
+/// create it names and every `MESSAGE_UNPINNED` with effect naming it. It is
+/// live while no unpin names it; an ended pin stays, so a later pin can be
+/// judged against what its own causal past held live.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedPin {
+    message_create_operation_id: RoomOperationId,
+    unpins: BTreeSet<RoomOperationId>,
 }
 
 /// A denial's or a revocation cutoff record's chain cutoffs, keyed by chain
@@ -936,6 +1002,21 @@ pub struct ScopedSpaceState {
     /// (plan slice M07d), ended or not: only the current incarnation's is
     /// live (see [`ScopedSpaceState::mailbox_route`]).
     mailbox_routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
+    /// The name the fold applied last among the admitted `SPACE_UPDATED`s
+    /// with effect (ADR 0055 plan slice S41b): a plain overwrite, `None`
+    /// while the genesis name stands (see [`ScopedSpaceState::name`]).
+    space_name: Option<RoomName>,
+    /// The first admitted `SPACE_ARCHIVED` with effect the fold applied (ADR
+    /// 0055 plan slice S41b): the Space is deleted for good once one is.
+    archived: Option<RoomOperationId>,
+    /// Each channel's pins with effect, live or ended, keyed by the pin's own
+    /// operation id (ADR 0055 plan slice S41b).
+    pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
+    /// Each message create to every admitted `REACTION` publication with
+    /// effect naming it (ADR 0055 plan slice S42b): a set insert, so the
+    /// order reactions fold in never matters. Which of them counts is the
+    /// decrypting read side's to decide.
+    reactions: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     /// Every admitted `CHANNEL_KEY_EPOCH_SEALED` grant (ADR 0055 plan slice
     /// S27b1, owner decision 26), keyed by (epoch id, target device id) so a
     /// later resolver can ask "does this device already have a sealed key
@@ -1045,6 +1126,10 @@ impl ScopedSpaceState {
             history_policies: BTreeMap::new(),
             join_histories: BTreeMap::new(),
             mailbox_routes: BTreeMap::new(),
+            space_name: None,
+            archived: None,
+            pins: BTreeMap::new(),
+            reactions: BTreeMap::new(),
             channel_epoch_key_grants: BTreeMap::new(),
             deleted_messages: BTreeSet::new(),
             message_edits: BTreeMap::new(),
@@ -1077,9 +1162,20 @@ impl ScopedSpaceState {
             .map(|genesis| genesis.owner_account_id)
     }
 
+    /// The Space's current name (ADR 0055 plan slice S41b): the one the fold
+    /// applied last among its `SPACE_UPDATED`s, else its genesis name. `None`
+    /// before genesis.
     #[must_use]
     pub fn name(&self) -> Option<&RoomName> {
-        self.genesis.as_ref().map(|genesis| &genesis.name)
+        let genesis = self.genesis.as_ref()?;
+        Some(self.space_name.as_ref().unwrap_or(&genesis.name))
+    }
+
+    /// Whether the Space is deleted (ADR 0055 plan slice S41b): its owner
+    /// admitted a `SPACE_ARCHIVED`, which nothing undoes.
+    #[must_use]
+    pub fn is_archived(&self) -> bool {
+        self.archived.is_some()
     }
 
     #[must_use]
@@ -1538,6 +1634,16 @@ impl ScopedSpaceState {
             .map(|channel| channel.channel_type)
     }
 
+    /// Whether the channel is deleted (ADR 0055 plan slice S41b): a
+    /// `CHANNEL_ARCHIVED` of it is admitted, which nothing undoes. False for
+    /// an unknown channel.
+    #[must_use]
+    pub fn is_channel_archived(&self, channel_id: RoomChannelId) -> bool {
+        self.channels
+            .get(&channel_id)
+            .is_some_and(|channel| channel.archived.is_some())
+    }
+
     /// How the account may take part in the voice channel now (plan
     /// milestone M12, ADR 0055 owner decisions 30 and 32; see "Voice
     /// channels" in the module documentation): `Speak` when it reads and
@@ -1545,8 +1651,9 @@ impl ScopedSpaceState {
     /// reads the channel and holds `join_voice` but lacks read-write access or
     /// `speak`. The owner and an effective Admin read and write every channel and hold
     /// every bit, so they always speak. `None` for a text or unknown channel,
-    /// for an account that does not read the channel (a non-member, a removed
-    /// or banned account, a member a private channel leaves out) and for one
+    /// for a deleted channel or Space (ADR 0055 plan slice S41b), for an
+    /// account that does not read the channel (a non-member, a removed or
+    /// banned account, a member a private channel leaves out) and for one
     /// without `join_voice`.
     #[must_use]
     pub fn voice_standing(
@@ -1554,7 +1661,10 @@ impl ScopedSpaceState {
         account_id: AccountId,
         channel_id: RoomChannelId,
     ) -> Option<ScopedVoiceStanding> {
-        if self.channel_type(channel_id)? != RoomChannelType::VOICE {
+        if self.channel_type(channel_id)? != RoomChannelType::VOICE
+            || self.is_archived()
+            || self.is_channel_archived(channel_id)
+        {
             return None;
         }
         let access = self.channel_access(account_id, channel_id)?;
@@ -1569,6 +1679,25 @@ impl ScopedSpaceState {
         } else {
             Some(ScopedVoiceStanding::Listen)
         }
+    }
+
+    /// Whether the account's typing signals in the channel count now (plan
+    /// slice S44d): the channel is a text channel, neither it nor its Space
+    /// is deleted, and the account reads and writes it now
+    /// ([`ScopedSpaceState::channel_access`]) -- the owner and an effective
+    /// Admin always, a member through any read-write source reaching it.
+    /// False for a voice or unknown channel, a read-only reader, and an
+    /// account that does not read the channel at all (a non-member, a removed
+    /// or banned account, a member a private channel leaves out).
+    #[must_use]
+    pub fn typing_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        if self.channel_type(channel_id) != Some(RoomChannelType::TEXT)
+            || self.is_archived()
+            || self.is_channel_archived(channel_id)
+        {
+            return false;
+        }
+        self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
     }
 
     /// The membership incarnation the account writes under in the channel
@@ -2158,6 +2287,40 @@ impl ScopedSpaceState {
             .map(|(_, operation_id)| *operation_id)
     }
 
+    /// Every live pin of the channel, as (pin operation id, pinned message
+    /// create) in ascending pin order (ADR 0055 plan slice S41b): each pin
+    /// with effect no unpin with effect names. The message create is never
+    /// resolved here; the read side shows the pins whose messages it can
+    /// show. Empty for an unknown channel.
+    pub fn live_pins(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> impl Iterator<Item = (RoomOperationId, RoomOperationId)> + '_ {
+        self.pins
+            .get(&channel_id)
+            .into_iter()
+            .flatten()
+            .filter(|(_, pin)| pin.unpins.is_empty())
+            .map(|(pin_id, pin)| (*pin_id, pin.message_create_operation_id))
+    }
+
+    /// Every admitted `REACTION` publication with effect naming this message
+    /// create, in ascending operation id order (ADR 0055 plan slice S42b).
+    /// Which of them counts -- per reacting account and emoji, the one with
+    /// the greatest `(created_at_ms, operation_id)`, if it is present -- is
+    /// the decrypting read side's to decide, as is hiding every reaction of a
+    /// deleted message.
+    pub fn reactions(
+        &self,
+        create_operation_id: RoomOperationId,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.reactions
+            .get(&create_operation_id)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
     /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
     /// so, the exact channel and writer scope it was admitted in (ADR 0055
     /// plan slice S23, owner decision 21). `None` covers both "never
@@ -2386,10 +2549,28 @@ pub enum ScopedRejectReason {
     ChannelAccessGrantNotCovered,
     #[error("issuer lacks manage_channels permission for channel access revocations")]
     ChannelAccessRevokePermissionDenied,
-    #[error("a voice channel carries no messages, attachments or tombstones")]
+    #[error("a voice channel carries no messages, attachments, reactions or tombstones")]
     VoiceChannelContent,
     #[error("a Space mailbox route's author holds no membership it could route to")]
     SpaceMailboxRouteNotMember,
+    #[error("issuer lacks manage_channels permission for channel updates")]
+    ChannelUpdatePermissionDenied,
+    #[error("issuer lacks manage_channels permission for channel deletion")]
+    ChannelArchivePermissionDenied,
+    #[error("issuer lacks manage_space permission for Space updates")]
+    SpaceUpdatePermissionDenied,
+    #[error("only the Space owner deletes the Space")]
+    SpaceArchiveNotOwner,
+    #[error("issuer lacks delete_others_messages permission for pins")]
+    PinPermissionDenied,
+    #[error("unpin names no pin of its own channel in its causal past")]
+    UnknownPin,
+    #[error("the pin follows a live pin of the same message")]
+    PinAlreadyLive,
+    #[error("issuer lacks add_reactions permission")]
+    ReactionPermissionDenied,
+    #[error("reaction does not name a message create of its own channel")]
+    InvalidReactionTarget,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -2997,6 +3178,28 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => {
             authorize_space_history_policy_set(state, operation)
+        }
+        DecodedRoomScopedControlAction::ChannelUpdated(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::ChannelUpdatePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::ChannelArchived(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::ChannelArchivePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::SpaceUpdated(_) => {
+            authorize_space_updated(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceArchived(_) => {
+            authorize_space_archived(state, operation)
+        }
+        DecodedRoomScopedControlAction::MessagePinned(action) => {
+            authorize_message_pinned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::MessageUnpinned(action) => {
+            authorize_message_unpinned(state, operation, &action)
         }
     }
 }
@@ -3904,6 +4107,147 @@ fn authorize_space_history_policy_set(
         operation,
         RoomPermissions::MANAGE_SPACE,
         ScopedRejectReason::SpaceHistoryPolicyPermissionDenied,
+    )
+}
+
+/// Renames a channel, sets its topic or deletes it (ADR 0055 plan slice
+/// S41b; see "Channel and Space settings" in the module documentation). The
+/// channel must exist (`Reject(UnknownChannel)`, the rule
+/// [`authorize_channel_placement_set`] follows), and the author needs
+/// `manage_channels` and access to the channel at its own position, else
+/// `denied`: one that lost either concurrently has no effect. Nothing here
+/// looks at whether the channel is already deleted -- a second deletion is
+/// an idempotent no-op, and an update concurrent with or after a deletion
+/// is admitted but never shown -- so which of them folds first never
+/// decides what is admitted.
+fn authorize_channel_setting(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
+}
+
+/// Renames the Space (ADR 0055 plan slice S41b) under exactly the rule
+/// [`authorize_space_join_policy_set`] gives the join policy: `manage_space`
+/// at its own position, and a plain overwrite in
+/// [`apply_admitted_governance`]. A rename after the Space's deletion is
+/// admitted but never shown.
+fn authorize_space_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceUpdatePermissionDenied,
+    )
+}
+
+/// Deletes the Space (ADR 0055 plan slice S41b): owner-only, checked like an
+/// Admin appointment ([`authorize_admin_appointed`]), since the owner can
+/// never lose its standing. Terminal and idempotent: a second deletion is
+/// admitted as a no-op and the first one the fold applies is kept.
+fn authorize_space_archived(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if state.owner_account_id() != Some(operation.unsigned.id_body.author_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::SpaceArchiveNotOwner);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Pins a message of its own channel (ADR 0055 plan slice S41b; see "Pins"
+/// in the module documentation). The channel must exist, and a pin that
+/// follows a live pin of the same message -- one in its causal past that no
+/// unpin in its causal past ended -- is refused as a duplicate
+/// (`PinAlreadyLive`), which depends on that past alone. The pinned message
+/// is not resolved: governance cannot read content, and the read side shows
+/// only the pins whose messages it can show. It needs
+/// `delete_others_messages` and access to the channel at its own position.
+fn authorize_message_pinned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomMessagePinnedAction,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let target = action.message_create_operation_id;
+    let same_target: Vec<(&RoomOperationId, &ScopedPin)> = state
+        .pins
+        .get(&channel_id)
+        .into_iter()
+        .flatten()
+        .filter(|(_, pin)| pin.message_create_operation_id == target)
+        .collect();
+    if !same_target.is_empty() {
+        let past = causal_past(state, operation);
+        let follows_live_pin = same_target.iter().any(|(pin_id, pin)| {
+            past.contains(*pin_id) && !pin.unpins.iter().any(|unpin| past.contains(unpin))
+        });
+        if follows_live_pin {
+            return ScopedAuthorization::Reject(ScopedRejectReason::PinAlreadyLive);
+        }
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::PinPermissionDenied,
+    )
+}
+
+/// Ends one pin of its own channel (ADR 0055 plan slice S41b; see "Pins" in
+/// the module documentation). The pin must be a `MESSAGE_PINNED` of this
+/// channel ([`validate_message_unpin_context`]) in the unpin's own causal
+/// past, else `Reject(UnknownPin)`: once the unpin's direct dependencies are
+/// admitted, so is everything in its past, so a pin not admitted by then is
+/// none it could have seen. Ending a pin without effect changes nothing. It
+/// needs `delete_others_messages` and access to the channel at its own
+/// position; a second unpin of the same pin is admitted as a no-op.
+fn authorize_message_unpinned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomMessageUnpinnedAction,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let pin_id = action.pin_operation_id;
+    let Some(pin) = state.admitted.get(&pin_id) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownPin);
+    };
+    let seen = reached_in_causal_past(state, operation, &BTreeSet::from([pin_id]));
+    if validate_message_unpin_context(pin, operation).is_err() || !seen.contains(&pin_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownPin);
+    }
+    let effective = state
+        .pins
+        .get(&channel_id)
+        .is_some_and(|pins| pins.contains_key(&pin_id));
+    if !effective {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::PinPermissionDenied,
     )
 }
 
@@ -6185,7 +6529,7 @@ fn content_standing(
 }
 
 /// Refuses content in a voice channel (plan milestone M12): a voice channel
-/// carries no messages, edits, attachments or tombstones yet. Its type never
+/// carries no messages, edits, attachments, reactions or tombstones yet. Its type never
 /// changes and content is judged against final governance (see "Two phases"
 /// in the module documentation), so the refusal is permanent. Content naming
 /// a channel this state does not hold yet goes on to its usual checks.
@@ -6339,6 +6683,9 @@ fn authorize_message(
         // publication kind (ADR 0055 plan slice S23, owner decision 21): see
         // `authorize_attachment`.
         ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
+        // Reactions ride it too (ADR 0055 plan slice S42b): see
+        // `authorize_reaction`.
+        ChannelPublicationKind::REACTION => authorize_reaction(state, operation, &publication),
         // `decode_scoped_channel_publication` already rejects a METADATA
         // publication carried by a MESSAGE-kind envelope -- the only way
         // this function is ever reached -- so every publication kind this
@@ -6411,6 +6758,89 @@ fn authorize_attachment(
         Ok(_) => ScopedAuthorization::Admit,
         Err(verdict) => verdict,
     }
+}
+
+/// Admits a `REACTION` publication (ADR 0055 plan slice S42b; see
+/// "Reactions" in the module documentation): a reaction to a message in its
+/// reactor's own writer lane, whose emoji and present flag only its
+/// encrypted object carries. Checks run in this order:
+///
+/// 1. A reaction in a voice channel is refused ([`refuse_voice_content`]).
+/// 2. Its writer lane context and direct dependencies, then its lane
+///    standing ([`lane_standing`]), as for every content operation: a
+///    reaction its author wrote after a denial's cutoff for its lane has no
+///    effect.
+/// 3. The epoch it binds, as [`channel_key_epoch_standing`] decides.
+/// 4. `add_reactions` and read access to the channel at its lane position
+///    (see [`both`]): a read-only reader reacts, as in comparable chat apps;
+///    one that lost either to a loss recorded in this channel has no effect.
+/// 5. Its target create is admitted, else `Pending` naming it in the channel
+///    scope its authority proves -- the tombstone pattern
+///    ([`authorize_moderation`] step 2), since the create routinely lives in
+///    another member's lane.
+/// 6. The target is a `MESSAGE_CREATED` of the same channel
+///    ([`validate_channel_reaction_context`]), else `InvalidReactionTarget`.
+///
+/// Whether the target is deleted is deliberately not checked, as for an
+/// edit (ADR 0055 plan slice S28b): admission never depends on whether a
+/// tombstone folded first, and a deleted message shows no reactions on read.
+fn authorize_reaction(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    match reaction_standing(state, operation, publication) {
+        Ok(()) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
+    }
+}
+
+/// The checks [`authorize_reaction`] runs, in its order.
+fn reaction_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> Result<(), ScopedAuthorization> {
+    refuse_voice_content(state, operation)?;
+    let (channel_id, _, membership) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    let standing = lane_standing(state, operation, channel_id, membership)?;
+    channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    let reacts = standing.verdict(
+        RoomPermissions::ADD_REACTIONS,
+        ScopedRejectReason::ReactionPermissionDenied,
+    );
+    let reads = standing
+        .access
+        .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied);
+    match both(reacts, reads) {
+        ScopedAuthorization::Admit => {}
+        verdict => return Err(verdict),
+    }
+    // `ChannelObjectPublication::validate_shape`, already run by the
+    // caller's `decode_scoped_channel_publication`, forces this to `Some`
+    // whenever `publication.kind` is `REACTION`.
+    let Some(target_id) = publication.original_create_operation_id else {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidPayload,
+        ));
+    };
+    let Some(target) = state.admitted.get(&target_id) else {
+        let body = &operation.unsigned.id_body;
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, target_id)],
+        });
+    };
+    if validate_channel_reaction_context(operation, target).is_err() {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidReactionTarget,
+        ));
+    }
+    Ok(())
 }
 
 /// Admits a `MESSAGE_EDITED` publication (ADR 0055 plan slice S21): a
@@ -6691,7 +7121,8 @@ fn apply_ineffective_operation(
 /// `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21) records its own
 /// origin: a plain first-write, since `authorize_attachment` already
 /// required a fresh `WRITER_LANE` operation id, which cannot collide with
-/// one already admitted.
+/// one already admitted. `REACTION` (ADR 0055 plan slice S42b) joins its
+/// target's reactions: a set insert, so reactions fold in any order.
 fn apply_admitted_message(
     state: &mut ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -6728,6 +7159,15 @@ fn apply_admitted_message(
                         membership_operation_id,
                     },
                 );
+            }
+        }
+        ChannelPublicationKind::REACTION => {
+            if let Some(create_operation_id) = publication.original_create_operation_id {
+                state
+                    .reactions
+                    .entry(create_operation_id)
+                    .or_default()
+                    .insert(operation_id);
             }
         }
         _ => {}
@@ -6782,7 +7222,9 @@ fn apply_admitted_governance(
                     ScopedSpaceChannel {
                         operation_id,
                         name: action.name,
+                        topic: None,
                         channel_type: action.channel_type,
+                        archived: None,
                     },
                 );
             }
@@ -7124,6 +7566,62 @@ fn apply_admitted_governance(
                         route,
                     },
                 );
+            }
+        }
+        // Plain overwrite per field, the rule CategoryUpdated follows; an
+        // empty topic clears the topic (ADR 0055 plan slice S41b).
+        DecodedRoomScopedControlAction::ChannelUpdated(action) => {
+            let channel = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.channels.get_mut(&channel_id));
+            if let Some(channel) = channel {
+                if let Some(name) = action.name {
+                    channel.name = name;
+                }
+                if let Some(topic) = action.topic {
+                    channel.topic = (!topic.as_str().is_empty()).then_some(topic);
+                }
+            }
+        }
+        // Terminal: the first deletion the fold applies is kept, and a later
+        // one changes nothing.
+        DecodedRoomScopedControlAction::ChannelArchived(_) => {
+            let channel = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.channels.get_mut(&channel_id));
+            if let Some(channel) = channel {
+                channel.archived = channel.archived.or(Some(operation_id));
+            }
+        }
+        DecodedRoomScopedControlAction::SpaceUpdated(action) => {
+            state.space_name = Some(action.name);
+        }
+        DecodedRoomScopedControlAction::SpaceArchived(_) => {
+            state.archived = state.archived.or(Some(operation_id));
+        }
+        DecodedRoomScopedControlAction::MessagePinned(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.pins.entry(channel_id).or_default().insert(
+                    operation_id,
+                    ScopedPin {
+                        message_create_operation_id: action.message_create_operation_id,
+                        unpins: BTreeSet::new(),
+                    },
+                );
+            }
+        }
+        // An unpin ends the pin it names and no other: a pin concurrent with
+        // it, of the same message or not, stays live (an observed-remove set).
+        DecodedRoomScopedControlAction::MessageUnpinned(action) => {
+            let pin = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.pins.get_mut(&channel_id))
+                .and_then(|pins| pins.get_mut(&action.pin_operation_id));
+            if let Some(pin) = pin {
+                pin.unpins.insert(operation_id);
             }
         }
     }

@@ -5,7 +5,17 @@ import type { CommandCopy, CommandProviderContext } from "../types";
 import { voiceProvider } from "./voice";
 
 function channel(channelId: string, name: string, channelType: "text" | "voice"): ScopedChannelSummary {
-  return { channelId, name, mode: "read_write", channelType, isPrivate: false, unreadCount: 0, categoryId: null };
+  return {
+    channelId,
+    name,
+    mode: "read_write",
+    channelType,
+    isPrivate: false,
+    unreadCount: 0,
+    categoryId: null,
+    topic: null,
+    pinnedCount: 0,
+  };
 }
 
 const base: CommandProviderContext = {

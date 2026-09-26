@@ -31,8 +31,11 @@ fn publication(name: &str) -> ChannelObjectPublication {
         "create" => (ChannelPublicationKind::MESSAGE_CREATED, "message"),
         "edit" => (ChannelPublicationKind::MESSAGE_EDITED, "message"),
         "attachment" => (ChannelPublicationKind::ATTACHMENT, "attachment"),
+        "reaction" => (ChannelPublicationKind::REACTION, "reaction"),
         _ => (ChannelPublicationKind::MESSAGE_EDITED, "maximum"),
     };
+    let names_create =
+        kind == ChannelPublicationKind::MESSAGE_EDITED || kind == ChannelPublicationKind::REACTION;
     ChannelObjectPublication {
         version: WireVersion::new(),
         kind,
@@ -41,8 +44,7 @@ fn publication(name: &str) -> ChannelObjectPublication {
             &format!("{obj}.commitment"),
         ))
         .unwrap(),
-        original_create_operation_id: (kind == ChannelPublicationKind::MESSAGE_EDITED)
-            .then_some(RoomOperationId::from_bytes([8; 32])),
+        original_create_operation_id: names_create.then_some(RoomOperationId::from_bytes([8; 32])),
         epoch_id: ChannelKeyEpochId::from_bytes([14; 32]),
     }
 }
@@ -124,7 +126,14 @@ fn refresh_content(value: &mut ChannelObjectPublication) {
 
 #[test]
 fn publication_vectors_and_scoped_unsigned_match_independent_bytes() {
-    for name in ["metadata", "create", "edit", "attachment", "maximum_edit"] {
+    for name in [
+        "metadata",
+        "create",
+        "edit",
+        "attachment",
+        "reaction",
+        "maximum_edit",
+    ] {
         let value = publication(name);
         let encoded = encode_canonical_body(&value).unwrap();
         assert_eq!(encoded, vector(&format!("{name}.publication")));
@@ -153,7 +162,8 @@ fn publication_vectors_and_scoped_unsigned_match_independent_bytes() {
 #[test]
 fn publication_rejects_unknown_encodings_and_wrong_options() {
     let raw = vector("create.publication");
-    for (offset, value) in [(0, 2), (1, 0), (1, 5)] {
+    // 5 is REACTION since ADR 0055 plan slice S42a.
+    for (offset, value) in [(0, 2), (1, 0), (1, 6)] {
         let mut bad = raw.clone();
         bad[offset] = value;
         assert!(decode_canonical_body::<ChannelObjectPublication>(&bad).is_err());
@@ -175,12 +185,32 @@ fn publication_rejects_unknown_encodings_and_wrong_options() {
     assert!(encode_canonical_body(&bad).is_err());
     bad.original_create_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
     assert!(encode_canonical_body(&bad).is_err());
+    // ADR 0055 plan slice S42a: a reaction names its target create, and only
+    // a reaction object makes a reaction.
+    let mut bad = publication("reaction");
+    bad.original_create_operation_id = None;
+    assert!(encode_canonical_body(&bad).is_err());
+    bad.original_create_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
+    assert!(encode_canonical_body(&bad).is_err());
+    let mut bad = publication("attachment");
+    bad.kind = ChannelPublicationKind::REACTION;
+    bad.original_create_operation_id = Some(RoomOperationId::from_bytes([8; 32]));
+    assert!(encode_canonical_body(&bad).is_err());
+    assert_eq!(ChannelPublicationKind::REACTION.code(), 5);
+    assert!(ChannelPublicationKind::from_code(6).is_err());
 }
 /// ADR 0055 plan slice S32: every publication binds the nonzero id of the
 /// epoch whose key encrypted its object, as its last field.
 #[test]
 fn publication_binds_a_nonzero_epoch_as_its_last_field() {
-    for name in ["metadata", "create", "edit", "attachment", "maximum_edit"] {
+    for name in [
+        "metadata",
+        "create",
+        "edit",
+        "attachment",
+        "reaction",
+        "maximum_edit",
+    ] {
         let raw = vector(&format!("{name}.publication"));
         assert_eq!(&raw[raw.len() - 32..], &[14_u8; 32], "{name}");
         let mut zeroed = raw.clone();

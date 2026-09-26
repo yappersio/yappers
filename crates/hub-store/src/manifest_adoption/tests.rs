@@ -7,7 +7,10 @@ use hub_core::{
     },
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{
+        AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
+        PairingSessionId,
+    },
     manifest::{
         DeviceManifest, DeviceRouteEnvelope, DeviceRouteUnsigned, DirectAddresses, RelayUrls,
     },
@@ -195,14 +198,19 @@ impl Fixture {
             envelopes,
             route_card,
         };
-        let request = self
-            .requester
+        let request = self.request(self.initial_manifest.manifest_id);
+        AdoptionCase { request, refresh }
+    }
+
+    /// The requester's refresh request, signed against the manifest it currently trusts.
+    fn request(&self, requester_manifest_id: ManifestId) -> ManifestRefreshRequest {
+        self.requester
             .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
                 version: WireVersion::new(),
                 requester_account: self.account_id(),
                 requester_device_id: self.requester.device_id(),
                 requester_device_generation: self.requester.generation(),
-                requester_manifest_id: self.initial_manifest.manifest_id,
+                requester_manifest_id,
                 initiator_endpoint_id: REQUESTER_ENDPOINT,
                 responder_account: self.account_id(),
                 responder_device_id: self.responder.device_id(),
@@ -211,8 +219,7 @@ impl Fixture {
                 request_nonce: ManifestRefreshRequestNonce::from_bytes([44; 32]),
                 limit: 512,
             })
-            .unwrap();
-        AdoptionCase { request, refresh }
+            .unwrap()
     }
 
     fn card(
@@ -410,8 +417,19 @@ fn exact_replay_preserves_checkpoint_and_reports_unchanged() {
     put_checkpoint_bytes(&store, &[1, 3, 3, 7]);
     let before = raw_state(&store);
 
+    // Adoption made the target the requester's current manifest, and a refresh request is
+    // authorized only from current trusted local state (ADR 0018; enforced since the stable
+    // device route cutover). The request signed against the superseded manifest is refused
+    // without effects, and the replay a retry sends is signed against the adopted manifest.
+    assert!(matches!(
+        store.adopt_same_account_manifest(&case.request, &case.refresh, 2),
+        Err(SameAccountManifestAdoptionError::AuthorityMismatch)
+    ));
+    assert_eq!(raw_state(&store), before);
+    let replay = fixture.request(fixture.target_manifest.manifest_id);
+
     let result = store
-        .adopt_same_account_manifest(&case.request, &case.refresh, 2)
+        .adopt_same_account_manifest(&replay, &case.refresh, 2)
         .unwrap();
 
     assert_eq!(

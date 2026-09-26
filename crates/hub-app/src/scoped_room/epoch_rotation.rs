@@ -50,6 +50,10 @@
 //!   also keeps an admission from landing in between; a runtime hook would
 //!   race the send it has to precede.
 //!
+//! A deleted channel, and every channel of a deleted Space, never rotates or
+//! reseals in any of the three (ADR 0055 plan slice S41c, owner decision
+//! 71): nothing is ever encrypted there again.
+//!
 //! # Concurrent rotations
 //!
 //! Two devices may rotate the same channel at once. The reducer admits both
@@ -376,7 +380,8 @@ impl ScopedRoomUseCases {
     /// in the channel gets its record there (ADR 0055 plan slices S33b and
     /// S34a, [`Self::complete_loss_records`]), in a batch of its own. Does
     /// nothing unless the local account holds `manage_channels`, since only
-    /// such a holder announces or seals an epoch; for any other account it
+    /// such a holder announces or seals an epoch, nor for a deleted channel
+    /// or Space (ADR 0055 plan slice S41c); for any other account it
     /// costs one state read. The caller holds the room lock, so nothing is
     /// admitted between this refresh and the write it precedes.
     pub(super) fn refresh_channel_epoch(
@@ -392,7 +397,8 @@ impl ScopedRoomUseCases {
         let manages_channels = state
             .permission_of(self.local_account_id()?)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-        if !manages_channels {
+        let deleted = state.is_archived() || state.is_channel_archived(channel_id);
+        if !manages_channels || deleted {
             return Ok(());
         }
         if self.complete_loss_records(device, room_id, channel_id, None, now_ms)? {
@@ -656,7 +662,8 @@ impl ScopedRoomUseCases {
     /// The rotation a kick or ban carries for one channel (see the module
     /// doc): `channel_id`'s next epoch when, with `context` -- the denial
     /// and its cutoff records there, uncommitted -- the channel's current
-    /// epoch reached an account without effective access, else `None`.
+    /// epoch reached an account without effective access, else `None` --
+    /// always for a deleted channel or Space.
     pub(super) fn rotate_exposed_channel(
         &self,
         device: &DeviceKeyBundle,
@@ -669,7 +676,8 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], context)?;
-        if epoch_refresh(&state, channel_id) != EpochRefresh::Rotate {
+        let deleted = state.is_archived() || state.is_channel_archived(channel_id);
+        if deleted || epoch_refresh(&state, channel_id) != EpochRefresh::Rotate {
             return Ok(None);
         }
         self.author_channel_epoch(device, author, &state, channel_id, context, now_ms)

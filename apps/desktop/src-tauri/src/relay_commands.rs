@@ -1,0 +1,231 @@
+//! The relay choice as Tauri commands and an event (plan slice N1). Each
+//! command forwards to its `DesktopState` method; see
+//! `state/relay_settings.rs` for the choice, the DTOs and how a change
+//! applies. A change may restart the account network, so
+//! `set_relay_settings` invalidates the app snapshot whatever its outcome, as
+//! the mailbox settings do.
+//!
+//! ## Events
+//!
+//! `relay-status-changed` carries `{ status, notice }` at every change of
+//! what the account endpoint's relays do, fed by a subscription and never by
+//! polling. `notice` is `fell_back` when the custom relays stopped answering
+//! and Hub switched to the default ones, `recovered` when a custom relay is
+//! used again after that, and null otherwise (see `relay_notice`).
+
+use hub_net::{RelayChoice, RelayRouteStatus};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::commands::{CommandError, emit_revision};
+use crate::state::{
+    DesktopState, RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse,
+};
+
+pub(crate) const RELAY_STATUS_EVENT: &str = "relay-status-changed";
+
+#[tauri::command]
+pub async fn relay_settings(
+    state: State<'_, DesktopState>,
+) -> Result<RelaySettingsResponse, CommandError> {
+    state.relay_settings().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_relay_settings(
+    settings: RelaySetting,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<RelaySettingsResponse, CommandError> {
+    let result = state.set_relay_settings(settings).await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
+/// Answers with the test's outcome, a refused URL included; never fails.
+#[tauri::command]
+pub async fn test_relay(
+    url: String,
+    state: State<'_, DesktopState>,
+) -> Result<RelayTestResponse, CommandError> {
+    Ok(state.test_relay(url).await)
+}
+
+/// What a change of the relay status tells the user once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RelayNotice {
+    FellBack,
+    Recovered,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct RelayStatusEvent {
+    status: RelayStatusDto,
+    notice: Option<RelayNotice>,
+}
+
+/// The notice a change to `status` brings, and the fallback still pending
+/// after it. `pending` is the relay choice that fell back and has not been
+/// recovered from; `current` is the choice of the runtime that published
+/// `status`, so a status an old runtime publishes after the user chose other
+/// relays is never charged to the new ones. A fallback belongs to
+/// the relays that fell back, so a changed choice starts afresh: its relays
+/// get their own `fell_back`, and connecting to them brings no `recovered`.
+/// Otherwise `fell_back` marks entering a fallback that is not already
+/// pending, `recovered` reaching a custom relay while one is (through
+/// connecting to it or not), and nothing else brings a notice. Connecting and
+/// a stopped network keep a fallback pending, so a restart during one neither
+/// repeats nor forgets it; choosing the default relays ends it.
+fn relay_notice(
+    pending: Option<RelayChoice>,
+    current: &RelayChoice,
+    status: &RelayRouteStatus,
+) -> (Option<RelayChoice>, Option<RelayNotice>) {
+    let pending = pending.filter(|fell_back| fell_back == current);
+    match status {
+        RelayRouteStatus::FallenBack { .. } => match pending {
+            Some(pending) => (Some(pending), None),
+            None => (Some(current.clone()), Some(RelayNotice::FellBack)),
+        },
+        RelayRouteStatus::Custom { .. } => (None, pending.map(|_| RelayNotice::Recovered)),
+        RelayRouteStatus::Default => (None, None),
+        RelayRouteStatus::Off
+        | RelayRouteStatus::CustomConnecting
+        | RelayRouteStatus::FallbackConnecting => (pending, None),
+    }
+}
+
+/// Starts the task that turns relay status changes into the
+/// `relay-status-changed` event (see the module doc); it ends once the
+/// status publisher is gone.
+pub(crate) fn spawn_events(app: AppHandle) {
+    let mut statuses = app.state::<DesktopState>().subscribe_relay_status();
+    tauri::async_runtime::spawn(async move {
+        // The status the task starts from brings no notice.
+        let (mut pending, _) = {
+            let update = statuses.borrow_and_update();
+            relay_notice(None, &update.choice, &update.status)
+        };
+        while statuses.changed().await.is_ok() {
+            let update = statuses.borrow_and_update().clone();
+            let (next, notice) = relay_notice(pending.take(), &update.choice, &update.status);
+            pending = next;
+            let _ = app.emit(
+                RELAY_STATUS_EVENT,
+                RelayStatusEvent {
+                    status: RelayStatusDto::from(&update),
+                    notice,
+                },
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_net::{CustomRelays, RelayChoice, RelayRouteStatus};
+
+    use super::{RelayNotice, relay_notice};
+
+    fn choice(url: &str) -> RelayChoice {
+        RelayChoice::Custom(CustomRelays::parse(&[url]).unwrap())
+    }
+
+    fn statuses(choice: &RelayChoice) -> (RelayRouteStatus, RelayRouteStatus) {
+        let RelayChoice::Custom(custom) = choice else {
+            unreachable!("a custom choice")
+        };
+        let home = custom.urls()[0].clone();
+        (
+            RelayRouteStatus::Custom { home: home.clone() },
+            RelayRouteStatus::FallenBack { home },
+        )
+    }
+
+    /// Runs `steps` of (the publishing runtime's choice, the status, the
+    /// notice expected).
+    fn run(steps: Vec<(&RelayChoice, RelayRouteStatus, Option<RelayNotice>)>) {
+        let mut pending = None;
+        for (index, (current, status, expected)) in steps.into_iter().enumerate() {
+            let (next, notice) = relay_notice(pending, current, &status);
+            assert_eq!(notice, expected, "step {index}: {status:?}");
+            pending = next;
+        }
+    }
+
+    #[test]
+    fn notices_mark_a_fallback_and_the_recovery_once() {
+        let a = choice("https://relay.example.org");
+        let (custom, fallen_back) = statuses(&a);
+        run(vec![
+            (&a, RelayRouteStatus::CustomConnecting, None),
+            (&a, custom.clone(), None),
+            (&a, RelayRouteStatus::CustomConnecting, None),
+            (&a, RelayRouteStatus::FallbackConnecting, None),
+            (&a, fallen_back.clone(), Some(RelayNotice::FellBack)),
+            // The same fallback, after a probe or a default relay swap.
+            (&a, RelayRouteStatus::FallbackConnecting, None),
+            (&a, fallen_back.clone(), None),
+            // A network restart during the fallback, the choice unchanged.
+            (&a, RelayRouteStatus::Off, None),
+            (&a, RelayRouteStatus::CustomConnecting, None),
+            (&a, fallen_back.clone(), None),
+            (&a, RelayRouteStatus::CustomConnecting, None),
+            (&a, custom.clone(), Some(RelayNotice::Recovered)),
+            (&a, custom.clone(), None),
+            (&a, fallen_back.clone(), Some(RelayNotice::FellBack)),
+            (&a, custom.clone(), Some(RelayNotice::Recovered)),
+            // Choosing the default relays ends a fallback without a notice.
+            (&a, fallen_back, Some(RelayNotice::FellBack)),
+            (&RelayChoice::Default, RelayRouteStatus::Off, None),
+            (&RelayChoice::Default, RelayRouteStatus::Default, None),
+            (&a, custom, None),
+        ]);
+    }
+
+    /// A fallback belongs to the relays that fell back: another relay that
+    /// connects is no recovery, and another relay that fails falls back on
+    /// its own.
+    #[test]
+    fn a_changed_choice_starts_its_notices_afresh() {
+        let a = choice("https://relay.example.org");
+        let b = choice("https://other.example.org");
+        let (_, a_fallen_back) = statuses(&a);
+        let (b_custom, b_fallen_back) = statuses(&b);
+        run(vec![
+            (&a, a_fallen_back.clone(), Some(RelayNotice::FellBack)),
+            (&a, RelayRouteStatus::Off, None),
+            (&b, RelayRouteStatus::CustomConnecting, None),
+            (&b, b_custom, None),
+        ]);
+        run(vec![
+            (&a, a_fallen_back, Some(RelayNotice::FellBack)),
+            (&a, RelayRouteStatus::Off, None),
+            (&b, RelayRouteStatus::CustomConnecting, None),
+            (&b, RelayRouteStatus::FallbackConnecting, None),
+            (&b, b_fallen_back, Some(RelayNotice::FellBack)),
+        ]);
+    }
+
+    /// The user chose relay B while relay A's monitor still ran (a runtime
+    /// shutdown flushes before it stops the monitor). A's fallback is A's:
+    /// B connecting afterwards is no recovery.
+    #[test]
+    fn a_stale_monitor_status_is_charged_to_its_own_relays() {
+        let a = choice("https://relay.example.org");
+        let b = choice("https://other.example.org");
+        let (a_custom, a_fallen_back) = statuses(&a);
+        let (b_custom, _) = statuses(&b);
+        run(vec![
+            (&a, a_custom, None),
+            // Saved: B. A's monitor still publishes.
+            (&a, RelayRouteStatus::CustomConnecting, None),
+            (&a, RelayRouteStatus::FallbackConnecting, None),
+            (&a, a_fallen_back, Some(RelayNotice::FellBack)),
+            (&a, RelayRouteStatus::Off, None),
+            (&b, RelayRouteStatus::CustomConnecting, None),
+            (&b, b_custom, None),
+        ]);
+    }
+}

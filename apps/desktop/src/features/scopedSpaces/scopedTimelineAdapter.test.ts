@@ -39,6 +39,8 @@ function message(id: string, author: string, atMs: number, overrides: Partial<Sc
     edited: false,
     content: { kind: "available", text: `text ${id}`, attachments: [] },
     delivery: null,
+    reactions: [],
+    pinned: false,
     ...overrides,
   };
 }

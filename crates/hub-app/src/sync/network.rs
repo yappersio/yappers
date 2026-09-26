@@ -1268,8 +1268,7 @@ impl SyncInvalidationBaseline {
                     let contacts_changed = !rebuilt.snapshot.id_body.contacts.is_empty();
                     (
                         rebuilt.snapshot.id_body.profile.is_some()
-                            || !rebuilt.snapshot.id_body.created_rooms.is_empty()
-                            || !rebuilt.snapshot.id_body.room_memberships.is_empty()
+                            || !rebuilt.snapshot.id_body.space_directory.is_empty()
                             || contacts_changed,
                         contacts_changed,
                     )
@@ -1279,10 +1278,8 @@ impl SyncInvalidationBaseline {
                         checkpoint.snapshot.id_body.contacts != rebuilt.snapshot.id_body.contacts;
                     (
                         checkpoint.snapshot.id_body.profile != rebuilt.snapshot.id_body.profile
-                            || checkpoint.snapshot.id_body.created_rooms
-                                != rebuilt.snapshot.id_body.created_rooms
-                            || checkpoint.snapshot.id_body.room_memberships
-                                != rebuilt.snapshot.id_body.room_memberships
+                            || checkpoint.snapshot.id_body.space_directory
+                                != rebuilt.snapshot.id_body.space_directory
                             || contacts_changed,
                         contacts_changed,
                     )

@@ -7,8 +7,10 @@
 //! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
 //! live fan-out (see `super::gossip`), (plan slice V4) voice presence (see
-//! `super::voice_presence`), and (plan slice P3) the accepted-authority cache
-//! (see `super::authority_cache`) and the local account id.
+//! `super::voice_presence`), (plan slices S44e and S45b) online presence and
+//! typing (see `super::space_presence` and `super::typing`), and (plan slice
+//! P3) the accepted-authority cache (see `super::authority_cache`) and the
+//! local account id.
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -222,6 +224,12 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice V4 (ADR 0055 owner decision 45): who is in which voice
     /// channel, in memory only; see [`Self::voice_presence`].
     voice_presence: super::voice_presence::ScopedVoicePresence,
+    /// Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of each
+    /// Space's members is online, in memory; see [`Self::space_presence`].
+    space_presence: super::space_presence::ScopedSpacePresence,
+    /// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing
+    /// in which text channel, in memory only; see [`Self::typing`].
+    typing: super::typing::ScopedTyping,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -409,6 +417,18 @@ impl ScopedRoomRuntime {
     /// and this device's own participation (`super::voice_presence`).
     pub(super) const fn voice_presence(&self) -> &super::voice_presence::ScopedVoicePresence {
         &self.voice_presence
+    }
+
+    /// Plan slice S44e: this app's online presence -- every Space's book,
+    /// this device's sharing setting and announcement
+    /// (`super::space_presence`).
+    pub(super) const fn space_presence(&self) -> &super::space_presence::ScopedSpacePresence {
+        &self.space_presence
+    }
+
+    /// Plan slice S45b: this app's typing book (`super::typing`).
+    pub(super) const fn typing(&self) -> &super::typing::ScopedTyping {
+        &self.typing
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

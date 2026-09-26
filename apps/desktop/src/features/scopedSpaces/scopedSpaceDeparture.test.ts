@@ -19,6 +19,7 @@ function space(spaceId: string, name: string): ScopedSpaceSummary {
     isAdmin: false,
     channelCount: 0,
     avatar: null,
+    archived: false,
   };
 }
 

@@ -4,7 +4,6 @@ pub mod account;
 pub mod account_document;
 pub mod activity;
 pub mod contacts;
-pub mod created_room;
 pub mod domain;
 pub mod error;
 pub mod external_evidence;
@@ -20,9 +19,9 @@ pub mod relationship_lane;
 pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
-pub mod room_membership;
 pub mod sender_authority;
 pub mod source;
+pub mod space_directory;
 mod validated_governance;
 
 #[cfg(test)]
@@ -49,7 +48,6 @@ pub use contacts::{
     ContactProjection, ContactProjectionError, ContactRejectionReason, MAX_CONTACT_OPERATIONS,
     MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
 };
-pub use created_room::{CreatedRoomReduceError, CreatedRoomReduction};
 pub use domain::{
     BufferedDomainOperation, CausalDomainNode, DecodedDomainBody, DecodedDomainOperation,
     DocumentCatalog, DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,
@@ -126,9 +124,6 @@ pub use relationship_projection::{
     RelationshipContactProjectionError, RelationshipContactProjectionInput,
     project_relationship_contact,
 };
-pub use room_membership::{
-    RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
-};
 pub use sender_authority::{
     ArtifactAuthorityEvaluationError, PacketCarriagePolicy, PreparedArtifactAuthorityEvaluation,
     ValidatedArtifactGovernance, ValidatedArtifactGovernanceError,
@@ -140,6 +135,9 @@ pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,
     SourceReduceError, SourceReduction, SourceRejectionReason, reduce_source_generation,
+};
+pub use space_directory::{
+    SpaceDirectoryReduceError, SpaceDirectoryReduction, reduce_space_directory,
 };
 pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,

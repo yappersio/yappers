@@ -9,7 +9,6 @@ import { base64UrlFromHex, hexFromBase64Url } from "./ids.mjs";
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import {
   buildSpaceState,
-  channelSettingsView,
   channelSummary,
   findMember,
   grantsForAccess,
@@ -79,21 +78,6 @@ export function spaceHandlers(context) {
     // (`ScopedSpaceListResponse.syncing`, planned) calls this alongside it.
     scoped_syncing_spaces() {
       return { syncing: state.syncing.map((entry) => ({ ...entry })) };
-    },
-    // Likewise not folded into `scoped_list_spaces`' own per-space summary
-    // (`ScopedSpaceSummaryDto.archived`, planned): its frozen parser does
-    // not know that key either.
-    scoped_space_archived(args) {
-      const space = context.memberSpace(args.spaceId);
-      return { archived: space.archived === true };
-    },
-    // And not folded into `scoped_space_channels`' own per-channel summary
-    // (`ScopedChannelSummaryDto.topic`/`.pinnedCount`, planned), for the
-    // same reason.
-    scoped_channel_settings(args) {
-      const space = context.memberSpace(args.spaceId);
-      const channel = context.channel(space, args.channelId);
-      return channelSettingsView(channel);
     },
     scoped_create_space(args) {
       assertName(args.name);

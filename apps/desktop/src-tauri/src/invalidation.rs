@@ -37,6 +37,11 @@ pub(crate) enum InvalidationScope {
         space_id: String,
         channel_id: String,
     },
+    /// Plan slice S44f: who of the Space's members is online, or an offline
+    /// member's last seen, changed.
+    SpacePresence {
+        space_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -217,6 +222,9 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
         },
+        StateInvalidationScope::SpacePresence { room_id } => InvalidationScope::SpacePresence {
+            space_id: encode_id(room_id.as_bytes()),
+        },
     }
 }
 
@@ -374,6 +382,34 @@ mod tests {
                     },
                 ],
             })
+        );
+    }
+
+    /// Plan slice S44f: a presence change reaches the frontend as its own
+    /// Space scope.
+    #[test]
+    fn space_presence_maps_to_its_own_scope() {
+        let account_id = account(9);
+        let room_id = RoomId::from_bytes([12; RoomId::BYTE_LEN]);
+        let mut last_sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                account_id,
+                [StateInvalidationScope::SpacePresence { room_id }],
+            ),
+            &mut last_sequence,
+        );
+
+        let prepared = batch.prepare_for(account_id).unwrap();
+        assert!(!prepared.full);
+        assert!(!prepared.refresh_network);
+        assert_eq!(
+            serde_json::to_value(&prepared.scopes).unwrap(),
+            serde_json::json!([
+                { "kind": "spacePresence", "spaceId": encode_id(room_id.as_bytes()) },
+            ])
         );
     }
 

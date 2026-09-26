@@ -59,6 +59,13 @@
 //! queue's control class and is dropped past its budget like any control
 //! frame; the next heartbeat repeats what it carried.
 //!
+//! The Space's online presence and typing signals (plan slices S44e and
+//! S45b, `super::space_presence` and `super::typing`) travel over the same
+//! sessions: they ask this registry for the queues of a topic's readers
+//! ([`ScopedVoicePresence::session_queues`]) and for the transport of the
+//! newest session with a peer ([`ScopedVoicePresence::peer_link`]) rather
+//! than registering every session again.
+//!
 //! A change of who is in a channel, or of their flags, publishes a state
 //! invalidation for the channel (`StateInvalidationScope::SpaceChannel`) and
 //! wakes whoever follows the book's changes ([`ScopedVoicePresence::subscribe_changes`]:
@@ -97,6 +104,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_net::{ScopedLink, ScopedLinkTransport};
 use hub_room::ScopedSpaceState;
 use tokio::sync::{Notify, broadcast, watch};
 
@@ -261,6 +269,9 @@ struct VoiceSession {
     peer: AccountId,
     queue: WeakWriterQueue,
     readers: gossip::GossipReaders,
+    /// The session's link, whose transport [`ScopedVoicePresence::peer_link`]
+    /// reads.
+    link: Arc<dyn ScopedLink>,
 }
 
 /// This device's own participation.
@@ -399,6 +410,18 @@ impl RoomPresence {
     /// The writer queue of the newest live session of every peer but
     /// `except` that may read `topic`.
     fn readers_of(&self, topic: &RoomScopeId, except: Option<AccountId>) -> Vec<WriterQueue> {
+        self.session_queues(topic, except)
+            .into_iter()
+            .map(|(_, queue)| queue)
+            .collect()
+    }
+
+    /// [`Self::readers_of`] with each queue's peer.
+    fn session_queues(
+        &self,
+        topic: &RoomScopeId,
+        except: Option<AccountId>,
+    ) -> Vec<(AccountId, WriterQueue)> {
         let mut peers = BTreeSet::new();
         let mut queues = Vec::new();
         for session in self.sessions.iter().rev() {
@@ -410,7 +433,7 @@ impl RoomPresence {
             }
             if let Some(queue) = session.queue.upgrade() {
                 peers.insert(session.peer);
-                queues.push(queue);
+                queues.push((session.peer, queue));
             }
         }
         queues
@@ -433,6 +456,42 @@ impl ScopedVoicePresence {
     /// included, and of their flags: the value moves at each change.
     pub(super) fn subscribe_changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// Plan slices S44e and S45b: the writer queue of the newest live
+    /// session in `room_id` of every peer but `except` that may read
+    /// `topic`, with its peer (see the module doc's "Sessions").
+    pub(super) fn session_queues(
+        &self,
+        room_id: RoomId,
+        topic: &RoomScopeId,
+        except: Option<AccountId>,
+    ) -> Vec<(AccountId, WriterQueue)> {
+        self.state()
+            .rooms
+            .get(&room_id)
+            .map(|room| room.session_queues(topic, except))
+            .unwrap_or_default()
+    }
+
+    /// Plan slice S44e (ADR 0055 owner decision 81): the path and round-trip
+    /// time of this device's newest live session with `peer` in `room_id`,
+    /// read now; `None` without one, or when its link cannot tell.
+    pub(super) fn peer_link(
+        &self,
+        room_id: RoomId,
+        peer: AccountId,
+    ) -> Option<ScopedLinkTransport> {
+        let link = {
+            let presence = self.state();
+            let room = presence.rooms.get(&room_id)?;
+            room.sessions
+                .iter()
+                .rev()
+                .find(|session| session.peer == peer && session.queue.upgrade().is_some())
+                .map(|session| Arc::clone(&session.link))?
+        };
+        link.transport()
     }
 
     /// This device's own participation, if it takes part anywhere.
@@ -965,13 +1024,14 @@ impl Drop for SessionVoice {
 }
 
 impl SessionVoice {
-    /// Registers a session with `peer`, whose frames go through `queue` and
-    /// whose room's topic neighbours `gossip` knows, with its Space's book,
-    /// before the session reads its first frame.
+    /// Registers a session with `peer` over `link`, whose frames go through
+    /// `queue` and whose room's topic neighbours `gossip` knows, with its
+    /// Space's book, before the session reads its first frame.
     pub(super) fn join(
         app: &Arc<HubApp>,
         room_id: RoomId,
         peer: AccountId,
+        link: &Arc<dyn ScopedLink>,
         queue: &WriterQueue,
         gossip: &gossip::SessionGossip,
         device: &DeviceKeyBundle,
@@ -989,6 +1049,7 @@ impl SessionVoice {
             peer,
             queue: queue.downgrade(),
             readers: readers.clone(),
+            link: Arc::clone(link),
         };
         app.scoped_room_runtime
             .voice_presence()
@@ -1374,7 +1435,7 @@ fn own_join(presence: &PresenceState, room_id: RoomId) -> Option<VoiceJoinId> {
 }
 
 /// Resolves at `deadline`, or never without one.
-async fn timer_due(deadline: Option<tokio::time::Instant>) {
+pub(super) async fn timer_due(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,

@@ -1832,3 +1832,52 @@ async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
     replacement.shutdown().await.unwrap();
     mailbox.close().await;
 }
+
+/// Plan slice N1: the local-only transport has no relays, so a custom choice
+/// runs no fallback monitor there, and the runtime reports its relays off
+/// while it runs and once it stopped.
+#[tokio::test]
+async fn a_relay_less_runtime_ignores_a_custom_relay_choice_and_reports_off() {
+    let account = TestAccount::new();
+    let (mailbox, route) = mailbox(189).await;
+    let relay_status = hub_net::RelayStatusPublisher::default();
+    relay_status.publish(
+        &hub_net::RelayChoice::Default,
+        hub_net::RelayRouteStatus::Default,
+    );
+    let custom = hub_net::CustomRelays::parse(&["https://relay.example.org"]).unwrap();
+    let runtime = AccountNetworkRuntime::start_with_config(
+        Arc::clone(&account.app),
+        EndpointMode::LocalOnly,
+        &route,
+        AccountNetworkRuntimeConfig {
+            relays: hub_net::RelayChoice::Custom(custom.clone()),
+            relay_status: Some(relay_status.clone()),
+            ..AccountNetworkRuntimeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(runtime.relay_fallback.is_none());
+    assert_eq!(
+        relay_status.current().status,
+        hub_net::RelayRouteStatus::Off
+    );
+    assert_eq!(runtime.endpoint().addr().relay_urls().count(), 0);
+
+    relay_status.publish(
+        &hub_net::RelayChoice::Default,
+        hub_net::RelayRouteStatus::Default,
+    );
+    runtime.shutdown().await.unwrap();
+    assert_eq!(
+        relay_status.current().status,
+        hub_net::RelayRouteStatus::Off
+    );
+    // The status carries the choice of the runtime that published it.
+    assert_eq!(
+        relay_status.current().choice,
+        hub_net::RelayChoice::Custom(custom)
+    );
+    mailbox.close().await;
+}

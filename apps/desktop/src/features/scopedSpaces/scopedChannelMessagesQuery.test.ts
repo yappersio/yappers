@@ -30,6 +30,8 @@ function message(byte: string, createdAtMs: number) {
     edited: false,
     content: { kind: "deleted" as const },
     delivery: null,
+    reactions: [],
+    pinned: false,
   };
 }
 
@@ -219,6 +221,8 @@ describe("markScopedChannelRead", () => {
     isPrivate: false,
     unreadCount: 3,
     categoryId: null,
+    topic: null,
+    pinnedCount: 0,
   };
 
   function channelsEntry(generation: number): ScopedSpaceChannelsEntry {

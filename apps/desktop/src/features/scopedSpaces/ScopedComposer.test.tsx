@@ -59,6 +59,8 @@ describe("ScopedComposer", () => {
       edited: false,
       content: { kind: "available", text: "typo here", attachments: [] },
       delivery: "sent",
+      reactions: [],
+      pinned: false,
     };
     const html = render({ editing });
     expect(html).toContain("Editing message");

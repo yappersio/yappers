@@ -9,8 +9,9 @@ use hub_core::{
 };
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohScopedDialer,
-    ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture, ScopedListener,
-    endpoint_addr_from_device_route, endpoint_addr_from_hints,
+    RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayRouteStatus, RelayStatusPublisher,
+    ScopedDialer, ScopedLink, ScopedLinkError, ScopedLinkFuture, ScopedListener, default_relay_map,
+    endpoint_addr_from_device_route, endpoint_addr_from_hints, spawn_relay_fallback,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::sync::mpsc;
@@ -91,7 +92,7 @@ pub struct AccountNetworkReconcileReport {
     pub account_sync_routes_removed: u16,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AccountNetworkRuntimeConfig {
     pub delivery_retry: DeliveryRetryRuntimeConfig,
     pub mailbox_poll: MailboxPollRuntimeConfig,
@@ -105,6 +106,14 @@ pub struct AccountNetworkRuntimeConfig {
     /// in every Space it is a member of. `None`, the default, advertises
     /// nothing, as for an embedded mailbox, which is never advertised.
     pub hosted_mailbox: Option<IrohEndpointId>,
+    /// The relays the account endpoint uses (plan slice N1). A custom choice
+    /// on a transport with relays runs the fallback monitor with the
+    /// runtime; the local-only transport uses no relay whatever the choice.
+    pub relays: RelayChoice,
+    /// Where the runtime reports what its relays do: `Default`, or the
+    /// fallback monitor's phases, while it runs, and `Off` once stopped or
+    /// on the local-only transport.
+    pub relay_status: Option<RelayStatusPublisher>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +130,7 @@ pub enum AccountNetworkChildRuntime {
     DeliveryRetry,
     InboxProcessing,
     RelationshipPublication,
+    RelayFallback,
 }
 
 impl AccountNetworkChildRuntime {
@@ -139,6 +149,7 @@ impl AccountNetworkChildRuntime {
             Self::DeliveryRetry => "delivery_retry",
             Self::InboxProcessing => "inbox_processing",
             Self::RelationshipPublication => "relationship_publication",
+            Self::RelayFallback => "relay_fallback",
         }
     }
 }
@@ -171,6 +182,11 @@ pub struct AccountNetworkRuntime {
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
+    /// Plan slice N1: the fallback monitor of a custom relay choice.
+    relay_fallback: Option<RelayFallbackTask>,
+    relay_status: Option<RelayStatusPublisher>,
+    /// The relay choice every status of this runtime is published with.
+    relays: RelayChoice,
     /// ADR 0055 plan slice S23c2b: per-content-id fetch mutual exclusion
     /// for [`Self::fetch_scoped_attachment`] -- see
     /// [`ScopedAttachmentFetchGuards`]'s own doc. One instance for this
@@ -261,6 +277,7 @@ impl AccountNetworkRuntime {
                     match AccountProtocolServer::start_with_mailbox_route_and_content(
                         Arc::clone(&app),
                         mode,
+                        &config.relays,
                         mailbox,
                         &content,
                     )
@@ -311,9 +328,10 @@ impl AccountNetworkRuntime {
                 let (server, content) = starting_content.into_final();
                 (server, Some(content))
             }
-            None => match AccountProtocolServer::start_with_mailbox_route(
+            None => match AccountProtocolServer::start_with_mailbox_route_and_relays(
                 Arc::clone(&app),
                 mode,
+                &config.relays,
                 mailbox,
             )
             .await
@@ -329,7 +347,7 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
-        match Self::start_backgrounds(Arc::clone(&app), &server, mailbox, mode, config).await {
+        match Self::start_backgrounds(Arc::clone(&app), &server, mailbox, mode, &config).await {
             Ok(backgrounds) => {
                 let mut inbox_processing = match InboxProcessingRuntime::spawn(
                     Arc::clone(&app),
@@ -378,6 +396,7 @@ impl AccountNetworkRuntime {
                     )
                     .await);
                 }
+                let relay_fallback = start_relay_route(server.endpoint(), mode, &config);
                 Ok(Self {
                     app,
                     authority_manifest_id: backgrounds.authority_manifest_id,
@@ -396,6 +415,9 @@ impl AccountNetworkRuntime {
                     relationship_publication,
                     content,
                     server,
+                    relay_fallback,
+                    relay_status: config.relay_status,
+                    relays: config.relays,
                     scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards::default(),
                 })
             }
@@ -518,7 +540,7 @@ impl AccountNetworkRuntime {
         server: &AccountProtocolServer,
         mailbox: &DefaultMailboxRoute,
         mode: EndpointMode,
-        config: AccountNetworkRuntimeConfig,
+        config: &AccountNetworkRuntimeConfig,
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
         let identity = server.identity();
         let device = server.signing_device();
@@ -1047,6 +1069,9 @@ impl AccountNetworkRuntime {
             recovery_discovery,
             content,
             server,
+            relay_fallback,
+            relay_status,
+            relays,
             ..
         } = self;
         let mut first_failed = None;
@@ -1057,6 +1082,14 @@ impl AccountNetworkRuntime {
             AccountNetworkChildRuntime::SpaceMailboxFanout,
             space_mailbox_fanout.shutdown().await.is_err(),
         );
+        // Plan slice N1: the relay map stays as it is for the rest.
+        if let Some(relay_fallback) = relay_fallback {
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RelayFallback,
+                relay_fallback.shutdown().await.is_err(),
+            );
+        }
         observe_child_shutdown(
             &mut first_failed,
             AccountNetworkChildRuntime::MailboxPoll,
@@ -1116,10 +1149,48 @@ impl AccountNetworkRuntime {
                 server.shutdown().await.is_err(),
             );
         }
+        if let Some(relay_status) = relay_status {
+            relay_status.publish(&relays, RelayRouteStatus::Off);
+        }
         if let Some(child) = first_failed {
             return Err(AccountNetworkRuntimeError::Shutdown { child });
         }
         Ok(())
+    }
+}
+
+/// Plan slice N1: reports what the account endpoint's relays do, and runs the
+/// fallback monitor of a custom choice on the runtime's endpoint, owned by the
+/// runtime and stopped with it; a runtime a supervisor rebuilds runs a new one
+/// on its new endpoint. The local-only transport has no relays.
+fn start_relay_route(
+    endpoint: &IrohEndpoint,
+    mode: EndpointMode,
+    config: &AccountNetworkRuntimeConfig,
+) -> Option<RelayFallbackTask> {
+    let publish = |status| {
+        if let Some(relay_status) = config.relay_status.as_ref() {
+            relay_status.publish(&config.relays, status);
+        }
+    };
+    match (&config.relays, mode) {
+        (_, EndpointMode::LocalOnly) => {
+            publish(RelayRouteStatus::Off);
+            None
+        }
+        (RelayChoice::Default, EndpointMode::Public | EndpointMode::RelayOnly) => {
+            publish(RelayRouteStatus::Default);
+            None
+        }
+        (RelayChoice::Custom(custom), EndpointMode::Public | EndpointMode::RelayOnly) => {
+            Some(spawn_relay_fallback(
+                endpoint.clone(),
+                custom.clone(),
+                default_relay_map(),
+                RelayFallbackTimings::default(),
+                config.relay_status.clone().unwrap_or_default(),
+            ))
+        }
     }
 }
 

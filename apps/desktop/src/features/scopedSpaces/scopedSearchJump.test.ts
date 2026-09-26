@@ -25,6 +25,8 @@ function message(id: string): ScopedMessage {
     edited: false,
     content: { kind: "available", text: id, attachments: [] },
     delivery: null,
+    reactions: [],
+    pinned: false,
   };
 }
 

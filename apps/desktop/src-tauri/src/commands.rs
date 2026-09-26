@@ -15,6 +15,10 @@ use crate::state::{
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     code: &'static str,
+    /// The refused entry of a list input, for the codes that name one: a
+    /// relay URL's position (plan slice N1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<usize>,
 }
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -33,6 +37,10 @@ impl From<DesktopStateError> for CommandError {
                 diagnostic.code()
             );
         }
+        let entry = match &error {
+            DesktopStateError::RelayUrlsInvalid(error) => error.index(),
+            _ => None,
+        };
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
             DesktopStateError::AccountExists => "account_exists",
@@ -126,9 +134,24 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
             DesktopStateError::MailboxRotationInGrace => "mailbox_rotation_in_grace",
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
+            DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
+            DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
+            DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
         };
-        Self { code }
+        Self { code, entry }
+    }
+}
+
+/// The stable code of a refused custom relay list (plan slice N1).
+const fn relay_urls_code(error: hub_net::CustomRelaysError) -> &'static str {
+    match error {
+        hub_net::CustomRelaysError::Empty => "relay_urls_empty",
+        hub_net::CustomRelaysError::TooMany => "relay_urls_too_many",
+        hub_net::CustomRelaysError::Invalid { .. } => "relay_url_invalid",
+        hub_net::CustomRelaysError::Scheme { .. } => "relay_url_scheme",
+        hub_net::CustomRelaysError::TooLong { .. } => "relay_url_too_long",
+        hub_net::CustomRelaysError::Duplicate { .. } => "relay_url_duplicate",
     }
 }
 
@@ -140,6 +163,7 @@ pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
             code: app
                 .try_state::<crate::state::DesktopStartupFailure>()
                 .map_or("store_unavailable", |failure| failure.code()),
+            entry: None,
         }),
     }
 }
@@ -1456,6 +1480,8 @@ mod tests {
             ScopedErrorKind::Rejected.code(),
             ScopedErrorKind::NetworkUnavailable.code(),
             ScopedErrorKind::StorageUnavailable.code(),
+            ScopedErrorKind::AudioUnavailable.code(),
+            ScopedErrorKind::ChannelHistoryFull.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {
@@ -1486,6 +1512,58 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandError::from(error)).unwrap(),
             serde_json::json!({ "code": "account_projection_failed" })
+        );
+    }
+
+    /// Plan slice N1: a refused relay list names the refused entry beside
+    /// its code, and nothing else does.
+    #[test]
+    fn relay_url_refusals_name_their_entry() {
+        use hub_net::CustomRelaysError;
+
+        let cases = [
+            (CustomRelaysError::Empty, "relay_urls_empty", None),
+            (CustomRelaysError::TooMany, "relay_urls_too_many", None),
+            (
+                CustomRelaysError::Invalid { index: 0 },
+                "relay_url_invalid",
+                Some(0),
+            ),
+            (
+                CustomRelaysError::Scheme { index: 1 },
+                "relay_url_scheme",
+                Some(1),
+            ),
+            (
+                CustomRelaysError::TooLong { index: 2 },
+                "relay_url_too_long",
+                Some(2),
+            ),
+            (
+                CustomRelaysError::Duplicate { index: 1 },
+                "relay_url_duplicate",
+                Some(1),
+            ),
+        ];
+        for (error, code, entry) in cases {
+            let expected = match entry {
+                Some(entry) => serde_json::json!({ "code": code, "entry": entry }),
+                None => serde_json::json!({ "code": code }),
+            };
+            assert_eq!(
+                serde_json::to_value(CommandError::from(DesktopStateError::RelayUrlsInvalid(
+                    error
+                )))
+                .unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(CommandError::from(
+                DesktopStateError::RelaySettingsUnavailable
+            ))
+            .unwrap(),
+            serde_json::json!({ "code": "relay_settings_unavailable" })
         );
     }
 }

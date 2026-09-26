@@ -1,0 +1,317 @@
+//! Channel and Space settings (ADR 0055 plan slice S41c, owner decisions
+//! 69 to 72): renaming a channel and setting its topic, deleting a channel,
+//! renaming the Space and deleting it.
+//!
+//! A channel's name and topic are `CHANNEL_UPDATED` controls in its own
+//! authority scope, so only its readers ever learn them, and its deletion is
+//! a `CHANNEL_ARCHIVED` there; the Space's name and deletion are
+//! `SPACE_UPDATED` and `SPACE_ARCHIVED` in the Space scope. Each use case
+//! authors one governance operation as this device's next step in its scope
+//! (`super::denial::sign_next_governance`) and refuses, before anything is
+//! signed, what the reducer would refuse or what would change nothing: a
+//! device whose account is no member ([`ScopedRoomError::NotSpaceMember`]),
+//! a deleted Space ([`ScopedRoomError::SpaceArchived`]) or channel
+//! ([`ScopedRoomError::ChannelArchived`]), a channel the local account does
+//! not manage or read ([`ScopedRoomError::Rejected`],
+//! [`ScopedRoomError::NoChannelAccess`]), and a name or topic the carrier's
+//! own shape rules refuse ([`ScopedRoomError::ControlShape`]). The Space's
+//! rename needs `manage_space` and its deletion its owner, which the reducer
+//! decides ([`ScopedRoomError::Rejected`]).
+//!
+//! # Deletion
+//!
+//! Deleting is terminal: nothing restores a deleted channel or Space. A
+//! deleted channel leaves every list, read and search of this device
+//! (`super::projection`, `super::search`), nobody takes part in its voice
+//! any more, its content is never authored or served again -- sessions
+//! serve only its authority scope, so the deletion itself still spreads
+//! (`super::sync`) -- and no key of it is rotated or resealed
+//! (`super::epoch_rotation`, `super::sweep`), since nothing is ever
+//! encrypted there again. A deleted Space is all of that for every channel
+//! at once; its members see it as deleted and remove it by leaving, which
+//! authors nothing in its channels (`super::denial`), its owner's own copy
+//! leaves the Space list, and it takes no invites or join requests. What was
+//! written stays on disk, hidden, until a later purge: nothing here claims
+//! it is erased.
+//!
+//! [`require_live_space`] and [`require_live_channel`] are the refusals
+//! every other use case that writes to, or reads the content of, a channel
+//! runs first.
+
+use std::{collections::BTreeMap, sync::PoisonError};
+
+use hub_core::{
+    ids::{RoomChannelId, RoomId, RoomOperationId},
+    room::RoomName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
+    room_scoped_control::{
+        RoomChannelArchivedAction, RoomChannelUpdatedAction, RoomScopedControlAction,
+        RoomSpaceArchivedAction, RoomSpaceUpdatedAction,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{ScopedRejectReason, ScopedSpaceState};
+
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, denial, projection, require_admit,
+    require_channel_manager,
+};
+use crate::StateInvalidationScope;
+
+impl ScopedRoomUseCases {
+    /// Renames `channel_id` and/or sets its topic (`CHANNEL_UPDATED`, ADR
+    /// 0055 owner decision 70): `name` and `topic` are each left as they
+    /// are when `None`, and an empty `topic` clears the topic. At least one
+    /// must be given. Needs `manage_channels` and access to the channel; see
+    /// the module doc for every refusal. Returns the update's own operation
+    /// id.
+    pub fn update_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        name: Option<&str>,
+        topic: Option<&str>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: name
+                .map(|name| RoomChannelName::new(name.to_owned()))
+                .transpose()?,
+            topic: topic
+                .map(|topic| RoomChannelTopic::new(topic.to_owned()))
+                .transpose()?,
+        };
+        action.validate_shape()?;
+        let control = RoomScopedControlAction::channel_updated(&action)?;
+        self.author_channel_setting(
+            device,
+            room_id,
+            channel_id,
+            &control,
+            ScopedRejectReason::ChannelUpdatePermissionDenied,
+            vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+            now_ms,
+        )
+    }
+
+    /// Deletes `channel_id` for everyone (`CHANNEL_ARCHIVED`, ADR 0055
+    /// owner decision 71): terminal, see the module doc's "Deletion". Needs
+    /// `manage_channels` and access to the channel. Returns the deletion's
+    /// own operation id.
+    pub fn archive_channel(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let action = RoomChannelArchivedAction {
+            version: WireVersion::new(),
+        };
+        let control = RoomScopedControlAction::channel_archived(&action)?;
+        // The channel leaves the Space list's channel count, the channel
+        // list and its own open view.
+        self.author_channel_setting(
+            device,
+            room_id,
+            channel_id,
+            &control,
+            ScopedRejectReason::ChannelArchivePermissionDenied,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+            now_ms,
+        )
+    }
+
+    /// Renames the Space (`SPACE_UPDATED`, ADR 0055 owner decision 70).
+    /// Needs `manage_space`, which the reducer decides; see the module doc
+    /// for every other refusal. Returns the rename's own operation id.
+    pub fn rename_space(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let action = RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: RoomName::new(name.to_owned())?,
+        };
+        action.validate_shape()?;
+        let control = RoomScopedControlAction::space_updated(&action)?;
+        self.author_space_setting(
+            device,
+            room_id,
+            &control,
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+            ],
+            now_ms,
+        )
+    }
+
+    /// Deletes the Space for everyone (`SPACE_ARCHIVED`, ADR 0055 owner
+    /// decision 72): only its owner may, which the reducer decides, and it
+    /// is terminal -- see the module doc's "Deletion". Every channel this
+    /// device knows is woken with it. Returns the deletion's own operation
+    /// id.
+    pub fn archive_space(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let action = RoomSpaceArchivedAction {
+            version: WireVersion::new(),
+        };
+        let control = RoomScopedControlAction::space_archived(&action)?;
+        let mut invalidations = vec![
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ];
+        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+            invalidations.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            });
+        }
+        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+    }
+
+    /// The body of [`Self::update_channel`] and [`Self::archive_channel`]:
+    /// under the room lock, refuses per the module doc, a deleted channel
+    /// before a missing permission -- `denied` naming the reducer's own
+    /// refusal for an account without `manage_channels` -- then signs
+    /// `control` as this device's next step in the channel's authority scope
+    /// and commits it, publishing `invalidations`.
+    #[allow(clippy::too_many_arguments)]
+    fn author_channel_setting(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        control: &RoomScopedControlAction,
+        denied: ScopedRejectReason,
+        invalidations: Vec<StateInvalidationScope>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+
+        let space = authoring::space_scope(room_id);
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_live_channel(&state, channel_id)?;
+        require_channel_manager(&state, room_id, channel_id, account_id, denied)?;
+
+        let operation = denial::sign_next_governance(
+            self.app.store(),
+            device,
+            channel,
+            &local_authority,
+            control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = operation.unsigned.operation_id;
+        require_admit(&state, &operation)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        self.commit_one(room_id, operation, Vec::new(), &authorities, invalidations)?;
+        Ok(operation_id)
+    }
+
+    /// The body of [`Self::rename_space`] and [`Self::archive_space`]:
+    /// under the room lock, refuses a device whose account is no member and
+    /// a deleted Space, then signs `control` as this device's next step in
+    /// the Space scope, leaves its permission to the reducer and commits it,
+    /// publishing `invalidations`.
+    fn author_space_setting(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        control: &RoomScopedControlAction,
+        invalidations: Vec<StateInvalidationScope>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_live_space(&state)?;
+
+        let operation = denial::sign_next_governance(
+            self.app.store(),
+            device,
+            space,
+            &local_authority,
+            control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = operation.unsigned.operation_id;
+        require_admit(&state, &operation)?;
+
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, account_id), local_authority);
+        self.commit_one(room_id, operation, Vec::new(), &authorities, invalidations)?;
+        Ok(operation_id)
+    }
+}
+
+/// Refuses anything written to, or read from, a Space its owner deleted
+/// (ADR 0055 owner decision 72): [`ScopedRoomError::SpaceArchived`] once
+/// `state` holds its `SPACE_ARCHIVED`.
+pub(super) fn require_live_space(state: &ScopedSpaceState) -> Result<(), ScopedRoomError> {
+    if state.is_archived() {
+        return Err(ScopedRoomError::SpaceArchived {
+            room_id: state.room_id(),
+        });
+    }
+    Ok(())
+}
+
+/// [`require_live_space`], then [`ScopedRoomError::ChannelArchived`] once
+/// `state` -- a fold holding the channel's authority scope -- holds a
+/// `CHANNEL_ARCHIVED` of `channel_id` (ADR 0055 owner decision 71): the
+/// refusal every write to, and every read of the content of, a deleted
+/// channel meets.
+pub(super) fn require_live_channel(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+) -> Result<(), ScopedRoomError> {
+    require_live_space(state)?;
+    if state.is_channel_archived(channel_id) {
+        return Err(ScopedRoomError::ChannelArchived {
+            room_id: state.room_id(),
+            channel_id,
+        });
+    }
+    Ok(())
+}

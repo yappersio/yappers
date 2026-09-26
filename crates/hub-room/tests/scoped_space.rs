@@ -29,7 +29,7 @@ use hub_core::{
     },
     room::RoomName,
     room_category::{RoomCategoryIdBody, derive_room_category_id},
-    room_channel::RoomChannelName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_metadata::{
         RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
@@ -46,17 +46,18 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryCreatedKind, RoomCategoryUpdatedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelAccessRevokedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceHistoryPolicySetAction, RoomSpaceJoinPolicySetAction,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
+        RoomChannelAccessRevokedAction, RoomChannelArchivedAction, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
+        RoomChannelUpdatedAction, RoomMessagePinnedAction, RoomMessageUnpinnedAction,
+        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedChainCutoffs,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
+        RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_operation::{
@@ -5973,6 +5974,9 @@ enum PropertyAction {
     /// An edit of this message claiming the editing account as its author,
     /// which binds the create it names only if that account wrote it.
     ForeignEdit(usize),
+    /// A reaction to this message (ADR 0055 plan slice S42b), which only
+    /// OWNER holds `add_reactions` for.
+    React(usize),
 }
 
 /// One message create a later step can edit or delete.
@@ -5996,7 +6000,8 @@ fn property_nonce(seed: u64, step: usize) -> [u8; 32] {
 /// edits by either of the author's devices (so two devices edit one message
 /// concurrently), tombstones by any member (double deletes, and deletes of
 /// someone else's message with and without permission), edits after a
-/// delete, and edits by a non-author, which are rejected. Timestamps never
+/// delete, edits by a non-author, which are rejected, and reactions to any
+/// message, deleted or not, refused but for OWNER's. Timestamps never
 /// decrease from one step to the next -- nothing is older than what it
 /// depends on -- and two consecutive steps share one, so equal
 /// `created_at_ms` ties occur. A refused operation continues its device's
@@ -6031,6 +6036,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
             }
             5..=7 if !messages.is_empty() => PropertyAction::Delete(rng.below(messages.len())),
             8 if !messages.is_empty() => PropertyAction::ForeignEdit(rng.below(messages.len())),
+            9 if !messages.is_empty() => PropertyAction::React(rng.below(messages.len())),
             _ => PropertyAction::Create,
         };
         let refused = match action {
@@ -6040,6 +6046,7 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
             PropertyAction::ForeignEdit(target) => {
                 messages[target].identity.author_account_id != lane.account
             }
+            PropertyAction::React(_) => lane.account != OWNER,
             _ => false,
         };
         let operation = match action {
@@ -6140,6 +6147,20 @@ fn random_message_history(space: &PropertySpace, seed: u64) -> Vec<SignedRoomSco
                 created_at_ms,
                 space.epoch_id,
             ),
+            PropertyAction::React(target) => reaction_operation(
+                &lane.key,
+                lane.account,
+                lane.manifest,
+                space.room,
+                space.channel,
+                lane.membership,
+                author_seq,
+                previous,
+                nonce,
+                created_at_ms,
+                space.epoch_id,
+                messages[target].create_operation_id,
+            ),
         };
         if !refused || rng.below(2) == 0 {
             chains[index] = Some((author_seq, operation.unsigned.operation_id));
@@ -6188,6 +6209,7 @@ fn extension_equals_a_full_reduction_for_random_message_histories() {
     let space = build_property_space();
     let mut saw_edited_and_deleted_message = false;
     let mut saw_rejection = false;
+    let mut saw_reaction = false;
     for seed in 1..=PROPERTY_SEEDS {
         let history = random_message_history(&space, seed);
         let mut all = space.governance.clone();
@@ -6271,12 +6293,19 @@ fn extension_equals_a_full_reduction_for_random_message_histories() {
                 .rejection_reason(operation.unsigned.operation_id)
                 .is_some()
         });
+        saw_reaction |= history.iter().any(|operation| {
+            state
+                .reactions(operation.unsigned.operation_id)
+                .next()
+                .is_some()
+        });
     }
     assert!(
         saw_edited_and_deleted_message,
         "no seed produced a deleted message with an admitted edit"
     );
     assert!(saw_rejection, "no seed produced a rejected operation");
+    assert!(saw_reaction, "no seed produced an admitted reaction");
 }
 
 /// ADR 0055 plan slice P2: a reduction extended by value equals a full
@@ -12241,4 +12270,1182 @@ fn an_open_channels_grant_to_everyone_caps_what_a_join_gives() {
         state.channel_history(OWNER, open),
         Some(ScopedChannelHistory::AllRetained)
     );
+}
+
+// ADR 0055 plan slices S41b, S42b and S44d: channel and Space names, topics
+// and deletion, pins, reactions and typing standing.
+
+fn channel_updated_control(name: Option<&str>, topic: Option<&str>) -> RoomScopedControlAction {
+    RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+        version: WireVersion::new(),
+        name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
+        topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
+    })
+    .unwrap()
+}
+
+fn channel_archived_control() -> RoomScopedControlAction {
+    RoomScopedControlAction::channel_archived(&RoomChannelArchivedAction {
+        version: WireVersion::new(),
+    })
+    .unwrap()
+}
+
+fn space_updated_control(name: &str) -> RoomScopedControlAction {
+    RoomScopedControlAction::space_updated(&RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: RoomName::new(name.to_string()).unwrap(),
+    })
+    .unwrap()
+}
+
+fn space_archived_control() -> RoomScopedControlAction {
+    RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
+        version: WireVersion::new(),
+    })
+    .unwrap()
+}
+
+fn pin_control(message: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::message_pinned(&RoomMessagePinnedAction {
+        version: WireVersion::new(),
+        message_create_operation_id: message,
+    })
+    .unwrap()
+}
+
+fn unpin_control(pin: RoomOperationId) -> RoomScopedControlAction {
+    RoomScopedControlAction::message_unpinned(&RoomMessageUnpinnedAction {
+        version: WireVersion::new(),
+        pin_operation_id: pin,
+    })
+    .unwrap()
+}
+
+/// A `REACTION` publication in `account`'s writer lane naming the message
+/// create `target` in clear, bound to the channel key epoch `epoch_id` (ADR
+/// 0055 plan slice S42b): its object carries no message identity, like an
+/// [`attachment_operation`]'s.
+#[allow(clippy::too_many_arguments)]
+fn reaction_operation(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    membership: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: [u8; 32],
+    created_at_ms: u64,
+    epoch_id: ChannelKeyEpochId,
+    target: RoomOperationId,
+) -> SignedRoomScopedOperation {
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer_scope(room, channel, account, membership),
+        kind: ChannelObjectKind::REACTION,
+        author_account_id: account,
+        author_device_id: key.device_id(),
+        author_device_generation: key.generation(),
+        object_nonce: nonce,
+        message: None,
+    };
+    let identity_bytes = encode_canonical_body(&identity).unwrap().len() as u64;
+    let commitment = ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id: derive_channel_object_id(&identity).unwrap(),
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([107; 32]),
+            ciphertext_bytes: CONTENT_CONTAINER_PREFIX_BYTES as u64
+                + CONTENT_AEAD_TAG_BYTES as u64
+                + identity_bytes,
+            expires_at_ms: None,
+        },
+    };
+    let publication = ChannelObjectPublication {
+        version: WireVersion::new(),
+        kind: ChannelPublicationKind::REACTION,
+        commitment,
+        original_create_operation_id: Some(target),
+        epoch_id,
+    };
+    build_operation(
+        writer_scope(room, channel, account, membership),
+        key,
+        account,
+        manifest,
+        author_seq,
+        previous,
+        vec![],
+        writer_authority(room, channel, membership),
+        created_at_ms,
+        RoomOperationKind::MESSAGE,
+        encode_canonical_body(&publication).unwrap(),
+    )
+}
+
+impl ChannelSpace {
+    /// OWNER's first device's `control` in the channel's scope, right after
+    /// `previous` in its channel chain.
+    fn owner_channel_control(
+        &self,
+        control: &RoomScopedControlAction,
+        previous: &SignedRoomScopedOperation,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        channel_control_operation(
+            &self.space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            self.space.room,
+            self.channel,
+            control,
+            Some(previous),
+            vec![],
+            created_at_ms,
+        )
+    }
+
+    /// `account`'s reaction in the channel to `target`, in the lane of its
+    /// incarnation `membership` of `key`'s device, right after `previous`
+    /// there -- its first there for `None` -- bound to the channel's epoch.
+    #[allow(clippy::too_many_arguments)]
+    fn reaction(
+        &self,
+        key: &DeviceKeyBundle,
+        account: AccountId,
+        manifest: ManifestId,
+        membership: RoomOperationId,
+        previous: Option<&SignedRoomScopedOperation>,
+        nonce: u8,
+        created_at_ms: u64,
+        target: RoomOperationId,
+    ) -> SignedRoomScopedOperation {
+        reaction_operation(
+            key,
+            account,
+            manifest,
+            self.space.room,
+            self.channel,
+            membership,
+            previous.map_or(1, |previous| previous.unsigned.id_body.author_seq + 1),
+            previous.map(|previous| previous.unsigned.operation_id),
+            [nonce; 32],
+            created_at_ms,
+            self.epoch_id,
+            target,
+        )
+    }
+}
+
+/// A channel's name and topic are plain overwrites in its own scope (ADR
+/// 0055 plan slice S41b): OWNER renames its channel and sets a topic, then
+/// clears the topic. MEMBER, holding `manage_channels`, is refused while it
+/// reads nothing of the channel and renames it once OWNER grants it; a
+/// member reading and writing the channel without the bit renames and
+/// deletes nothing.
+#[test]
+fn channel_updates_need_manage_channels_and_access_and_overwrite_each_field() {
+    let bits = RoomPermissions::MANAGE_CHANNELS.bits();
+    let fixture = build_channel_space(member_permissions(bits));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let refused_rename = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_updated_control(Some("hall"), None),
+        None,
+        vec![fixture.epoch_op.unsigned.operation_id],
+        1_070,
+    );
+    let state = reduce_scoped_space(space.room, &fixture.operations()).unwrap();
+    assert_eq!(state.channel(fixture.channel).unwrap().topic, None);
+    assert_eq!(
+        authorize_scoped_operation(&state, &refused_rename),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessDenied)
+    );
+
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let rename = fixture.owner_channel_control(
+        &channel_updated_control(Some("lobby"), Some("Rules:\nbe kind")),
+        &member_grant,
+        1_057,
+    );
+    let clear =
+        fixture.owner_channel_control(&channel_updated_control(None, Some("")), &rename, 1_060);
+    let member_rename = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_updated_control(Some("hall"), None),
+        None,
+        vec![member_grant.unsigned.operation_id],
+        1_070,
+    );
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant, &rename])).unwrap();
+    let channel = state.channel(fixture.channel).unwrap();
+    assert_eq!(channel.name.as_str(), "lobby");
+    assert_eq!(
+        channel.topic.as_ref().map(RoomChannelTopic::as_str),
+        Some("Rules:\nbe kind")
+    );
+    let ops = fixture.with(&[&member_grant, &rename, &clear, &member_rename]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(member_rename.unsigned.operation_id));
+    let channel = state.channel(fixture.channel).unwrap();
+    assert!(["lobby", "hall"].contains(&channel.name.as_str()));
+    assert_eq!(channel.topic, None);
+
+    let plain = build_channel_space(member_permissions(0));
+    let plain_grant = plain.owner_grant(
+        member_grantee(MEMBER, plain.space.member_accept_op.unsigned.operation_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &plain.epoch_op,
+        vec![],
+        1_055,
+    );
+    let state = reduce_scoped_space(plain.space.room, &plain.with(&[&plain_grant])).unwrap();
+    for (control, refused) in [
+        (
+            channel_updated_control(Some("hall"), None),
+            ScopedRejectReason::ChannelUpdatePermissionDenied,
+        ),
+        (
+            channel_archived_control(),
+            ScopedRejectReason::ChannelArchivePermissionDenied,
+        ),
+    ] {
+        let operation = channel_control_operation(
+            &plain.space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            plain.space.room,
+            plain.channel,
+            &control,
+            None,
+            vec![plain_grant.unsigned.operation_id],
+            1_060,
+        );
+        assert_eq!(
+            authorize_scoped_operation(&state, &operation),
+            ScopedAuthorization::Reject(refused)
+        );
+    }
+}
+
+/// Concurrent renames and topics of one channel fold by plain overwrite in
+/// canonical order (ADR 0055 plan slice S41b): OWNER, MEMBER and THIRD each
+/// update the channel without having seen the others' updates, and every
+/// order of the input folds to one state, in which each field holds one of
+/// its writers' values.
+#[test]
+fn concurrent_channel_renames_and_topics_fold_to_one_state_under_every_permutation() {
+    let bits = RoomPermissions::MANAGE_CHANNELS.bits();
+    let fixture = build_channel_space(member_permissions(bits));
+    let space = &fixture.space;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, space.member_accept_op.unsigned.operation_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let third_grant = fixture.owner_grant(
+        member_grantee(THIRD, space.third_accept_op.unsigned.operation_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &member_grant,
+        vec![],
+        1_056,
+    );
+    let heads = vec![third_grant.unsigned.operation_id];
+    let owner_update = fixture.owner_channel_control(
+        &channel_updated_control(Some("alpha"), Some("one")),
+        &third_grant,
+        1_060,
+    );
+    let member_update = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_updated_control(Some("beta"), None),
+        None,
+        heads.clone(),
+        1_060,
+    );
+    let third_update = channel_control_operation(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_updated_control(None, Some("two")),
+        None,
+        heads,
+        1_060,
+    );
+    let updates = [&owner_update, &member_update, &third_update];
+    let mut folded: Option<ScopedSpaceState> = None;
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut extra = vec![&member_grant, &third_grant];
+        extra.extend(order.map(|index| updates[index]));
+        let state = reduce_scoped_space(space.room, &fixture.with(&extra)).unwrap();
+        for update in updates {
+            assert!(state.is_effective(update.unsigned.operation_id));
+        }
+        let first = folded.get_or_insert_with(|| state.clone());
+        assert_eq!(&state, first, "order {order:?}");
+    }
+    let state = folded.unwrap();
+    let channel = state.channel(fixture.channel).unwrap();
+    assert!(["alpha", "beta"].contains(&channel.name.as_str()));
+    let topic = channel.topic.as_ref().map(RoomChannelTopic::as_str);
+    assert!(topic == Some("one") || topic == Some("two"), "{topic:?}");
+}
+
+/// Deleting a channel is terminal and idempotent (ADR 0055 plan slice
+/// S41b): OWNER's and MEMBER's concurrent deletions are both admitted and
+/// the first one the fold applies is kept, whatever the input order. A
+/// rename after a deletion is admitted all the same, and so is content:
+/// nothing about admission changes once a channel is deleted.
+#[test]
+fn deleting_a_channel_is_terminal_idempotent_and_changes_no_admission() {
+    let bits = RoomPermissions::MANAGE_CHANNELS.bits();
+    let fixture = build_channel_space(member_permissions(bits));
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let owner_archive =
+        fixture.owner_channel_control(&channel_archived_control(), &member_grant, 1_060);
+    let member_archive = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_archived_control(),
+        None,
+        vec![member_grant.unsigned.operation_id],
+        1_060,
+    );
+    let member_rename = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &channel_updated_control(Some("gone"), None),
+        Some(&member_archive),
+        vec![],
+        1_065,
+    );
+    let message = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        None,
+        61,
+        1_070,
+    );
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant])).unwrap();
+    assert!(!state.is_channel_archived(fixture.channel));
+
+    let archives = [
+        owner_archive.unsigned.operation_id,
+        member_archive.unsigned.operation_id,
+    ];
+    let ops = fixture.with(&[
+        &member_grant,
+        &owner_archive,
+        &member_archive,
+        &member_rename,
+        &message,
+    ]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_channel_archived(fixture.channel));
+    let channel = state.channel(fixture.channel).unwrap();
+    assert!(archives.contains(&channel.archived.unwrap()));
+    assert_eq!(channel.name.as_str(), "gone");
+    for operation in [&owner_archive, &member_archive, &member_rename, &message] {
+        assert!(state.is_effective(operation.unsigned.operation_id));
+    }
+    assert!(!state.is_archived());
+    assert!(!state.is_channel_archived(RoomChannelId::from_bytes([77; 32])));
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+}
+
+/// A deletion whose author lost `manage_channels` concurrently has no
+/// effect (ADR 0055 plan slice S41b, owner decision 33): MEMBER, a channel
+/// moderator through its role, deletes the channel concurrently with the
+/// role's unassignment, and the unassignment's record there, keeping
+/// nothing of MEMBER's channel chain, leaves the channel standing.
+#[test]
+fn a_deletion_by_an_author_losing_manage_channels_concurrently_has_no_effect() {
+    let crew = build_crew_space();
+    let space = &crew.space;
+    let archive = channel_control_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        crew.channel,
+        &channel_archived_control(),
+        None,
+        vec![crew.member_grant.unsigned.operation_id],
+        1_070,
+    );
+    let archive_id = archive.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &crew.with(&[&archive])).unwrap();
+    assert!(state.is_effective(archive_id));
+    assert!(state.is_channel_archived(crew.channel));
+
+    let unassign = space.owner_control(
+        &role_unassigned_control(crew.assign.unsigned.operation_id),
+        &crew.assign,
+        vec![],
+        1_075,
+    );
+    let record = crew.member_record(
+        &space.owner_key,
+        unassign.unsigned.operation_id,
+        0,
+        Some(&crew.member_grant),
+        vec![],
+    );
+    let ops = crew.with(&[&archive, &unassign, &record]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.ineffective_reason(archive_id),
+        Some(&ScopedRejectReason::PermissionRevoked)
+    );
+    assert!(!state.is_channel_archived(crew.channel));
+}
+
+/// A Space rename needs `manage_space` and folds by plain overwrite, and
+/// only the owner deletes the Space, terminally and idempotently (ADR 0055
+/// plan slice S41b): MEMBER renames the Space but cannot delete it, OWNER's
+/// two devices delete it concurrently, and a rename after the deletion is
+/// admitted all the same.
+#[test]
+fn space_renames_need_manage_space_and_only_the_owner_deletes_the_space() {
+    let space = build_small_space(member_permissions(RoomPermissions::MANAGE_SPACE.bits()));
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let rename = space.member_control(
+        &space_updated_control("Renamed"),
+        &space.member_accept_op,
+        vec![third_accept_id],
+        1_060,
+    );
+    let member_archive = space.member_control(&space_archived_control(), &rename, vec![], 1_065);
+    let state = reduce_scoped_space(space.room, &space.with(&[&rename])).unwrap();
+    assert_eq!(state.name().map(RoomName::as_str), Some("Renamed"));
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_archive),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceArchiveNotOwner)
+    );
+    assert!(!state.is_archived());
+
+    let owner_archive = space.owner_control(
+        &space_archived_control(),
+        &space.third_invite_op,
+        space.heads(),
+        1_070,
+    );
+    let second_archive = space_control_operation(
+        &device(9),
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        &space_archived_control(),
+        None,
+        space.heads(),
+        1_070,
+    );
+    let late_rename = space.member_control(
+        &space_updated_control("After"),
+        &rename,
+        vec![owner_archive.unsigned.operation_id],
+        1_080,
+    );
+    let ops = space.with(&[&rename, &owner_archive, &second_archive, &late_rename]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_archived());
+    for operation in [&owner_archive, &second_archive, &late_rename] {
+        assert!(state.is_effective(operation.unsigned.operation_id));
+    }
+    assert_eq!(state.name().map(RoomName::as_str), Some("After"));
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let plain = build_small_space(member_permissions(0));
+    let refused = plain.member_control(
+        &space_updated_control("Renamed"),
+        &plain.member_accept_op,
+        vec![plain.third_accept_op.unsigned.operation_id],
+        1_060,
+    );
+    let state = reduce_scoped_space(plain.room, &plain.operations()).unwrap();
+    assert_eq!(state.name().map(RoomName::as_str), Some("Test Space"));
+    assert_eq!(
+        authorize_scoped_operation(&state, &refused),
+        ScopedAuthorization::Reject(ScopedRejectReason::SpaceUpdatePermissionDenied)
+    );
+}
+
+/// Nobody takes part in a deleted channel's voice or types in a deleted
+/// channel, whether the channel itself or its Space was deleted (ADR 0055
+/// plan slices S41b and S44d), though every member keeps reading it.
+#[test]
+fn a_deleted_channel_or_space_ends_voice_and_typing_standing() {
+    let voice = build_typed_channel_space(member_permissions(voice_bits()), RoomChannelType::VOICE);
+    let text = build_channel_space(member_permissions(0));
+    let read_write = Some(RoomChannelAccessMode::READ_WRITE);
+    for fixture in [&voice, &text] {
+        let member_accept_id = fixture.space.member_accept_op.unsigned.operation_id;
+        let grant = fixture.owner_grant(
+            member_grantee(MEMBER, member_accept_id),
+            RoomChannelAccessMode::READ_WRITE,
+            &fixture.epoch_op,
+            vec![],
+            1_055,
+        );
+        let channel_archive =
+            fixture.owner_channel_control(&channel_archived_control(), &grant, 1_060);
+        let space_archive = fixture.space.owner_control(
+            &space_archived_control(),
+            &fixture.space.third_invite_op,
+            fixture.space.heads(),
+            1_060,
+        );
+        let state = reduce_scoped_space(fixture.space.room, &fixture.with(&[&grant])).unwrap();
+        let is_voice = state.channel_type(fixture.channel) == Some(RoomChannelType::VOICE);
+        for account in [OWNER, MEMBER] {
+            assert_eq!(
+                state.voice_standing(account, fixture.channel),
+                is_voice.then_some(ScopedVoiceStanding::Speak)
+            );
+            assert_eq!(state.typing_standing(account, fixture.channel), !is_voice);
+        }
+        for deletion in [&channel_archive, &space_archive] {
+            let ops = fixture.with(&[&grant, deletion]);
+            let state = reduce_scoped_space(fixture.space.room, &ops).unwrap();
+            assert!(state.is_effective(deletion.unsigned.operation_id));
+            for account in [OWNER, MEMBER] {
+                assert_eq!(state.voice_standing(account, fixture.channel), None);
+                assert!(!state.typing_standing(account, fixture.channel));
+                assert_eq!(state.channel_access(account, fixture.channel), read_write);
+            }
+        }
+    }
+}
+
+/// Typing counts from an account that reads and writes a text channel now
+/// (plan slice S44d): the owner, an Admin, and a member a read-write member,
+/// role or everyone grant reaches; never a read-only reader, a member a
+/// private channel leaves out, an outsider, a voice or unknown channel, a
+/// kicked or banned member, or a member whose only grant the same fold
+/// revokes.
+#[test]
+fn typing_standing_needs_read_write_access_to_a_text_channel() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let channel = fixture.channel;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &fixture.operations()).unwrap();
+    assert!(state.typing_standing(OWNER, channel));
+    for account in [MEMBER, THIRD, OUTSIDER] {
+        assert!(!state.typing_standing(account, channel));
+    }
+    assert!(!state.typing_standing(OWNER, RoomChannelId::from_bytes([77; 32])));
+
+    // A read-write member grant for MEMBER, a read-only one for THIRD, and
+    // then an Admin appointment for THIRD.
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let third_grant = fixture.owner_grant(
+        member_grantee(THIRD, third_accept_id),
+        RoomChannelAccessMode::READ_ONLY,
+        &member_grant,
+        vec![],
+        1_056,
+    );
+    let granted = fixture.with(&[&member_grant, &third_grant]);
+    let state = reduce_scoped_space(space.room, &granted).unwrap();
+    assert!(state.typing_standing(MEMBER, channel));
+    assert!(!state.typing_standing(THIRD, channel));
+    let appoint = space.owner_control(
+        &admin_appointed_control(THIRD, third_accept_id),
+        &space.third_invite_op,
+        space.heads(),
+        1_060,
+    );
+    let ops = fixture.with(&[&member_grant, &third_grant, &appoint]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_admin(THIRD));
+    assert!(state.typing_standing(THIRD, channel));
+
+    // A read-write grant to a role THIRD holds, or to everyone.
+    let writers = space.define_role("Writers", RoomPermissions::VIEW_CHANNEL);
+    let writers_id = writers.unsigned.operation_id;
+    let assign = space.owner_control(
+        &role_assigned_control(writers_id, THIRD, third_accept_id),
+        &writers,
+        vec![],
+        1_065,
+    );
+    let role_grant = fixture.owner_grant(
+        RoomChannelAccessGrantee::Role {
+            role_id: writers_id,
+        },
+        RoomChannelAccessMode::READ_WRITE,
+        &member_grant,
+        vec![],
+        1_070,
+    );
+    let ops = fixture.with(&[&member_grant, &writers, &assign, &role_grant]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.typing_standing(THIRD, channel));
+    let everyone = fixture.owner_grant(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+        &member_grant,
+        vec![],
+        1_070,
+    );
+    let ops = fixture.with(&[&member_grant, &everyone]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.typing_standing(THIRD, channel));
+
+    // A grant the same fold revokes gives nothing.
+    let revocation = fixture.owner_revocation(&member_grant, &member_grant, vec![], 1_075);
+    let ops = fixture.with(&[&member_grant, &revocation]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.typing_standing(MEMBER, channel));
+
+    // A kicked or banned member types nowhere.
+    for (kind, membership) in [
+        (RoomScopedDenialKind::GRANT_REVOKED, Some(member_accept_id)),
+        (RoomScopedDenialKind::ACCOUNT_BANNED, None),
+    ] {
+        let denial = denial_operation(
+            &space.owner_key,
+            OWNER,
+            OWNER_MANIFEST,
+            space.room,
+            kind,
+            MEMBER,
+            membership,
+            vec![chain_cutoff(None, &space.member_key, 1)],
+            4,
+            Some(space.third_invite_op.unsigned.operation_id),
+            space.heads(),
+            1_080,
+        );
+        let ops = fixture.with(&[&member_grant, &denial]);
+        let state = reduce_scoped_space(space.room, &ops).unwrap();
+        assert!(!state.is_member(MEMBER));
+        assert!(!state.typing_standing(MEMBER, channel));
+    }
+
+    // A voice channel carries no typing.
+    let voice = build_typed_channel_space(member_permissions(0), RoomChannelType::VOICE);
+    let state = reduce_scoped_space(voice.space.room, &voice.operations()).unwrap();
+    assert!(!state.typing_standing(OWNER, voice.channel));
+}
+
+/// A channel's pins are an observed-remove set (ADR 0055 plan slice S41b):
+/// OWNER pins a message and unpins it, which ends that pin alone, while a
+/// pin of the same message concurrent with the unpin stays live, whatever
+/// the input order. A pin following a live pin of the same message is a
+/// duplicate; an unpin names only a pin of its own channel in its causal
+/// past; and both need `delete_others_messages` beside access.
+#[test]
+fn pins_are_an_observed_remove_set_gated_by_delete_others_messages() {
+    let fixture = build_channel_space(member_permissions(0));
+    let space = &fixture.space;
+    let owner_second_device = device(9);
+    let target = RoomOperationId::from_bytes([61; 32]);
+    let other_target = RoomOperationId::from_bytes([62; 32]);
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, space.member_accept_op.unsigned.operation_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let member_grant_id = member_grant.unsigned.operation_id;
+    let pin = fixture.owner_channel_control(&pin_control(target), &member_grant, 1_060);
+    let pin_id = pin.unsigned.operation_id;
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&member_grant, &pin])).unwrap();
+    assert!(state.is_effective(pin_id));
+    assert_eq!(
+        state.live_pins(fixture.channel).collect::<Vec<_>>(),
+        vec![(pin_id, target)]
+    );
+    let duplicate = fixture.owner_channel_control(&pin_control(target), &pin, 1_065);
+    assert_eq!(
+        authorize_scoped_operation(&state, &duplicate),
+        ScopedAuthorization::Reject(ScopedRejectReason::PinAlreadyLive)
+    );
+    let second = fixture.owner_channel_control(&pin_control(other_target), &pin, 1_065);
+    assert_eq!(
+        authorize_scoped_operation(&state, &second),
+        ScopedAuthorization::Admit
+    );
+
+    let unpin = fixture.owner_channel_control(&unpin_control(pin_id), &pin, 1_070);
+    let concurrent = channel_control_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        &pin_control(target),
+        None,
+        vec![member_grant_id],
+        1_068,
+    );
+    let repin = fixture.owner_channel_control(&pin_control(target), &unpin, 1_075);
+    let ops = fixture.with(&[&member_grant, &pin, &unpin, &concurrent, &repin]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    for operation in [&pin, &unpin, &concurrent, &repin] {
+        assert!(state.is_effective(operation.unsigned.operation_id));
+    }
+    let mut live = vec![
+        (concurrent.unsigned.operation_id, target),
+        (repin.unsigned.operation_id, target),
+    ];
+    live.sort();
+    assert_eq!(state.live_pins(fixture.channel).collect::<Vec<_>>(), live);
+    let mut reversed = ops.clone();
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    // An unpin of an operation that is no pin of this channel in its own
+    // causal past: none at all, one it never saw, one that is no pin, and
+    // another channel's.
+    let (other_channel_op, other_channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [6; 32],
+        1_012,
+    );
+    let other_pin = channel_control_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        other_channel,
+        &pin_control(target),
+        Some(&other_channel_op),
+        vec![],
+        1_062,
+    );
+    let mut with_other = ops;
+    with_other.extend([other_channel_op, other_pin.clone()]);
+    let state = reduce_scoped_space(space.room, &with_other).unwrap();
+    assert!(state.is_effective(other_pin.unsigned.operation_id));
+    for named in [
+        RoomOperationId::from_bytes([63; 32]),
+        concurrent.unsigned.operation_id,
+        member_grant_id,
+        other_pin.unsigned.operation_id,
+    ] {
+        let stray = fixture.owner_channel_control(&unpin_control(named), &repin, 1_080);
+        assert_eq!(
+            authorize_scoped_operation(&state, &stray),
+            ScopedAuthorization::Reject(ScopedRejectReason::UnknownPin)
+        );
+    }
+
+    // MEMBER reads and writes the channel but lacks delete_others_messages.
+    for control in [
+        pin_control(other_target),
+        unpin_control(repin.unsigned.operation_id),
+    ] {
+        let operation = channel_control_operation(
+            &space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            space.room,
+            fixture.channel,
+            &control,
+            None,
+            vec![repin.unsigned.operation_id],
+            1_085,
+        );
+        assert_eq!(
+            authorize_scoped_operation(&state, &operation),
+            ScopedAuthorization::Reject(ScopedRejectReason::PinPermissionDenied)
+        );
+    }
+}
+
+/// A reaction needs `add_reactions` and read access, and waits for its
+/// target (ADR 0055 plan slice S42b): MEMBER, reading and writing, and
+/// THIRD, reading only, react to OWNER's message and both reactions stand,
+/// whatever the input order. Without a source of access a reaction waits for
+/// one, and without the message for it by name; a target that is no message
+/// create of the reaction's own channel refuses it, and so do a reader
+/// without the bit and a voice channel.
+#[test]
+fn reactions_need_add_reactions_and_read_access_and_wait_for_their_target() {
+    let bits = RoomPermissions::ADD_REACTIONS.bits();
+    let fixture = build_channel_space(member_permissions(bits));
+    let space = &fixture.space;
+    let genesis_id = space.genesis_op.unsigned.operation_id;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let third_accept_id = space.third_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let third_grant = fixture.owner_grant(
+        member_grantee(THIRD, third_accept_id),
+        RoomChannelAccessMode::READ_ONLY,
+        &member_grant,
+        vec![],
+        1_056,
+    );
+    let message = fixture.message(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        genesis_id,
+        None,
+        60,
+        1_060,
+    );
+    let message_id = message.unsigned.operation_id;
+    let member_reaction = fixture.reaction(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        None,
+        61,
+        1_065,
+        message_id,
+    );
+    let third_reaction = fixture.reaction(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        None,
+        62,
+        1_066,
+        message_id,
+    );
+    let ops = fixture.with(&[
+        &member_grant,
+        &third_grant,
+        &message,
+        &member_reaction,
+        &third_reaction,
+    ]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    let mut reactions = vec![
+        member_reaction.unsigned.operation_id,
+        third_reaction.unsigned.operation_id,
+    ];
+    reactions.sort();
+    for reaction_id in &reactions {
+        assert!(state.is_effective(*reaction_id));
+    }
+    assert_eq!(state.reactions(message_id).collect::<Vec<_>>(), reactions);
+    let mut reversed = ops;
+    reversed.reverse();
+    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
+
+    let state = reduce_scoped_space(space.room, &fixture.with(&[&message])).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_reaction),
+        ScopedAuthorization::Pending { missing: vec![] }
+    );
+    let state =
+        reduce_scoped_space(space.room, &fixture.with(&[&member_grant, &third_grant])).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&state, &member_reaction),
+        ScopedAuthorization::Pending {
+            missing: vec![(channel_scope(space.room, fixture.channel), message_id)],
+        }
+    );
+    assert_eq!(state.reactions(message_id).count(), 0);
+
+    // A message of another channel, an attachment and a grant are no
+    // message create of this channel.
+    let (other_channel_op, other_channel) = channel_created_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        [6; 32],
+        1_012,
+    );
+    let other_epoch_body = channel_key_epoch_body(
+        &space.owner_key,
+        OWNER,
+        space.room,
+        other_channel,
+        1,
+        [92; 32],
+    );
+    let other_epoch_op = channel_key_epoch_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        other_channel,
+        other_epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(other_channel_op.unsigned.operation_id),
+        1_014,
+    );
+    let other_message = message_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        other_channel,
+        genesis_id,
+        1,
+        None,
+        [63; 32],
+        1_060,
+        derive_channel_key_epoch_id(&other_epoch_body).unwrap(),
+    );
+    let attachment = attachment_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        genesis_id,
+        2,
+        Some(message_id),
+        [64; 32],
+        1_062,
+        fixture.epoch_id,
+    );
+    let ops = fixture.with(&[
+        &member_grant,
+        &third_grant,
+        &message,
+        &attachment,
+        &other_channel_op,
+        &other_epoch_op,
+        &other_message,
+    ]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    for target in [&other_message, &attachment, &member_grant] {
+        let target_id = target.unsigned.operation_id;
+        assert!(state.is_effective(target_id));
+        let reaction = fixture.reaction(
+            &space.member_key,
+            MEMBER,
+            MEMBER_MANIFEST,
+            member_accept_id,
+            None,
+            65,
+            1_070,
+            target_id,
+        );
+        assert_eq!(
+            authorize_scoped_operation(&state, &reaction),
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidReactionTarget)
+        );
+    }
+
+    let plain = build_channel_space(member_permissions(0));
+    let plain_accept_id = plain.space.member_accept_op.unsigned.operation_id;
+    let plain_grant = plain.owner_grant(
+        member_grantee(MEMBER, plain_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &plain.epoch_op,
+        vec![],
+        1_055,
+    );
+    let plain_message = plain.message(
+        &plain.space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        plain.space.genesis_op.unsigned.operation_id,
+        None,
+        60,
+        1_060,
+    );
+    let refused = plain.reaction(
+        &plain.space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        plain_accept_id,
+        None,
+        61,
+        1_065,
+        plain_message.unsigned.operation_id,
+    );
+    let ops = plain.with(&[&plain_grant, &plain_message]);
+    let state = reduce_scoped_space(plain.space.room, &ops).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&state, &refused),
+        ScopedAuthorization::Reject(ScopedRejectReason::ReactionPermissionDenied)
+    );
+
+    let voice = build_typed_channel_space(member_permissions(bits), RoomChannelType::VOICE);
+    let voice_reaction = voice.reaction(
+        &voice.space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        voice.space.genesis_op.unsigned.operation_id,
+        None,
+        61,
+        1_065,
+        RoomOperationId::from_bytes([61; 32]),
+    );
+    let state = reduce_scoped_space(voice.space.room, &voice.operations()).unwrap();
+    assert_eq!(
+        authorize_scoped_operation(&state, &voice_reaction),
+        ScopedAuthorization::Reject(ScopedRejectReason::VoiceChannelContent)
+    );
+}
+
+/// A reaction is content of its reactor's own lane (ADR 0055 plan slice
+/// S42b): one to a deleted message is admitted all the same, as an edit of
+/// one is, while one MEMBER wrote in a lane its kick's record cuts has no
+/// effect and counts for nothing.
+#[test]
+fn a_reaction_to_a_deleted_message_stands_and_one_in_a_cut_lane_has_no_effect() {
+    let fixture = build_channel_space(member_permissions(RoomPermissions::ADD_REACTIONS.bits()));
+    let space = &fixture.space;
+    let genesis_id = space.genesis_op.unsigned.operation_id;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let message = fixture.message(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        genesis_id,
+        None,
+        60,
+        1_060,
+    );
+    let message_id = message.unsigned.operation_id;
+    let tombstone = tombstone_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        fixture.channel,
+        genesis_id,
+        2,
+        Some(message_id),
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: space.room,
+            channel_id: fixture.channel,
+            author_account_id: OWNER,
+            nonce: [60; 32],
+        },
+        message_id,
+        1_062,
+    );
+    let reaction = fixture.reaction(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        None,
+        61,
+        1_065,
+        message_id,
+    );
+    let reaction_id = reaction.unsigned.operation_id;
+    let ops = fixture.with(&[&member_grant, &message, &tombstone, &reaction]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_message_deleted(message_id));
+    assert!(state.is_effective(reaction_id));
+    assert_eq!(
+        state.reactions(message_id).collect::<Vec<_>>(),
+        vec![reaction_id]
+    );
+
+    let kick = denial_operation(
+        &space.owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        space.room,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member_accept_id),
+        vec![chain_cutoff(None, &space.member_key, 1)],
+        4,
+        Some(space.third_invite_op.unsigned.operation_id),
+        space.heads(),
+        1_070,
+    );
+    let record = fixture.owner_record(&kick, MEMBER, vec![], &member_grant, 1_075);
+    let ops = fixture.with(&[&member_grant, &message, &reaction, &kick, &record]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert_eq!(
+        state.ineffective_reason(reaction_id),
+        Some(&ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(state.reactions(message_id).count(), 0);
 }

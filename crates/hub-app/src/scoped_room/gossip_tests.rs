@@ -1851,15 +1851,27 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
     let topic_count = u64::try_from(topics.len()).expect("two topics");
     let digests = u64::from(MEMBERS) * 2 * topic_count * u64::from(ROUNDS);
     let expected = sync::WrittenFrames {
-        total: digests,
+        total: digests + written.presence,
         heads: 0,
         digests,
         digest_requests: 0,
         ops_admitted: 0,
+        presence: written.presence,
     };
     assert_eq!(
         written, expected,
         "an idle Space's rounds wrote more than one digest per session side and topic"
+    );
+    // Presence (plan slice S44e) runs beside the rounds: every session side
+    // repeats its device's state once per heartbeat interval (60 s), and the
+    // owner forwards what its members announced, one batch per member
+    // session. The counted window is shorter than two heartbeat intervals.
+    let heartbeats_in_window: u64 = 2;
+    let frames_per_heartbeat = u64::from(MEMBERS) * 2 + u64::from(MEMBERS);
+    let presence = written.presence;
+    assert!(
+        presence <= heartbeats_in_window * frames_per_heartbeat,
+        "an idle Space's presence wrote {presence} frames, more than its heartbeats and forwarding"
     );
     assert!(
         sessions.iter().all(|session| !session.is_finished()),

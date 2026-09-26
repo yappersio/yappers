@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { installTauriMock, mockState } from "./product-shell-mock.mjs";
+import {
+  assertShellListeners,
+  installTauriMock,
+  mockState,
+} from "./product-shell-mock.mjs";
 
 const keyboardTargets = [
   "Settings",
@@ -180,7 +184,10 @@ export async function captureLifecycleCleanup({
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.__HUB_TEST__.activeListeners()), 1);
+  assertShellListeners(
+    await page.evaluate(() => window.__HUB_TEST__.listenerEventNames()),
+    "home route after startup",
+  );
 
   await page.evaluate(async () => {
     const { unmountDesktopApp } = await import(
@@ -193,7 +200,7 @@ export async function captureLifecycleCleanup({
   });
   await page.waitForTimeout(50);
   const baseline = await resourceSnapshot(page);
-  assert.equal(baseline.stateListeners, 0);
+  assert.deepEqual(baseline.listenerEvents, [], "listeners survived unmount");
 
   await page.evaluate(async () => {
     const { mountDesktopApp } = await import(
@@ -207,7 +214,7 @@ export async function captureLifecycleCleanup({
     .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   const mounted = await resourceSnapshot(page);
-  assert.equal(mounted.stateListeners, 1);
+  assertShellListeners(mounted.listenerEvents, "remounted shell");
   assert.ok(
     mounted.windowKeydown > baseline.windowKeydown,
     "utility keyboard listener did not mount",
@@ -338,7 +345,7 @@ async function assertBoundaries(page, label) {
 
 async function resourceSnapshot(page) {
   return page.evaluate(() => ({
-    stateListeners: window.__HUB_TEST__.activeListeners(),
+    listenerEvents: window.__HUB_TEST__.listenerEventNames().slice().sort(),
     ...window.__HUB_TEST__.resources(),
   }));
 }

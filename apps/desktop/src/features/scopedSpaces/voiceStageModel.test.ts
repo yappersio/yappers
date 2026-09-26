@@ -197,6 +197,8 @@ describe("the stage's crowd and counts", () => {
       isPrivate: false,
       unreadCount: 0,
       categoryId: null,
+      topic: null,
+      pinnedCount: 0,
     });
     const channels = [channel("t1", "text"), channel("v1", "voice"), channel("v2", "voice")];
     expect(voiceChannelNumber(channels, "v2")).toBe("02");

@@ -290,16 +290,13 @@ export function listedChannels(space, account) {
 }
 
 // `spaceSummary` and `channelSummary` answer exactly the fields
-// `ScopedSpaceSummaryDto`/`ScopedChannelSummaryDto` carry on today's master
+// `ScopedSpaceSummaryDto`/`ScopedChannelSummaryDto` carry
 // (`src/bridge/scopedSpacesBridge.ts`'s `parseScopedSpaceSummary`/
-// `parseScopedChannelSummary`, both "frozen" -- ownership.json -- and both
-// strict: an extra key throws "shape is invalid", not just drops it). The
-// wave-3 fields planned for those same DTOs (`archived`, `topic`,
-// `pinnedCount`) are real, mutable state already (`space.archived`,
-// `channel.topic`, a pinned message's own `pinned` flag below), just not
-// folded into these two views yet -- `scoped_space_archived` and
-// `scoped_channel_settings` (scoped-spaces.mjs) answer them instead, until
-// the real backend lands and updates its own bridge to match.
+// `parseScopedChannelSummary`, both strict: an extra key throws "shape is
+// invalid", not just drops it) -- including `archived` and `topic`/
+// `pinnedCount` (ADR 0055 plan slices S41d and S42d, master's wave B2),
+// folded straight from `space.archived`/`channel.topic` and the channel's
+// own pinned messages.
 
 export function spaceSummary(space, account) {
   return {
@@ -314,6 +311,7 @@ export function spaceSummary(space, account) {
     isAdmin: findMember(space, account)?.isAdmin === true,
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
+    archived: space.archived === true,
   };
 }
 
@@ -326,29 +324,14 @@ export function channelSummary(space, channel, account) {
     isPrivate: !channel.grants.some((grant) => grant.grantee.kind === "everyone"),
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
+    topic: channel.topic,
+    pinnedCount: pinnedCountOf(channel),
   };
 }
 
 /** A channel's pinned-message count: derived from the messages themselves, never stored twice. */
 export function pinnedCountOf(channel) {
   return channel.messages.filter((message) => message.pinned === true).length;
-}
-
-/** `scoped_channel_settings`'s answer (scoped-spaces.mjs): the wave-3 fields `channelSummary` cannot carry yet. */
-export function channelSettingsView(channel) {
-  return { topic: channel.topic, pinnedCount: pinnedCountOf(channel) };
-}
-
-/**
- * A message as `scoped_channel_messages`/`scoped_search_messages` answer it
- * today: `reactions`/`pinned` stay off this view for the same reason
- * `channelSummary` above leaves out `topic` -- `scopedMessageDto.ts`'s own
- * `parseScopedMessage` is just as strict. `scoped_channel_message_marks`
- * (scoped-messages.mjs) answers them instead.
- */
-export function publicMessageView(message) {
-  const { reactions, pinned, ...rest } = message;
-  return rest;
 }
 
 export function memberView(space, member, account) {

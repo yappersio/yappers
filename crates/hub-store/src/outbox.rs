@@ -289,7 +289,6 @@ mod tests {
             AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
             derive_account_view_id,
         },
-        bounded::BoundedVec,
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
         governance::GovernanceRefs,
@@ -305,7 +304,7 @@ mod tests {
         relationship_store::RelationshipQuarantineFrontier,
         view::{
             ActivityViews, ContactView, RelationshipEventProvenance,
-            RelationshipFreezeGovernanceIds, RelationshipGovernanceHeads, RoomMembershipViews,
+            RelationshipFreezeGovernanceIds, RelationshipGovernanceHeads, SpaceDirectoryViews,
             TrustedSourceHeads,
         },
         wire::{ContactState, ContentType, ReceiptStatus, WireVersion},
@@ -626,8 +625,7 @@ mod tests {
                 private_policy_operation_id: None,
             }])
             .unwrap(),
-            created_rooms: BoundedVec::new(Vec::new()).unwrap(),
-            room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
+            space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
             activity_retention: None,
             activity: ActivityViews::new(Vec::new()).unwrap(),
         };

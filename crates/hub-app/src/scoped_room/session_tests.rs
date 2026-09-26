@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, ManifestId, RoomId},
+    governance::{DeviceAuthorizedPayload, GovernanceRefs},
+    ids::{AccountId, IrohEndpointId, ManifestId, RoomId},
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
@@ -22,17 +23,23 @@ use hub_core::{
     wire::{RoomScopedSessionNonce, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, RoomScopedSessionExporterSecret, VaultPassword, sign_room_scoped_proof,
+    DeviceKeyBundle, OsEntropy, RoomScopedSessionExporterSecret, RootVaultSession, VaultPassword,
+    VaultRecordKind, sign_room_scoped_proof,
 };
 use hub_net::{
     MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, read_frame_generic,
     write_frame_generic,
 };
-use hub_store::LocalIdentity;
+use hub_room::AcceptedRoomAccountAuthority;
+use hub_store::{LocalIdentity, VaultKey};
+use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{
+    HubApp, InitialVaultProtector, UnlockedLocalDevice,
+    pairing_authorization::load_current_governance,
+};
 
-use super::session::SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT;
+use super::session::{SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, union_current_manifest};
 use super::{
     ScopedSessionError, ScopedSessionVisibility, authoring, scoped_session_accept,
     scoped_session_initiate,
@@ -676,4 +683,134 @@ async fn handshake_read_timeout_is_bounded() {
     );
 
     held_peer.abort();
+}
+
+/// Unlocks `account`'s root vault with its own test password.
+fn unlock_root(account: &TestAccount) -> RootVaultSession {
+    account
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(account.account_id(), VaultRecordKind::Root),
+            &VaultPassword::new(&account.password),
+            0,
+        )
+        .expect("unlock root vault")
+}
+
+/// Authorizes `device` as another active device of `account`, the root
+/// operation a completed pairing appends, and rebuilds the account view.
+fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
+    let account_id = account.account_id();
+    let store = account.app.store();
+    let current = load_current_governance(store, account_id).expect("load governance");
+    let reduction = current.complete().reduction();
+    let payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        signing_public_key: device.signing_key().public_key(),
+        encryption_public_key: device.encryption_key().public_key(),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
+        mailbox_inbox_id: reduction.mailbox_inbox_id.expect("account mailbox"),
+    };
+    let highest = reduction
+        .accepted
+        .iter()
+        .map(|node| node.logical_height)
+        .max()
+        .expect("accepted governance");
+    let parents = GovernanceRefs::new(current.frontier().to_vec()).expect("governance parents");
+    let root = unlock_root(account);
+    let authorization = root
+        .root()
+        .authorize_device_payload(payload, parents, highest + 1)
+        .expect("authorize device");
+    root.lock();
+    let mut operations = current.operations().to_vec();
+    operations.push(authorization.clone());
+    let updated = validate_complete_governance(account_id, &operations).expect("governance");
+    let manifest = updated
+        .authority_snapshot()
+        .expect("authority snapshot")
+        .manifest()
+        .clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&manifest, &operations)
+        .expect("validate manifest");
+    let validated = catalog
+        .validated_manifest(manifest.manifest_id)
+        .expect("validated manifest");
+    store
+        .append_governance_with_manifest(&authorization, current.frontier(), &validated)
+        .expect("append authorization");
+    account
+        .app
+        .rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .expect("rebuild account");
+    account
+        .app
+        .rebuild_account_view(account_id)
+        .expect("rebuild account view");
+}
+
+/// Whether `device` is an active device of the union's current manifest.
+fn stands_in_union(
+    stored: Option<&AcceptedRoomAccountAuthority>,
+    presented: &AcceptedRoomAccountAuthority,
+    device: &DeviceKeyBundle,
+) -> bool {
+    union_current_manifest(stored, presented)
+        .expect("the union reduces")
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| entry.device_id == device.device_id())
+}
+
+/// ADR 0055 plan slice S37b, owner decision 64: a peer presenting its
+/// account's governance from before a device's revocation cannot pass that
+/// device off as active to a device that knows the revocation, while a
+/// device that knows less takes the presented governance.
+#[test]
+fn union_of_stored_and_presented_governance_refuses_a_revoked_device() {
+    let owner = TestAccount::create("s37b-union-owner");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "S37b Space", 1_000)
+        .expect("create space");
+    let room_id = space.room_id;
+    let use_cases = owner.app.scoped_rooms();
+    let before = use_cases
+        .local_account_authority(room_id)
+        .expect("authority before the second device");
+
+    let added = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("generate a device");
+    authorize_device(&owner, &added);
+    let with_added = use_cases
+        .local_account_authority(room_id)
+        .expect("authority with the second device");
+
+    let prepared = owner
+        .app
+        .devices()
+        .prepare_revoke(added.device_id(), added.generation())
+        .expect("prepare the revoke");
+    owner
+        .app
+        .devices()
+        .commit_revoke(unlock_root(&owner), prepared)
+        .expect("commit the revoke");
+    let after = use_cases
+        .local_account_authority(room_id)
+        .expect("authority after the revoke");
+
+    assert!(stands_in_union(None, &with_added, &added));
+    assert!(stands_in_union(Some(&*before), &with_added, &added));
+    assert!(!stands_in_union(Some(&*after), &with_added, &added));
+    assert!(stands_in_union(Some(&*after), &with_added, owner.device()));
 }

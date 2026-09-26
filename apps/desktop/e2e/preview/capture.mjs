@@ -99,6 +99,7 @@ const ROUTES = {
       "contribution",
       "voice",
       "mailbox",
+      "network",
       "desktop",
       "devices",
       "about",

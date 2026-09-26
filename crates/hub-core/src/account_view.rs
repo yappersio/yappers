@@ -24,9 +24,9 @@ use crate::{
     peer_governance::PeerGovernanceFrontier,
     relationship_store::RelationshipQuarantineFrontier,
     view::{
-        ActivityRetentionView, ActivityView, ActivityViews, ContactView, CreatedRoomViews,
-        ProfileView, RoomMembershipViews, TrustedRelationshipLaneHead, TrustedSourceHeads,
-        validate_created_room_views, validate_room_membership_views,
+        ActivityRetentionView, ActivityView, ActivityViews, ContactView, ProfileView,
+        SpaceDirectoryViews, TrustedRelationshipLaneHead, TrustedSourceHeads,
+        validate_space_directory_views,
     },
     wire::WireVersion,
 };
@@ -49,8 +49,7 @@ pub struct AccountViewIdBody {
     pub relationship_heads: TrustedRelationshipLaneHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ContactViews,
-    pub created_rooms: CreatedRoomViews,
-    pub room_memberships: RoomMembershipViews,
+    pub space_directory: SpaceDirectoryViews,
     pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
 }
@@ -144,10 +143,8 @@ impl AccountViewIdBody {
                 return Err(AccountViewError::InvalidContactProvenance);
             }
         }
-        validate_created_room_views(&self.created_rooms)
-            .map_err(|_| AccountViewError::InvalidCreatedRoom)?;
-        validate_room_membership_views(&self.room_memberships)
-            .map_err(|_| AccountViewError::InvalidRoomMembership)?;
+        validate_space_directory_views(&self.space_directory)
+            .map_err(|_| AccountViewError::InvalidSpaceDirectory)?;
         if let Some(retention) = &self.activity_retention {
             retention
                 .validate_shape()
@@ -408,12 +405,8 @@ pub enum AccountViewError {
     InvalidContactProvenance,
     #[error("contacts are not sorted and unique")]
     ContactsNotSortedUnique,
-    #[error("room membership metadata is invalid")]
-    InvalidRoomMembership,
-    #[error("created-room metadata is invalid")]
-    InvalidCreatedRoom,
-    #[error("room memberships are not sorted and unique")]
-    RoomMembershipsNotSortedUnique,
+    #[error("space directory is invalid or not sorted and unique")]
+    InvalidSpaceDirectory,
     #[error("activity is invalid")]
     InvalidActivity,
     #[error("activity retention floor is invalid")]

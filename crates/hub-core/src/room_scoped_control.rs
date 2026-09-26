@@ -29,22 +29,25 @@ use crate::{
         ROOM_ADMIN_REMOVED_ACTION_BYTES, ROOM_CATEGORY_ARCHIVED_ACTION_BYTES,
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
-        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
-        ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
+        ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
+        ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
+        ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
+        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
         ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
         ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_ARCHIVED_ACTION_BYTES,
+        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
+        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
         ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
         ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
-    room_channel::RoomChannelName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_metadata::RoomAvatarContentRef,
     room_operation::RoomOperationKind,
@@ -140,7 +143,19 @@ closed_kind!(
     // ADR 0055 plan slice S35: the history a new member reads. Space-wide
     // governance in SPACE_GOVERNANCE beside SPACE_JOIN_POLICY_SET, whose
     // shape, authority and conflict rule it mirrors.
-    SPACE_HISTORY_POLICY_SET = 27
+    SPACE_HISTORY_POLICY_SET = 27,
+    // ADR 0055 plan slice S41a: a channel's name, topic and deletion live in
+    // its own CHANNEL_AUTHORITY scope, which only its readers receive; the
+    // Space's name and deletion in SPACE_GOVERNANCE. Owner decision 14's
+    // encrypted metadata publication is withdrawn for them.
+    CHANNEL_UPDATED = 28,
+    CHANNEL_ARCHIVED = 29,
+    SPACE_UPDATED = 30,
+    SPACE_ARCHIVED = 31,
+    // ADR 0055 plan slice S41a: a channel's pins, an observed-remove set in
+    // its own CHANNEL_AUTHORITY scope.
+    MESSAGE_PINNED = 32,
+    MESSAGE_UNPINNED = 33
 );
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
@@ -977,6 +992,130 @@ impl RoomSpaceHistoryPolicySetAction {
     }
 }
 
+/// Renames a channel and/or sets its topic (ADR 0055 plan slice S41a), in
+/// the channel's own `CHANNEL_AUTHORITY` scope, so only its readers ever
+/// learn either. At least one field is present. A present name is a display
+/// name bounded like the channel's own; a present empty topic clears the
+/// topic, and a nonempty one is free of surrounding whitespace and of every
+/// control character but the line feed. Each field folds by plain overwrite
+/// in the reducer's canonical operation order, the rule
+/// [`RoomCategoryUpdatedAction`] already follows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelUpdatedAction {
+    pub version: WireVersion,
+    pub name: Option<RoomChannelName>,
+    pub topic: Option<RoomChannelTopic>,
+}
+
+impl RoomChannelUpdatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.name.is_none() && self.topic.is_none() {
+            return Err(RoomScopedControlShapeError::EmptyChannelUpdate);
+        }
+        if let Some(name) = &self.name {
+            let name = name.as_str();
+            if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+                return Err(RoomScopedControlShapeError::InvalidDisplayName);
+            }
+        }
+        if let Some(topic) = &self.topic {
+            let topic = topic.as_str();
+            let forbidden = |character: char| character.is_control() && character != '\n';
+            if topic.trim() != topic || topic.chars().any(forbidden) {
+                return Err(RoomScopedControlShapeError::InvalidChannelTopic);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Deletes a channel for everyone (ADR 0055 plan slice S41a): terminal, with
+/// no restore, like [`RoomCategoryArchivedAction`]. It carries nothing but
+/// its version: the enclosing `CHANNEL_AUTHORITY` scope names the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelArchivedAction {
+    pub version: WireVersion,
+}
+
+impl RoomChannelArchivedAction {
+    /// A version alone has nothing further to reject.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}
+
+/// Renames the Space (ADR 0055 plan slice S41a) in `SPACE_GOVERNANCE`: a
+/// display name bounded like the one its [`RoomSpaceCreatedAction`] founded
+/// it with, folded by plain overwrite in the reducer's canonical operation
+/// order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceUpdatedAction {
+    pub version: WireVersion,
+    pub name: RoomName,
+}
+
+impl RoomSpaceUpdatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let name = self.name.as_str();
+        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        Ok(())
+    }
+}
+
+/// Deletes the Space for everyone (ADR 0055 plan slice S41a): owner-only and
+/// terminal. It carries nothing but its version: the enclosing
+/// `SPACE_GOVERNANCE` scope names the Space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceArchivedAction {
+    pub version: WireVersion,
+}
+
+impl RoomSpaceArchivedAction {
+    /// A version alone has nothing further to reject.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        Ok(())
+    }
+}
+
+/// Pins a message of its own channel (ADR 0055 plan slice S41a), in that
+/// channel's `CHANNEL_AUTHORITY` scope: the enclosing operation's id names
+/// the pin, which a [`RoomMessageUnpinnedAction`] names to end it.
+/// `message_create_operation_id` names the message's `MESSAGE_CREATED`,
+/// which governance cannot read and so never resolves; the read side does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMessagePinnedAction {
+    pub version: WireVersion,
+    pub message_create_operation_id: RoomOperationId,
+}
+
+impl RoomMessagePinnedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.message_create_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Ends one pin of its own channel (ADR 0055 plan slice S41a), naming the
+/// `MESSAGE_PINNED` it saw; a pin concurrent with it stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMessageUnpinnedAction {
+    pub version: WireVersion,
+    pub pin_operation_id: RoomOperationId,
+}
+
+impl RoomMessageUnpinnedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.pin_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 /// A role name is a display name bounded like a channel's: nonempty, free of
 /// surrounding whitespace and control characters. Naming a role "Admin"
 /// grants nothing of the system Admin class (ADR 0055 plan section 2.4).
@@ -1196,6 +1335,12 @@ pub enum DecodedRoomScopedControlAction {
     ChannelAccessRevoked(RoomChannelAccessRevokedAction),
     SpaceMailboxRoute(SpaceMailboxRouteAction),
     SpaceHistoryPolicySet(RoomSpaceHistoryPolicySetAction),
+    ChannelUpdated(RoomChannelUpdatedAction),
+    ChannelArchived(RoomChannelArchivedAction),
+    SpaceUpdated(RoomSpaceUpdatedAction),
+    SpaceArchived(RoomSpaceArchivedAction),
+    MessagePinned(RoomMessagePinnedAction),
+    MessageUnpinned(RoomMessageUnpinnedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1374,6 +1519,24 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_HISTORY_POLICY_SET, body)
     }
+    pub fn channel_updated(body: &RoomChannelUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_UPDATED, body)
+    }
+    pub fn channel_archived(body: &RoomChannelArchivedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ARCHIVED, body)
+    }
+    pub fn space_updated(body: &RoomSpaceUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_UPDATED, body)
+    }
+    pub fn space_archived(body: &RoomSpaceArchivedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_ARCHIVED, body)
+    }
+    pub fn message_pinned(body: &RoomMessagePinnedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_PINNED, body)
+    }
+    pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1468,6 +1631,18 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceHistoryPolicySet)
             }
+            RoomScopedControlKind::CHANNEL_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelUpdated),
+            RoomScopedControlKind::CHANNEL_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelArchived),
+            RoomScopedControlKind::SPACE_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceUpdated),
+            RoomScopedControlKind::SPACE_ARCHIVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceArchived),
+            RoomScopedControlKind::MESSAGE_PINNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessagePinned),
+            RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessageUnpinned),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1560,6 +1735,16 @@ pub fn decode_room_scoped_control_action(
         // ADR 0055 plan slice S35: Space-wide governance, like the join
         // policy it sits beside.
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => public,
+        // ADR 0055 plan slice S41a: a channel's name, topic, deletion and
+        // pins reach only its readers, and the Space scope never names a
+        // channel; the Space's own name and deletion are Space-wide
+        // governance.
+        DecodedRoomScopedControlAction::ChannelUpdated(_)
+        | DecodedRoomScopedControlAction::ChannelArchived(_)
+        | DecodedRoomScopedControlAction::MessagePinned(_)
+        | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
+        DecodedRoomScopedControlAction::SpaceUpdated(_)
+        | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -1976,6 +2161,34 @@ pub fn validate_admin_removal_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 plan slice S41a): `unpin` names `pin`, a
+/// `MESSAGE_PINNED` of its own channel -- both live in that one channel's
+/// `CHANNEL_AUTHORITY` scope. Does not verify either signature, the author's
+/// permission or access, that the unpin causally follows the pin, or that
+/// the pin is still live.
+pub fn validate_message_unpin_context(
+    pin: &SignedRoomScopedOperation,
+    unpin: &SignedRoomScopedOperation,
+) -> Result<(), RoomScopedPinContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(pin)?,
+        DecodedRoomScopedControlAction::MessagePinned(_)
+    ) {
+        return Err(RoomScopedPinContextError::WrongAction);
+    }
+    let DecodedRoomScopedControlAction::MessageUnpinned(action) =
+        decode_room_scoped_control_action(unpin)?
+    else {
+        return Err(RoomScopedPinContextError::WrongAction);
+    };
+    if pin.unsigned.id_body.scope != unpin.unsigned.id_body.scope
+        || pin.unsigned.operation_id != action.pin_operation_id
+    {
+        return Err(RoomScopedPinContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 macro_rules! canonical {
     ($body:ty, $name:literal, $limit:ident) => {
         impl private::Sealed for $body {}
@@ -2185,6 +2398,36 @@ canonical!(
     "room-space-history-policy-set-action-v1",
     ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES
 );
+canonical!(
+    RoomChannelUpdatedAction,
+    "room-channel-updated-action-v1",
+    ROOM_CHANNEL_UPDATED_ACTION_BYTES
+);
+canonical!(
+    RoomChannelArchivedAction,
+    "room-channel-archived-action-v1",
+    ROOM_CHANNEL_ARCHIVED_ACTION_BYTES
+);
+canonical!(
+    RoomSpaceUpdatedAction,
+    "room-space-updated-action-v1",
+    ROOM_SPACE_UPDATED_ACTION_BYTES
+);
+canonical!(
+    RoomSpaceArchivedAction,
+    "room-space-archived-action-v1",
+    ROOM_SPACE_ARCHIVED_ACTION_BYTES
+);
+canonical!(
+    RoomMessagePinnedAction,
+    "room-message-pinned-action-v1",
+    ROOM_MESSAGE_PINNED_ACTION_BYTES
+);
+canonical!(
+    RoomMessageUnpinnedAction,
+    "room-message-unpinned-action-v1",
+    ROOM_MESSAGE_UNPINNED_ACTION_BYTES
+);
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -2239,6 +2482,10 @@ pub enum RoomScopedControlShapeError {
          grantor and be sorted by strictly ascending target device"
     )]
     InvalidChannelKeyEpochSealedGrants,
+    #[error("channel update names neither a new name nor a new topic")]
+    EmptyChannelUpdate,
+    #[error("channel topic is padded or holds a control character other than a line feed")]
+    InvalidChannelTopic,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2362,6 +2609,16 @@ pub enum RoomChannelAccessContextError {
     #[error("channel access context has the wrong control action")]
     WrongAction,
     #[error("channel access revocation's grant or channel binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomScopedPinContextError {
+    #[error("pin context has the wrong control action")]
+    WrongAction,
+    #[error("unpin's pin or channel binding does not match")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

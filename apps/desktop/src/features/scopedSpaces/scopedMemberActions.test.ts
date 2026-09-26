@@ -96,6 +96,7 @@ describe("redeemScopedLinkAction", () => {
           isAdmin: false,
           channelCount: 0,
           avatar: null,
+          archived: false,
         },
       ],
     });

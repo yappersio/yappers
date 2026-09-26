@@ -334,6 +334,36 @@ impl DeviceKeyBundle {
         crate::signing::sign_voice_state(&self.signing_key.0, unsigned)
     }
 
+    /// Signs a presence state as its author device (plan slice S44a); the
+    /// state must be well formed and name this device and generation.
+    pub fn sign_presence_state(
+        &self,
+        unsigned: hub_core::presence_state::PresenceStateUnsigned,
+    ) -> Result<hub_core::presence_state::SignedPresenceState, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_presence_state(&self.signing_key.0, unsigned)
+    }
+
+    /// Signs a typing signal as its author device (plan slice S44a); the
+    /// signal must be well formed and name this device and generation.
+    pub fn sign_typing_signal(
+        &self,
+        unsigned: hub_core::typing_signal::TypingSignalUnsigned,
+    ) -> Result<hub_core::typing_signal::SignedTypingSignal, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_typing_signal(&self.signing_key.0, unsigned)
+    }
+
     pub fn sign_friend_rejection(
         &self,
         unsigned: FriendRejectionUnsigned,

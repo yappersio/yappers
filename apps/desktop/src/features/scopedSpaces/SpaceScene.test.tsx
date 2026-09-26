@@ -23,6 +23,8 @@ function channel(
     isPrivate: false,
     unreadCount,
     categoryId: null,
+    topic: null,
+    pinnedCount: 0,
   };
 }
 
@@ -114,6 +116,7 @@ describe("SpaceScene without the shell", () => {
               isAdmin: false,
               channelCount: 0,
               avatar: null,
+              archived: false,
             }}
             code="TKY"
             channelId={null}

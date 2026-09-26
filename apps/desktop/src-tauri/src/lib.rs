@@ -5,6 +5,7 @@ mod invalidation;
 mod mailbox_commands;
 mod network;
 mod projection;
+mod relay_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
 mod scoped_commands;
@@ -15,6 +16,7 @@ mod scoped_voice_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
+mod typing_events;
 mod voice_audio;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
@@ -74,6 +76,8 @@ pub fn run() {
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
             scoped_voice_commands::spawn_events(app.handle().clone());
+            relay_commands::spawn_events(app.handle().clone());
+            typing_events::spawn_events(app.handle().clone());
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
@@ -130,10 +134,24 @@ pub fn run() {
             scoped_commands::scoped_create_invite_link,
             scoped_commands::scoped_cancel_invite,
             scoped_commands::scoped_redeem_invite_link,
+            scoped_commands::scoped_set_reaction,
+            scoped_commands::scoped_message_reactors,
+            scoped_commands::scoped_pin_message,
+            scoped_commands::scoped_unpin_message,
+            scoped_commands::scoped_pinned_messages,
+            scoped_commands::scoped_space_presence,
+            scoped_commands::scoped_set_typing,
+            scoped_commands::scoped_channel_typers,
+            scoped_commands::get_presence_settings,
+            scoped_commands::set_presence_settings,
             scoped_settings_commands::scoped_create_category,
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
             scoped_settings_commands::scoped_move_channel,
+            scoped_settings_commands::scoped_update_channel,
+            scoped_settings_commands::scoped_delete_channel,
+            scoped_settings_commands::scoped_rename_space,
+            scoped_settings_commands::scoped_delete_space,
             scoped_settings_commands::scoped_search_messages,
             scoped_settings_commands::scoped_set_space_avatar,
             scoped_settings_commands::scoped_clear_space_avatar,
@@ -178,7 +196,10 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
             mailbox_commands::mailbox_settings,
-            mailbox_commands::set_mailbox_settings
+            mailbox_commands::set_mailbox_settings,
+            relay_commands::relay_settings,
+            relay_commands::set_relay_settings,
+            relay_commands::test_relay
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -338,7 +359,7 @@ mod tests {
 
     /// ADR 0055 plan slice S7b1a: the scoped protocol's own commands,
     /// registered beside `run_registers_every_space_command`'s attachment
-    /// picker ones.
+    /// picker ones, and plan slice S42d's reactions and pins.
     #[test]
     fn run_registers_every_scoped_room_command() {
         let source = include_str!("lib.rs");
@@ -361,6 +382,11 @@ mod tests {
             "scoped_commands::scoped_create_invite_link",
             "scoped_commands::scoped_cancel_invite",
             "scoped_commands::scoped_redeem_invite_link",
+            "scoped_commands::scoped_set_reaction",
+            "scoped_commands::scoped_message_reactors",
+            "scoped_commands::scoped_pin_message",
+            "scoped_commands::scoped_unpin_message",
+            "scoped_commands::scoped_pinned_messages",
         ] {
             assert!(
                 handler.contains(command),
@@ -370,7 +396,8 @@ mod tests {
     }
 
     /// ADR 0055 plan slice S7b1b: categories and channel order, search, the
-    /// Space avatar and approval joins, registered beside S7b1a's commands.
+    /// Space avatar and approval joins, registered beside S7b1a's commands,
+    /// and plan slice S41d's channel and Space settings.
     #[test]
     fn run_registers_every_scoped_settings_command() {
         let source = include_str!("lib.rs");
@@ -384,6 +411,10 @@ mod tests {
             "scoped_settings_commands::scoped_rename_category",
             "scoped_settings_commands::scoped_archive_category",
             "scoped_settings_commands::scoped_move_channel",
+            "scoped_settings_commands::scoped_update_channel",
+            "scoped_settings_commands::scoped_delete_channel",
+            "scoped_settings_commands::scoped_rename_space",
+            "scoped_settings_commands::scoped_delete_space",
             "scoped_settings_commands::scoped_search_messages",
             "scoped_settings_commands::scoped_set_space_avatar",
             "scoped_settings_commands::scoped_clear_space_avatar",
@@ -597,5 +628,83 @@ mod tests {
                 "missing desktop-only Tauri command registration: {command}"
             );
         }
+    }
+
+    /// Plan slice N1: the relay settings commands, registered beside the
+    /// others, and the task sending the relay status event started with the
+    /// state invalidations'.
+    #[test]
+    fn run_registers_every_relay_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "relay_commands::relay_settings",
+            "relay_commands::set_relay_settings",
+            "relay_commands::test_relay",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let relay_events = setup
+            .find("relay_commands::spawn_events(app.handle().clone());")
+            .expect("the relay status task is spawned during setup");
+        assert!(
+            invalidations < relay_events,
+            "the relay status task starts beside the state invalidations'"
+        );
+    }
+
+    /// Plan slices S44f and S45c: the presence and typing commands,
+    /// registered beside the others, and the task sending the typing event
+    /// started with the state invalidations'.
+    #[test]
+    fn run_registers_every_presence_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_commands::scoped_space_presence",
+            "scoped_commands::scoped_set_typing",
+            "scoped_commands::scoped_channel_typers",
+            "scoped_commands::get_presence_settings",
+            "scoped_commands::set_presence_settings",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let typing_events = setup
+            .find("typing_events::spawn_events(app.handle().clone());")
+            .expect("the typing event task is spawned during setup");
+        assert!(
+            invalidations < typing_events,
+            "the typing event task starts beside the state invalidations'"
+        );
     }
 }

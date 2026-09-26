@@ -37,6 +37,8 @@ function message(byte: string) {
     edited: false,
     content: { kind: "deleted" as const },
     delivery: null,
+    reactions: [],
+    pinned: false,
   };
 }
 

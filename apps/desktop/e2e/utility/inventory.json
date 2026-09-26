@@ -425,6 +425,20 @@
       "coverage": [["fixed","src/shared/ui/effects/Noise.css","position: fixed;",1]]
     },
     {
+      "id": "exception.relay-status-toast",
+      "semanticKind": "exception",
+      "descriptorKind": null,
+      "sourceComponent": "src/app/shell/RelayStatusToast.tsx",
+      "styleOwners": ["src/styles/app/shell.css"],
+      "classification": "semantic-exception",
+      "targetPrimitive": "RelayStatusToast",
+      "compactBehavior": "unchanged",
+      "scrollOwner": null,
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["feedback store routing: the relay notices own their timing and dismissal, as the top row of the feedback host's column"],
+      "coverage": []
+    },
+    {
       "id": "scroll.product-view",
       "semanticKind": "scroll-owner",
       "descriptorKind": null,
@@ -576,6 +590,20 @@
       "scrollOwner": ".scoped-search-results",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["Scoped Space message search results"],
+      "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.scoped-channel-grantees",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/scopedSpaces/ScopedChannelAccessFields.tsx",
+      "styleOwners": ["src/styles/features/scoped-spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".scoped-channel-grantees ul",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["Private channel grantee selection"],
       "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow: auto;",1]]
     },
     {

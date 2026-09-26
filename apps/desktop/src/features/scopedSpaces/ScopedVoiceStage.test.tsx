@@ -48,6 +48,8 @@ function channel(channelId: string, name: string, channelType: "text" | "voice")
     isPrivate: false,
     unreadCount: 0,
     categoryId: null,
+    topic: null,
+    pinnedCount: 0,
   };
 }
 

@@ -5,8 +5,6 @@ use hub_core::{
         AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::BoundedVec,
-    codec::encode_canonical_body,
-    document::RelationshipDocumentIdBody,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
@@ -277,6 +275,10 @@ fn checkpoint_bytes(store: &Store, account: AccountId) -> Option<Vec<u8>> {
         .map(|value| value.value().to_vec())
 }
 
+/// Publishes a checkpoint the store treats as current: its peer-governance frontier is the
+/// persisted one and its validated evidence token is recorded, as a real publication would.
+/// No relationship reservation is installed: a materialized reservation needs its relationship
+/// document in the evidence, and the persisted peer frontier alone is already part of it.
 fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) {
     let frontier = store
         .peer_governance()
@@ -284,12 +286,6 @@ fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) 
         .unwrap()
         .unwrap()
         .frontier;
-    let relationship = RelationshipDocumentIdBody {
-        version: WireVersion::new(),
-        owner_account: local,
-        peer_account: peer,
-        generation: 1,
-    };
     let manifest = empty_manifest(local);
     let id_body = AccountViewIdBody {
         version: WireVersion::new(),
@@ -299,8 +295,7 @@ fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) 
         relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
         profile: None,
         contacts: ContactViews::new(Vec::new()).unwrap(),
-        created_rooms: BoundedVec::new(Vec::new()).unwrap(),
-        room_memberships: BoundedVec::new(Vec::new()).unwrap(),
+        space_directory: BoundedVec::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).unwrap(),
     };
@@ -323,18 +318,7 @@ fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) 
         },
     };
     checkpoint.validate_integrity().unwrap();
-
-    let write = store.database().begin_write().unwrap();
-    crate::relationship::reservation::install_materialized_for_test(&write, &relationship);
-    write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(
-            local.as_bytes().as_slice(),
-            encode_canonical_body(&checkpoint).unwrap().as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
+    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
 }
 
 fn empty_manifest(account: AccountId) -> DeviceManifest {

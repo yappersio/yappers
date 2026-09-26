@@ -24,12 +24,23 @@ function space(spaceId: string, name: string, extra: Partial<ScopedSpaceSummary>
     isAdmin: false,
     channelCount: 2,
     avatar: null,
+    archived: false,
     ...extra,
   };
 }
 
 function channel(channelId: string, unreadCount: number, channelType: "text" | "voice" = "text"): ScopedChannelSummary {
-  return { channelId, name: channelId, mode: "read_write", channelType, isPrivate: false, unreadCount, categoryId: null };
+  return {
+    channelId,
+    name: channelId,
+    mode: "read_write",
+    channelType,
+    isPrivate: false,
+    unreadCount,
+    categoryId: null,
+    topic: null,
+    pinnedCount: 0,
+  };
 }
 
 const contact: ContactSnapshot = {

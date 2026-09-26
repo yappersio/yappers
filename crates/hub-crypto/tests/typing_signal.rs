@@ -1,0 +1,60 @@
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    typing_signal::SignedTypingSignal,
+    wire::Ed25519PublicKey,
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, verify_typing_signal_signature,
+};
+
+fn vector(name: &str) -> Vec<u8> {
+    let hex = include_str!("../../../testdata/wire-v1/typing-signal-vectors.txt")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+struct FixedEntropy(u8);
+
+impl EntropySource for FixedEntropy {
+    fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+        bytes.fill(self.0);
+        Ok(())
+    }
+}
+
+#[test]
+fn typing_signal_matches_independent_openssl_vectors() {
+    let public_key = Ed25519PublicKey::from_bytes(vector("public_key").try_into().unwrap());
+    // Device 0x05 x32 generation 1, whose signing seed is 0x05 x32 too.
+    let author = DeviceKeyBundle::generate(1, &mut FixedEntropy(5)).unwrap();
+    assert_eq!(author.signing_key().public_key(), public_key);
+
+    for name in ["typing", "stopped"] {
+        let signed_bytes = vector(&format!("{name}.signed"));
+        let signal: SignedTypingSignal = decode_canonical_body(&signed_bytes).unwrap();
+        verify_typing_signal_signature(public_key, &signal).unwrap();
+
+        // Ed25519 is deterministic: the device signs exactly the vector.
+        let resigned = author.sign_typing_signal(signal.unsigned).unwrap();
+        assert_eq!(
+            encode_canonical_body(&resigned).unwrap(),
+            signed_bytes,
+            "{name}"
+        );
+
+        let mut replayed = signal;
+        replayed.unsigned.created_at_ms += 1;
+        assert!(matches!(
+            verify_typing_signal_signature(public_key, &replayed),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+}

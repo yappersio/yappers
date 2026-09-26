@@ -27,7 +27,7 @@ use hub_core::{
     relationship_store::RelationshipQuarantineFrontier,
     view::{
         ActivityViews, ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
-        RelationshipGovernanceHeads, RoomMembershipViews, TrustedSourceHeads,
+        RelationshipGovernanceHeads, SpaceDirectoryViews, TrustedSourceHeads,
     },
     wire::{
         ContactState, ContentType, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, PacketKind,
@@ -261,8 +261,7 @@ fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> Acc
             private_policy_operation_id: None,
         }])
         .unwrap(),
-        created_rooms: BoundedVec::new(Vec::new()).unwrap(),
-        room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
+        space_directory: SpaceDirectoryViews::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: ActivityViews::new(Vec::new()).unwrap(),
     };

@@ -14,17 +14,21 @@ use hub_core::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
-        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES,
-        ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS, ROOM_CHANNEL_NAME_BYTES,
+        ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
+        ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
+        ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
+        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES,
         ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
         ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
         ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
         ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
     },
-    room_channel::RoomChannelName,
+    room::RoomName,
+    room_channel::{RoomChannelName, RoomChannelTopic},
     room_document::RoomChannelIdBody,
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
     room_operation::RoomOperationKind,
@@ -1064,9 +1068,10 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // decision 26; 18-24 are the role and Admin controls since plan slice
     // S33a, owner decision 30; 25 is CHANNEL_ACCESS_REVOKED since plan slice
     // S34c, owner decision 32; 26 is SPACE_MAILBOX_ROUTE since plan milestone
-    // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28 is the
-    // first unassigned code.
-    for code in [0, 28, u16::MAX] {
+    // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28-33 are
+    // the channel and Space settings and pins since plan slice S41a; 34 is
+    // the first unassigned code.
+    for code in [0, 34, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -2168,12 +2173,12 @@ fn role_and_admin_controls_reject_malformed_shapes() {
         assert_eq!(invalid, Err(RoomScopedControlShapeError::ZeroIdentifier));
     }
 
-    // The mask closes the permission registry: bit 12 (0x1000, the
-    // two-byte varint 80 20) is no permission.
+    // The mask closes the permission registry: bit 13 (0x2000, the
+    // two-byte varint 80 40) is no permission.
     let defined = vector("role_define.payload");
     let mut unknown_bit = defined.clone();
     let mask_at = unknown_bit.len() - 2;
-    unknown_bit[mask_at..].copy_from_slice(&[0x80, 0x20]);
+    unknown_bit[mask_at..].copy_from_slice(&[0x80, 0x40]);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).is_err());
     // `kick` (0x40) spelled as an overlong two-byte varint is noncanonical.
     let mut overlong = vector("role_update.payload");
@@ -2559,7 +2564,9 @@ fn space_history_policy_set_kind_code_is_twenty_seven() {
         RoomScopedControlKind::from_code(27).unwrap(),
         RoomScopedControlKind::SPACE_HISTORY_POLICY_SET
     );
-    assert!(RoomScopedControlKind::from_code(28).is_err());
+    // 28 is CHANNEL_UPDATED since plan slice S41a -- see
+    // `channel_and_space_setting_kind_codes_are_twenty_eight_to_thirty_three`
+    // for that probe now.
 }
 
 /// A channel founded in room `[1; 32]` with nonce `[4; 32]`, as the
@@ -2648,4 +2655,319 @@ fn channel_created_rejects_unknown_channel_type_codes() {
     };
     assert!(wrapper.decode().is_err());
     assert!(encode_canonical_body(&wrapper).is_err());
+}
+
+// ADR 0055 plan slice S41a: channel and Space names, topics, deletion and
+// pins.
+
+fn channel_updated(name: Option<&str>, topic: Option<&str>) -> RoomChannelUpdatedAction {
+    RoomChannelUpdatedAction {
+        version: WireVersion::new(),
+        name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
+        topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
+    }
+}
+
+fn space_updated(name: &str) -> RoomSpaceUpdatedAction {
+    RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: RoomName::new(name.to_string()).unwrap(),
+    }
+}
+
+fn channel_archived() -> RoomChannelArchivedAction {
+    RoomChannelArchivedAction {
+        version: WireVersion::new(),
+    }
+}
+
+fn space_archived() -> RoomSpaceArchivedAction {
+    RoomSpaceArchivedAction {
+        version: WireVersion::new(),
+    }
+}
+
+fn message_pinned() -> RoomMessagePinnedAction {
+    RoomMessagePinnedAction {
+        version: WireVersion::new(),
+        message_create_operation_id: RoomOperationId::from_bytes([0x21; 32]),
+    }
+}
+
+fn message_unpinned(pin_operation_id: RoomOperationId) -> RoomMessageUnpinnedAction {
+    RoomMessageUnpinnedAction {
+        version: WireVersion::new(),
+        pin_operation_id,
+    }
+}
+
+/// `bytes` behind a Postcard varint length prefix, as a string field or a
+/// control wrapper's body carries it.
+fn prefixed(bytes: &[u8]) -> Vec<u8> {
+    let mut prefixed = postcard::to_allocvec(&(bytes.len() as u64)).unwrap();
+    prefixed.extend_from_slice(bytes);
+    prefixed
+}
+
+/// Every body assembled field by field -- V1 byte, then each field -- and
+/// its wrapper as V1 byte, kind, the body's length prefix and the body; the
+/// largest name and topic reach each body's exact bound.
+#[test]
+fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact_bounds() {
+    let mut renamed = vec![0x01, 0x01];
+    renamed.extend(prefixed(b"lobby"));
+    renamed.push(0x01);
+    renamed.extend(prefixed(b"Rules:\nbe kind"));
+    let mut space = vec![0x01];
+    space.extend(prefixed(b"Hub"));
+    let mut pinned = vec![0x01];
+    pinned.extend([0x21; 32]);
+    let mut unpinned = vec![0x01];
+    unpinned.extend([0x22; 32]);
+    let rename = channel_updated(Some("lobby"), Some("Rules:\nbe kind"));
+    let unpin = message_unpinned(RoomOperationId::from_bytes([0x22; 32]));
+    let cases = [
+        (
+            RoomScopedControlAction::channel_updated(&rename).unwrap(),
+            28,
+            renamed,
+        ),
+        // Only a cleared topic: no name, and an empty topic string.
+        (
+            RoomScopedControlAction::channel_updated(&channel_updated(None, Some(""))).unwrap(),
+            28,
+            vec![0x01, 0x00, 0x01, 0x00],
+        ),
+        (
+            RoomScopedControlAction::channel_archived(&channel_archived()).unwrap(),
+            29,
+            vec![0x01],
+        ),
+        (
+            RoomScopedControlAction::space_updated(&space_updated("Hub")).unwrap(),
+            30,
+            space,
+        ),
+        (
+            RoomScopedControlAction::space_archived(&space_archived()).unwrap(),
+            31,
+            vec![0x01],
+        ),
+        (
+            RoomScopedControlAction::message_pinned(&message_pinned()).unwrap(),
+            32,
+            pinned,
+        ),
+        (
+            RoomScopedControlAction::message_unpinned(&unpin).unwrap(),
+            33,
+            unpinned,
+        ),
+    ];
+    for (action, kind, body) in cases {
+        assert_eq!(action.kind.code(), kind);
+        assert_eq!(action.body.as_slice(), body.as_slice());
+        let mut wrapper = vec![0x01, kind as u8];
+        wrapper.extend(prefixed(&body));
+        assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedControlAction>(&wrapper).unwrap(),
+            action
+        );
+        action.decode().unwrap();
+    }
+
+    let longest = channel_updated(
+        Some(&"n".repeat(ROOM_CHANNEL_NAME_BYTES)),
+        Some(&"t".repeat(ROOM_CHANNEL_TOPIC_BYTES)),
+    );
+    let bytes = encode_canonical_body(&longest).unwrap();
+    assert_eq!(bytes.len(), ROOM_CHANNEL_UPDATED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&bytes).unwrap(),
+        longest
+    );
+    let longest = space_updated(&"s".repeat(ROOM_NAME_BYTES));
+    assert_eq!(
+        encode_canonical_body(&longest).unwrap().len(),
+        ROOM_SPACE_UPDATED_ACTION_BYTES
+    );
+    for (bytes, bound) in [
+        (
+            encode_canonical_body(&channel_archived()).unwrap(),
+            ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&space_archived()).unwrap(),
+            ROOM_SPACE_ARCHIVED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&message_pinned()).unwrap(),
+            ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&unpin).unwrap(),
+            ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
+        ),
+    ] {
+        assert_eq!(bytes.len(), bound);
+    }
+    assert!(RoomChannelTopic::new("t".repeat(ROOM_CHANNEL_TOPIC_BYTES + 1)).is_err());
+    let mut oversized = vec![0x01, 0x00, 0x01];
+    oversized.extend(prefixed(&[b't'; ROOM_CHANNEL_TOPIC_BYTES + 1]));
+    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&oversized).is_err());
+}
+
+#[test]
+fn channel_settings_and_pins_live_in_the_channel_scope_and_space_settings_in_the_space_scope() {
+    let unpin = message_unpinned(RoomOperationId::from_bytes([0x22; 32]));
+    let placed = [
+        (
+            RoomScopedControlAction::channel_updated(&channel_updated(Some("lobby"), None))
+                .unwrap(),
+            true,
+        ),
+        (
+            RoomScopedControlAction::channel_archived(&channel_archived()).unwrap(),
+            true,
+        ),
+        (
+            RoomScopedControlAction::message_pinned(&message_pinned()).unwrap(),
+            true,
+        ),
+        (
+            RoomScopedControlAction::message_unpinned(&unpin).unwrap(),
+            true,
+        ),
+        (
+            RoomScopedControlAction::space_updated(&space_updated("Hub")).unwrap(),
+            false,
+        ),
+        (
+            RoomScopedControlAction::space_archived(&space_archived()).unwrap(),
+            false,
+        ),
+    ];
+    for (action, in_channel) in placed {
+        assert_eq!(
+            decode_room_scoped_control_action(&envelope(&action, in_channel)).unwrap(),
+            action.decode().unwrap()
+        );
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&action, !in_channel)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_zero_ids() {
+    assert_eq!(
+        channel_updated(None, None).validate_shape(),
+        Err(RoomScopedControlShapeError::EmptyChannelUpdate)
+    );
+    assert!(RoomScopedControlAction::channel_updated(&channel_updated(None, None)).is_err());
+    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x00, 0x00]).is_err());
+    for name in ["", " lobby", "lobby ", "lob\u{7}by", "lob\nby"] {
+        assert_eq!(
+            channel_updated(Some(name), None).validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidDisplayName),
+            "{name:?}"
+        );
+        assert_eq!(
+            space_updated(name).validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidDisplayName),
+            "{name:?}"
+        );
+    }
+    // A line feed is the only control character a topic keeps, and never
+    // at either end.
+    for topic in ["", "rules", "first line\nsecond line"] {
+        let update = channel_updated(None, Some(topic));
+        assert_eq!(update.validate_shape(), Ok(()), "{topic:?}");
+    }
+    for topic in [" rules", "rules\n", "tab\there", "bell\u{7}", "cr\rlf"] {
+        assert_eq!(
+            channel_updated(None, Some(topic)).validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidChannelTopic),
+            "{topic:?}"
+        );
+    }
+    let zero_pin = RoomMessagePinnedAction {
+        message_create_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..message_pinned()
+    };
+    assert_eq!(
+        zero_pin.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    assert_eq!(
+        message_unpinned(RoomOperationId::from_bytes([0; 32])).validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    // An unknown version, a trailing byte and a truncated body.
+    for body in [&[0x02][..], &[0x01, 0x00][..], &[][..]] {
+        assert!(decode_canonical_body::<RoomChannelArchivedAction>(body).is_err());
+        assert!(decode_canonical_body::<RoomSpaceArchivedAction>(body).is_err());
+    }
+    let pinned = encode_canonical_body(&message_pinned()).unwrap();
+    let truncated = &pinned[..pinned.len() - 1];
+    assert!(decode_canonical_body::<RoomMessagePinnedAction>(truncated).is_err());
+    let mut zero = pinned;
+    zero[1..].fill(0);
+    assert!(decode_canonical_body::<RoomMessagePinnedAction>(&zero).is_err());
+}
+
+#[test]
+fn message_unpin_context_binds_a_pin_of_its_own_channel() {
+    let pin = envelope(
+        &RoomScopedControlAction::message_pinned(&message_pinned()).unwrap(),
+        true,
+    );
+    let unpin_of = |pin_operation_id| {
+        let action = message_unpinned(pin_operation_id);
+        envelope(
+            &RoomScopedControlAction::message_unpinned(&action).unwrap(),
+            true,
+        )
+    };
+    let unpin = unpin_of(pin.unsigned.operation_id);
+    validate_message_unpin_context(&pin, &unpin).unwrap();
+
+    let stray = unpin_of(RoomOperationId::from_bytes([14; 32]));
+    let mut other_channel = unpin.clone();
+    move_to_channel(&mut other_channel, RoomChannelId::from_bytes([7; 32]));
+    let mut foreign_room = unpin.clone();
+    move_to_room(&mut foreign_room, RoomId::from_bytes([22; 32]));
+    for unpin in [&stray, &other_channel, &foreign_room] {
+        assert!(matches!(
+            validate_message_unpin_context(&pin, unpin),
+            Err(RoomScopedPinContextError::BindingMismatch)
+        ));
+    }
+    // Neither stands in for the other.
+    assert!(matches!(
+        validate_message_unpin_context(&unpin, &unpin),
+        Err(RoomScopedPinContextError::WrongAction)
+    ));
+    assert!(matches!(
+        validate_message_unpin_context(&pin, &pin),
+        Err(RoomScopedPinContextError::WrongAction)
+    ));
+}
+
+#[test]
+fn channel_and_space_setting_kind_codes_are_twenty_eight_to_thirty_three() {
+    for (kind, code) in [
+        (RoomScopedControlKind::CHANNEL_UPDATED, 28),
+        (RoomScopedControlKind::CHANNEL_ARCHIVED, 29),
+        (RoomScopedControlKind::SPACE_UPDATED, 30),
+        (RoomScopedControlKind::SPACE_ARCHIVED, 31),
+        (RoomScopedControlKind::MESSAGE_PINNED, 32),
+        (RoomScopedControlKind::MESSAGE_UNPINNED, 33),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
+    }
+    assert!(RoomScopedControlKind::from_code(34).is_err());
 }

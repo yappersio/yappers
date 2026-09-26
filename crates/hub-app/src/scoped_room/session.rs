@@ -29,9 +29,14 @@
 //! therefore verifies the raw signature immediately after the Proof frame
 //! (self-consistent against the signing key the peer's own Hello claims),
 //! then, once authority pages resolve an `AcceptedRoomAccountAuthority`,
-//! separately cross-checks that claimed key against the authority's current
-//! manifest's active-device entry for that exact device id/generation. Only
-//! after both checks pass is the peer's identity trusted.
+//! separately cross-checks that claimed key against the active-device entry
+//! for that exact device id/generation in the current manifest of the
+//! *union* of the governance this device already holds for the peer's
+//! account and the closure the peer presented (ADR 0055 plan slice S37b,
+//! owner decision 64, [`verify_peer_device`]): a revoked device presenting a
+//! closure from before its revocation is refused by every peer that knows
+//! the revocation. Only after both checks pass is the peer's identity
+//! trusted.
 //!
 //! ## Authority exchange carrier and bounds
 //!
@@ -114,6 +119,7 @@
 //! falls back to interpreting the same bytes as a `Close` frame on failure.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
@@ -123,8 +129,9 @@ use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
-    ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, RoomId, RoomOperationId},
     limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
+    manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
@@ -350,15 +357,8 @@ pub async fn scoped_session_initiate(
         Ok(authority) => authority,
         Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
     };
-    if verify_peer_device_key(
-        &peer_authority,
-        responder_hello.device_id,
-        responder_hello.device_generation,
-        responder_hello.device_signing_public_key,
-    )
-    .is_err()
-    {
-        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    if let Err(error) = verify_peer_device(app, &peer_authority, &responder_hello) {
+        return Err(abort(&mut send, error).await);
     }
     use_cases.persist_peer_account_authority(&peer_authority)?;
 
@@ -496,15 +496,8 @@ pub async fn scoped_session_accept(
         Ok(authority) => authority,
         Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
     };
-    if verify_peer_device_key(
-        &peer_authority,
-        initiator_hello.device_id,
-        initiator_hello.device_generation,
-        initiator_hello.device_signing_public_key,
-    )
-    .is_err()
-    {
-        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello) {
+        return Err(abort(&mut send, error).await);
     }
     use_cases.persist_peer_account_authority(&peer_authority)?;
 
@@ -612,21 +605,100 @@ pub(super) fn active_invite_operation(
         .map(|(_, (_, operation))| operation))
 }
 
+/// ADR 0055 plan slice S37b, owner decision 64: cross-checks the peer's
+/// claimed device (from its Hello and proof) against the current manifest
+/// of the union of the peer account's governance this device already holds
+/// ([`super::ScopedRoomUseCases::resolve_authority`]) and the closure the
+/// peer `presented`. The presented closure alone would let a revoked device
+/// pass by presenting governance from before its revocation; the union
+/// carries every revocation either side knows. Refused as
+/// [`ScopedSessionError::Unauthorized`], which closes `UNAUTHORIZED`.
+fn verify_peer_device(
+    app: &Arc<HubApp>,
+    presented: &AcceptedRoomAccountAuthority,
+    hello: &RoomScopedHello,
+) -> Result<(), ScopedSessionError> {
+    let use_cases = app.scoped_rooms();
+    let stored = match use_cases.resolve_authority(presented.room_id(), presented.account_id()) {
+        Ok(stored) => Some(stored),
+        Err(ScopedRoomError::AuthorityUnavailable { .. }) => None,
+        Err(other) => return Err(ScopedSessionError::App(other)),
+    };
+    let manifest = union_current_manifest(stored.as_deref(), presented)?;
+    verify_peer_device_key(
+        &manifest,
+        hello.device_id,
+        hello.device_generation,
+        hello.device_signing_public_key,
+    )
+}
+
+/// The current manifest of the union of `stored` and `presented`, one
+/// account's governance closures: whichever closure contains the other
+/// already holds it, and only two diverging closures are merged and reduced
+/// again. A union that does not reduce cleanly is refused. `pub(super)` so
+/// `session_tests` can check it against a real revocation.
+pub(super) fn union_current_manifest<'a>(
+    stored: Option<&'a AcceptedRoomAccountAuthority>,
+    presented: &'a AcceptedRoomAccountAuthority,
+) -> Result<Cow<'a, DeviceManifest>, ScopedSessionError> {
+    let Some(stored) = stored else {
+        return Ok(Cow::Borrowed(presented.current_manifest()));
+    };
+    let closure_ids = |authority: &AcceptedRoomAccountAuthority| {
+        authority
+            .governance_envelopes()
+            .iter()
+            .map(|envelope| envelope.unsigned.governance_op_id)
+            .collect::<BTreeSet<GovernanceOpId>>()
+    };
+    let stored_ids = closure_ids(stored);
+    let presented_ids = closure_ids(presented);
+    if stored_ids.is_subset(&presented_ids) {
+        return Ok(Cow::Borrowed(presented.current_manifest()));
+    }
+    if presented_ids.is_subset(&stored_ids) {
+        return Ok(Cow::Borrowed(stored.current_manifest()));
+    }
+    let mut merged: BTreeMap<GovernanceOpId, &RootGovernanceEnvelope> = BTreeMap::new();
+    for envelope in stored
+        .governance_envelopes()
+        .iter()
+        .chain(presented.governance_envelopes())
+    {
+        merged
+            .entry(envelope.unsigned.governance_op_id)
+            .or_insert(envelope);
+    }
+    let operations: Vec<RootGovernanceEnvelope> = merged.into_values().cloned().collect();
+    let governance =
+        hub_viewbase::validate_complete_governance(presented.account_id(), &operations)
+            .map_err(|_| ScopedSessionError::Unauthorized)?;
+    if !governance.reduction().rejected.is_empty() {
+        return Err(ScopedSessionError::Unauthorized);
+    }
+    let manifest = governance
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(|_| ScopedSessionError::Unauthorized)?;
+    Ok(Cow::Owned(manifest))
+}
+
 /// Cross-checks a peer's claimed `device_signing_public_key` (from its Hello
-/// and proof) against its own accepted authority's *current* manifest active
-/// device entry for that exact device id/generation. This is the deferred
-/// half of "verifies the proof signature against the peer's current
-/// manifest device key": `verify_room_scoped_proof_signature` alone only
-/// proves the signer held the private key matching the Hello's claimed
-/// public key, never that key's current standing.
+/// and proof) against `manifest`'s active device entry for that exact device
+/// id/generation. This is the deferred half of "verifies the proof signature
+/// against the peer's current manifest device key":
+/// `verify_room_scoped_proof_signature` alone only proves the signer held the
+/// private key matching the Hello's claimed public key, never that key's
+/// current standing.
 fn verify_peer_device_key(
-    authority: &AcceptedRoomAccountAuthority,
+    manifest: &DeviceManifest,
     peer_device_id: DeviceId,
     peer_device_generation: u32,
     claimed_signing_public_key: Ed25519PublicKey,
 ) -> Result<(), ScopedSessionError> {
-    let entry = authority
-        .current_manifest()
+    let entry = manifest
         .id_body
         .active_devices
         .as_slice()

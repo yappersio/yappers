@@ -24,6 +24,8 @@ const lounge: ScopedChannelSummary = {
   isPrivate: false,
   unreadCount: 0,
   categoryId: null,
+  topic: null,
+  pinnedCount: 0,
 };
 
 function participant(

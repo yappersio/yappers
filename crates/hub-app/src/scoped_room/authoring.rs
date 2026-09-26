@@ -13,8 +13,6 @@ use std::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_epoch_key_grant::ChannelEpochKeyGrant,
-    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
-    channel_tombstone::decode_scoped_channel_tombstone,
     codec::encode_canonical_body,
     fractional_index::OrderKey,
     ids::{
@@ -41,7 +39,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{ScopedRejectReason, ScopedSpaceReduction, ScopedSpaceState};
 use hub_store::{RoomScopedAuthorChain, Store};
 
 use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
@@ -54,8 +52,9 @@ use crate::HubApp;
 /// ever have admitted for a room in the first place.
 pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS as u64;
 
-/// G5: members get view and send, and (plan milestone M12) join and speak in
-/// voice channels, beside whatever their roles add. Computed at compile time
+/// G5: members get view and send, (plan milestone M12) join and speak in
+/// voice channels and (ADR 0055 plan slice S42c, owner decision 75) react to
+/// messages, beside whatever their roles add. Computed at compile time
 /// so an invalid bit pattern is a build failure, never a runtime `Result`
 /// this authoring code would otherwise have to thread through every genesis
 /// call for a combination that can never actually be wrong.
@@ -63,7 +62,8 @@ pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = match RoomPermiss
     RoomPermissions::VIEW_CHANNEL.bits()
         | RoomPermissions::SEND_MESSAGE.bits()
         | RoomPermissions::JOIN_VOICE.bits()
-        | RoomPermissions::SPEAK.bits(),
+        | RoomPermissions::SPEAK.bits()
+        | RoomPermissions::ADD_REACTIONS.bits(),
 ) {
     Ok(permissions) => permissions,
     Err(_) => panic!("default scoped member permission bits must be valid"),
@@ -606,71 +606,62 @@ pub(super) fn channel_writer_scopes_in(
     })
 }
 
-/// The channel and author of the message `operation` names beside its own
-/// lane, when it is a tombstone or an edit (ADR 0055 plan slice S34b): a
-/// moderator's tombstone lives in its own lane, not the lane of the message
-/// it deletes, and an author's edit lives in the lane of the incarnation it
-/// writes under, which need not be the one the message was created in.
-/// `None` for anything else, whose references never leave its own lane.
-pub(super) fn referenced_message_author(
-    operation: &SignedRoomScopedOperation,
-) -> Option<(RoomChannelId, AccountId)> {
-    let message = match operation.unsigned.id_body.operation_kind {
-        RoomOperationKind::MODERATION => decode_scoped_channel_tombstone(operation).ok()?.message,
-        RoomOperationKind::MESSAGE => {
-            let publication = decode_scoped_channel_publication(operation).ok()?;
-            if publication.kind != ChannelPublicationKind::MESSAGE_EDITED {
-                return None;
-            }
-            publication.commitment.identity.message?
-        }
-        _ => return None,
-    };
-    Some((message.channel_id, message.author_account_id))
-}
-
-/// Every writer lane of each (channel, author) pair in `authors` this store
-/// holds (ADR 0055 plan slice S34b), read once from its registry of known
-/// scopes: the lanes a tombstone's or an edit's create may live in
-/// ([`referenced_message_author`]), which admission folds with it so a
-/// create admitted in an earlier batch resolves. A lane this store does not
-/// hold yet holds nothing to resolve either; its create stays missing and is
-/// chased as ever. Reads nothing for an empty `authors`.
-pub(super) fn held_writer_lanes(
-    store: &Store,
+/// The scopes of `channel_id`'s content fold out of `known`, a room's
+/// registry of known scopes the caller already read: its Space and channel
+/// scopes plus every writer lane of it ([`channel_writer_scopes_in`]).
+pub(super) fn channel_content_scopes(
+    known: &[RoomScopeIdBody],
     room_id: RoomId,
-    authors: &BTreeSet<(RoomChannelId, AccountId)>,
-) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    if authors.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(store
-        .room_scoped_known_scopes(room_id)?
-        .into_iter()
-        .filter(|scope| {
-            scope.kind == RoomScopeKind::WRITER_LANE
-                && scope
-                    .channel_id
-                    .zip(scope.subject_account_id)
-                    .is_some_and(|author| authors.contains(&author))
-        })
-        .collect())
+    channel_id: RoomChannelId,
+) -> Vec<RoomScopeIdBody> {
+    let mut scopes = vec![space_scope(room_id), channel_scope(room_id, channel_id)];
+    scopes.extend(channel_writer_scopes_in(known, channel_id));
+    scopes
 }
 
 /// `channel_id`'s whole content fold (ADR 0055 plan slice S31b): its Space
-/// and channel scopes plus every writer lane [`channel_writer_scopes`]
-/// names. It decides whether one of the channel's messages shows (admitted
-/// with effect), waits (not admitted, until a denial's channel record for
-/// its lane arrives) or never shows (admitted without effect), and it folds
-/// every edit and tombstone of it.
+/// and channel scopes plus every writer lane this store holds of it
+/// ([`channel_content_scopes`]). It decides whether one of the channel's
+/// messages shows (admitted with effect), waits (not admitted, until a
+/// denial's channel record for its lane arrives) or never shows (admitted
+/// without effect), and it folds every edit, tombstone and reaction of it.
+///
+/// It is also what every writer-lane operation is judged by, authored here
+/// or admitted from a peer (ADR 0055 plan slice S42c's fix): a reaction or
+/// a moderator's tombstone in one lane names a create in another, so a fold
+/// of one lane alone leaves it, and every later operation of that lane
+/// chained on it, pending. Reads, authoring and admission of one channel
+/// therefore fold the same scopes, and the reduced-state cache serves them
+/// all from one entry.
+///
+/// Returned as the reduction itself, whose operation count is what
+/// `hub_room::MAX_SCOPED_SPACE_OPERATIONS` bounds (see
+/// [`super::reduced_state_cache::ReducedStateCache::operation_ceiling`]).
+pub(super) fn fetch_channel_content(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<Arc<ScopedSpaceReduction>, ScopedRoomError> {
+    let store = app.store();
+    let known = store.room_scoped_known_scopes(room_id)?;
+    let scopes = channel_content_scopes(&known, room_id, channel_id);
+    reduced_state_cache::reduce_scopes(
+        app.scoped_room_runtime.reduced_states(),
+        store,
+        room_id,
+        &scopes,
+    )
+}
+
+/// The state of [`fetch_channel_content`].
 pub(super) fn fetch_channel_content_state(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
-    let mut scopes = vec![space_scope(room_id), channel_scope(room_id, channel_id)];
-    scopes.extend(channel_writer_scopes(app, room_id, channel_id)?);
-    fetch_state(app, room_id, &scopes)
+    Ok(Arc::clone(
+        fetch_channel_content(app, room_id, channel_id)?.state(),
+    ))
 }
 
 /// Refuses anything `account_id` would author in `room_id` unless the

@@ -44,7 +44,8 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// Every assignable permission ([`RoomPermissions`]) by its stable name, in
 /// ascending name order: the order every permission list crosses the bridge
 /// in, both ways (see this module's own doc).
-const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 12] = [
+const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 13] = [
+    ("add_reactions", RoomPermissions::ADD_REACTIONS),
     ("ban", RoomPermissions::BAN),
     (
         "delete_others_messages",
@@ -111,8 +112,9 @@ pub struct ScopedDefineRoleResponse {
 }
 
 /// An unassignment's or an Admin removal's own operation ids, one per
-/// assignment or appointment of the subject it ended, in the order they were
-/// authored: never empty.
+/// assignment or appointment of the subject it ended, or an unpin's, one per
+/// live pin of the message (ADR 0055 plan slice S42d), in the order they
+/// were authored: never empty.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedOperationsResponse {
@@ -137,7 +139,9 @@ fn scoped_role_summary_dto(summary: ScopedRoleSummary) -> ScopedRoleSummaryDto {
     }
 }
 
-fn scoped_operations_response(operation_ids: Vec<RoomOperationId>) -> ScopedOperationsResponse {
+pub(super) fn scoped_operations_response(
+    operation_ids: Vec<RoomOperationId>,
+) -> ScopedOperationsResponse {
     ScopedOperationsResponse {
         operation_ids: operation_ids
             .iter()
@@ -334,7 +338,8 @@ mod tests {
     use crate::state::ScopedErrorKind;
 
     /// Every permission name, in the order the bridge carries them.
-    const ALL_PERMISSIONS: [&str; 12] = [
+    const ALL_PERMISSIONS: [&str; 13] = [
+        "add_reactions",
         "ban",
         "delete_others_messages",
         "invite",
@@ -673,6 +678,7 @@ mod tests {
         assert_eq!(
             summary["permissions"],
             json!([
+                "add_reactions",
                 "join_voice",
                 "kick",
                 "send_message",
@@ -807,7 +813,13 @@ mod tests {
         let member_summary = space_summary(&member, &space_id).await;
         assert_eq!(
             member_summary["permissions"],
-            json!(["join_voice", "send_message", "speak", "view_channel"])
+            json!([
+                "add_reactions",
+                "join_voice",
+                "send_message",
+                "speak",
+                "view_channel"
+            ])
         );
         assert_eq!(member_summary["isAdmin"], false);
     }

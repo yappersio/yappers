@@ -12,6 +12,7 @@ import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
+import { SettingsNetworkSection } from "./SettingsNetworkSection";
 import {
   isSettingsSectionId,
   SettingsNavigator,
@@ -99,6 +100,7 @@ export function SettingsRoute({
           )}
           {activeSection === "voice" && <SettingsVoiceSection />}
           {activeSection === "mailbox" && <SettingsMailboxSection />}
+          {activeSection === "network" && <SettingsNetworkSection />}
           {activeSection === "desktop" && (
             <InfoSection
               title={messages.settings.desktopTitle}

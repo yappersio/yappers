@@ -50,6 +50,7 @@ export function createScopedContext(world, host) {
     spaces: structuredClone(world.spaces),
     voice: structuredClone(world.voice),
     mailbox: structuredClone(world.mailbox),
+    relays: structuredClone(world.relays),
     selections: new Map(),
     joinableSpace: world.joinableSpace,
     // The `syncing-space` scenario's placeholder rows (scenarios.mjs); every

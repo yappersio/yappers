@@ -99,6 +99,7 @@ describe("ScopedSpacesEmpty", () => {
           isAdmin: false,
           channelCount: 3,
           avatar: null,
+          archived: false,
         },
       ],
       codes: new Map([[SPACE_ID, "TKY"]]),
@@ -133,6 +134,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         isPrivate: false,
         unreadCount: 5,
         categoryId: null,
+        topic: null,
+        pinnedCount: 0,
       },
       {
         channelId: "ch-in-cat",
@@ -142,6 +145,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         isPrivate: false,
         unreadCount: 150,
         categoryId: "cat-1",
+        topic: null,
+        pinnedCount: 0,
       },
       {
         channelId: "ch-private",
@@ -151,6 +156,8 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         isPrivate: true,
         unreadCount: 0,
         categoryId: null,
+        topic: null,
+        pinnedCount: 0,
       },
     ],
   };

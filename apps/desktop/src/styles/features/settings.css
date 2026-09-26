@@ -406,3 +406,50 @@
   font-family: var(--hub-font-body);
   overflow-wrap: anywhere;
 }
+
+.settings-relay-fields {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.settings-relay-field {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}
+
+.settings-relay-field .hub-field,
+.settings-relay-field input {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-relay-field input {
+  width: 100%;
+  font-family: var(--hub-font-body);
+}
+
+.settings-relay-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.settings-relay-test {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--hub-type-caption-size);
+  overflow-wrap: anywhere;
+}
+
+.settings-relay-test[data-tone="success"] {
+  color: var(--hub-accent-primary);
+}
+
+.settings-relay-test[data-tone="error"] {
+  color: var(--hub-state-danger-text);
+}

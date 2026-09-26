@@ -75,8 +75,8 @@ use hub_crypto::DeviceKeyBundle;
 
 use super::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageView, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks,
-    projection::message_cursor_key,
+    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings,
+    delivery::ScopedDeliveryWatermarks, projection::message_cursor_key,
 };
 
 /// Bounds one [`ScopedRoomUseCases::search_messages`] page's own result
@@ -281,6 +281,9 @@ impl ScopedRoomUseCases {
                 .into(),
             );
         }
+        // ADR 0055 plan slice S41c: a deleted channel is never searched.
+        channel_settings::require_live_channel(&state, channel_id)
+            .map_err(ScopedProjectionError::from)?;
 
         let mut ascending = self
             .visible_message_operations(room_id, channel_id, &state, local_account_id)
@@ -306,7 +309,7 @@ impl ScopedRoomUseCases {
         let deliveries =
             ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, inspectable)
                 .map_err(ScopedProjectionError::from)?;
-        let (results, next_position) = scan_search_candidates(
+        let (mut results, next_position) = scan_search_candidates(
             &ascending,
             end,
             MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES,
@@ -318,6 +321,10 @@ impl ScopedRoomUseCases {
                 self.open_scoped_message_view(device, room_id, &state, operation, delivery)
             },
         )?;
+        // ADR 0055 plan slice S42c: a result shows its reactions and pinned
+        // flag exactly as the channel's own page does.
+        self.mark_message_views(device, room_id, channel_id, &state, &mut results)
+            .map_err(ScopedProjectionError::from)?;
 
         let next_cursor =
             next_position.map(|(created_at_ms, operation_id)| ScopedMessageSearchCursor {

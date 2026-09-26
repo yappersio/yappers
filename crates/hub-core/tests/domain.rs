@@ -5,17 +5,21 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
         ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
-        PacketActivity, ProfileSet, RequestWithdrawn, RoomMembershipCreated, RoomMembershipJoined,
-        RoomMembershipReplaced,
+        PacketActivity, ProfileSet, RequestWithdrawn, SpaceDirectoryJoined, SpaceDirectoryLeft,
     },
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, OperationId, PacketId, RoomId,
+        RoomOperationId,
+    },
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
-        ROOM_MEMBERSHIP_ACCOUNT_TIPS, ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES,
-        ROOM_MEMBERSHIP_FRONTIER_TIPS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS,
+        SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES, SPACE_DIRECTORY_ROOMS,
     },
-    room_join::RoomMembershipWitness,
-    wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
+    wire::{
+        AccountOperationKind, ActivityDirection, ContentType, PacketKind, SpaceDirectoryLeftReason,
+        WireVersion,
+    },
 };
 use serde::Serialize;
 
@@ -69,16 +73,22 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::CONTACT_REMOVED, 9),
         (AccountOperationKind::ACTIVITY_PACKET, 10),
         (AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT, 11),
-        (AccountOperationKind::ROOM_MEMBERSHIP_JOINED, 12),
-        (AccountOperationKind::ROOM_MEMBERSHIP_CREATED, 13),
-        (AccountOperationKind::ROOM_MEMBERSHIP_REPLACED, 14),
+        (AccountOperationKind::SPACE_DIRECTORY_JOINED, 15),
+        (AccountOperationKind::SPACE_DIRECTORY_LEFT, 16),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
         assert_eq!(AccountOperationKind::from_code(code).unwrap(), kind);
     }
-    assert!(AccountOperationKind::from_code(0).is_err());
-    assert!(AccountOperationKind::from_code(15).is_err());
+    // 12-14 are the retired legacy room-membership records, reserved.
+    for code in [0, 12, 13, 14, 17] {
+        assert!(AccountOperationKind::from_code(code).is_err());
+    }
+
+    assert_eq!(SpaceDirectoryLeftReason::LEFT.code(), 1);
+    assert_eq!(SpaceDirectoryLeftReason::REMOVED.code(), 2);
+    assert!(SpaceDirectoryLeftReason::from_code(0).is_err());
+    assert!(SpaceDirectoryLeftReason::from_code(3).is_err());
 
     assert_eq!(ActivityDirection::SENT.code(), 1);
     assert_eq!(ActivityDirection::RECEIVED.code(), 2);
@@ -87,18 +97,19 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
 }
 
 #[test]
-fn room_membership_discovery_contract_names_and_limits_are_exact() {
+fn space_directory_contract_names_and_limits_are_exact() {
     assert_eq!(
-        <RoomMembershipCreated as hub_core::codec::CanonicalBody>::BODY_NAME,
-        "room-membership-created-v1"
+        <SpaceDirectoryJoined as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "space-directory-joined-v1"
     );
     assert_eq!(
-        <RoomMembershipReplaced as hub_core::codec::CanonicalBody>::BODY_NAME,
-        "room-membership-replaced-v1"
+        <SpaceDirectoryLeft as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "space-directory-left-v1"
     );
-    assert_eq!(ROOM_MEMBERSHIP_FRONTIER_TIPS, 64);
-    assert_eq!(ROOM_MEMBERSHIP_ACCOUNT_TIPS, 1_024);
-    assert_eq!(ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES, 256 * 1_024);
+    assert_eq!(SPACE_DIRECTORY_ROOMS, 1_024);
+    assert_eq!(SPACE_DIRECTORY_BOOTSTRAP_HINTS, 4);
+    assert_eq!(SPACE_DIRECTORY_JOINED_BYTES, 322);
+    assert_eq!(SPACE_DIRECTORY_LEFT_BYTES, 66);
 }
 
 #[test]
@@ -211,39 +222,16 @@ fn every_kind_accepts_its_selected_canonical_body() {
         },
     );
     assert_carrier_roundtrip(
-        AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
-        RoomMembershipJoined {
-            version: WireVersion::new(),
-            room_id: RoomId::from_bytes([13; 32]),
-            membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-                [14; 32],
-            )),
-            provider_account_id: account(15),
-        },
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        space_directory_joined(13, 14, 2),
     );
     assert_carrier_roundtrip(
-        AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
-        RoomMembershipCreated {
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        SpaceDirectoryLeft {
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([16; 32]),
-            creator_genesis_operation_id: operation_id(17),
-        },
-    );
-    assert_carrier_roundtrip(
-        AccountOperationKind::ROOM_MEMBERSHIP_REPLACED,
-        RoomMembershipReplaced {
-            version: WireVersion::new(),
-            room_id: RoomId::from_bytes([18; 32]),
-            membership_epoch: 2,
-            predecessor_membership_operation_ids: BoundedVec::new(vec![
-                operation_id(19),
-                operation_id(20),
-            ])
-            .unwrap(),
-            membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-                [21; 32],
-            )),
-            provider_account_id: account(22),
+            membership_operation_id: RoomOperationId::from_bytes([17; 32]),
+            reason: SpaceDirectoryLeftReason::REMOVED,
         },
     );
 }
@@ -274,61 +262,70 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
 
     let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 15;
+    encoded[1] = 12;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
         Err(CanonicalWireError::Decode(_))
     ));
 }
 
+fn bootstrap_hint(marker: u8) -> (AccountId, IrohEndpointId) {
+    let endpoint_id = IrohEndpointId::from_bytes([marker.saturating_add(100); 32]);
+    (account(marker), endpoint_id)
+}
+
+fn space_directory_joined(room: u8, incarnation: u8, hints: u8) -> SpaceDirectoryJoined {
+    SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([room; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
+        bootstrap: BoundedVec::new((1..=hints).map(bootstrap_hint).collect()).unwrap(),
+    }
+}
+
 #[test]
-fn room_membership_discovery_shapes_fail_closed() {
-    let created = RoomMembershipCreated {
-        version: WireVersion::new(),
-        room_id: RoomId::from_bytes([0; 32]),
-        creator_genesis_operation_id: operation_id(1),
-    };
-    assert!(encode_canonical_body(&created).is_err());
-    let created = RoomMembershipCreated {
-        version: WireVersion::new(),
-        room_id: RoomId::from_bytes([1; 32]),
-        creator_genesis_operation_id: operation_id(0),
-    };
-    assert!(encode_canonical_body(&created).is_err());
-
-    let replacement = |membership_epoch, predecessors| RoomMembershipReplaced {
-        version: WireVersion::new(),
-        room_id: RoomId::from_bytes([1; 32]),
-        membership_epoch,
-        predecessor_membership_operation_ids: BoundedVec::new(predecessors).unwrap(),
-        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
-            [2; 32],
-        )),
-        provider_account_id: account(3),
-    };
-    assert!(encode_canonical_body(&replacement(1, vec![operation_id(1)])).is_err());
-    assert!(encode_canonical_body(&replacement(2, Vec::new())).is_err());
-    assert!(
-        encode_canonical_body(&replacement(2, vec![operation_id(2), operation_id(1)])).is_err()
+fn space_directory_shapes_fail_closed() {
+    let maximal = space_directory_joined(1, 2, 4);
+    assert_eq!(
+        encode_canonical_body(&maximal).unwrap().len(),
+        SPACE_DIRECTORY_JOINED_BYTES
     );
-    assert!(
-        encode_canonical_body(&replacement(2, vec![operation_id(1), operation_id(1)])).is_err()
+    let too_many: Vec<_> = (1..=5).map(bootstrap_hint).collect();
+    assert!(BoundedVec::<_, SPACE_DIRECTORY_BOOTSTRAP_HINTS>::new(too_many).is_err());
+    assert!(encode_canonical_body(&space_directory_joined(1, 2, 0)).is_ok());
+    assert!(encode_canonical_body(&space_directory_joined(0, 2, 1)).is_err());
+    assert!(encode_canonical_body(&space_directory_joined(1, 0, 1)).is_err());
+
+    let mut unsorted = space_directory_joined(1, 2, 2);
+    let mut hints = unsorted.bootstrap.into_inner();
+    hints.reverse();
+    unsorted.bootstrap = BoundedVec::new(hints).unwrap();
+    assert!(encode_canonical_body(&unsorted).is_err());
+
+    let mut duplicate = space_directory_joined(1, 2, 0);
+    duplicate.bootstrap = BoundedVec::new(vec![bootstrap_hint(1), bootstrap_hint(1)]).unwrap();
+    assert!(encode_canonical_body(&duplicate).is_err());
+
+    let mut zero_account = space_directory_joined(1, 2, 0);
+    zero_account.bootstrap = BoundedVec::new(vec![bootstrap_hint(0)]).unwrap();
+    assert!(encode_canonical_body(&zero_account).is_err());
+
+    let left = |room: u8, incarnation: u8| SpaceDirectoryLeft {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([room; 32]),
+        membership_operation_id: RoomOperationId::from_bytes([incarnation; 32]),
+        reason: SpaceDirectoryLeftReason::LEFT,
+    };
+    assert_eq!(
+        encode_canonical_body(&left(1, 2)).unwrap().len(),
+        SPACE_DIRECTORY_LEFT_BYTES
     );
+    assert!(encode_canonical_body(&left(0, 2)).is_err());
+    assert!(encode_canonical_body(&left(1, 0)).is_err());
 
-    let mut zero_selector = replacement(2, vec![operation_id(1)]);
-    zero_selector.provider_account_id = account(0);
-    assert!(encode_canonical_body(&zero_selector).is_err());
-    let mut zero_selector = replacement(2, vec![operation_id(1)]);
-    zero_selector.room_id = RoomId::from_bytes([0; 32]);
-    assert!(encode_canonical_body(&zero_selector).is_err());
-    let mut zero_selector = replacement(2, vec![operation_id(1)]);
-    zero_selector.membership_witness.operation_id = RoomOperationId::from_bytes([0; 32]);
-    assert!(encode_canonical_body(&zero_selector).is_err());
-
-    let maximum = (1..=64).map(operation_id).collect();
-    assert!(encode_canonical_body(&replacement(2, maximum)).is_ok());
-    let overflow = (1..=65).map(operation_id).collect();
-    assert!(BoundedVec::<OperationId, ROOM_MEMBERSHIP_FRONTIER_TIPS>::new(overflow).is_err());
+    let mut unknown_reason = encode_canonical_body(&left(1, 2)).unwrap();
+    *unknown_reason.last_mut().unwrap() = 3;
+    assert!(decode_canonical_body::<SpaceDirectoryLeft>(&unknown_reason).is_err());
 }
 
 #[test]

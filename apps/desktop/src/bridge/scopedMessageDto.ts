@@ -4,7 +4,8 @@
 // `ScopedMessageContentDto`/`ScopedMessageAttachmentDto`/
 // `ScopedAttachmentStateDto` in `src-tauri/src/state/scoped_spaces.rs`
 // exactly (ADR 0055 plan slice S7b2a), plus that same file's
-// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57).
+// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57)
+// and `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d).
 
 import {
   array,
@@ -15,6 +16,7 @@ import {
   assertScopedId,
   exactKeys,
   record,
+  U32_MAX,
 } from "./scopedValidation";
 
 /** `ScopedAttachmentStateDto` (`#[serde(rename_all = "snake_case")]`, its own convention apart from every other scoped enum's camelCase tag). */
@@ -63,6 +65,20 @@ export const SCOPED_MESSAGE_DELIVERIES = ["sent", "delivered"] as const;
 
 export type ScopedMessageDelivery = (typeof SCOPED_MESSAGE_DELIVERIES)[number];
 
+/**
+ * `ScopedReactionDto` (ADR 0055 plan slice S42d): one emoji's reaction chip
+ * on a message -- how many accounts' reactions with it count on this device,
+ * and whether the local account's does.
+ */
+export interface ScopedReaction {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+/** The most chips one message carries (`MAX_SCOPED_REACTION_CHIPS`). */
+const SCOPED_MESSAGE_REACTION_CHIPS = 20;
+
 export interface ScopedMessage {
   messageId: string;
   createOperationId: string;
@@ -72,6 +88,10 @@ export interface ScopedMessage {
   edited: boolean;
   content: ScopedMessageContent;
   delivery: ScopedMessageDelivery | null;
+  /** At most 20 chips, in the order each emoji was first presented; none for a deleted message. */
+  reactions: ScopedReaction[];
+  /** Whether a live pin names the message; never for a deleted one. */
+  pinned: boolean;
 }
 
 function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -154,6 +174,25 @@ function assertOptionalScopedMessageDelivery(
   if (value !== null) assertClosedValue(value, SCOPED_MESSAGE_DELIVERIES, field);
 }
 
+function parseScopedReaction(value: unknown): ScopedReaction {
+  const reaction = record(value, "Scoped message reaction");
+  exactKeys(reaction, ["emoji", "count", "reactedByMe"], "Scoped message reaction");
+  assertNonEmptyString(reaction.emoji, "Scoped message reaction emoji");
+  assertSafeCount(reaction.count, "Scoped message reaction count", U32_MAX);
+  if (reaction.count === 0) throw new Error("Scoped message reaction count is invalid");
+  assertBoolean(reaction.reactedByMe, "Scoped message reaction reactedByMe");
+  return { emoji: reaction.emoji, count: reaction.count, reactedByMe: reaction.reactedByMe };
+}
+
+function parseScopedReactions(value: unknown): ScopedReaction[] {
+  const reactions = array(value, "Scoped message reactions").map(parseScopedReaction);
+  const emoji = new Set(reactions.map((reaction) => reaction.emoji));
+  if (reactions.length > SCOPED_MESSAGE_REACTION_CHIPS || emoji.size !== reactions.length) {
+    throw new Error("Scoped message reactions is invalid");
+  }
+  return reactions;
+}
+
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   exactKeys(
@@ -167,6 +206,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "edited",
       "content",
       "delivery",
+      "reactions",
+      "pinned",
     ],
     "Scoped message",
   );
@@ -178,6 +219,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertBoolean(message.edited, "edited");
   const content = parseScopedMessageContent(message.content);
   assertOptionalScopedMessageDelivery(message.delivery, "delivery");
+  const reactions = parseScopedReactions(message.reactions);
+  assertBoolean(message.pinned, "pinned");
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -187,6 +230,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     edited: message.edited,
     content,
     delivery: message.delivery,
+    reactions,
+    pinned: message.pinned,
   };
 }
 
